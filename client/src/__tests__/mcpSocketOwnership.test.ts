@@ -14,6 +14,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import * as net from 'net';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { McpSocketServer } from '../mcpSocketServer';
 import { temporarySidecarPath, withTemporaryFileDo } from './support/file';
 import { temporarySocketPath } from './support/socket';
@@ -286,6 +287,21 @@ describe('McpSocketServer ownership', () => {
       const next = newServer(socketPath);
       servers.push(next);
       expect(await next.start()).toBe(true);
+    });
+
+    it("closes a client's MCP server once that client disconnects", async () => {
+      const socketPath = temporarySocketPath();
+      const owner = newServer(socketPath);
+      servers.push(owner);
+      await owner.start();
+      const closeServer = vi.spyOn(McpServer.prototype, 'close');
+      const client = net.connect(socketPath);
+      await new Promise((resolve) => client.once('connect', resolve));
+
+      client.destroy();
+
+      await vi.waitFor(() => expect(closeServer).toHaveBeenCalledTimes(1));
+      closeServer.mockRestore();
     });
 
     it('creates the parent directory if missing', async () => {

@@ -2386,6 +2386,24 @@ describe('ProcessManager', () => {
         );
       });
 
+      it("writes WSL's unexpected output to the GemStone Admin log on one short line", async () => {
+        vi.mocked(appendSysadmin).mockClear();
+        const utf16Notice = [...'wsl: an unknown error occurred'].join('\0');
+        vi.mocked(wslBridge.wslExecSync).mockReturnValue(
+          `${utf16Notice}\r\n\r\n${'x'.repeat(500)}\r\n`,
+        );
+
+        await failedWslStart();
+
+        const logged = vi
+          .mocked(appendSysadmin)
+          .mock.calls.map(([line]) => line)
+          .find((line) => line.startsWith('Could not check for the free key file'));
+        expect(logged).toContain('wsl: an unknown error occurred x');
+        expect(logged).not.toMatch(/[\0\r\n]/);
+        expect(logged!.length).toBeLessThan(400);
+      });
+
       it('writes why it could not check to the GemStone Admin log', async () => {
         vi.mocked(appendSysadmin).mockClear();
         vi.mocked(wslBridge.wslExecSync).mockImplementation(() => {

@@ -250,6 +250,8 @@ export class McpSocketServer {
 
     socket.on('close', () => {
       this.clients.delete(socket);
+      // The SDK's stdio transport never hears that its stream closed.
+      void mcpServer.close();
       appendSysadmin('MCP client disconnected');
     });
 
