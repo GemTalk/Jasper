@@ -21,9 +21,9 @@
 // Runs only under `tsx` — plain `node` cannot resolve the `.ts` import below.
 //
 // The derivation throws rather than guessing when the headers say something the
-// registry schema cannot express. Following scripts/generate-roadmap.mjs, that
-// is reported on stderr and exits nonzero WITHOUT writing, so a half-derived
-// registry is never left behind for someone to commit.
+// registry schema cannot express. That is reported on stderr and exits nonzero
+// WITHOUT writing, so a half-derived registry is never left behind for someone
+// to commit.
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
