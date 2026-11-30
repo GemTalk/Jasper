@@ -197,11 +197,16 @@ export function stopWaitingDelay(startedAt: number): number {
  */
 export const NOTICE_GRACE_MS = 500;
 
-/** {@link sayStillRunning}, unless the stopped run lets go of the session within {@link NOTICE_GRACE_MS}. */
-export function sayStillRunningUnlessItEnds(session: ActiveSession): void {
-  setTimeout(() => {
+/**
+ * {@link sayStillRunning}, unless the stopped run lets go of the session within {@link NOTICE_GRACE_MS}.
+ * The check is of whatever run holds the session when the grace ends, so a caller that sees its own
+ * run let go first calls the returned function, lest a later run's stop be reported early.
+ */
+export function sayStillRunningUnlessItEnds(session: ActiveSession): () => void {
+  const timer = setTimeout(() => {
     if (stoppedRunHolds(session)) sayStillRunning(session);
   }, NOTICE_GRACE_MS);
+  return () => clearTimeout(timer);
 }
 
 let stillRunningHandler: ((session: ActiveSession) => void) | undefined;
@@ -921,6 +926,17 @@ export function stoppedRunCleared(session: ActiveSession): Promise<void> {
   return (clearHolds(session) && draining.get(session.id)) || Promise.resolve();
 }
 
+/**
+ * Settles once a stopped run has let go of the session: its background collection and then the
+ * clean-up that collection hands over to, each bounded as it is. {@link stoppedRunCleared} waits
+ * for the clean-up alone, and {@link whenSessionFree} refuses a call at the hand-over.
+ */
+export async function stoppedRunLetGo(session: ActiveSession): Promise<void> {
+  for (let pending = draining.get(session.id); pending; pending = draining.get(session.id)) {
+    await pending;
+  }
+}
+
 /** Whether the session is held by a stopped run's clean-up rather than by a run. */
 export function clearHolds(session: ActiveSession): boolean {
   return clearing.has(session.id);
@@ -1396,6 +1412,41 @@ export async function runNbCall<T>(
     () => beginNbCall(session, start, onReady, opts),
     opts.stopWhileWaitingForSession,
   );
+}
+
+/** What {@link stopOnCancel} gives one call: pass the first two into its {@link NbRunOptions}. */
+export interface StopOnCancel {
+  onStart: NonNullable<NbRunOptions['onStart']>;
+  stopWhileWaitingForSession: AbortSignal;
+  /** Call once the call has settled, so a later cancel can't reach the session's next call. */
+  dispose: () => void;
+}
+
+/**
+ * Lets a VS Code cancellation token stop one call. Cancelled before the call starts, it is never
+ * sent; cancelled while it runs, it gets one soft break, as from the notice's Cancel. Nothing is
+ * sent if a stop was already asked for, because a second press stops waiting at once.
+ */
+export function stopOnCancel(token: vscode.CancellationToken): StopOnCancel {
+  const beforeStart = new AbortController();
+  let stopCall: (() => void) | undefined;
+  const listener = token.onCancellationRequested(() => {
+    beforeStart.abort();
+    stopCall?.();
+  });
+  if (token.isCancellationRequested) beforeStart.abort();
+  return {
+    stopWhileWaitingForSession: beforeStart.signal,
+    onStart: (cancel, stopRequested) => {
+      stopCall = () => {
+        if (!stopRequested()) cancel();
+      };
+    },
+    dispose: () => {
+      stopCall = undefined;
+      listener.dispose();
+    },
+  };
 }
 
 function beginNbCall<T>(
