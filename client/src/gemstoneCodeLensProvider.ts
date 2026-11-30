@@ -145,7 +145,9 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
    * methods next change). The next resolve shows the lens without a number and forgets
    * the key; the resolve after that looks up again. Retrying straight away
    * would loop while the session stays busy: the change fired after a lookup is
-   * itself what makes VS Code re-resolve.
+   * itself what makes VS Code re-resolve. The busy check in `resolveCodeLens`
+   * stops that loop whenever `isBusy()` can see the busy call; this map still
+   * covers a refusal it can't, such as GemStone reporting a call in progress.
    *
    * A session that stays free a moment also has its keys forgotten, and the
    * lenses redrawn so they look up again. Forgetting matters: the session may
@@ -364,7 +366,8 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
     }
     // Asking would only be refused, and each refusal redraws. The refusal is shown once per
     // key (see `uncounted`), so a second lens on the same method, in another editor, would ask
-    // again on every redraw for as long as the session stays busy.
+    // again on every redraw for as long as the session stays busy. A refusal `isBusy()` can't
+    // see still goes through `uncounted`.
     if (!session.isLoggedOut() && session.isBusy()) {
       this.refusedBy.add(session.id);
       codeLens.command = this.countCommand(undefined, data, session.id);
