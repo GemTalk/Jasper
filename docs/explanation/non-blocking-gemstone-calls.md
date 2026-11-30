@@ -79,8 +79,8 @@ Each of these happened, or was measured, during this work.
    and reloaded tabs read together. Before #918's queued executor, those reads refused each other.
 7. **Cancelled work still needs cleaning up.** A run can be cancelled or superseded in the middle.
    Its result and process must still be released (N20; principle 9), and that clean-up can hold
-   the session afterwards: queries queued behind a cancelled one are refused with "still
-   cleaning up" (J18).
+   the session afterwards: queries queued behind a cancelled one wait for that clean-up, and
+   a clean-up still going after a moment gets the "still cleaning up" notice (J18).
 8. **Blocking calls land between async ones.** Until everything moves, a blocking call (Commit,
    a hover query) can run between two calls of an async operation, exactly like another async
    call would.
@@ -169,7 +169,7 @@ Queries reach it through one of three executors in `browserQueries.ts`:
 | ---------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------- |
 | `defaultQueryExecutorUsing`  | `QueryExecutor`, `(code) => string`            | Blocks the thread; refused if busy                                                          |
 | `nbQueryExecutorUsing`       | `NbQueryExecutor`, `(code) => Promise<string>` | Refused, with the run-in-progress notice (Stop)                                             |
-| `queuedNbQueryExecutorUsing` | `NbQueryExecutor`                              | Waits behind the session's earlier _queued_ queries; still refused by anything else running |
+| `queuedNbQueryExecutorUsing` | `NbQueryExecutor`                              | Waits for earlier _queued_ queries and a cancelled one's clean-up; refused by anything else |
 
 Use the queued one for reads that VS Code fires several at a time: both sides of a diff, tabs
 reloaded together, Explorer rows and clicks that can land while a tab loads. Use the plain one
@@ -619,7 +619,7 @@ team. The IDs are the ones used above.
 | J8  | Per call for `(3 + 4) printString`: blocking 0.29 ms; `executeAndFetchStringAsync` 33.9 ms (15 ms sleep, twice); Nb execute with a `setImmediate` readiness loop 0.08 ms                                                         | [M] 2026-10-15, 3.6.2, 200 calls each                                                            |
 | J16 | Integration tests wrap one handle in a fresh `ActiveSession` per call; keying state by object crashed tests                                                                                                                      | [M] 2026-10-19, 3.6.2                                                                            |
 | J17 | Through a per-call queue, a read-then-write and a concurrent write ran as read, write, write: the second write was lost                                                                                                          | [M] 2026-10-30, 3.6.2                                                                            |
-| J18 | Cancelling the query at the head of a per-session queue rejected it, and the query queued behind it still ran. Since #828, queued queries behind a cancelled one are refused with "A previous run is still cleaning up…" instead | [M] 2026-10-30 and 2026-11-12, 3.6.2                                                             |
+| J18 | Cancelling the query at the head of a per-session queue rejected it, and the query queued behind it still ran. Since #828 it was refused with "A previous run is still cleaning up…"; since #998 it waits for the clean-up first | [M] 2026-10-30 and 2026-11-12, 3.6.2                                                             |
 | J19 | `quietly()` silences a refused blocking query but not a non-blocking one: nbRunner shows its busy notice regardless                                                                                                              | [M] 2026-10-30, 3.6.2                                                                            |
 | J21 | Blocking Explorer queries are refused, with a notice, for the whole of a non-blocking search                                                                                                                                     | [M] 2026-10-30, 3.6.1-3.6.6, 3.6.8, 3.7.2, 3.7.4.3, 3.7.5                                        |
 | J23 | An Explorer class row: three blocking queries 2.1 to 8.0 ms; one combined query 0.25 to 0.5 ms blocking, about 11 ms non-blocking (nbRunner's 10 ms back-off)                                                                    | [M] 2026-11-03, 3.6.2, 3.7.5                                                                     |
