@@ -11,19 +11,38 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
-vi.mock('../../browserQueries', () => ({
-  getClassesWithCategory: vi.fn(() => []),
-  getClassEnvironments: vi.fn(() => []),
-  getDictionaryNames: vi.fn(() => []),
-  getAllClassNames: vi.fn(() => []),
-  getDefinedInstVarCounts: vi.fn(() => new Map()),
-  getDefinedClassVarCounts: vi.fn(() => new Map()),
-  getClassHierarchy: vi.fn(() => []),
-  getClassDescendantNames: vi.fn(() => []),
-  getMethodInstVarAccess: vi.fn(() => []),
-  isKernelClass: vi.fn(() => false),
-  getClassVersions: vi.fn(() => new Map()),
-}));
+vi.mock('../../browserQueries', () => {
+  const blocking = {
+    getClassesWithCategory: vi.fn(() => []),
+    getClassEnvironments: vi.fn(() => []),
+    getDictionaryNames: vi.fn(() => []),
+    getAllClassNames: vi.fn(() => []),
+    getDefinedInstVarCounts: vi.fn(() => new Map()),
+    getDefinedClassVarCounts: vi.fn(() => new Map()),
+    getClassHierarchy: vi.fn(() => []),
+    getClassDescendantNames: vi.fn(() => []),
+    getMethodInstVarAccess: vi.fn(() => []),
+    isKernelClass: vi.fn(() => false),
+    getClassVersions: vi.fn(() => new Map()),
+  };
+  const answeredLike =
+    <A extends unknown[], R>(read: (...args: A) => R) =>
+    async (...args: A) =>
+      read(...args);
+  return {
+    ...blocking,
+    getDictionaryNamesAsync: vi.fn(answeredLike(blocking.getDictionaryNames)),
+    getClassNameEntriesForAsync: vi.fn(async (_session: unknown, className: string) =>
+      blocking.getAllClassNames().filter((e: { className: string }) => e.className === className),
+    ),
+    getClassesWithCategoryAsync: vi.fn(answeredLike(blocking.getClassesWithCategory)),
+    getClassEnvironmentsAsync: vi.fn(answeredLike(blocking.getClassEnvironments)),
+    getClassHierarchyAsync: vi.fn(answeredLike(blocking.getClassHierarchy)),
+    getDefinedInstVarCountsAsync: vi.fn(answeredLike(blocking.getDefinedInstVarCounts)),
+    getDefinedClassVarCountsAsync: vi.fn(answeredLike(blocking.getDefinedClassVarCounts)),
+    getClassVersionsAsync: vi.fn(answeredLike(blocking.getClassVersions)),
+  };
+});
 vi.mock('../../gciLog', () => ({
   logInfo: vi.fn(),
   logWarning: vi.fn(),
@@ -166,8 +185,7 @@ describe('a Hierarchy node knows which dictionary its class is in', () => {
     ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 2 });
     const node = new HierarchyItem(CLASS, 'Shared', 'ancestor', 0, true, undefined, SECOND);
 
-    ctl.selectHierarchyNode(node);
-    await settle();
+    await ctl.selectHierarchyNode(node);
 
     expect(ctl.state.dictIndex).toBe(SECOND);
   });
