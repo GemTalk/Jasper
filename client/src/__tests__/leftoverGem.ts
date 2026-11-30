@@ -68,19 +68,37 @@ export async function waitUntilSinceLogin(loggedInAt: number, ms: number): Promi
   if (left > 0) await new Promise((resolve) => setTimeout(resolve, left));
 }
 
+// The GemStone 3.6.2 stone now and then drops a stopSession: (about 1 in 600 gems
+// in CI): the gem stays, idle, until it is sent again, which then ends it within a
+// second. Healthy gems leave within about 1 s.
+const RESEND_STOP_AFTER_MS = 2_000;
+
 /** End `own`'s gem when the test finishes, if it is still on the stone, from `admin`. `own` must have been reported to the session gate. */
 export function endGemAfterTest(admin: () => ActiveSession, own: ActiveSession): void {
   const serial = reportedSerialOf(own);
-  onTestFinished(async () => {
+  const stop = () =>
     admin().executeAndFetchString(
       `| now | now := (System descriptionOfSessionSerialNum: ${serial}) at: 10. ` +
         `now > 0 ifTrue: [System stopSession: now]. 'ok'`,
     );
+  onTestFinished(async () => {
+    stop();
     reportSessionClosed(serial);
     // Waits for the gem to leave, so the next test starts without it holding a slot.
     const deadline = Date.now() + 10_000;
+    let resendAt = Date.now() + RESEND_STOP_AFTER_MS;
     let onStone = stillOnStone(admin(), serial);
     while (onStone && Date.now() < deadline) {
+      if (Date.now() >= resendAt) {
+        stop();
+        resendAt = Date.now() + RESEND_STOP_AFTER_MS;
+        // The test passes, so this line is the only sign; see the #983 marker in
+        // sunitRunNb.integration.test.ts for why it goes to stdout.
+        const annotation = process.env.GITHUB_ACTIONS ? '::warning title=Absorbed flake::' : '';
+        process.stdout.write(
+          `${annotation}[absorbed flake #1002] login ${serial} was still on the stone ${RESEND_STOP_AFTER_MS} ms after it was stopped; stopped it again\n`,
+        );
+      }
       await new Promise((r) => setTimeout(r, 25));
       onStone = stillOnStone(admin(), serial);
     }

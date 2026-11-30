@@ -77,7 +77,7 @@ describe('Force Stop from notebooks, the Explorer and saves (integration)', () =
     const told = vi.fn();
     setStillRunningHandler(told);
     const own = armedSession();
-    await stopAndAbandon(own, '[[true] whileTrue: [nil]] on: Break do: [:e | e resume]');
+    await stopAndAbandon(own, { loop: '[true] whileTrue: [nil]', catching: 'Break' });
     told.mockClear();
 
     expect(() => executeFetchString(own, '(3 + 4) printString')).toThrow(SESSION_BUSY_MESSAGE);
