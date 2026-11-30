@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createConnection, type Socket } from 'node:net';
 import type { ActiveSession } from '../activeSession';
-import { GciLibrary, type GciError } from '../gciLibrary';
+import type { GciError } from '../gciLibrary';
 import {
   gateSocketPath,
   startGate,
@@ -9,15 +9,14 @@ import {
   type Watcher,
 } from './sessionGate.globalSetup';
 import {
-  acquireSessions,
   assertBookingKept,
   deniedByStone,
   loggingInFor,
   noteLoggedOut,
-  releaseSessions,
   reportedSerialOf,
   reportLoginsThrough,
   reportSession,
+  reportUnfinishedLogins,
   roomToLogIn,
   type Booking,
   type GciLoginCalls,
@@ -113,26 +112,6 @@ describe('the session gate', () => {
       await ask(1);
 
       expect(watchersStarted).toBe(1);
-    });
-
-    it("hooks the GCI library's logins at a file's first booking, and only once", async () => {
-      await start({ sessionLimit: 3 });
-      const original = GciLibrary.prototype.GciTsLogin;
-
-      const first = await acquireSessions('a.test.ts', 1, socketPath);
-      const hooked = GciLibrary.prototype.GciTsLogin;
-      const second = await acquireSessions('b.test.ts', 1, socketPath);
-      const afterSecond = GciLibrary.prototype.GciTsLogin;
-      releaseSessions(second);
-      releaseSessions(first);
-
-      expect({
-        hookedAtFirst: hooked !== original,
-        unchangedBySecond: afterSecond === hooked,
-      }).toEqual({
-        hookedAtFirst: true,
-        unchangedBySecond: true,
-      });
     });
 
     it('ends a run no file booked in without logging in to the stone', async () => {
@@ -335,6 +314,8 @@ describe("a test file's side of the session gate", () => {
     let loginAnswer: { session: unknown; err: GciError };
     let finishedAnswer: number;
     let logoutSucceeds: boolean;
+    let logoutError: GciError;
+    let serialUnreadable: boolean;
     let loginTakesMs: number;
     let calls: string[];
 
@@ -363,6 +344,8 @@ describe("a test file's side of the session gate", () => {
       loginAnswer = { session: {}, err: NO_ERROR };
       finishedAnswer = 1;
       logoutSucceeds = true;
+      logoutError = NO_ERROR;
+      serialUnreadable = false;
       loginTakesMs = 0;
       const serials = new Map<unknown, bigint>();
       const serialOf = (session: unknown) => {
@@ -378,9 +361,13 @@ describe("a test file's side of the session gate", () => {
           vi.advanceTimersByTime(loginTakesMs);
           return { result: finishedAnswer, executedSessionInit: false, err: loginAnswer.err };
         },
-        GciTsLogout: () => ({ success: logoutSucceeds, err: NO_ERROR }),
-        GciTsNbLogout: () => ({ success: logoutSucceeds, err: NO_ERROR }),
+        GciTsLogout: () => ({ success: logoutSucceeds, err: logoutError }),
+        GciTsNbLogout: () => {
+          calls.push('log out');
+          return { success: logoutSucceeds, err: logoutError };
+        },
         executeAndFetchInteger: (session: unknown) => {
+          if (serialUnreadable) throw new Error('the session halted at login');
           calls.push('ask its serial');
           return serialOf(session);
         },
@@ -511,7 +498,7 @@ describe("a test file's side of the session gate", () => {
       const session = blockingLogin();
       gci.GciTsNbLogout(session);
 
-      expect(calls).toEqual(['log in']);
+      expect(calls).toEqual(['log in', 'log out']);
     });
 
     it('neither waits for room nor asks for a serial for a non-blocking login made while the file holds no booking', () => {
@@ -598,10 +585,94 @@ describe("a test file's side of the session gate", () => {
     it('sends a login serial to the gate once, though it is reported twice', () => {
       const { socket, sent } = fakeGate();
 
-      reportSession('7001', socket);
-      reportSession('7001', socket);
+      const serial = String(nextSerial++);
 
-      expect(sent).toEqual([{ op: 'opened', serial: '7001', at: 1_000 }]);
+      reportSession(serial, socket);
+      reportSession(serial, socket);
+
+      expect(sent).toEqual([{ op: 'opened', serial, at: 1_000 }]);
+    });
+
+    it('logs out a session whose serial cannot be read, and fails its login', () => {
+      const { socket, sent } = fakeGate();
+      serialUnreadable = true;
+
+      const logIn = () => loggingInFor(socket, blockingLogin);
+
+      expect(logIn).toThrow('the session halted at login');
+      expect({ calls, sent: sent.map((m) => m.op) }).toEqual({
+        calls: ['wait for room', 'log in', 'log out'],
+        sent: ['loginFailed'],
+      });
+    });
+
+    it.each([
+      [
+        'counts a failed logout that GemStone says freed the session as a logout',
+        4100,
+        ['opened', 'closed'],
+      ],
+      ['does not count a logout refused while a call is in progress', 2203, ['opened']],
+      [
+        'does not count a failed logout with no error number, which 3.7.6 answers for a refusal',
+        0,
+        ['opened'],
+      ],
+    ])('%s', (_, number, ops) => {
+      const { socket, sent } = fakeGate();
+      const session = loggingInFor(socket, blockingLogin);
+      logoutSucceeds = false;
+      logoutError = { number, message: 'logout failed' } as GciError;
+
+      gci.GciTsNbLogout(session);
+
+      expect(sent.map((m) => m.op)).toEqual(ops);
+    });
+
+    it('reports a non-blocking login logged out before it finished as failed', () => {
+      const { socket, sent } = fakeGate();
+      finishedAnswer = 0;
+      const session = loggingInFor(socket, nonBlockingLogin);
+      finish(session);
+
+      gci.GciTsNbLogout(session);
+
+      expect(sent).toEqual([
+        expect.objectContaining({
+          op: 'loginFailed',
+          startedAt: 1_000,
+          message: 'a non-blocking login was logged out before it finished',
+        }),
+      ]);
+    });
+
+    it("reports a non-blocking login nobody polled to the end, once its file's booking is checked", () => {
+      const { socket, sent } = fakeGate();
+      finishedAnswer = 0;
+      loggingInFor(socket, nonBlockingLogin);
+
+      reportUnfinishedLogins(socket);
+      reportUnfinishedLogins(socket);
+
+      expect(sent).toEqual([
+        expect.objectContaining({
+          op: 'loginFailed',
+          startedAt: 1_000,
+          message: 'a non-blocking login never finished',
+        }),
+      ]);
+    });
+
+    it('asks for a serial to be taken before its session logs out', () => {
+      const own = {
+        handle: () => {
+          throw new Error('logged out');
+        },
+      } as unknown as ActiveSession;
+
+      const asking = () => reportedSerialOf(own);
+
+      expect(asking).toThrow("ask for a session's serial before logging it out");
     });
 
     it('remembers the serial a session was reported with', () => {

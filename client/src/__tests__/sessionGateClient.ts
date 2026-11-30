@@ -6,6 +6,7 @@ import type { ActiveSession } from '../activeSession';
 import { GciLibrary } from '../gciLibrary';
 import { LOGIN_SERIAL_CODE } from './sessionGateLedger';
 import { LOGIN_ERRORS } from '../loginFailureMessage';
+import { GCI_ERR_OP_IN_PROGRESS } from '../gciConstants';
 
 declare module 'vitest' {
   export interface ProvidedContext {
@@ -43,11 +44,8 @@ export type Booking = {
 const bookings = new WeakMap<Socket, Booking>();
 
 /** Waits until the stone has room for `n` sessions, then holds them until {@link releaseSessions}. */
-export async function acquireSessions(
-  file: string,
-  n: number,
-  path = inject('sessionGateSocket'),
-): Promise<Socket | undefined> {
+export async function acquireSessions(file: string, n: number): Promise<Socket | undefined> {
+  const path = inject('sessionGateSocket');
   if (!path) return undefined;
   const socket = createConnection(path);
   const answer = await request<{ granted?: boolean; error?: string }>(socket, {
@@ -62,10 +60,6 @@ export async function acquireSessions(
   }
   held.push(socket);
   bookings.set(socket, { n, mine: new Map(), closed: new Set() });
-  if (!reportingGciLogins) {
-    reportLoginsThrough(GciLibrary.prototype);
-    reportingGciLogins = true;
-  }
   return socket;
 }
 
@@ -142,7 +136,7 @@ export function reportSession(serial: string | bigint, socket = held.at(-1)): vo
   socket.write(JSON.stringify({ op: 'opened', serial: key, at: Date.now() }) + '\n');
 }
 
-/** Each login serial already reported: a second report of one would count it twice. */
+/** Each login serial already reported: a repeat would move the time the gate has for it, and so when this file forgets it. */
 const announced = new Set<string>();
 
 /**
@@ -203,9 +197,9 @@ export function deniedByStone(error: unknown): boolean {
 type Reported = { serial: string; socket: Socket };
 const reported = new Map<unknown, Reported>();
 /** Non-blocking logins still under way: when each began, and the booking it was made for. */
-const loggingIn = new Map<unknown, { startedAt: number; socket: Socket }>();
+type Pending = { startedAt: number; socket: Socket };
+const loggingIn = new Map<unknown, Pending>();
 let bookingOverride: Socket | undefined;
-let reportingGciLogins = false;
 
 function currentBooking(): Socket | undefined {
   return bookingOverride ?? held.at(-1);
@@ -226,15 +220,38 @@ export function loggingInFor<T>(socket: Socket | undefined, login: () => T): T {
   }
 }
 
-/** The login serial `own` was reported to the gate with, without asking the stone again. */
+/**
+ * The login serial `own` was reported to the gate with, without asking the
+ * stone again. Ask before logging it out: a logged-out session has no handle
+ * to look it up by.
+ */
 export function reportedSerialOf(own: ActiveSession): string {
-  const serial = reported.get(own['handle']())?.serial;
+  let handle: unknown;
+  try {
+    handle = own['handle']();
+  } catch {
+    throw new Error("Session gate: ask for a session's serial before logging it out");
+  }
+  const serial = reported.get(handle)?.serial;
   if (serial === undefined) {
     throw new Error(
       'Session gate: this session was never reported; it logged in while this file held no booking',
     );
   }
   return serial;
+}
+
+/**
+ * Tells the gate about each non-blocking login made for `socket`'s booking that
+ * never finished, such as one whose test timed out while polling it: a login
+ * the stone refuses uses up a serial whether or not anyone polls for the answer.
+ */
+export function reportUnfinishedLogins(socket: Socket): void {
+  for (const [session, pending] of loggingIn) {
+    if (pending.socket !== socket) continue;
+    loggingIn.delete(session);
+    reportFailedLogin(pending.startedAt, new Error('a non-blocking login never finished'), socket);
+  }
 }
 
 /** The GCI library calls that log a session in or out. Named here so a rename fails to compile. */
@@ -255,10 +272,8 @@ export type GciLoginCalls = Pick<
  * GCI library's prototype in a test run, whoever makes it: a test, the harness,
  * or app code the test calls. Each login waits first for room in the booking,
  * and notes when it began, because a login the stone refuses uses up a serial
- * then. A logout is reported only when GemStone confirms it; a logout that
- * failed may leave its gem logged in, and the watcher's next look settles it.
- * Does nothing while this file holds no booking. `waitForRoom` is a parameter
- * only so a test can see when it runs.
+ * then. Does nothing while this file holds no booking. `waitForRoom` is a
+ * parameter only so a test can see when it runs.
  */
 export function reportLoginsThrough(
   gci: GciLoginCalls,
@@ -266,6 +281,22 @@ export function reportLoginsThrough(
 ): void {
   type Login<R> = (this: GciLoginCalls, ...args: never[]) => R;
   type Logout = GciLoginCalls['GciTsLogout'];
+  const { GciTsNbLoginFinished, GciTsNbLogout } = gci;
+
+  // A serial that can't be read leaves a session the caller never gets back to
+  // log out, so it is logged out here, and the login fails.
+  function reportOpened(lib: GciLoginCalls, session: unknown, { startedAt, socket }: Pending) {
+    let serial: string;
+    try {
+      serial = String(lib.executeAndFetchInteger(session, LOGIN_SERIAL_CODE));
+    } catch (error) {
+      GciTsNbLogout.call(lib, session);
+      reportFailedLogin(startedAt, error, socket);
+      throw error;
+    }
+    reported.set(session, { serial, socket });
+    reportSession(serial, socket);
+  }
 
   const blocking = <F>(login: F): F => {
     const call = login as Login<{ session: unknown; err: unknown }>;
@@ -275,7 +306,7 @@ export function reportLoginsThrough(
       waitForRoom(socket);
       const startedAt = Date.now();
       const result = call.apply(this, args);
-      if (result.session) reportOpened(this, result.session, socket);
+      if (result.session) reportOpened(this, result.session, { startedAt, socket });
       else reportFailedLogin(startedAt, result.err, socket);
       return result;
     } as F;
@@ -295,18 +326,32 @@ export function reportLoginsThrough(
     } as F;
   };
 
+  // Freed as GciLibrary.logout counts it, except a failure with no error
+  // number: on 3.7.6 that can be a refusal (GemStone bug 52223), which leaves
+  // the gem logged in, so the watcher's next look settles it instead.
   const logout = (call: Logout): Logout =>
     function (this: GciLoginCalls, session: unknown) {
       const result = call.call(this, session);
+      const { number } = result.err ?? {};
+      const freed = result.success || (number !== GCI_ERR_OP_IN_PROGRESS && !!number);
+      if (!freed) return result;
+      const pending = loggingIn.get(session);
+      if (pending) {
+        loggingIn.delete(session);
+        reportFailedLogin(
+          pending.startedAt,
+          new Error('a non-blocking login was logged out before it finished'),
+          pending.socket,
+        );
+      }
       const own = reported.get(session);
-      if (result.success && own) {
+      if (own) {
         reported.delete(session);
         reportSessionClosed(own.serial, own.socket);
       }
       return result;
     };
 
-  const { GciTsNbLoginFinished } = gci;
   gci.GciTsLogin = blocking(gci.GciTsLogin);
   gci.GciTsLogin_ = blocking(gci.GciTsLogin_);
   gci.GciTsNbLogin = nonBlocking(gci.GciTsNbLogin);
@@ -316,7 +361,7 @@ export function reportLoginsThrough(
     const pending = loggingIn.get(session);
     if (pending && result.result !== 0) {
       loggingIn.delete(session);
-      if (result.result === 1) reportOpened(this, session, pending.socket);
+      if (result.result === 1) reportOpened(this, session, pending);
       else reportFailedLogin(pending.startedAt, result.err, pending.socket);
     }
     return result;
@@ -325,11 +370,7 @@ export function reportLoginsThrough(
   gci.GciTsNbLogout = logout(gci.GciTsNbLogout);
 }
 
-function reportOpened(gci: GciLoginCalls, session: unknown, socket: Socket): void {
-  const serial = String(gci.executeAndFetchInteger(session, LOGIN_SERIAL_CODE));
-  reported.set(session, { serial, socket });
-  reportSession(serial, socket);
-}
+reportLoginsThrough(GciLibrary.prototype);
 
 const testsStarted: { name: string; at: number }[] = [];
 
@@ -358,6 +399,7 @@ type GateVerdict = {
  */
 export async function assertBookingKept(socket: Socket | undefined): Promise<void> {
   if (!socket) return;
+  reportUnfinishedLogins(socket);
   const answer = await request<GateVerdict>(socket, { op: 'check' });
   if (answer.error) throw new Error(`Session gate: ${answer.error}`);
   const problems: string[] = [];
