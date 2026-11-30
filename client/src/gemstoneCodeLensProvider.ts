@@ -62,6 +62,17 @@ interface CodeLensData {
   kind: 'senders' | 'implementors';
 }
 
+/** A senders/implementors lens. It carries its own data because VS Code may resolve
+ *  it after other files' lenses have been provided. */
+class MethodCountLens extends vscode.CodeLens {
+  constructor(
+    range: vscode.Range,
+    readonly data: CodeLensData,
+  ) {
+    super(range);
+  }
+}
+
 /** Files `gemstone.fileInFile` can act on — the same pair of terms its editor menus
  *  are gated on, so the lens and the title-bar button appear on exactly the files. A
  *  `gemstone://` method is not a file on disk; a `.st` is Tonel, not Topaz, and has
@@ -115,8 +126,6 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
   private countTimers = new Set<ReturnType<typeof setTimeout>>();
   private disposed = false;
 
-  private codeLensData = new Map<vscode.CodeLens, CodeLensData>();
-
   /**
    * Cache of resolved senders/implementors counts. Each `resolveCodeLens` runs
    * server `sendersOf`/`implementorsOf` lookups, which are costly for a popular
@@ -136,7 +145,9 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
    * methods next change). The next resolve shows the lens without a number and forgets
    * the key; the resolve after that looks up again. Retrying straight away
    * would loop while the session stays busy: the change fired after a lookup is
-   * itself what makes VS Code re-resolve.
+   * itself what makes VS Code re-resolve. The busy check in `resolveCodeLens`
+   * stops that loop whenever `isBusy()` can see the busy call; this map still
+   * covers a refusal it can't, such as GemStone reporting a call in progress.
    *
    * A session that stays free a moment also has its keys forgotten, and the
    * lenses redrawn so they look up again. Forgetting matters: the session may
@@ -167,7 +178,8 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
   private pending = new Set<string>();
 
   /**
-   * The ids of the sessions that refused a lookup not yet recounted.
+   * The ids of the sessions that refused a lookup, or were too busy to be
+   * asked, not yet recounted.
    * Explorer queries free a session on every click and expand, so without it
    * each one would redraw every open file's lenses for nothing, and a session
    * freeing up would recount lenses another, still busy, session refused.
@@ -250,7 +262,6 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
 
   provideCodeLenses(document: vscode.TextDocument): vscode.CodeLens[] {
     const lenses: vscode.CodeLens[] = [];
-    this.codeLensData.clear();
 
     if (document.uri.scheme === 'gemstone') {
       return this.provideGemstoneCodeLenses(document);
@@ -313,18 +324,14 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
     className: string | undefined,
     isMeta: boolean,
   ): vscode.CodeLens[] {
-    const out: vscode.CodeLens[] = [];
-    for (const kind of ['senders', 'implementors'] as const) {
-      const lens = new vscode.CodeLens(range);
-      this.codeLensData.set(lens, { selector, className, isMeta, kind });
-      out.push(lens);
-    }
-    return out;
+    return (['senders', 'implementors'] as const).map(
+      (kind) => new MethodCountLens(range, { selector, className, isMeta, kind }),
+    );
   }
 
   resolveCodeLens(codeLens: vscode.CodeLens): vscode.CodeLens {
-    const data = this.codeLensData.get(codeLens);
-    if (!data) return codeLens;
+    if (!(codeLens instanceof MethodCountLens)) return codeLens;
+    const data = codeLens.data;
 
     const session = this.sessionManager.getSelectedSession();
     if (!session) {
@@ -355,6 +362,15 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
         ...this.countCommand(undefined, data, session.id),
         tooltip: `Count unavailable: ${failure}`,
       };
+      return codeLens;
+    }
+    // Asking would only be refused, and each refusal redraws. The refusal is shown once per
+    // key (see `uncounted`), so a second lens on the same method, in another editor, would ask
+    // again on every redraw for as long as the session stays busy. A refusal `isBusy()` can't
+    // see still goes through `uncounted`.
+    if (!session.isLoggedOut() && session.isBusy()) {
+      this.refusedBy.add(session.id);
+      codeLens.command = this.countCommand(undefined, data, session.id);
       return codeLens;
     }
 
