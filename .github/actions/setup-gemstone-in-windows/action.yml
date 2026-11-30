@@ -45,7 +45,7 @@ runs:
       run: |
         if (-not (Test-Path $env:UNZIP_DEB)) {
           New-Item -ItemType Directory -Force (Split-Path $env:UNZIP_DEB) | Out-Null
-          curl.exe -fsSL --retry 3 --max-time 30 -o $env:UNZIP_DEB $env:UNZIP_DEB_URL
+          curl.exe -fsSL --connect-timeout 10 --max-time 30 --retry 3 --retry-all-errors --retry-delay 5 -o $env:UNZIP_DEB $env:UNZIP_DEB_URL
           if ($LASTEXITCODE -ne 0) { throw "unzip .deb download failed" }
         }
         $actual = (Get-FileHash -Algorithm SHA256 $env:UNZIP_DEB).Hash.ToLower()
