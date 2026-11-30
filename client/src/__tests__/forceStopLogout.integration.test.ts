@@ -11,7 +11,7 @@ import { testActiveSession } from './testActiveSession';
 import { useIntegrationTest } from './useIntegrationTest';
 import { forceStopSupport, ignoresBreak, ignoresEverything } from './forceStopSupport';
 import { endGemAfterTest, waitUntilOffTheStone } from './leftoverGem';
-import { reportedSerialOf, reportedTransientLogin, reportingLoginsOf } from './sessionGateClient';
+import { reportedSerialOf, reportedTransientLogin } from './sessionGateClient';
 
 describe('Force Stop at logout (integration)', () => {
   let session: ActiveSession;
@@ -61,7 +61,7 @@ describe('Force Stop at logout (integration)', () => {
     }
 
     it('ends the gem of a run that ignores the stop', async () => {
-      const manager = reportingLoginsOf(new SessionManager());
+      const manager = new SessionManager();
       const { own, serial } = await loggedInAndStopped(manager, (on) =>
         stopAndAbandon(on, ignoresBreak),
       );
@@ -75,7 +75,7 @@ describe('Force Stop at logout (integration)', () => {
       // The clean-up runs only once the run is stopped and thrown away, so the
       // Force Stop signal has already been used on the run; logging out is the
       // way out, as for any run Force Stop can't end.
-      const manager = reportingLoginsOf(new SessionManager());
+      const manager = new SessionManager();
       const ignoresStop = '[[true] whileTrue: [nil]] on: Break do: [:e | e resume]';
       // A Break that lands outside the handler can stop the run outright; the
       // logout must end the gem either way.
@@ -101,7 +101,7 @@ describe('Force Stop at logout (integration)', () => {
     }, 60_000);
 
     it('ends the gem of a run that ignores Force Stop too', async () => {
-      const manager = reportingLoginsOf(new SessionManager());
+      const manager = new SessionManager();
       const { own, serial } = await loggedInAndStopped(manager, (on) =>
         stopAndAbandon(on, ignoresEverything),
       );

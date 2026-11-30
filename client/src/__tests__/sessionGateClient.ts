@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createConnection, type Socket } from 'node:net';
 import { inject } from 'vitest';
 import type { ActiveSession } from '../activeSession';
-import type { SessionManager } from '../sessionManager';
+import { GciLibrary } from '../gciLibrary';
 import { LOGIN_SERIAL_CODE } from './sessionGateLedger';
 import { LOGIN_ERRORS } from '../loginFailureMessage';
 
@@ -43,8 +43,11 @@ export type Booking = {
 const bookings = new WeakMap<Socket, Booking>();
 
 /** Waits until the stone has room for `n` sessions, then holds them until {@link releaseSessions}. */
-export async function acquireSessions(file: string, n: number): Promise<Socket | undefined> {
-  const path = inject('sessionGateSocket');
+export async function acquireSessions(
+  file: string,
+  n: number,
+  path = inject('sessionGateSocket'),
+): Promise<Socket | undefined> {
   if (!path) return undefined;
   const socket = createConnection(path);
   const answer = await request<{ granted?: boolean; error?: string }>(socket, {
@@ -59,6 +62,10 @@ export async function acquireSessions(file: string, n: number): Promise<Socket |
   }
   held.push(socket);
   bookings.set(socket, { n, mine: new Map(), closed: new Set() });
+  if (!reportingGciLogins) {
+    reportLoginsThrough(GciLibrary.prototype);
+    reportingGciLogins = true;
+  }
   return socket;
 }
 
@@ -128,9 +135,15 @@ export function roomToLogIn(booking: Booking, look: Look | undefined): boolean {
  * and when, by this worker's clock: the message can reach the gate late.
  */
 export function reportSession(serial: string | bigint, socket = held.at(-1)): void {
-  if (socket) bookings.get(socket)?.mine.set(String(serial), Date.now());
-  socket?.write(JSON.stringify({ op: 'opened', serial: String(serial), at: Date.now() }) + '\n');
+  const key = String(serial);
+  if (!socket || announced.has(key)) return;
+  announced.add(key);
+  bookings.get(socket)?.mine.set(key, Date.now());
+  socket.write(JSON.stringify({ op: 'opened', serial: key, at: Date.now() }) + '\n');
 }
+
+/** Each login serial already reported: a second report of one would count it twice. */
+const announced = new Set<string>();
 
 /**
  * Tells the gate the session with login serial `serial` has logged out, or its
@@ -186,50 +199,136 @@ export function deniedByStone(error: unknown): boolean {
   return (error as { number?: unknown } | undefined)?.number === GS_ERR_LOGIN_DENIAL;
 }
 
-/** Runs `login` once this file has room for it (see {@link waitForRoomToLogIn}), telling the gate when it fails, and rethrows. */
-export function reportingFailedLogin<T>(login: () => T, socket = held.at(-1)): T {
-  waitForRoomToLogIn(socket);
-  const startedAt = Date.now();
+/** A logged-in session the gate was told about, and the booking it was reported to. */
+type Reported = { serial: string; socket: Socket };
+const reported = new Map<unknown, Reported>();
+/** Non-blocking logins still under way: when each began, and the booking it was made for. */
+const loggingIn = new Map<unknown, { startedAt: number; socket: Socket }>();
+let bookingOverride: Socket | undefined;
+let reportingGciLogins = false;
+
+function currentBooking(): Socket | undefined {
+  return bookingOverride ?? held.at(-1);
+}
+
+/**
+ * Runs `login` with every GCI login it makes reported to `socket`'s booking,
+ * not the innermost one held: a suite's own logins belong to its own booking,
+ * even while a nested describe holds another.
+ */
+export function loggingInFor<T>(socket: Socket | undefined, login: () => T): T {
+  const outer = bookingOverride;
+  bookingOverride = socket;
   try {
     return login();
-  } catch (error) {
-    reportFailedLogin(startedAt, error, socket);
-    throw error;
+  } finally {
+    bookingOverride = outer;
   }
 }
 
-function loginSerialOf(own: ActiveSession): string {
-  return own.executeAndFetchString(`(${LOGIN_SERIAL_CODE}) printString`);
-}
-
-const serialOfReported = new WeakMap<ActiveSession, string>();
-
-/** The login serial `own` was reported with, by {@link reportLogin}, without asking the stone again. */
+/** The login serial `own` was reported to the gate with, without asking the stone again. */
 export function reportedSerialOf(own: ActiveSession): string {
-  const serial = serialOfReported.get(own);
+  const serial = reported.get(own['handle']())?.serial;
   if (serial === undefined) {
-    throw new Error('Session gate: this session was never reported; log it in through reportLogin');
+    throw new Error(
+      'Session gate: this session was never reported; it logged in while this file held no booking',
+    );
   }
   return serial;
 }
 
+/** The GCI library calls that log a session in or out. Named here so a rename fails to compile. */
+export type GciLoginCalls = Pick<
+  GciLibrary,
+  | 'GciTsLogin'
+  | 'GciTsLogin_'
+  | 'GciTsNbLogin'
+  | 'GciTsNbLogin_'
+  | 'GciTsNbLoginFinished'
+  | 'GciTsLogout'
+  | 'GciTsNbLogout'
+  | 'executeAndFetchInteger'
+>;
+
 /**
- * Tells the gate that `own`, a login a test made itself, belongs to this file,
- * and has its logout tell the gate too. Every login in a test goes through
- * here, or a file's afterAll fails it.
+ * Reports to the session gate every login and logout made through `gci`, the
+ * GCI library's prototype in a test run, whoever makes it: a test, the harness,
+ * or app code the test calls. Each login waits first for room in the booking,
+ * and notes when it began, because a login the stone refuses uses up a serial
+ * then. A logout is reported only when GemStone confirms it; a logout that
+ * failed may leave its gem logged in, and the watcher's next look settles it.
+ * Does nothing while this file holds no booking. `waitForRoom` is a parameter
+ * only so a test can see when it runs.
  */
-export function reportLogin(own: ActiveSession): ActiveSession {
-  const serial = loginSerialOf(own);
-  const socket = held.at(-1);
-  reportSession(serial, socket);
-  serialOfReported.set(own, serial);
-  const logout = own.logout.bind(own);
-  own.logout = () => {
-    const freed = logout();
-    if (freed) reportSessionClosed(serial, socket);
-    return freed;
+export function reportLoginsThrough(
+  gci: GciLoginCalls,
+  waitForRoom: (socket: Socket) => void = waitForRoomToLogIn,
+): void {
+  type Login<R> = (this: GciLoginCalls, ...args: never[]) => R;
+  type Logout = GciLoginCalls['GciTsLogout'];
+
+  const blocking = <F>(login: F): F => {
+    const call = login as Login<{ session: unknown; err: unknown }>;
+    return function (this: GciLoginCalls, ...args: never[]) {
+      const socket = currentBooking();
+      if (!socket) return call.apply(this, args);
+      waitForRoom(socket);
+      const startedAt = Date.now();
+      const result = call.apply(this, args);
+      if (result.session) reportOpened(this, result.session, socket);
+      else reportFailedLogin(startedAt, result.err, socket);
+      return result;
+    } as F;
   };
-  return own;
+
+  const nonBlocking = <F>(login: F): F => {
+    const call = login as Login<{ session: unknown }>;
+    return function (this: GciLoginCalls, ...args: never[]) {
+      const socket = currentBooking();
+      if (!socket) return call.apply(this, args);
+      waitForRoom(socket);
+      const startedAt = Date.now();
+      const result = call.apply(this, args);
+      if (result.session) loggingIn.set(result.session, { startedAt, socket });
+      else reportFailedLogin(startedAt, new Error('a non-blocking login did not start'), socket);
+      return result;
+    } as F;
+  };
+
+  const logout = (call: Logout): Logout =>
+    function (this: GciLoginCalls, session: unknown) {
+      const result = call.call(this, session);
+      const own = reported.get(session);
+      if (result.success && own) {
+        reported.delete(session);
+        reportSessionClosed(own.serial, own.socket);
+      }
+      return result;
+    };
+
+  const { GciTsNbLoginFinished } = gci;
+  gci.GciTsLogin = blocking(gci.GciTsLogin);
+  gci.GciTsLogin_ = blocking(gci.GciTsLogin_);
+  gci.GciTsNbLogin = nonBlocking(gci.GciTsNbLogin);
+  gci.GciTsNbLogin_ = nonBlocking(gci.GciTsNbLogin_);
+  gci.GciTsNbLoginFinished = function (this: GciLoginCalls, session: unknown) {
+    const result = GciTsNbLoginFinished.call(this, session);
+    const pending = loggingIn.get(session);
+    if (pending && result.result !== 0) {
+      loggingIn.delete(session);
+      if (result.result === 1) reportOpened(this, session, pending.socket);
+      else reportFailedLogin(pending.startedAt, result.err, pending.socket);
+    }
+    return result;
+  };
+  gci.GciTsLogout = logout(gci.GciTsLogout);
+  gci.GciTsNbLogout = logout(gci.GciTsNbLogout);
+}
+
+function reportOpened(gci: GciLoginCalls, session: unknown, socket: Socket): void {
+  const serial = String(gci.executeAndFetchInteger(session, LOGIN_SERIAL_CODE));
+  reported.set(session, { serial, socket });
+  reportSession(serial, socket);
 }
 
 const testsStarted: { name: string; at: number }[] = [];
@@ -269,8 +368,9 @@ export async function assertBookingKept(socket: Socket | undefined): Promise<voi
     problems.push(
       `this file logged in ${answer.unreported.length} session(s) it never reported: ${where}. ` +
         `The gate can't count a session it doesn't know is yours, so it may give that slot to another file, ` +
-        `whose login the stone then refuses. Report each login with reportLogin (sessionGateClient.ts). ` +
-        `If app code the test calls logs in for itself, the test has to report that login too.` +
+        `whose login the stone then refuses. Every login through the GCI library is reported for you ` +
+        `(reportLoginsThrough in sessionGateClient.ts); a gem started any other way, such as a fork, ` +
+        `has to be reported with reportSession.` +
         (answer.loginsAround?.length
           ? `\nWhat the gate knew of the logins from this test worker (seconds into the run):\n${answer.loginsAround.map((l) => `  ${l}`).join('\n')}`
           : ''),
@@ -287,49 +387,16 @@ export async function assertBookingKept(socket: Socket | undefined): Promise<voi
 }
 
 /**
- * `from.transientLogin(login)`, with the new session reported to the gate. Tests
- * log in a second session through here; lint bans calling transientLogin directly.
+ * `from.transientLogin(login)`. The GCI library reports the login to the gate
+ * (see {@link reportLoginsThrough}); this is the one place lint lets a test call
+ * transientLogin.
  */
 export function reportedTransientLogin(
   from: ActiveSession,
   login = from.login,
 ): ReturnType<ActiveSession['transientLogin']> {
-  waitForRoomToLogIn();
-  const startedAt = Date.now();
-  // eslint-disable-next-line no-restricted-syntax -- the one place a test's transientLogin is allowed: it reports the session
-  const result = from.transientLogin(login);
-  if (result.session) reportLogin(result.session);
-  else reportFailedLogin(startedAt, result.err);
-  return result;
-}
-
-/**
- * Has every login `manager` makes reported to the gate, including the ones it
- * makes for itself, such as the short login that ends a stopped run's gem at
- * logout. A test's own SessionManager goes through here. SessionManager
- * rethrows a refused login without its error number, so the gate can't tell a
- * refusal through it from any other failure, and its end-of-run check would
- * name the serial the refusal used.
- */
-export function reportingLoginsOf(manager: SessionManager): SessionManager {
-  const { login, loginAsync, loginTransient } = manager;
-  manager.login = (...args) => reportLogin(reportingFailedLogin(() => login.apply(manager, args)));
-  manager.loginAsync = async (...args) => {
-    waitForRoomToLogIn();
-    const startedAt = Date.now();
-    try {
-      return reportLogin(await loginAsync.apply(manager, args));
-    } catch (error) {
-      reportFailedLogin(startedAt, error);
-      throw error;
-    }
-  };
-  manager.loginTransient = (...args) => {
-    const result = reportingFailedLogin(() => loginTransient.apply(manager, args));
-    reportLogin(result.session);
-    return result;
-  };
-  return manager;
+  // eslint-disable-next-line no-restricted-syntax -- the one place a test's transientLogin is allowed
+  return from.transientLogin(login);
 }
 
 /** Gives the file's sessions back; the gate frees them once their gems have left the stone. */

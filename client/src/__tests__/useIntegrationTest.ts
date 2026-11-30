@@ -7,13 +7,10 @@ import type { Socket } from 'node:net';
 import {
   acquireSessions,
   assertBookingKept,
+  loggingInFor,
   noteTestStarted,
   releaseSessions,
-  reportingFailedLogin,
-  reportSession,
-  reportSessionClosed,
 } from './sessionGateClient';
-import { LOGIN_SERIAL_CODE } from './sessionGateLedger';
 
 /** The live GCI state handed to a `useIntegrationTest` callback on every login. */
 export type GciTestContext = {
@@ -119,7 +116,6 @@ export function useIntegrationTest(
   let originalGemstoneGlobalDir: string | undefined;
   let sessionCleanupFailed = false;
   let gate: Socket | undefined;
-  let sessionSerial: bigint | undefined;
   // The transaction level a currently-open commit budget sits on top of, or
   // undefined when no budget is open right now -- nothing is nested, so no
   // floor applies. Inferred by subtraction after opening the nested levels,
@@ -253,18 +249,14 @@ export function useIntegrationTest(
    * @throws {GciLibraryError} If login fails (see `GciLibrary.login`).
    */
   function login(loginOptions?: LoginOptions) {
-    session = reportingFailedLogin(
-      () =>
-        gciLibrary.login(
-          process.env.VITE_GEMSTONE_STONE_NRS!,
-          process.env.VITE_GEMSTONE_GEM_NRS!,
-          loginOptions?.user ?? process.env.VITE_GEMSTONE_USER!,
-          process.env.VITE_GEMSTONE_PASSWORD!,
-        ),
-      gate,
+    session = loggingInFor(gate, () =>
+      gciLibrary.login(
+        process.env.VITE_GEMSTONE_STONE_NRS!,
+        process.env.VITE_GEMSTONE_GEM_NRS!,
+        loginOptions?.user ?? process.env.VITE_GEMSTONE_USER!,
+        process.env.VITE_GEMSTONE_PASSWORD!,
+      ),
     );
-    sessionSerial = serialOf(session);
-    reportSession(sessionSerial, gate);
     armCommitGuard(session);
 
     // A test that logs out and back in gets a session of its own: it is not
@@ -357,8 +349,7 @@ export function useIntegrationTest(
    *   shared one.
    */
   function logout() {
-    const { sessionFreed } = gciLibrary.logout(session);
-    if (sessionFreed && sessionSerial !== undefined) reportSessionClosed(sessionSerial, gate);
+    gciLibrary.logout(session);
     const loggedOutSession = session;
 
     session = undefined;
@@ -377,33 +368,21 @@ export function useIntegrationTest(
    * @throws {GciLibraryError} If logging into the transient session fails.
    */
   function withTransientSession(callback: (transientSession: unknown) => void) {
-    const transientSession = reportingFailedLogin(
-      () =>
-        gciLibrary.login(
-          process.env.VITE_GEMSTONE_STONE_NRS!,
-          process.env.VITE_GEMSTONE_GEM_NRS!,
-          process.env.VITE_GEMSTONE_USER!,
-          process.env.VITE_GEMSTONE_PASSWORD!,
-        ),
-      gate,
+    const transientSession = loggingInFor(gate, () =>
+      gciLibrary.login(
+        process.env.VITE_GEMSTONE_STONE_NRS!,
+        process.env.VITE_GEMSTONE_GEM_NRS!,
+        process.env.VITE_GEMSTONE_USER!,
+        process.env.VITE_GEMSTONE_PASSWORD!,
+      ),
     );
 
-    let transientSerial: bigint | undefined;
     try {
-      transientSerial = serialOf(transientSession);
-      reportSession(transientSerial, gate);
       armCommitGuard(transientSession);
       callback(transientSession);
     } finally {
-      if (gciLibrary.logout(transientSession).sessionFreed && transientSerial !== undefined) {
-        reportSessionClosed(transientSerial, gate);
-      }
+      gciLibrary.logout(transientSession);
     }
-  }
-
-  /** The login serial of `aSession`, so the session gate can tell its sessions apart. */
-  function serialOf(aSession: unknown): bigint {
-    return gciLibrary.executeAndFetchInteger(aSession, LOGIN_SERIAL_CODE);
   }
 
   /**
