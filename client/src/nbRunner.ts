@@ -197,11 +197,16 @@ export function stopWaitingDelay(startedAt: number): number {
  */
 export const NOTICE_GRACE_MS = 500;
 
-/** {@link sayStillRunning}, unless the stopped run lets go of the session within {@link NOTICE_GRACE_MS}. */
-export function sayStillRunningUnlessItEnds(session: ActiveSession): void {
-  setTimeout(() => {
+/**
+ * {@link sayStillRunning}, unless the stopped run lets go of the session within {@link NOTICE_GRACE_MS}.
+ * The check is of whatever run holds the session when the grace ends, so a caller that sees its own
+ * run let go first calls the returned function, lest a later run's stop be reported early.
+ */
+export function sayStillRunningUnlessItEnds(session: ActiveSession): () => void {
+  const timer = setTimeout(() => {
     if (stoppedRunHolds(session)) sayStillRunning(session);
   }, NOTICE_GRACE_MS);
+  return () => clearTimeout(timer);
 }
 
 let stillRunningHandler: ((session: ActiveSession) => void) | undefined;

@@ -2042,6 +2042,31 @@ describe('telling the user a stopped run is still cleaning up', () => {
   it('says nothing when the clean-up ends within the grace', async () => {
     expect(await noticeFor(30)).not.toHaveBeenCalled();
   });
+
+  it('says nothing once called off, even while a stopped run still holds the session', async () => {
+    vi.useFakeTimers();
+    const told = vi.fn();
+    setStillRunningHandler(told);
+    try {
+      const { session, gci } = makeSession([]);
+      gci.GciTsClearStackAsync.mockReturnValueOnce(
+        new Promise((resolve) =>
+          setTimeout(() => resolve({ success: true, err: noErr }), NOTICE_GRACE_MS * 4),
+        ) as never,
+      );
+      void clearInBackground(session, 0x4242n);
+      const callOff = sayStillRunningUnlessItEnds(session);
+      await vi.advanceTimersByTimeAsync(NOTICE_GRACE_MS / 2);
+      callOff();
+      await vi.advanceTimersByTimeAsync(NOTICE_GRACE_MS * 4 + 100);
+
+      expect(told).not.toHaveBeenCalled();
+    } finally {
+      setStillRunningHandler(undefined);
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('a stopped call that outlives its hold on the session', () => {

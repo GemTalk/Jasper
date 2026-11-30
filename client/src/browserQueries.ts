@@ -574,8 +574,12 @@ export function nbQueryExecutorUsing(
 function cleanUpAfterCancel(session: ActiveSession) {
   return async (e: unknown): Promise<void> => {
     if (!(e instanceof NbCancelledError)) return;
-    sayStillRunningUnlessItEnds(session);
-    await stoppedRunLetGo(session);
+    const letGoInTime = sayStillRunningUnlessItEnds(session);
+    try {
+      await stoppedRunLetGo(session);
+    } finally {
+      letGoInTime();
+    }
   };
 }
 
