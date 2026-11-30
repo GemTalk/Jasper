@@ -94,12 +94,13 @@ export function endGemAfterTest(admin: () => ActiveSession, own: ActiveSession):
         stop();
         resendAt = Date.now() + RESEND_STOP_AFTER_MS;
         if (!resent) {
-          // Once per gem, so the count of these lines is the count of gems that stayed.
+          // Once per gem, so the count of these lines is the count of gems still there
+          // after 2 s; nearly all are dropped stops, but a gem can just be slow to leave.
           // The test passes, so this line is the only sign; see the #983 marker in
           // sunitRunNb.integration.test.ts for why it goes to stdout.
           const annotation = process.env.GITHUB_ACTIONS ? '::warning title=Absorbed flake::' : '';
           process.stdout.write(
-            `${annotation}[absorbed flake #1002] login ${serial} was still on the stone ${RESEND_STOP_AFTER_MS} ms after it was stopped; stopped it again\n`,
+            `${annotation}[absorbed flake #1002] login ${serial} was still on the stone ${RESEND_STOP_AFTER_MS} ms after it was stopped, possibly a dropped stop; stopped it again\n`,
           );
         }
         resent = true;

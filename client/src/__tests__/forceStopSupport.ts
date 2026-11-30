@@ -9,8 +9,9 @@ import { reportedTransientLogin } from './sessionGateClient';
 // Shared counters are seen by every session at once, with no commit, so a run can
 // tell the test it has started and be told to end. Files run in parallel, so each
 // session gets counters of its own, picked by its GemStone session number; a token
-// of the run's own tells its value apart from a stale one. GemStone has 1900
-// counters; logoutDuringCall.integration.test.ts uses 998 and 999.
+// of the run's own tells its value apart from a stale one. A stone has 1900
+// counters by default (SHR_PAGE_CACHE_NUM_SHARED_COUNTERS);
+// logoutDuringCall.integration.test.ts uses 998 and 999.
 const IN_HANDLER_BASE = 1000;
 const COUNTERS_PER_KIND = (1900 - IN_HANDLER_BASE) / 2;
 const FINISH_BASE = IN_HANDLER_BASE + COUNTERS_PER_KIND;
@@ -18,13 +19,18 @@ const newToken = () => 1 + Math.floor(Math.random() * 2 ** 29);
 
 /** `own`'s shared counter of the kind starting at `base`. */
 function counterOf(own: ActiveSession, base: number): number {
-  const session = Number(own.executeAndFetchString('System session printString'));
-  if (session >= COUNTERS_PER_KIND) {
+  const [session, onStone] = own
+    .executeAndFetchString(`System session printString, ' ', System numSharedCounters printString`)
+    .split(' ')
+    .map(Number);
+  const counter = base + session;
+  if (session >= COUNTERS_PER_KIND || counter >= onStone) {
     throw new Error(
-      `Session ${session} has no shared counter of its own: GemStone's 1900 counters give each kind ${COUNTERS_PER_KIND}.`,
+      `Session ${session} has no shared counter of its own: it would need counter ${counter}, ` +
+        `and the stone has ${onStone} (each kind gets ${COUNTERS_PER_KIND}, from the default 1900).`,
     );
   }
-  return base + session;
+  return counter;
 }
 
 /** A run that resumes every stop. */
