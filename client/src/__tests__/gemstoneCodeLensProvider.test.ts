@@ -277,9 +277,9 @@ true
     });
 
     it('comes back from resolveCodeLens exactly as it went in', () => {
-      // This lens carries its own command and is deliberately absent from
-      // codeLensData, so resolve returns it by the `!data` path. Nothing else pins
-      // that: drop the guard and the lens silently resolves to the senders/
+      // This lens carries its own command and is deliberately not a
+      // MethodCountLens, so resolve returns it untouched. Nothing else pins
+      // that at run time: break the guard and the lens silently resolves to the senders/
       // implementors treatment — "No session" here — while every other test passes.
       const lens = fileInLenses(provider.provideCodeLenses(createMockDocument('run\ntrue\n%')))[0];
       const before = { ...lens.command };
@@ -371,6 +371,29 @@ foo
       expect(provider.resolveCodeLens(lens).command?.title).toContain('$(loading~spin)');
       vi.runAllTimers(); // the deferred lookup runs and caches the count
       expect(provider.resolveCodeLens(lens).command?.title).toBe('2 senders');
+    });
+
+    // VS Code resolves a lens only once it scrolls into view, which can be long
+    // after another open file has had its lenses provided.
+    it("counts a file's lens even after another file's lenses were provided", () => {
+      const session = createMockSession();
+      sessionManager.getSelectedSession = () => session;
+      (queries.sendersOf as ReturnType<typeof vi.fn>).mockReturnValue([{}, {}]);
+      const first = createMockDocument(`method: MyClass
+foo
+  ^ 42
+%`);
+      const second = createMockDocument(`method: OtherClass
+bar
+  ^ 7
+%`);
+
+      const lens = methodLenses(provider.provideCodeLenses(first))[0];
+      provider.provideCodeLenses(second);
+
+      const resolved = resolveCount(lens);
+      expect(resolved.command?.title).toBe('2 senders');
+      expect(resolved.command?.arguments).toEqual([{ selector: 'foo', sessionId: session.id }]);
     });
 
     // A busy session would otherwise raise the Stop notice for every lens counted.
@@ -676,6 +699,41 @@ foo
         freeUp(session.id);
 
         expect(redraws).toBe(1);
+      });
+
+      it('asks a busy session once for a method open in two editors', () => {
+        const busy = vi.spyOn(session, 'isBusy').mockReturnValue(false);
+        const bothEditors = () => {
+          provider.resolveCodeLens(methodLenses(provider.provideCodeLenses(doc()))[0]);
+          provider.resolveCodeLens(methodLenses(provider.provideCodeLenses(doc()))[0]);
+        };
+        bothEditors();
+        busy.mockReturnValue(true);
+        (queries.sendersOf as ReturnType<typeof vi.fn>).mockImplementation(() => {
+          throw busyRefusal();
+        });
+        vi.runOnlyPendingTimers();
+
+        for (let redraw = 0; redraw < 3; redraw++) {
+          bothEditors();
+          vi.runOnlyPendingTimers();
+        }
+
+        expect(queries.sendersOf).toHaveBeenCalledTimes(1);
+      });
+
+      it('counts a lens it found the session too busy to ask for, once the session frees up', () => {
+        const busy = vi.spyOn(session, 'isBusy').mockReturnValue(true);
+        (queries.sendersOf as ReturnType<typeof vi.fn>).mockReturnValue([{}, {}]);
+        provider.resolveCodeLens(methodLenses(provider.provideCodeLenses(doc()))[0]);
+        busy.mockReturnValue(false);
+
+        freeUp(session.id);
+
+        expect(redraws).toBe(1);
+        expect(
+          resolveCount(methodLenses(provider.provideCodeLenses(doc()))[0]).command?.title,
+        ).toBe('2 senders');
       });
 
       it('does not redraw for a session that logged out before it could', () => {
