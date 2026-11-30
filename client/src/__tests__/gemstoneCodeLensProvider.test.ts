@@ -279,7 +279,7 @@ true
     it('comes back from resolveCodeLens exactly as it went in', () => {
       // This lens carries its own command and is deliberately not a
       // MethodCountLens, so resolve returns it untouched. Nothing else pins
-      // that: drop the guard and the lens silently resolves to the senders/
+      // that at run time: break the guard and the lens silently resolves to the senders/
       // implementors treatment — "No session" here — while every other test passes.
       const lens = fileInLenses(provider.provideCodeLenses(createMockDocument('run\ntrue\n%')))[0];
       const before = { ...lens.command };
@@ -383,13 +383,10 @@ foo
 foo
   ^ 42
 %`);
-      const second = {
-        ...createMockDocument(`method: OtherClass
+      const second = createMockDocument(`method: OtherClass
 bar
   ^ 7
-%`),
-        uri: Uri.file('/other.gs'),
-      } as TextDocument;
+%`);
 
       const lens = methodLenses(provider.provideCodeLenses(first))[0];
       provider.provideCodeLenses(second);
@@ -702,6 +699,41 @@ foo
         freeUp(session.id);
 
         expect(redraws).toBe(1);
+      });
+
+      it('asks a busy session once for a method open in two editors', () => {
+        const busy = vi.spyOn(session, 'isBusy').mockReturnValue(false);
+        const bothEditors = () => {
+          provider.resolveCodeLens(methodLenses(provider.provideCodeLenses(doc()))[0]);
+          provider.resolveCodeLens(methodLenses(provider.provideCodeLenses(doc()))[0]);
+        };
+        bothEditors();
+        busy.mockReturnValue(true);
+        (queries.sendersOf as ReturnType<typeof vi.fn>).mockImplementation(() => {
+          throw busyRefusal();
+        });
+        vi.runOnlyPendingTimers();
+
+        for (let redraw = 0; redraw < 3; redraw++) {
+          bothEditors();
+          vi.runOnlyPendingTimers();
+        }
+
+        expect(queries.sendersOf).toHaveBeenCalledTimes(1);
+      });
+
+      it('counts a lens it found the session too busy to ask for, once the session frees up', () => {
+        const busy = vi.spyOn(session, 'isBusy').mockReturnValue(true);
+        (queries.sendersOf as ReturnType<typeof vi.fn>).mockReturnValue([{}, {}]);
+        provider.resolveCodeLens(methodLenses(provider.provideCodeLenses(doc()))[0]);
+        busy.mockReturnValue(false);
+
+        freeUp(session.id);
+
+        expect(redraws).toBe(1);
+        expect(
+          resolveCount(methodLenses(provider.provideCodeLenses(doc()))[0]).command?.title,
+        ).toBe('2 senders');
       });
 
       it('does not redraw for a session that logged out before it could', () => {
