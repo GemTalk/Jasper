@@ -42,6 +42,14 @@ export const CODE_LENS_SELECTORS: vscode.DocumentFilter[] = [
  */
 const RECOUNT_AFTER_FREE_MS = 200;
 
+/**
+ * How long after the last "methods changed" announcement the lenses are counted
+ * again. Extract Method announces twice, with its new method's editor opening in
+ * between; without this wait every visible lens would be counted twice, each
+ * lookup blocking the extension host (~36 ms per lens on a 3.6.2 base image).
+ */
+export const RECOUNT_AFTER_CHANGE_MS = 250;
+
 interface CodeLensData {
   selector: string;
   className?: string;
@@ -117,7 +125,7 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
    * inline-values toggle — so without this cache every such toggle re-counted
    * senders/implementors (seconds for a method like `initialize`). Keyed by
    * kind|selector|class|meta|session|maxEnv; cleared on `refresh()`, which runs
-   * whenever the extension says methods changed on the stone.
+   * once the extension stops announcing that methods changed on the stone.
    */
   private countCache = new Map<string, number>();
 
@@ -170,6 +178,9 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
   /** Per session id, the wait for that session to stay free (see {@link RECOUNT_AFTER_FREE_MS}). */
   private recountTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
+  /** The wait for announcements to stop (see {@link RECOUNT_AFTER_CHANGE_MS}). */
+  private changeTimer: ReturnType<typeof setTimeout> | undefined;
+
   /** @param methodsChanged fires when methods may have changed on the stone, so every count is stale. */
   constructor(
     private sessionManager: SessionManager,
@@ -177,7 +188,7 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
   ) {
     this.subscriptions = [
       sessionManager.onDidFreeSession((id) => this.recountOnceStillFree(id)),
-      methodsChanged(() => this.refresh()),
+      methodsChanged(() => this.refreshOnceSettled()),
     ];
   }
 
@@ -205,6 +216,11 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
     );
   }
 
+  private refreshOnceSettled(): void {
+    clearTimeout(this.changeTimer);
+    this.changeTimer = setTimeout(() => this.refresh(), RECOUNT_AFTER_CHANGE_MS);
+  }
+
   private forgetRefusals(id: number): void {
     this.refusedBy.delete(id);
     for (const [key, refusingId] of this.uncounted) {
@@ -218,6 +234,8 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
   }
 
   refresh(): void {
+    clearTimeout(this.changeTimer);
+    this.changeTimer = undefined;
     // A count waiting to run would run again for the resolve this refresh asks for.
     for (const timer of this.countTimers) clearTimeout(timer);
     this.countTimers.clear();
@@ -418,6 +436,7 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
   /** Cancel pending count lookups and release the change emitter on teardown. */
   dispose(): void {
     this.disposed = true;
+    clearTimeout(this.changeTimer);
     for (const timer of this.countTimers) clearTimeout(timer);
     this.countTimers.clear();
     this.uncounted.clear();

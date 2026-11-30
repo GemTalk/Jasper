@@ -120,6 +120,7 @@ export class GemStoneHoverProvider implements vscode.HoverProvider, vscode.Dispo
           }
         }),
       ).sort(compareMethods);
+      if (refused) return null;
 
       // Senders count (cached — sendersOf is costly and a hover fires easily).
       const sKey = `${sel}|${session.id}|${maxEnvironment()}`;

@@ -375,6 +375,17 @@ describe('GemStoneHoverProvider', () => {
       expect(await provider.provideHover(makeDocument('self size'), pos(0, 5))).toBeNull();
     });
 
+    it('does not look up senders once the implementors lookup is refused as busy', async () => {
+      mockImplementorsOf.mockImplementation(() => {
+        throw busyRefusal();
+      });
+      const resolver: SelectorResolver = { getSelector: vi.fn(async () => 'size') };
+      const provider = new GemStoneHoverProvider(makeSessionManager(true), resolver);
+
+      expect(await provider.provideHover(makeDocument('self size'), pos(0, 5))).toBeNull();
+      expect(mockSendersOf).not.toHaveBeenCalled();
+    });
+
     it('shows nothing when only the senders lookup is refused as busy', async () => {
       mockImplementorsOf.mockReturnValue([
         {

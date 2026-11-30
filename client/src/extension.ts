@@ -602,7 +602,11 @@ export function announceSessionAction(
   });
 }
 
-/** The Refresh Browser command: drops everything read from the stone and held client-side. */
+/**
+ * The Refresh Browser command: drops everything read from the stone and held client-side.
+ * The Explorer's Refresh and the compile hooks keep these caches fresh, so this is the
+ * blunt instrument, not the only one.
+ */
 export async function dropStoneCaches(deps: {
   symbolProvider: { invalidateCache(): void };
   completionProvider: { invalidateCache(): void };

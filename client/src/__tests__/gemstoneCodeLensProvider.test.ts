@@ -28,7 +28,11 @@ import { EventEmitter, Uri } from 'vscode';
 import { __resetConfig, __setConfig } from '../__mocks__/vscode';
 import { announceMethodsChanged } from '../methodsChanged';
 import type { TextDocument, CodeLens } from 'vscode';
-import { CODE_LENS_SELECTORS, GemStoneCodeLensProvider } from '../gemstoneCodeLensProvider';
+import {
+  CODE_LENS_SELECTORS,
+  GemStoneCodeLensProvider,
+  RECOUNT_AFTER_CHANGE_MS,
+} from '../gemstoneCodeLensProvider';
 import { SessionManager, ActiveSession } from '../sessionManager';
 import * as queries from '../browserQueries';
 import { SMALLTALK_LANGUAGE } from '../languageIds';
@@ -976,6 +980,7 @@ foo
       (queries.sendersOf as ReturnType<typeof vi.fn>).mockReturnValue([{}, {}]);
 
       announceMethodsChanged();
+      vi.advanceTimersByTime(RECOUNT_AFTER_CHANGE_MS);
 
       const lens = resolveCount(methodLenses(provider.provideCodeLenses(doc))[0]);
       expect(lens.command?.title).toBe('2 senders');
@@ -1003,6 +1008,7 @@ foo
         (queries.sendersOf as ReturnType<typeof vi.fn>).mockReturnValue([{}, {}]);
 
         methodsChanged.fire();
+        vi.advanceTimersByTime(RECOUNT_AFTER_CHANGE_MS);
 
         const lens = resolveCount(methodLenses(provider.provideCodeLenses(doc()))[0]);
         expect(lens.command?.title).toBe('2 senders');
@@ -1016,29 +1022,74 @@ foo
         (queries.sendersOf as ReturnType<typeof vi.fn>).mockReturnValue([{}, {}]);
 
         methodsChanged.fire();
+        vi.advanceTimersByTime(RECOUNT_AFTER_CHANGE_MS);
 
         const lens = resolveCount(methodLenses(provider.provideCodeLenses(doc()))[0]);
         expect(lens.command?.title).toBe('2 senders');
       });
 
-      it('counts once when methods change while a count is waiting to run', () => {
+      it('counts once when refreshed while a count is waiting to run', () => {
         const lens = methodLenses(provider.provideCodeLenses(doc()))[0];
         provider.resolveCodeLens(lens); // schedules the lookup
 
-        methodsChanged.fire();
+        provider.refresh();
         provider.resolveCodeLens(methodLenses(provider.provideCodeLenses(doc()))[0]);
         vi.runAllTimers();
 
         expect(queries.sendersOf).toHaveBeenCalledTimes(1);
       });
 
-      it('redraws the lenses', () => {
+      it('redraws the lenses once the announcements stop', () => {
         let redraws = 0;
         provider.onDidChangeCodeLenses(() => redraws++);
 
         methodsChanged.fire();
+        vi.advanceTimersByTime(RECOUNT_AFTER_CHANGE_MS - 1);
+        expect(redraws).toBe(0);
+        vi.advanceTimersByTime(1);
 
         expect(redraws).toBe(1);
+      });
+
+      it('counts once for a burst of announcements', () => {
+        // Extract Method announces twice, with its new method's editor opening in between.
+        const resolveAndCount = () => {
+          provider.resolveCodeLens(methodLenses(provider.provideCodeLenses(doc()))[0]);
+          vi.advanceTimersByTime(0);
+        };
+        resolveAndCount();
+        const refresh = vi.spyOn(provider, 'refresh');
+
+        methodsChanged.fire();
+        vi.advanceTimersByTime(RECOUNT_AFTER_CHANGE_MS - 1);
+        resolveAndCount(); // the editor opening redraws the lenses before the second announcement
+        methodsChanged.fire();
+        vi.advanceTimersByTime(RECOUNT_AFTER_CHANGE_MS);
+        resolveAndCount();
+
+        expect(refresh).toHaveBeenCalledTimes(1);
+        expect(queries.sendersOf).toHaveBeenCalledTimes(2);
+      });
+
+      it('redraws once when refreshed while waiting for announcements to stop', () => {
+        let redraws = 0;
+        provider.onDidChangeCodeLenses(() => redraws++);
+
+        methodsChanged.fire();
+        provider.refresh();
+        vi.advanceTimersByTime(RECOUNT_AFTER_CHANGE_MS);
+
+        expect(redraws).toBe(1);
+      });
+
+      it('forgets an announcement still waiting once disposed', () => {
+        const refresh = vi.spyOn(provider, 'refresh');
+
+        methodsChanged.fire();
+        provider.dispose();
+        vi.advanceTimersByTime(RECOUNT_AFTER_CHANGE_MS);
+
+        expect(refresh).not.toHaveBeenCalled();
       });
 
       it('stops listening for method changes once disposed', () => {
