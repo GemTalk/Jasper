@@ -40,7 +40,7 @@ import {
 } from '../transcriptSink';
 import { testActiveSession } from './testActiveSession';
 import { useIntegrationTest } from './useIntegrationTest';
-import { forceStopSupport } from './forceStopSupport';
+import { forceStopSupport, ignoresBreak } from './forceStopSupport';
 
 describe('Force Stop (integration)', () => {
   let session: ActiveSession;
@@ -59,7 +59,6 @@ describe('Force Stop (integration)', () => {
 
   const { armedSession, deps, stopAndAbandon, loopUntilFinished, settled, armed } =
     forceStopSupport(() => session);
-  const ignoresBreak = { loop: '[true] whileTrue: [nil]', catching: 'Break' } as const;
 
   it('stops a run that ignores the stop, keeping the session and its uncommitted changes', async () => {
     const own = armedSession();
@@ -68,7 +67,7 @@ describe('Force Stop (integration)', () => {
 
     // FORCE_STOP_WAIT_MS bounds the wait after the signal, so the clock starts once
     // the signal's login is in: that login can first wait at the session gate.
-    let loggedInAt = 0;
+    let loggedInAt: number | undefined;
     const timedDeps = {
       loginTransient: (from: ActiveSession) => {
         const sender = deps.loginTransient(from);
@@ -77,7 +76,8 @@ describe('Force Stop (integration)', () => {
       },
     };
     await expect(forceStop(own, timedDeps)).resolves.toBe(true);
-    expect(Date.now() - loggedInAt).toBeLessThan(FORCE_STOP_WAIT_MS);
+    expect(loggedInAt, 'Force Stop sent no signal').toBeDefined();
+    expect(Date.now() - loggedInAt!).toBeLessThan(FORCE_STOP_WAIT_MS);
 
     expect(own.executeAndFetchString('System needsCommit printString')).toBe('true');
     expect(own.executeAndFetchString('(3 + 4) printString')).toBe('7');

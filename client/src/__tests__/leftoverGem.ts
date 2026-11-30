@@ -87,17 +87,22 @@ export function endGemAfterTest(admin: () => ActiveSession, own: ActiveSession):
     // Waits for the gem to leave, so the next test starts without it holding a slot.
     const deadline = Date.now() + 10_000;
     let resendAt = Date.now() + RESEND_STOP_AFTER_MS;
+    let resent = false;
     let onStone = stillOnStone(admin(), serial);
     while (onStone && Date.now() < deadline) {
       if (Date.now() >= resendAt) {
         stop();
         resendAt = Date.now() + RESEND_STOP_AFTER_MS;
-        // The test passes, so this line is the only sign; see the #983 marker in
-        // sunitRunNb.integration.test.ts for why it goes to stdout.
-        const annotation = process.env.GITHUB_ACTIONS ? '::warning title=Absorbed flake::' : '';
-        process.stdout.write(
-          `${annotation}[absorbed flake #1002] login ${serial} was still on the stone ${RESEND_STOP_AFTER_MS} ms after it was stopped; stopped it again\n`,
-        );
+        if (!resent) {
+          // Once per gem, so the count of these lines is the count of gems that stayed.
+          // The test passes, so this line is the only sign; see the #983 marker in
+          // sunitRunNb.integration.test.ts for why it goes to stdout.
+          const annotation = process.env.GITHUB_ACTIONS ? '::warning title=Absorbed flake::' : '';
+          process.stdout.write(
+            `${annotation}[absorbed flake #1002] login ${serial} was still on the stone ${RESEND_STOP_AFTER_MS} ms after it was stopped; stopped it again\n`,
+          );
+        }
+        resent = true;
       }
       await new Promise((r) => setTimeout(r, 25));
       onStone = stillOnStone(admin(), serial);

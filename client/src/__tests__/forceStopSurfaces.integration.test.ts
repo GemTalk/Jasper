@@ -24,7 +24,7 @@ import { evalSmalltalk } from '../smalltalkNotebookController';
 import { evalPythonInScopeNb } from '../pythonQueries';
 import { testActiveSession } from './testActiveSession';
 import { useIntegrationTest } from './useIntegrationTest';
-import { forceStopSupport } from './forceStopSupport';
+import { forceStopSupport, ignoresBreak } from './forceStopSupport';
 
 describe('Force Stop from notebooks, the Explorer and saves (integration)', () => {
   let session: ActiveSession;
@@ -77,7 +77,7 @@ describe('Force Stop from notebooks, the Explorer and saves (integration)', () =
     const told = vi.fn();
     setStillRunningHandler(told);
     const own = armedSession();
-    await stopAndAbandon(own, { loop: '[true] whileTrue: [nil]', catching: 'Break' });
+    await stopAndAbandon(own, ignoresBreak);
     told.mockClear();
 
     expect(() => executeFetchString(own, '(3 + 4) printString')).toThrow(SESSION_BUSY_MESSAGE);

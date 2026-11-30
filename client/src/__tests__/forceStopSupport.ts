@@ -11,8 +11,8 @@ import { reportedTransientLogin } from './sessionGateClient';
 // session gets counters of its own, picked by its GemStone session number; a token
 // of the run's own tells its value apart from a stale one. GemStone has 1900
 // counters; logoutDuringCall.integration.test.ts uses 998 and 999.
-const COUNTERS_PER_KIND = 400;
 const IN_HANDLER_BASE = 1000;
+const COUNTERS_PER_KIND = (1900 - IN_HANDLER_BASE) / 2;
 const FINISH_BASE = IN_HANDLER_BASE + COUNTERS_PER_KIND;
 const newToken = () => 1 + Math.floor(Math.random() * 2 ** 29);
 
@@ -21,11 +21,19 @@ function counterOf(own: ActiveSession, base: number): number {
   const session = Number(own.executeAndFetchString('System session printString'));
   if (session >= COUNTERS_PER_KIND) {
     throw new Error(
-      `Session ${session} has no shared counter of its own; raise COUNTERS_PER_KIND.`,
+      `Session ${session} has no shared counter of its own: GemStone's 1900 counters give each kind ${COUNTERS_PER_KIND}.`,
     );
   }
   return base + session;
 }
+
+/** A run that resumes every stop. */
+export const ignoresBreak = { loop: '[true] whileTrue: [nil]', catching: 'Break' } as const;
+/** A run that resumes every exception, Force Stop's signal included. */
+export const ignoresEverything = {
+  loop: '[true] whileTrue: [nil]',
+  catching: 'Exception',
+} as const;
 
 /** What the Force Stop stone tests share, for the session `getSession` answers. */
 export function forceStopSupport(getSession: () => ActiveSession) {

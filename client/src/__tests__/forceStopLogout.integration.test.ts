@@ -9,7 +9,7 @@ import { SessionManager } from '../sessionManager';
 import { endServerSession } from '../forceStop';
 import { testActiveSession } from './testActiveSession';
 import { useIntegrationTest } from './useIntegrationTest';
-import { forceStopSupport } from './forceStopSupport';
+import { forceStopSupport, ignoresBreak, ignoresEverything } from './forceStopSupport';
 import { endGemAfterTest, waitUntilOffTheStone } from './leftoverGem';
 import { reportedSerialOf, reportedTransientLogin, reportingLoginsOf } from './sessionGateClient';
 
@@ -63,7 +63,7 @@ describe('Force Stop at logout (integration)', () => {
     it('ends the gem of a run that ignores the stop', async () => {
       const manager = reportingLoginsOf(new SessionManager());
       const { own, serial } = await loggedInAndStopped(manager, (on) =>
-        stopAndAbandon(on, { loop: '[true] whileTrue: [nil]', catching: 'Break' }),
+        stopAndAbandon(on, ignoresBreak),
       );
 
       await expect(manager.logout(own.id)).resolves.toBe(true);
@@ -103,7 +103,7 @@ describe('Force Stop at logout (integration)', () => {
     it('ends the gem of a run that ignores Force Stop too', async () => {
       const manager = reportingLoginsOf(new SessionManager());
       const { own, serial } = await loggedInAndStopped(manager, (on) =>
-        stopAndAbandon(on, { loop: '[true] whileTrue: [nil]', catching: 'Exception' }),
+        stopAndAbandon(on, ignoresEverything),
       );
 
       await expect(manager.logout(own.id)).resolves.toBe(true);
