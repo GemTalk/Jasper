@@ -277,8 +277,8 @@ true
     });
 
     it('comes back from resolveCodeLens exactly as it went in', () => {
-      // This lens carries its own command and is deliberately absent from
-      // codeLensData, so resolve returns it by the `!data` path. Nothing else pins
+      // This lens carries its own command and is deliberately not a
+      // MethodCountLens, so resolve returns it untouched. Nothing else pins
       // that: drop the guard and the lens silently resolves to the senders/
       // implementors treatment — "No session" here — while every other test passes.
       const lens = fileInLenses(provider.provideCodeLenses(createMockDocument('run\ntrue\n%')))[0];
@@ -371,6 +371,32 @@ foo
       expect(provider.resolveCodeLens(lens).command?.title).toContain('$(loading~spin)');
       vi.runAllTimers(); // the deferred lookup runs and caches the count
       expect(provider.resolveCodeLens(lens).command?.title).toBe('2 senders');
+    });
+
+    // VS Code resolves a lens only once it scrolls into view, which can be long
+    // after another open file has had its lenses provided.
+    it("counts a file's lens even after another file's lenses were provided", () => {
+      const session = createMockSession();
+      sessionManager.getSelectedSession = () => session;
+      (queries.sendersOf as ReturnType<typeof vi.fn>).mockReturnValue([{}, {}]);
+      const first = createMockDocument(`method: MyClass
+foo
+  ^ 42
+%`);
+      const second = {
+        ...createMockDocument(`method: OtherClass
+bar
+  ^ 7
+%`),
+        uri: Uri.file('/other.gs'),
+      } as TextDocument;
+
+      const lens = methodLenses(provider.provideCodeLenses(first))[0];
+      provider.provideCodeLenses(second);
+
+      const resolved = resolveCount(lens);
+      expect(resolved.command?.title).toBe('2 senders');
+      expect(resolved.command?.arguments).toEqual([{ selector: 'foo', sessionId: session.id }]);
     });
 
     // A busy session would otherwise raise the Stop notice for every lens counted.

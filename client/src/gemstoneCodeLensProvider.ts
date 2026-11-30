@@ -62,6 +62,17 @@ interface CodeLensData {
   kind: 'senders' | 'implementors';
 }
 
+/** A senders/implementors lens. It carries its own data because VS Code may resolve
+ *  it after other files' lenses have been provided. */
+class MethodCountLens extends vscode.CodeLens {
+  constructor(
+    range: vscode.Range,
+    readonly data: CodeLensData,
+  ) {
+    super(range);
+  }
+}
+
 /** Files `gemstone.fileInFile` can act on — the same pair of terms its editor menus
  *  are gated on, so the lens and the title-bar button appear on exactly the files. A
  *  `gemstone://` method is not a file on disk; a `.st` is Tonel, not Topaz, and has
@@ -114,8 +125,6 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
    *  (which would otherwise run blocking GCI against a torn-down session). */
   private countTimers = new Set<ReturnType<typeof setTimeout>>();
   private disposed = false;
-
-  private codeLensData = new Map<vscode.CodeLens, CodeLensData>();
 
   /**
    * Cache of resolved senders/implementors counts. Each `resolveCodeLens` runs
@@ -250,7 +259,6 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
 
   provideCodeLenses(document: vscode.TextDocument): vscode.CodeLens[] {
     const lenses: vscode.CodeLens[] = [];
-    this.codeLensData.clear();
 
     if (document.uri.scheme === 'gemstone') {
       return this.provideGemstoneCodeLenses(document);
@@ -315,16 +323,14 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
   ): vscode.CodeLens[] {
     const out: vscode.CodeLens[] = [];
     for (const kind of ['senders', 'implementors'] as const) {
-      const lens = new vscode.CodeLens(range);
-      this.codeLensData.set(lens, { selector, className, isMeta, kind });
-      out.push(lens);
+      out.push(new MethodCountLens(range, { selector, className, isMeta, kind }));
     }
     return out;
   }
 
   resolveCodeLens(codeLens: vscode.CodeLens): vscode.CodeLens {
-    const data = this.codeLensData.get(codeLens);
-    if (!data) return codeLens;
+    if (!(codeLens instanceof MethodCountLens)) return codeLens;
+    const data = codeLens.data;
 
     const session = this.sessionManager.getSelectedSession();
     if (!session) {
