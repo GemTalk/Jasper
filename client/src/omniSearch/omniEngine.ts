@@ -50,6 +50,7 @@ export interface OmniViewRow {
   depth?: number;
   highlight?: string;
   focus?: string;
+  cells?: string[];
   /** Which category produced this row — the webview shows it as a small per-row tag (the flat list
    *  drops category grouping, so this is how you still see what a row is). */
   categoryId: OmniCategoryId;
@@ -114,6 +115,8 @@ export interface OmniViewData {
   regexPending?: boolean;
   /** True when a regex search stopped at its limit with more methods matching, so the count is a floor. */
   moreMatch?: boolean;
+  /** The column headings when the rows are a table, each row's `cells` under them. */
+  columns?: string[];
 }
 
 /** Shown while regex is on and the pattern has not been searched for yet. Regex searches run only on
@@ -154,6 +157,8 @@ export interface ReferenceView {
    *  sender's source is expanded inline. */
   target?: string;
   results: OmniResult[];
+  /** Show the results as a table under these headings: see OmniResult.cells. */
+  columns?: string[];
 }
 
 /** The senders/references of a row, shaped for the sticky preview-pane list (the non-pivot path).
@@ -372,6 +377,7 @@ function buildView(
       depth: r.depth,
       highlight: r.highlight,
       focus: r.focus,
+      cells: r.cells,
       categoryId: r.categoryId,
       categoryLabel: CATEGORY_TAG[r.categoryId],
       icon: cat ? cat.icon : 'symbol-misc',
@@ -618,6 +624,7 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
         pivotTitle: pivot?.title,
         pivotTarget: pivot?.target,
         pivotHint: pivot ? PIVOT_EXIT_HINT : undefined,
+        columns: pivot?.columns,
       },
       // Reference rows are already the senders/references; don't offer a further pivot on them.
       () => ({ referenceable: false }),

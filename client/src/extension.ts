@@ -3825,6 +3825,16 @@ export function activate(context: vscode.ExtensionContext) {
           return `Showing ${outcome.shownCount} steps ${where}.`;
         }, `Will show ${steps.length} steps ${where}, ${whenAnswered}.`);
       },
+      showTable: async (title, columns, rows) => {
+        const where = `in a new tab of the Assistant Results panel, titled "${title}"`;
+        const data: AnswerData = { kind: 'table', title, columns, rows };
+        answers.remember(data);
+        return await heldDisplay.show(async () => {
+          const outcome = await omniSearch.showAnswer(data);
+          if ('error' in outcome) throw new Error(outcome.error);
+          return `Showing ${outcome.shownCount} rows as a table ${where}.`;
+        }, `Will show ${rows.length} rows as a table ${where}, ${whenAnswered}.`);
+      },
       showClass: async (className, dictName) => {
         const where = `${className} in the GemStone Explorer, with its definition open`;
         return await heldDisplay.show(async () => {

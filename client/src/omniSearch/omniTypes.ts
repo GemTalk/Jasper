@@ -93,7 +93,9 @@ export type OmniAction =
       dictName: string;
       dictIndex: number;
       category: string;
-    };
+    }
+  /** A table row that stands for no class or method: opening it does nothing. */
+  | { kind: 'none' };
 
 export interface OmniResult {
   categoryId: OmniCategoryId;
@@ -115,6 +117,8 @@ export interface OmniResult {
   /** A trail step's code of interest, copied from its method: marked in the preview, shown on the
    *  card, and where Open puts the cursor. */
   focus?: string;
+  /** A table row's cells, drawn under the list's `columns` in place of the label. */
+  cells?: string[];
   /** Ranking score from the matcher (higher = better). */
   score: number;
   /** Matched ranges in `label` (for future highlighting). */

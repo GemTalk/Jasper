@@ -615,6 +615,17 @@
         collapsedForTitle = groupTitle;
         coachClosed = false;
       }
+      var columns = Array.isArray(view.columns) && view.columns.length ? view.columns : null;
+      resultsEl.classList.toggle('table', !!columns);
+      if (columns) {
+        lastTableView = view;
+        tableNumeric = columns.map(function (_, i) {
+          return isNumericColumn(viewRows, i);
+        });
+        resultsEl.style.setProperty('--table-cols', tableColumnWidths(columns, viewRows));
+        resultsEl.appendChild(makeTableHead(columns, groupTitle || ''));
+        viewRows = sortedTableRows(viewRows, tableSorts[groupTitle || '']);
+      }
       var groups = [];
       var parent = null;
       chosen = false;
@@ -651,10 +662,96 @@
       updateScopeHint();
     }
 
+    // ── Tables: rows with cells, under headings that sort them. The sort is kept per list title, so
+    // filtering or coming back to a tab keeps it. Rows are sorted here, not by the host, since their
+    // ids, not their order, tie them to what they open.
+    var tableSorts = {};
+    var lastTableView = null;
+    var tableNumeric = [];
+
+    function cellNumber(text) {
+      return Number(text.replace(/,/g, ''));
+    }
+
+    function isNumericColumn(viewRows, col) {
+      var any = false;
+      for (var i = 0; i < viewRows.length; i++) {
+        var c = (viewRows[i].cells && viewRows[i].cells[col]) || '';
+        if (c === '') continue;
+        if (!isFinite(cellNumber(c))) return false;
+        any = true;
+      }
+      return any;
+    }
+
+    /** Empty cells go last whichever way the column is sorted. */
+    function sortedTableRows(viewRows, sort) {
+      if (!sort) return viewRows;
+      var numeric = isNumericColumn(viewRows, sort.col);
+      var cellOf = function (r) {
+        return (r.cells && r.cells[sort.col]) || '';
+      };
+      return viewRows.slice().sort(function (a, b) {
+        var x = cellOf(a);
+        var y = cellOf(b);
+        if (x === '' || y === '') return (x === '' ? 1 : 0) - (y === '' ? 1 : 0);
+        var d = numeric
+          ? cellNumber(x) - cellNumber(y)
+          : x.localeCompare(y, undefined, { numeric: true, sensitivity: 'base' });
+        return sort.desc ? -d : d;
+      });
+    }
+
+    function tableColumnWidths(columns, viewRows) {
+      return columns
+        .map(function (name, i) {
+          var widest = name.length + 2;
+          viewRows.forEach(function (r) {
+            var c = r.cells && r.cells[i];
+            if (c && c.length > widest) widest = c.length;
+          });
+          return 'minmax(4ch, ' + Math.min(widest, 40) + 'ch)';
+        })
+        .join(' ');
+    }
+
+    /** The headings: a click sorts by that column, a second click the other way. */
+    function makeTableHead(columns, key) {
+      var li = doc.createElement('li');
+      li.className = 'table-head';
+      var sort = tableSorts[key];
+      columns.forEach(function (name, i) {
+        var on = !!sort && sort.col === i;
+        var b = doc.createElement('button');
+        b.className = tableNumeric[i] ? 'cell num' : 'cell';
+        b.textContent = name + (on ? (sort.desc ? ' \u25BC' : ' \u25B2') : '');
+        b.title = 'Sort by ' + name;
+        b.setAttribute('aria-sort', on ? (sort.desc ? 'descending' : 'ascending') : 'none');
+        b.addEventListener('click', function () {
+          tableSorts[key] = { col: i, desc: on && !sort.desc };
+          if (lastTableView) renderResults(lastTableView);
+        });
+        li.appendChild(b);
+      });
+      return li;
+    }
+
     function makeRow(row) {
       var li = doc.createElement('li');
       li.className = row.nested ? 'row nested' : 'row';
       li.setAttribute('data-id', String(row.id));
+
+      if (row.cells) {
+        li.classList.add('table-row');
+        row.cells.forEach(function (text, i) {
+          var cell = doc.createElement('span');
+          cell.className = tableNumeric[i] ? 'cell num' : 'cell';
+          cell.textContent = text;
+          cell.title = text;
+          li.appendChild(cell);
+        });
+        return finishRow(li, row);
+      }
 
       var label = doc.createElement('span');
       label.className = 'label';
@@ -692,6 +789,11 @@
         li.appendChild(ref);
       }
 
+      return finishRow(li, row);
+    }
+
+    /** What every row does when clicked, however it is drawn. */
+    function finishRow(li, row) {
       if (row.coach) {
         li.coachText = row.coach;
         li.coachLabel = row.label;

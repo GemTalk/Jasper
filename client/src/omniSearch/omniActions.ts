@@ -40,6 +40,8 @@ export async function runOmniAction(
     case 'revealCategory':
       await handlers.revealCategory(action);
       return;
+    case 'none':
+      return;
     default:
       assertNever(action);
   }

@@ -24,6 +24,8 @@ import { methodsFromCode } from './assistant/queries/methodsFromCode';
 import { MethodNote, startingPointNotes, startingPoints } from './assistant/queries/startingPoints';
 import { classesFromCode } from './assistant/queries/classesFromCode';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
+import { TABLE_ROW_LIMIT, tableFromCode } from './assistant/queries/tableFromCode';
+import type { TableRow } from './assistant/answerFormats';
 import { checkExample } from './assistant/queries/checkExample';
 import { classMethodsCode } from './assistant/queries/classMethodsCode';
 import { FoundStep, matchTrail, trailCode } from './assistant/queries/trail';
@@ -56,6 +58,8 @@ export interface McpUiHooks {
   showHierarchy(title: string, classes: ClassNameEntry[], chains: ClassChain[]): Promise<string>;
   /** The methods to read, in order, to see how something works, each with its note. */
   showTrail(title: string, steps: FoundStep[]): Promise<string>;
+  /** Rows under `columns`, sortable by each. */
+  showTable(title: string, columns: string[], rows: TableRow[]): Promise<string>;
   showClass(className: string, dictName?: string): Promise<string>;
   /** Open a new Workspace holding `code`, an example of using `className`. */
   showExample(className: string, code: string): Promise<string>;
@@ -991,6 +995,45 @@ export function registerMcpTools(
           const shown = await ui.showHierarchy(args.title, classes, chains);
           return classes.length > HIERARCHY_LIMIT
             ? `${shown} Only the first ${HIERARCHY_LIMIT} are placed in the tree.`
+            : shown;
+        })(),
+    );
+
+    server.tool(
+      'show_table_in_jasper',
+      "Show rows of data as a table in a new tab of Jasper's Assistant Results panel, where the " +
+        'user can sort by any column and filter the rows. Use it whenever an answer is rows with ' +
+        'several things to compare: sessions and users, instance counts per class, methods with ' +
+        'their size, settings and their values. Prefer it to a table in chat for more than a few ' +
+        'rows. `code` is Smalltalk run on the stone as the body of a block, as for ' +
+        'show_classes_in_search, whose last expression is a collection of rows: each row an Array ' +
+        'of cells in the order of `columns`, or an Association for two columns. Put the objects ' +
+        'themselves in the cells, not their printStrings: a class or method in a row lets the user ' +
+        'open it, and numbers sort as numbers. Sort the rows the way that answers the question. ' +
+        `At most ${TABLE_ROW_LIMIT} rows are shown. Afterwards reply with one or two sentences; ` +
+        'do not repeat the rows.',
+      {
+        title: z.string().min(1).describe('What the table shows, e.g. "Instances per class"'),
+        columns: z
+          .array(z.string())
+          .min(1)
+          .describe('The column headings, e.g. ["Class", "Instances"]'),
+        code: z.string().min(1).describe('Smalltalk whose last expression is a collection of rows'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const { rows, total } = tableFromCode((code) => executeString(session, code), args.code);
+          if (rows.length === 0) return 'The code answered no rows, so nothing was shown.';
+          const widest = Math.max(args.columns.length, ...rows.map((r) => r.cells.length));
+          const columns = Array.from(
+            { length: widest },
+            (_, i) => args.columns[i] ?? `Column ${i + 1}`,
+          );
+          const shown = await ui.showTable(args.title, columns, rows);
+          return total > rows.length
+            ? `${shown} Only the first ${rows.length} of ${total} rows are shown.`
             : shown;
         })(),
     );

@@ -5,6 +5,7 @@ import {
   answerResults,
   classListResults,
   hierarchyResults,
+  tableResults,
   trailResults,
 } from '../omniSearchViewProvider';
 import type { MethodSearchResult } from '../../queries/methodSearch';
@@ -254,5 +255,35 @@ describe('an answer shown as a hierarchy', () => {
     const rows = answerResults(list, 'hierarchy', 7);
 
     expect(rows.map((r) => r.label)).toEqual(['Book', 'isOnLoan']);
+  });
+});
+
+describe('a table', () => {
+  it('opens the method or class each row stands for, and nothing for a row of plain data', () => {
+    const rows = tableResults(
+      [
+        {
+          cells: ['lend:to:', '120'],
+          opens: { kind: 'method', method: method('Library', 'lend:to:') },
+        },
+        { cells: ['Book', '3'], opens: { kind: 'class', entry: classes[1] } },
+        { cells: ['gem 4', 'idle'] },
+      ],
+      7,
+    );
+
+    expect(rows.map((r) => r.action.kind)).toEqual(['openMethod', 'openClass', 'none']);
+    expect(rows.map((r) => r.label)).toEqual(['lend:to: · 120', 'Book · 3', 'gem 4 · idle']);
+    expect(rows[2].cells).toEqual(['gem 4', 'idle']);
+  });
+
+  it('shows a list of methods as a table, a row each', () => {
+    const rows = answerResults(
+      { kind: 'methods', title: 'M', methods: [method('Library', 'lend:to:')] },
+      'table',
+      7,
+    );
+
+    expect(rows.map((r) => r.cells)).toEqual([['Library', 'lend:to:', 'x', 'UserGlobals']]);
   });
 });

@@ -45,6 +45,7 @@ function viewData(over: Partial<OmniViewData> = {}): Required<OmniViewData> {
     noticeIsError: false,
     regexPending: true,
     moreMatch: false,
+    columns: ['Class', 'Instances'],
     ...over,
   };
 }

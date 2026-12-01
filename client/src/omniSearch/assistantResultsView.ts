@@ -44,6 +44,8 @@ interface ResultTab {
   question?: string;
   /** The whole list, for Ask about this, whatever the filter shows. */
   results: readonly OmniResult[];
+  /** A table's headings, for Ask about this. */
+  columns?: readonly string[];
 }
 
 /**
@@ -94,7 +96,13 @@ export class AssistantResultsView implements vscode.WebviewViewProvider {
     engine.showList(list);
     const same = redraw ? this.tabs.filter((t) => t.title === list.title).pop() : undefined;
     if (same) {
-      Object.assign(same, { deps, engine, filter: '', results: list.results });
+      Object.assign(same, {
+        deps,
+        engine,
+        filter: '',
+        results: list.results,
+        columns: list.columns,
+      });
       this.activeId = same.id;
       this.view?.show(true);
       return await this.showActive();
@@ -108,6 +116,7 @@ export class AssistantResultsView implements vscode.WebviewViewProvider {
       filter: '',
       question: this.questionSource(),
       results: list.results,
+      columns: list.columns,
     };
     this.tabs.push(tab);
     this.activeId = tab.id;
@@ -280,8 +289,9 @@ export class AssistantResultsView implements vscode.WebviewViewProvider {
 export const ASK_ABOUT_COMMAND = 'jasper.askAbout';
 
 /** A row as the assistant should read it: a method as Class>>selector, whatever its row shows (a
- *  step number, or only the selector under its class). */
+ *  step number, or only the selector under its class), and a table's row as all its cells. */
 function rowName(r: OmniResult): string {
+  if (r.cells) return r.label;
   if (r.action.kind === 'openMethod') {
     return `${r.action.className}${r.action.isMeta ? ' class' : ''}>>${r.action.selector}`;
   }
@@ -293,7 +303,7 @@ const MAX_ROWS_ASKED_ABOUT = 100;
 
 /** What Ask about this tells the assistant: the list, its question, and the rows the user picked. */
 export function askAboutContext(
-  tab: Pick<ResultTab, 'label' | 'title' | 'question' | 'results'>,
+  tab: Pick<ResultTab, 'label' | 'title' | 'question' | 'results' | 'columns'>,
   picked: readonly OmniResult[],
 ): { label: string; context: string } {
   const rows = tab.results.slice(0, MAX_ROWS_ASKED_ABOUT).map((r) => {
@@ -305,7 +315,7 @@ export function askAboutContext(
   const lines = [
     `The user is asking about a list you showed in Jasper's Assistant Results panel, titled "${tab.title}".`,
     ...(tab.question ? [`It answered their question: "${tab.question}".`] : []),
-    'Its rows:',
+    tab.columns ? `Its rows, with columns ${tab.columns.join(' · ')}:` : 'Its rows:',
     ...rows,
     ...(more > 0 ? [`(and ${more} more)`] : []),
     ...(one
@@ -317,7 +327,7 @@ export function askAboutContext(
           ...picked.map((r) => `- ${rowName(r)}`),
           'Answer about those, together, reading their source with your tools as needed.',
         ]),
-    ...(one?.action.kind === 'openMethod'
+    ...(one?.action.kind === 'openMethod' && !one.cells
       ? [
           'Only if their question is about how that method works as a whole (for example "tell me more ' +
             `about this" or "how does this work"), then show a trail into it with show_trail_in_search, titled ` +

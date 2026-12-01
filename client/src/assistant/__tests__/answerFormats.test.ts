@@ -4,9 +4,12 @@ import {
   AnswerStore,
   answerClasses,
   answerSteps,
+  answerTable,
   answerText,
   defaultFormat,
   formatMenu,
+  needsAssistant,
+  TEXT_TABLE_ROWS,
 } from '../answerFormats';
 import type { MethodSearchResult } from '../../queries/methodSearch';
 
@@ -47,8 +50,8 @@ describe('the formats an answer is offered in', () => {
 
     const counts = Object.values(menu).map((m) => m.suggested.length + m.more.length);
 
-    expect(new Set(counts)).toEqual(new Set([5]));
-    expect(menu.methods.more.map((f) => f.label)).toEqual(['Steps']);
+    expect(new Set(counts)).toEqual(new Set([6]));
+    expect(menu.methods.more.map((f) => f.label)).toEqual(['Steps', 'Table']);
   });
 });
 
@@ -119,5 +122,89 @@ describe('a hierarchy the assistant showed', () => {
     const text = answerText(hierarchy);
 
     expect(text).toContain('- Object\n   - Collection\n      - **Dictionary**');
+  });
+});
+
+describe('a table', () => {
+  const sizes: AnswerData = {
+    kind: 'table',
+    title: 'Method sizes',
+    columns: ['Method', 'Bytes'],
+    rows: [
+      {
+        cells: ['Library>>lend:to:', '120'],
+        opens: { kind: 'method', method: method('Library', 'lend:to:') },
+      },
+      { cells: ['a | b', '7'] },
+    ],
+  };
+
+  it('shows first as a table', () => {
+    expect(defaultFormat(sizes)).toBe('table');
+  });
+
+  it('is made from a list of methods, a row each, with their notes', () => {
+    const { columns, rows } = answerTable(methods);
+
+    expect(columns).toEqual(['Class', 'Selector', 'Category', 'Dictionary', 'Note']);
+    expect(rows.map((r) => r.cells[0])).toEqual(['Library', 'Book', 'Library class']);
+    expect(rows[0].cells[4]).toBe('no senders in Library');
+    expect(rows.every((r) => r.opens?.kind === 'method')).toBe(true);
+  });
+
+  it('is made from a hierarchy with each class’s superclass', () => {
+    const hierarchy: AnswerData = {
+      kind: 'classes',
+      title: 'H',
+      classes: [{ dictIndex: 1, dictName: 'Globals', className: 'Set' }],
+      chains: [
+        [
+          { dictIndex: 1, dictName: 'Globals', className: 'Collection' },
+          { dictIndex: 1, dictName: 'Globals', className: 'Set' },
+        ],
+      ],
+    };
+
+    const { columns, rows } = answerTable(hierarchy);
+
+    expect(columns).toEqual(['Class', 'Dictionary', 'Superclass']);
+    expect(rows[0].cells).toEqual(['Set', 'Globals', 'Collection']);
+  });
+
+  it('is made from steps, numbered, each with its note', () => {
+    expect(answerTable(trail).rows.map((r) => r.cells)).toEqual([
+      ['1', 'Library>>lend:to:', 'checks the book is in'],
+      ['2', 'Book>>isOnLoan', 'asks the book'],
+    ]);
+  });
+
+  it('shows as a list from the methods its rows open, and asks the assistant when they open none', () => {
+    const opensNothing: AnswerData = { ...sizes, rows: [{ cells: ['x'] }] };
+
+    expect(needsAssistant(sizes, 'list')).toBe(false);
+    expect(needsAssistant(sizes, 'trail')).toBe(false);
+    expect(needsAssistant(opensNothing, 'list')).toBe(true);
+    expect(needsAssistant(opensNothing, 'trail')).toBe(true);
+    expect(needsAssistant(opensNothing, 'text')).toBe(false);
+  });
+
+  it('writes out as a Markdown table, a bar in a cell kept from ending it', () => {
+    expect(answerText(sizes).split('\n')).toEqual([
+      '**Method sizes**',
+      '',
+      '| Method | Bytes |',
+      '| --- | --- |',
+      '| Library>>lend:to: | 120 |',
+      '| a \\| b | 7 |',
+    ]);
+  });
+
+  it('writes out only so many rows in the chat, and says how many more there are', () => {
+    const long: AnswerData = {
+      ...sizes,
+      rows: Array.from({ length: TEXT_TABLE_ROWS + 5 }, (_, i) => ({ cells: [String(i), ''] })),
+    };
+
+    expect(answerText(long)).toMatch(/…and 5 more rows\.$/);
   });
 });

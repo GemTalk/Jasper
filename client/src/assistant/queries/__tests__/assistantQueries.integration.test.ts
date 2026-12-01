@@ -15,6 +15,7 @@ import { matchTrail, trailCode } from '../trail';
 import { superclassChains } from '../hierarchy';
 import { startingPoints } from '../startingPoints';
 import { checkExample } from '../checkExample';
+import { tableFromCode } from '../tableFromCode';
 
 describe("the assistant's queries (integration)", () => {
   let gci: GciLibrary;
@@ -128,5 +129,33 @@ describe("the assistant's queries (integration)", () => {
 
     expect(good).toEqual([]);
     expect(bad).toHaveLength(2);
+  });
+
+  it('answers a table row by row, each cell as text, opening the method or class a row holds', () => {
+    const { rows, total } = tableFromCode(
+      execute,
+      `{ { Set. 3. nil }.
+         { OrderedCollection compiledMethodAt: #add:. 'tab\there' }.
+         #symbol -> 4.
+         42 }`,
+    );
+
+    expect(total).toBe(4);
+    expect(rows.map((r) => r.cells)).toEqual([
+      ['Set', '3', ''],
+      ['OrderedCollection>>add:', 'tab here'],
+      ['symbol', '4'],
+      ['42'],
+    ]);
+    expect(rows.map((r) => r.opens?.kind)).toEqual(['class', 'method', undefined, undefined]);
+    expect(rows[1].opens).toMatchObject({
+      method: { className: 'OrderedCollection', selector: 'add:' },
+    });
+  });
+
+  it('stops a table at its limit, counting the rows past it', () => {
+    const { rows, total } = tableFromCode(execute, '(1 to: 30) asArray', 10);
+
+    expect([rows.length, total]).toEqual([10, 30]);
   });
 });

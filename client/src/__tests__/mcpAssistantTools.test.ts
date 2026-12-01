@@ -36,6 +36,7 @@ function fakeUi(): McpUiHooks {
     showClassList: vi.fn(async () => 'classes shown.'),
     showHierarchy: vi.fn(async () => 'hierarchy shown.'),
     showTrail: vi.fn(async () => 'trail shown.'),
+    showTable: vi.fn(async () => 'table shown.'),
     showClass: vi.fn(async () => 'class shown'),
     showExample: vi.fn(async () => 'example shown'),
     maxMethods: () => 200,
@@ -53,6 +54,7 @@ function stoneAnswers(answers: Array<[RegExp, string]>): void {
 const CLASSES = /seen := IdentitySet new/;
 const METHODS = /respondsTo: #inClass/;
 const CHAINS = /k := k superclass/;
+const TABLE = /tableRows := \[/;
 const method = (cls: string, sel: string) => `UserGlobals\t${cls}\t0\t${sel}\taccessing\t0`;
 
 const UI_TOOLS = [
@@ -61,6 +63,7 @@ const UI_TOOLS = [
   'show_hierarchy_in_search',
   'show_methods_in_search',
   'show_regex_source_search',
+  'show_table_in_jasper',
   'show_trail_in_search',
 ];
 
@@ -151,5 +154,31 @@ describe("the assistant's tools that show answers in Jasper", () => {
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('No Assistant Results view');
+  });
+
+  it('show a table, naming a column the assistant left without a heading', async () => {
+    stoneAnswers([[TABLE, '0\t\t\t0\tgem 4\tidle\textra\nMETHODS\nTOTAL\t1\n']]);
+
+    await tools.get('show_table_in_jasper')!({
+      title: 'Sessions',
+      columns: ['Gem', 'State'],
+      code: 'x',
+    });
+
+    const [title, columns, rows] = vi.mocked(ui.showTable).mock.calls[0];
+    expect([title, columns]).toEqual(['Sessions', ['Gem', 'State', 'Column 3']]);
+    expect(rows[0].cells).toEqual(['gem 4', 'idle', 'extra']);
+  });
+
+  it('say when a table holds only the first of more rows', async () => {
+    stoneAnswers([[TABLE, '0\t\t\t0\ta\nMETHODS\nTOTAL\t5000\n']]);
+
+    const result = await tools.get('show_table_in_jasper')!({
+      title: 'Many',
+      columns: ['A'],
+      code: 'x',
+    });
+
+    expect(result.content[0].text).toContain('Only the first 1 of 5000 rows are shown.');
   });
 });

@@ -116,6 +116,7 @@ export function resultsMessage(
     noticeIsError: view.noticeIsError,
     regexPending: view.regexPending,
     moreMatch: view.moreMatch,
+    columns: view.columns,
     categories: tabCategoriesFrom(chrome.config.enabledCategories),
     scopeId: chrome.scopeId,
     caseSensitive: chrome.caseSensitive,
@@ -568,6 +569,11 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
     .row.active .cat { color: inherit; opacity: 0.85; }
     .row .desc { flex: 1 1 auto; color: var(--vscode-descriptionForeground); font-size: 0.85em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .row.active .desc { color: inherit; opacity: 0.85; }
+    #results.table .table-head, #results.table .table-row { display: grid; grid-template-columns: var(--table-cols); gap: 0 12px; }
+    #results.table .table-head { position: sticky; top: 0; z-index: 1; padding: 3px 8px 3px 10px; background: var(--vscode-panel-background, var(--vscode-editor-background)); border-bottom: 1px solid var(--vscode-panel-border, transparent); }
+    .table-head .cell { background: none; border: none; color: inherit; font: inherit; font-weight: 600; text-align: left; padding: 0; cursor: pointer; }
+    .table-head .cell, .table-row .cell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .table-head .cell.num, .table-row .cell.num { text-align: right; font-variant-numeric: tabular-nums; }
     .row mark { background: transparent; color: var(--vscode-list-highlightForeground, var(--vscode-textLink-foreground)); font-weight: 700; }
     .row.active mark { color: inherit; text-decoration: underline; }
     .refbtn { flex: 0 0 auto; background: transparent; border: none; color: inherit; cursor: pointer; opacity: 0.6; font-size: 1em; }

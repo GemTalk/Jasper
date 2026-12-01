@@ -34,7 +34,9 @@ import {
   answerClasses,
   answerMethods,
   answerSteps,
+  answerTable,
   defaultFormat,
+  TableRow,
 } from '../assistant/answerFormats';
 import { AssistantResultsView } from './assistantResultsView';
 import { ASSISTANT_RESULTS_MIN_HEIGHT, ViewGrower } from './viewGrower';
@@ -379,8 +381,8 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
   /** Show what one of the Jasper Assistant's list tools found, as `format` (by default the one
    *  that fits it best), in a tab of its own in the Assistant Results view, leaving this view's
    *  search alone. With `redraw`, a tab already showing that answer is redrawn instead (Show
-   *  Answer As). `text` is the chat's to show, so it is shown as a list here. `chains` are the
-   *  classes' superclasses, which By Hierarchy needs; see answerResults. */
+   *  Answer As). `text` is the chat's to show, so it is shown as a list here, or a table's as a
+   *  table. `chains` are the classes' superclasses, which By Hierarchy needs; see answerResults. */
   async showAnswer(
     data: AnswerData,
     format: AnswerFormat = defaultFormat(data),
@@ -394,7 +396,8 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
     // Space-separated: no selector or global name contains one (see pivotSendRanges in the webview).
     const target =
       data.kind === 'methods' && data.highlight?.length ? data.highlight.join(' ') : undefined;
-    await this.results.open(ctx.deps, { title: data.title, target, results }, redraw);
+    const columns = results[0]?.cells ? answerTable(data).columns : undefined;
+    await this.results.open(ctx.deps, { title: data.title, target, results, columns }, redraw);
     return { shownCount: results.length };
   }
 
@@ -634,12 +637,52 @@ export function answerResults(
       return classListResults(answerClasses(data), methods, sessionId, notes);
     case 'trail':
       return trailResults(answerSteps(data), sessionId);
-    case 'list':
+    case 'table':
+      return tableResults(answerTable(data).rows, sessionId);
     case 'text':
-      return data.kind === 'classes' && !data.methods
-        ? classListResults(data.classes, [], sessionId)
-        : methodListResults(methods, sessionId, notes);
+      if (data.kind === 'table') return tableResults(data.rows, sessionId);
+      return listResults(data, methods, sessionId, notes);
+    case 'list':
+      return listResults(data, methods, sessionId, notes);
   }
+}
+
+function listResults(
+  data: AnswerData,
+  methods: readonly MethodSearchResult[],
+  sessionId: number,
+  notes?: ReadonlyMap<string, MethodNote>,
+): OmniResult[] {
+  return methods.length === 0 && data.kind !== 'methods'
+    ? classListResults(answerClasses(data), [], sessionId)
+    : methodListResults(methods, sessionId, notes);
+}
+
+/** A row per table row, opening the class or method it stands for. Its label, the cells side by
+ *  side, is what the filter matches and what Ask about this names. */
+export function tableResults(rows: readonly TableRow[], sessionId: number): OmniResult[] {
+  return rows.map((r) => {
+    const opens =
+      r.opens?.kind === 'method'
+        ? methodRowsToResults(
+            [r.opens.method],
+            sessionId,
+            'methods',
+            r.opens.method.environmentId,
+          )[0]
+        : r.opens?.kind === 'class'
+          ? classRow(r.opens.entry, sessionId)
+          : undefined;
+    return {
+      // A table draws no category tag, so a row that opens nothing borrows one.
+      categoryId: opens?.categoryId ?? 'globals',
+      action: opens?.action ?? { kind: 'none' },
+      label: r.cells.join(' · '),
+      cells: [...r.cells],
+      score: 0,
+      ranges: [],
+    };
+  });
 }
 
 /** A row per method, its note (`notes`, keyed by methodNoteKey) after its dictionary name, with its

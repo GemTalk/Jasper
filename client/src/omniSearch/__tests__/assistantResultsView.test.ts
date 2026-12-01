@@ -287,6 +287,23 @@ describe('what Ask about this tells the assistant', () => {
     expect(context).toContain('"Inside Library>>lend:to:"');
   });
 
+  it('sends a table with its headings, a row as all its cells, and asks for no trail', () => {
+    const row = {
+      ...method('lend:to:'),
+      label: 'Library>>lend:to: · 120',
+      cells: ['Library>>lend:to:', '120'],
+    };
+
+    const { label, context } = askAboutContext(
+      { label: 'Results 4', title: 'Method sizes', results: [row], columns: ['Method', 'Bytes'] },
+      [row],
+    );
+
+    expect(label).toBe('Results 4: Library>>lend:to: · 120');
+    expect(context).toContain('Its rows, with columns Method · Bytes:');
+    expect(context).not.toContain('show_trail_in_search');
+  });
+
   it('asks for no trail into a class', () => {
     const cls = {
       categoryId: 'classes' as const,
