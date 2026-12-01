@@ -115,6 +115,7 @@ client/src/**
 !client/src/debugger/debuggerView.js
 !client/src/mcpView.js
 !client/src/loginEditorView.js
+!client/src/globalsBrowser/globalsBrowserView.js
 server/src/**
 mcp-server/src/**
 

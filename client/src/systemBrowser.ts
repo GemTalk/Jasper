@@ -13,7 +13,7 @@ import { ActiveSession } from './sessionManager';
 import { ExportManager } from './exportManager';
 import { parseTopazDocument } from './topazFileIn';
 import * as queries from './browserQueries';
-import { GlobalsBrowser } from './globalsBrowser';
+import { GlobalsBrowser } from './globalsBrowser/globalsBrowser';
 import { ClassBrowser } from './classBrowser';
 import { CommentBrowser } from './commentBrowser';
 import {

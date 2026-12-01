@@ -29,6 +29,7 @@ import {
 } from './undo/recordDictionaryEdit';
 import * as crypto from 'crypto';
 import { SessionManager, ActiveSession } from './sessionManager';
+import { GlobalsBrowser } from './globalsBrowser/globalsBrowser';
 import * as queries from './browserQueries';
 import { unboundHierarchyMarker, unboundHierarchyTooltip } from './hierarchyBinding';
 import { isRunning, NbCancelledError, RUN_IN_PROGRESS_MESSAGE, stoppedRunHolds } from './nbRunner';
@@ -8508,6 +8509,19 @@ export class ExplorerController {
     return saveFileOut({ ...options, store: this.globalState });
   }
 
+  async showGlobals(node: DictItem): Promise<void> {
+    const session = this.fileOutSession();
+    if (!session) return;
+    try {
+      await GlobalsBrowser.showOrUpdate(session, node.dictName, node.dictIndex);
+    } catch (e) {
+      // A busy session has already been told so; a second message would only repeat it.
+      if (queries.isBusyRefusal(e) || e instanceof NbCancelledError) return;
+      const msg = e instanceof Error ? e.message : String(e);
+      void vscode.window.showErrorMessage(`Could not read the globals of ${node.dictName}: ${msg}`);
+    }
+  }
+
   /** File out every class in a dictionary — definitions, comments and methods, in
    *  superclass-first order (the organizer's own ordering), behind a preamble that
    *  recreates the dictionary itself on a stone that lacks it. */
@@ -10658,6 +10672,9 @@ export function registerGemStoneExplorer(
             `Move to category failed: ${e instanceof Error ? e.message : String(e)}`,
           );
         });
+    }),
+    vscode.commands.registerCommand('gemstone.explorer.showGlobals', (node?: unknown) => {
+      if (node instanceof DictItem) void ctl.showGlobals(node);
     }),
     // ── File out (Topaz .gs) ──────────────────────────────────────────────────
     // One per Explorer level. Each takes the row it was invoked on; the method one

@@ -1701,6 +1701,17 @@
         "icon": "$(desktop-download)"
       },
       {
+        "command": "gemstone.globals.inspect",
+        "title": "Inspect",
+        "category": "GemStone"
+      },
+      {
+        "command": "gemstone.explorer.showGlobals",
+        "title": "Show Globals",
+        "category": "GemStone",
+        "icon": "$(symbol-variable)"
+      },
+      {
         "command": "gemstone.explorer.fileOutDictionary",
         "title": "File Out Dictionary...",
         "category": "GemStone",
@@ -2301,6 +2312,12 @@
       }
     ],
     "menus": {
+      "webview/context": [
+        {
+          "command": "gemstone.globals.inspect",
+          "when": "webviewId == 'gemstoneGlobalsBrowser' && webviewSection == 'globalRow'"
+        }
+      ],
       "explorer/context": [
         {
           "command": "gemstone.fileInFile",
@@ -2490,6 +2507,14 @@
         },
         {
           "command": "gemstone.fileInFile",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.globals.inspect",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.explorer.showGlobals",
           "when": "false"
         },
         {
@@ -3004,6 +3029,11 @@
           "command": "gemstone.explorer.removeDictionary",
           "when": "view == gemstoneExplorerDicts && viewItem == explorerDict",
           "group": "inline@1"
+        },
+        {
+          "command": "gemstone.explorer.showGlobals",
+          "when": "view == gemstoneExplorerDicts && viewItem == explorerDict",
+          "group": "2_browse@0"
         },
         {
           "command": "gemstone.explorer.fileOutDictionary",

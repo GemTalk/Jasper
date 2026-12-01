@@ -41,7 +41,7 @@ import {
 } from './queries/getClassesWithCategory';
 import { getDictionaryClassFileOutOrder as sharedGetDictionaryClassFileOutOrder } from './queries/getDictionaryClassFileOutOrder';
 import { getDictionaryEntries as sharedGetDictionaryEntries } from './queries/getDictionaryEntries';
-import { getGlobalsForDictionary as sharedGetGlobalsForDictionary } from './queries/getGlobalsForDictionary';
+import { getGlobalsForDictionary as sharedGetGlobalsForDictionary } from './globalsBrowser/queries/getGlobalsForDictionary';
 import { getMethodCategories as sharedGetMethodCategories } from './queries/getMethodCategories';
 import {
   getClassEnvironments as sharedGetClassEnvironments,
@@ -355,7 +355,7 @@ import {
 // Re-export shared types so existing callers (extension.ts, systemBrowser.ts, etc.)
 // can continue to import them from './browserQueries'.
 export type { DictEntry } from './queries/getDictionaryEntries';
-export type { GlobalEntry } from './queries/getGlobalsForDictionary';
+export type { GlobalEntry } from './globalsBrowser/queries/getGlobalsForDictionary';
 export type { ClassNameEntry } from './queries/getAllClassNames';
 export type { ClassCategoryEntry } from './queries/getClassesWithCategory';
 export type { EnvCategoryLine } from './queries/getClassEnvironments';
@@ -972,8 +972,16 @@ export function getDictionaryEntries(session: ActiveSession, dict: number | stri
   return sharedGetDictionaryEntries(defaultQueryExecutorUsing(session), dict);
 }
 
-export function getGlobalsForDictionary(session: ActiveSession, dictIndex: number) {
-  return sharedGetGlobalsForDictionary(defaultQueryExecutorUsing(session), dictIndex);
+export function getGlobalsForDictionary(
+  session: ActiveSession,
+  dictIndex: number,
+  dictName: string,
+) {
+  return sharedGetGlobalsForDictionary(
+    queuedNbQueryExecutorUsing(session, 'GemStone: Loading globals…'),
+    dictIndex,
+    dictName,
+  );
 }
 
 export function getMethodCategories(

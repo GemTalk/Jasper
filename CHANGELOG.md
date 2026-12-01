@@ -6,6 +6,7 @@ All notable changes to the **GemStone Smalltalk** extension will be documented i
 
 ### Added
 
+- **Show Globals on a dictionary in the GemStone Explorer.** Right-click a dictionary in the Dictionaries pane and choose **Show Globals** to open a tab listing every global in it that isn't a class, with its name, class, OOP and value. Each dictionary gets its own tab, so two can sit side by side; showing the same dictionary again brings its tab forward with fresh values. An abort re-reads every open tab. Double-click a row, or right-click it and choose **Inspect**, to inspect that global. It is always the one in that tab's dictionary and session, even when an earlier dictionary in the symbol list holds a global of the same name. ([#727](https://github.com/GemTalk/Jasper/issues/727))
 - **VS Code's Search view now has a button that opens GemStone Search.** The magnifying glass in the activity bar is where VS Code users look first, but it searches files on disk, not the code in the stone. Its title bar now shows a GemStone gem button that opens GemStone Search. If you have text of up to 100 characters selected on one line in the editor, GemStone Search searches for it. When you aren't logged in, the button is still there and says you need to log in first, with a **Show Logins** button that takes you to **Logins & Sessions**. While you're logged in, right-clicking text selected on one line in any editor also offers **Search in GemStone**. ([#620](https://github.com/GemTalk/Jasper/issues/620))
 
 ### Fixed
