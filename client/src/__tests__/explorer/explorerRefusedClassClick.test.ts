@@ -8,7 +8,14 @@ vi.mock('../../browserQueries', async (orig) => ({
   getClassEnvironmentsAsync: vi.fn(),
   getClassHierarchyAsync: vi.fn(),
   getClassesWithCategory: vi.fn(),
+  getClassesWithCategoryAsync: vi.fn(),
+  getDefinedInstVarCountsAsync: vi.fn(),
+  getDefinedClassVarCountsAsync: vi.fn(),
+  getClassVersionsAsync: vi.fn(),
   getDictionaryNames: vi.fn(),
+  getDictionaryNamesAsync: vi.fn(),
+  getAllClassNames: vi.fn(),
+  getClassNameEntriesForAsync: vi.fn(),
 }));
 vi.mock('../../nbRunner', async (orig) => ({
   ...(await orig<typeof import('../../nbRunner')>()),
@@ -19,13 +26,14 @@ vi.mock('../../gciLog', async (orig) => ({
   logWarning: vi.fn(),
 }));
 
-import { workspace } from '../../__mocks__/vscode';
+import { window, workspace } from '../../__mocks__/vscode';
 import {
   ExplorerController,
   ClassItem,
   ClassCategoryItem,
   HierarchyItem,
   MethodItem,
+  SECOND_REPORT_MS,
 } from '../../gemstoneExplorer';
 import {
   BrowserQueryError,
@@ -34,7 +42,14 @@ import {
   getClassHierarchy,
   getClassHierarchyAsync,
   getClassesWithCategory,
+  getClassesWithCategoryAsync,
+  getDefinedInstVarCountsAsync,
+  getDefinedClassVarCountsAsync,
+  getClassVersionsAsync,
   getDictionaryNames,
+  getDictionaryNamesAsync,
+  getAllClassNames,
+  getClassNameEntriesForAsync,
 } from '../../browserQueries';
 import { logWarning } from '../../gciLog';
 import { GCI_ERR_OP_IN_PROGRESS } from '../../gciConstants';
@@ -55,6 +70,11 @@ const hierarchyOf = (className: string) => [
   { className, dictName: 'UserGlobals', kind: 'self' as const, binding: 'bound' as const },
 ];
 const busy = () => new BrowserQueryError('busy', GCI_ERR_OP_IN_PROGRESS);
+const gammaNode = () =>
+  new HierarchyItem('Gamma', 'UserGlobals', 'ancestor', 0, true, undefined, 1);
+// The selected class's own row, as the Hierarchy pane shows it.
+const selfRow = (ctl: ExplorerController) =>
+  ctl.hierarchyChildren().find((row) => row.role === 'self')!;
 
 let sessionBusy = false;
 
@@ -73,7 +93,23 @@ beforeEach(() => {
     if (sessionBusy) throw busy();
     return hierarchyOf(className);
   });
+  const answerUnlessBusy =
+    <T>(answer: () => T) =>
+    async () => {
+      if (sessionBusy) throw busy();
+      return answer();
+    };
+  vi.mocked(getClassesWithCategoryAsync).mockImplementation(answerUnlessBusy(() => []));
+  vi.mocked(getDefinedInstVarCountsAsync).mockImplementation(answerUnlessBusy(() => new Map()));
+  vi.mocked(getDefinedClassVarCountsAsync).mockImplementation(answerUnlessBusy(() => new Map()));
+  vi.mocked(getClassVersionsAsync).mockImplementation(answerUnlessBusy(() => new Map()));
+  vi.mocked(getDictionaryNamesAsync).mockImplementation(answerUnlessBusy(() => ['UserGlobals']));
+  vi.mocked(getClassNameEntriesForAsync).mockImplementation(answerUnlessBusy(() => []));
 });
+
+// Lets time pass beyond the moment one click's two reports arrive in, so a click made
+// after it is a click of its own. The clock must be faked with `toFake: ['Date']`.
+const nextClickLater = () => vi.setSystemTime(Date.now() + SECOND_REPORT_MS + 1);
 
 afterEach(() => {
   vi.useRealTimers();
@@ -112,13 +148,14 @@ function controllerOnClass(className: string) {
   const sessionManager = { getSelectedSession: () => session } as unknown as SessionManager;
   const ctl = new ExplorerController(sessionManager);
   const views = fakeViews();
-  const { klass } = views;
+  const { klass, hierarchy } = views;
   ctl.setViews(views as never);
   ctl.state.dictName = 'UserGlobals';
   ctl.state.dictIndex = 1;
   ctl.selectClass(new ClassItem(className), false);
   klass.reveal.mockClear();
-  return { ctl, klass };
+  hierarchy.reveal.mockClear();
+  return { ctl, klass, hierarchy };
 }
 
 describe('a class click', () => {
@@ -239,11 +276,13 @@ describe('a class click while the session is busy', () => {
   });
 
   it('lets the same class be clicked again once the session is free', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     const { ctl } = controllerOnClass('Alpha');
     sessionBusy = true;
     ctl.handleClassClick('Beta');
     await settle();
     sessionBusy = false;
+    nextClickLater();
 
     ctl.handleClassClick('Beta');
     await settle();
@@ -260,6 +299,7 @@ describe('a class click while the session is busy', () => {
     ctl.handleClassClick('Beta');
     await settle();
     sessionBusy = false;
+    nextClickLater();
 
     ctl.handleClassClick('Beta');
     await settle();
@@ -285,6 +325,54 @@ describe('a class click while the session is busy', () => {
 
     expect(logWarning).not.toHaveBeenCalled();
   });
+});
+
+// VS Code reports one click twice, as a selection change and through the row's command,
+// in no promised order. A busy session refuses the first report's read almost at once, so
+// the click is already dropped when the second report arrives.
+describe('a class click refused before VS Code has reported it twice', () => {
+  // Frozen so the two reports fall inside the window however slow the runner.
+  beforeEach(() => vi.useFakeTimers({ toFake: ['Date'] }));
+
+  const reportOrders = [
+    [
+      'selection first',
+      async (ctl: ExplorerController) => {
+        await ctl.selectClassFromTree(new ClassItem('Beta'));
+        ctl.handleClassClick('Beta');
+        await settle();
+      },
+    ],
+    [
+      'row command first',
+      async (ctl: ExplorerController) => {
+        ctl.handleClassClick('Beta');
+        await settle();
+        await ctl.selectClassFromTree(new ClassItem('Beta'));
+      },
+    ],
+  ] as const;
+
+  for (const [order, clickReportedTwice] of reportOrders) {
+    it(`reads the class once (${order})`, async () => {
+      const { ctl } = controllerOnClass('Alpha');
+      sessionBusy = true;
+
+      await clickReportedTwice(ctl);
+
+      expect(methodsReadFor()).toEqual(['Beta']);
+    });
+
+    it(`moves the highlight back once (${order})`, async () => {
+      const { ctl, klass } = controllerOnClass('Alpha');
+      sessionBusy = true;
+
+      await clickReportedTwice(ctl);
+
+      expect(klass.reveal).toHaveBeenCalledTimes(1);
+      expect(ctl.state.className).toBe('Alpha');
+    });
+  }
 });
 
 describe('the selected class double-clicked while a run holds the session', () => {
@@ -398,11 +486,13 @@ describe('clicks made before the previous one answers', () => {
     const beta = methodsHeldBack('Beta');
     const click = ctl.selectClassFromTree(new ClassItem('Beta'));
     await settle();
-    ctl.selectHierarchyNode(new HierarchyItem('Gamma', 'UserGlobals', 'ancestor', 0, true));
+    const jump = ctl.selectHierarchyNode(
+      new HierarchyItem('Gamma', 'UserGlobals', 'ancestor', 0, true),
+    );
     await settle();
 
     beta.answer();
-    await click;
+    await Promise.all([click, jump]);
 
     expect(ctl.state.className).toBe('Gamma');
   });
@@ -611,5 +701,301 @@ describe('a class click whose hierarchy fails for another reason', () => {
 
     expect(ctl.state.className).toBe('Beta');
     expect(ctl.hierarchyChildren()).toEqual([]);
+  });
+});
+
+// While another call holds the session, GemStone refuses every call that blocks VS Code.
+function blockingReadsRefused() {
+  for (const read of [
+    getClassesWithCategory,
+    getClassEnvironments,
+    getClassHierarchy,
+    getDictionaryNames,
+    getAllClassNames,
+  ])
+    vi.mocked(read)
+      .mockClear()
+      .mockImplementation(() => {
+        throw busy();
+      });
+}
+
+// A class click holds the session while it loads, so every blocking read is refused.
+describe('a Hierarchy node clicked while a class click loads', () => {
+  async function hierarchyClickDuringClassClick() {
+    const { ctl, klass } = controllerOnClass('Alpha');
+    blockingReadsRefused();
+    const beta = methodsHeldBack('Beta');
+    const classClick = ctl.selectClassFromTree(new ClassItem('Beta'));
+    await settle();
+    const hierarchyClick = ctl.selectHierarchyNode(
+      new HierarchyItem('Gamma', 'UserGlobals', 'ancestor', 0, true, undefined, 1),
+    );
+    await settle();
+    return { ctl, klass, beta, classClick, hierarchyClick };
+  }
+
+  it("selects the node's class once the class click has finished", async () => {
+    const { ctl, beta, classClick, hierarchyClick } = await hierarchyClickDuringClassClick();
+
+    beta.answer();
+    await Promise.all([classClick, hierarchyClick]);
+
+    expect(ctl.state.className).toBe('Gamma');
+    expect(ctl.methodCategories(false).map((c) => c.label)).toContain('Gamma methods');
+  });
+
+  it('shows no busy notice', async () => {
+    const { beta, classClick, hierarchyClick } = await hierarchyClickDuringClassClick();
+
+    beta.answer();
+    await Promise.all([classClick, hierarchyClick]);
+
+    expect(window.showWarningMessage).not.toHaveBeenCalled();
+  });
+
+  it("reads the node's class without a call that blocks VS Code", async () => {
+    const { beta, classClick, hierarchyClick } = await hierarchyClickDuringClassClick();
+
+    beta.answer();
+    await Promise.all([classClick, hierarchyClick]);
+
+    for (const read of [
+      getClassesWithCategory,
+      getClassEnvironments,
+      getClassHierarchy,
+      getDictionaryNames,
+      getAllClassNames,
+    ])
+      expect(read).not.toHaveBeenCalled();
+  });
+
+  it('gives way to a class click made after it', async () => {
+    const { ctl, beta, classClick, hierarchyClick } = await hierarchyClickDuringClassClick();
+    const later = ctl.selectClassFromTree(new ClassItem('Delta'));
+
+    beta.answer();
+    await Promise.all([classClick, hierarchyClick, later]);
+
+    expect(ctl.state.className).toBe('Delta');
+  });
+});
+
+describe('a Hierarchy node clicked while a run holds the session', () => {
+  it('leaves the previous class and its methods selected', async () => {
+    const { ctl } = controllerOnClass('Alpha');
+    sessionBusy = true;
+
+    await ctl.selectHierarchyNode(
+      new HierarchyItem('Gamma', 'UserGlobals', 'ancestor', 0, true, undefined, 1),
+    );
+
+    expect(ctl.state.className).toBe('Alpha');
+    expect(ctl.methodCategories(false).map((c) => c.label)).toContain('Alpha methods');
+  });
+
+  it('adds no notice of its own to the busy notice', async () => {
+    const { ctl } = controllerOnClass('Alpha');
+    sessionBusy = true;
+    blockingReadsRefused();
+
+    await ctl.selectHierarchyNode(
+      new HierarchyItem('Gamma', 'UserGlobals', 'ancestor', 0, true, undefined, 1),
+    );
+
+    expect(window.showWarningMessage).not.toHaveBeenCalled();
+    expect(logWarning).not.toHaveBeenCalled();
+  });
+});
+
+describe('a Hierarchy node clicked again once a run that refused it ends', () => {
+  it("selects the node's class", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { ctl } = controllerOnClass('Alpha');
+    sessionBusy = true;
+    blockingReadsRefused();
+    await ctl.selectHierarchyNode(gammaNode());
+    sessionBusy = false;
+    nextClickLater();
+
+    await ctl.selectHierarchyNode(gammaNode());
+
+    expect(ctl.state.className).toBe('Gamma');
+  });
+});
+
+describe('a class click and a Hierarchy click made one after the other', () => {
+  it('moves the Classes highlight back when a refused Hierarchy click replaces the class click', async () => {
+    const { ctl, klass } = controllerOnClass('Alpha');
+    sessionBusy = true;
+    blockingReadsRefused();
+
+    await Promise.all([
+      ctl.selectClassFromTree(new ClassItem('Beta')),
+      ctl.selectHierarchyNode(gammaNode()),
+    ]);
+
+    expect(klass.reveal.mock.calls.at(-1)?.[0]).toMatchObject({ className: 'Alpha' });
+  });
+
+  it('moves the Hierarchy highlight back when a refused class click replaces the Hierarchy click', async () => {
+    const { ctl, hierarchy } = controllerOnClass('Alpha');
+    sessionBusy = true;
+    blockingReadsRefused();
+
+    await Promise.all([
+      ctl.selectHierarchyNode(gammaNode()),
+      ctl.selectClassFromTree(new ClassItem('Beta')),
+    ]);
+
+    expect(hierarchy.reveal.mock.calls.at(-1)?.[0]).toMatchObject({ className: 'Alpha' });
+  });
+
+  it('moves the Hierarchy highlight back when the user clicks back to the selected class', async () => {
+    const { ctl, hierarchy } = controllerOnClass('Alpha');
+    const gamma = methodsHeldBack('Gamma');
+    const hierarchyClick = ctl.selectHierarchyNode(gammaNode());
+    await settle();
+
+    await ctl.selectClassFromTree(new ClassItem('Alpha'));
+    gamma.answer();
+    await hierarchyClick;
+
+    expect(ctl.state.className).toBe('Alpha');
+    expect(hierarchy.reveal.mock.calls.at(-1)?.[0]).toMatchObject({ className: 'Alpha' });
+  });
+
+  it('reads a class clicked while a Hierarchy node of the same name in another dictionary loads', async () => {
+    const { ctl } = controllerOnClass('Alpha');
+    vi.mocked(getDictionaryNamesAsync).mockResolvedValue(['UserGlobals', 'Globals']);
+    const gamma = methodsHeldBack('Gamma');
+    const hierarchyClick = ctl.selectHierarchyNode(
+      new HierarchyItem('Gamma', 'Globals', 'ancestor', 0, true, undefined, 2),
+    );
+    await settle();
+
+    const classClick = ctl.selectClassFromTree(new ClassItem('Gamma'));
+    gamma.answer();
+    await Promise.all([hierarchyClick, classClick]);
+
+    expect(ctl.state).toMatchObject({ dictIndex: 1, className: 'Gamma' });
+  });
+});
+
+describe("a click back on the selected class's own Hierarchy row", () => {
+  it('cancels a Hierarchy click that is still loading', async () => {
+    const { ctl } = controllerOnClass('Alpha');
+    const gamma = methodsHeldBack('Gamma');
+    const hierarchyClick = ctl.selectHierarchyNode(gammaNode());
+    await settle();
+
+    await ctl.selectHierarchyNode(selfRow(ctl));
+    gamma.answer();
+    await hierarchyClick;
+
+    expect(ctl.state.className).toBe('Alpha');
+  });
+
+  it('does not cancel a Hierarchy click when the Explorer itself moves the highlight back to that row', async () => {
+    const { ctl, hierarchy } = controllerOnClass('Alpha');
+    const moveBack = highlightMoveHeldBack(hierarchy);
+    sessionBusy = true;
+    await ctl.selectHierarchyNode(new HierarchyItem('Beta', 'UserGlobals', 'subclass', -1, false));
+    sessionBusy = false;
+    const gamma = methodsHeldBack('Gamma');
+    const hierarchyClick = ctl.selectHierarchyNode(gammaNode());
+    await settle();
+
+    await ctl.selectHierarchyNode(selfRow(ctl));
+    gamma.answer();
+    moveBack.finish();
+    await hierarchyClick;
+
+    expect(ctl.state.className).toBe('Gamma');
+  });
+});
+
+describe("a Hierarchy node whose class can't be found", () => {
+  it('says so, keeps the selected class and moves the Hierarchy highlight back to it', async () => {
+    const { ctl, hierarchy } = controllerOnClass('Alpha');
+
+    await ctl.selectHierarchyNode(new HierarchyItem('Ghost', '', 'ancestor', 0, true));
+
+    expect(window.showWarningMessage).toHaveBeenCalledWith("Can't locate class Ghost.");
+    expect(ctl.state.className).toBe('Alpha');
+    expect(hierarchy.reveal.mock.calls.at(-1)?.[0]).toMatchObject({
+      className: 'Alpha',
+      role: 'self',
+    });
+  });
+});
+
+describe('a class click dropped long after it was made', () => {
+  it('lets the class be clicked again straight away', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { ctl } = controllerOnClass('Alpha');
+    const beta = methodsHeldBack('Beta');
+    const click = ctl.selectClassFromTree(new ClassItem('Beta'));
+    await settle();
+    vi.setSystemTime(Date.now() + 1000);
+    beta.refuse();
+    await click;
+    vi.mocked(getClassEnvironmentsAsync).mockImplementation(async (_s, _d, className) =>
+      methodsOf(className),
+    );
+
+    await ctl.selectClassFromTree(new ClassItem('Beta'));
+
+    expect(ctl.state.className).toBe('Beta');
+  });
+});
+
+describe('a Hierarchy node whose class is in another dictionary', () => {
+  it("selects the class with that dictionary's classes listed", async () => {
+    const { ctl } = controllerOnClass('Alpha');
+    vi.mocked(getDictionaryNamesAsync).mockResolvedValue(['UserGlobals', 'Globals']);
+    vi.mocked(getClassesWithCategoryAsync).mockImplementation(async (_s, d) =>
+      d === 2 ? [{ className: 'Object', category: 'Kernel', hasComment: false }] : [],
+    );
+
+    await ctl.selectHierarchyNode(
+      new HierarchyItem('Object', 'Globals', 'ancestor', 0, true, undefined, 2),
+    );
+
+    expect(ctl.state).toMatchObject({ dictName: 'Globals', dictIndex: 2, className: 'Object' });
+    expect(ctl.filteredCategoryPaths()).toEqual(['Kernel']);
+  });
+
+  it('finds the dictionary by the class when the node does not name one', async () => {
+    const { ctl } = controllerOnClass('Alpha');
+    vi.mocked(getClassNameEntriesForAsync).mockResolvedValue([
+      { dictIndex: 2, dictName: 'Globals', className: 'Object' },
+    ]);
+
+    await ctl.selectHierarchyNode(new HierarchyItem('Object', '', 'ancestor', 0, true));
+
+    expect(ctl.state).toMatchObject({ dictName: 'Globals', dictIndex: 2, className: 'Object' });
+  });
+});
+
+describe('a method row of the selected class clicked while a class click loads', () => {
+  it('opens the method without a call that blocks VS Code', async () => {
+    const { ctl } = controllerOnClass('Alpha');
+    const beta = methodsHeldBack('Beta');
+    const click = ctl.selectClassFromTree(new ClassItem('Beta'));
+    await settle();
+    vi.mocked(getClassEnvironments).mockClear();
+    vi.mocked(getClassHierarchy).mockClear();
+    vi.mocked(getClassesWithCategory).mockClear();
+    const method = { selector: 'foo', category: 'Alpha methods', overrideBits: 0, sessionBit: 0 };
+
+    await ctl.openClickedMethod(new MethodItem(false, method));
+    beta.answer();
+    await click;
+
+    expect(workspace.openTextDocument).toHaveBeenCalledTimes(1);
+    expect(getClassEnvironments).not.toHaveBeenCalled();
+    expect(getClassHierarchy).not.toHaveBeenCalled();
+    expect(getClassesWithCategory).not.toHaveBeenCalled();
   });
 });

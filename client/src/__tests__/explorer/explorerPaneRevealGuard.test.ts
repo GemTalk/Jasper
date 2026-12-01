@@ -16,19 +16,38 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
-vi.mock('../../browserQueries', () => ({
-  getAllClassNames: vi.fn(() => []),
-  getClassesWithCategory: vi.fn(() => []),
-  getClassEnvironments: vi.fn(() => []),
-  getDictionaryNames: vi.fn(() => ['UserGlobals']),
-  getDefinedInstVarCounts: vi.fn(() => new Map()),
-  getDefinedClassVarCounts: vi.fn(() => new Map()),
-  getClassHierarchy: vi.fn(() => []),
-  getClassDescendantNames: vi.fn(() => []),
-  getMethodInstVarAccess: vi.fn(() => []),
-  isKernelClass: vi.fn(() => false),
-  getClassVersions: vi.fn(() => new Map()),
-}));
+vi.mock('../../browserQueries', () => {
+  const blocking = {
+    getAllClassNames: vi.fn(() => []),
+    getClassesWithCategory: vi.fn(() => []),
+    getClassEnvironments: vi.fn(() => []),
+    getDictionaryNames: vi.fn(() => ['UserGlobals']),
+    getDefinedInstVarCounts: vi.fn(() => new Map()),
+    getDefinedClassVarCounts: vi.fn(() => new Map()),
+    getClassHierarchy: vi.fn(() => []),
+    getClassDescendantNames: vi.fn(() => []),
+    getMethodInstVarAccess: vi.fn(() => []),
+    isKernelClass: vi.fn(() => false),
+    getClassVersions: vi.fn(() => new Map()),
+  };
+  const answeredLike =
+    <A extends unknown[], R>(read: (...args: A) => R) =>
+    async (...args: A) =>
+      read(...args);
+  return {
+    ...blocking,
+    getDictionaryNamesAsync: vi.fn(answeredLike(blocking.getDictionaryNames)),
+    getClassNameEntriesForAsync: vi.fn(async (_session: unknown, className: string) =>
+      blocking.getAllClassNames().filter((e: { className: string }) => e.className === className),
+    ),
+    getClassesWithCategoryAsync: vi.fn(answeredLike(blocking.getClassesWithCategory)),
+    getClassEnvironmentsAsync: vi.fn(answeredLike(blocking.getClassEnvironments)),
+    getClassHierarchyAsync: vi.fn(answeredLike(blocking.getClassHierarchy)),
+    getDefinedInstVarCountsAsync: vi.fn(answeredLike(blocking.getDefinedInstVarCounts)),
+    getDefinedClassVarCountsAsync: vi.fn(answeredLike(blocking.getDefinedClassVarCounts)),
+    getClassVersionsAsync: vi.fn(answeredLike(blocking.getClassVersions)),
+  };
+});
 vi.mock('../../gciLog', () => ({
   logInfo: vi.fn(),
   logWarning: vi.fn(),
@@ -134,8 +153,8 @@ describe('a cascade navigation leaves closed panes closed', () => {
     collapse(panes, 'dict', 'category', 'klass');
     vi.clearAllMocks();
 
-    ctl.selectHierarchyNode(new HierarchyItem(SUPER, DICT, 'ancestor', 0, true));
-    await vi.waitFor(() => expect(ctl.state.className).toBe(SUPER));
+    await ctl.selectHierarchyNode(new HierarchyItem(SUPER, DICT, 'ancestor', 0, true));
+    expect(ctl.state.className).toBe(SUPER);
 
     // The navigation happened — only the highlight was withheld.
     expect(panes.klass.reveal).not.toHaveBeenCalled();
@@ -149,8 +168,8 @@ describe('a cascade navigation leaves closed panes closed', () => {
     seedHierarchy(ctl);
     vi.clearAllMocks();
 
-    ctl.selectHierarchyNode(new HierarchyItem(SUPER, DICT, 'ancestor', 0, true));
-    await vi.waitFor(() => expect(ctl.state.className).toBe(SUPER));
+    await ctl.selectHierarchyNode(new HierarchyItem(SUPER, DICT, 'ancestor', 0, true));
+    expect(ctl.state.className).toBe(SUPER);
 
     await vi.waitFor(() => expect(panes.klass.reveal).toHaveBeenCalled());
     expect(panes.dict.reveal).toHaveBeenCalled();
@@ -163,8 +182,8 @@ describe('a cascade navigation leaves closed panes closed', () => {
     collapse(panes, 'klass');
     vi.clearAllMocks();
 
-    ctl.selectHierarchyNode(new HierarchyItem(SUPER, DICT, 'ancestor', 0, true));
-    await vi.waitFor(() => expect(ctl.state.className).toBe(SUPER));
+    await ctl.selectHierarchyNode(new HierarchyItem(SUPER, DICT, 'ancestor', 0, true));
+    expect(ctl.state.className).toBe(SUPER);
 
     // A class landing asks for focus:true; withholding the reveal is what keeps
     // the arrow keys walking the hierarchy the user was reading.
