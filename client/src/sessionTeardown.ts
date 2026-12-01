@@ -5,7 +5,7 @@ import { EnhancedInspector } from './enhancedInspector/enhancedInspector';
 import { BasicInspector } from './basicInspector/basicInspector';
 import { DebuggerPanel } from './debugger/debuggerPanel';
 import { SystemBrowser } from './systemBrowser';
-import { GlobalsBrowser } from './globalsBrowser';
+import { GlobalsBrowser } from './globalsBrowser/globalsBrowser';
 import { CommentBrowser } from './commentBrowser';
 import { forgetSessionAutoCommit } from './autoCommit/autoCommitState';
 

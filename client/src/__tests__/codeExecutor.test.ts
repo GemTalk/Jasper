@@ -342,6 +342,32 @@ describe('CodeExecutor', () => {
     setRunInProgressHandler(undefined);
   });
 
+  describe('inspecting in a given session', () => {
+    it('runs in the session it was given, not the selected one', async () => {
+      const otherGci = makeGci();
+      // A refused start ends the inspection there; what matters is where it was sent.
+      otherGci.GciTsNbExecute.mockReturnValue({
+        success: false,
+        err: { number: 2203, message: 'operation in progress' },
+      });
+      const other = fakeActiveSession({
+        id: 2,
+        gci: otherGci,
+        handle: {},
+        login: { label: 'Other', gs_user: 'DataCurator' },
+        stoneVersion: '3.7.2',
+      });
+      forgetSession(other.id);
+
+      await executor.inspectExpressionIn(other, 'UserGlobals at: #X', 'X (UserGlobals)');
+
+      expect(otherGci.GciTsNbExecute).toHaveBeenCalledOnce();
+      expect(otherGci.GciTsNbExecute.mock.calls[0]).toContain('UserGlobals at: #X');
+      expect(gci.GciTsNbExecute).not.toHaveBeenCalled();
+      expect(sessionManager.resolveSession).not.toHaveBeenCalled();
+    });
+  });
+
   // ── Auto-commit (issue #254) ───────────────────────────────
 
   /**

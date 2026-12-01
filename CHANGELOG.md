@@ -4,6 +4,10 @@ All notable changes to the **GemStone Smalltalk** extension will be documented i
 
 ## [Unreleased]
 
+### Added
+
+- **Show Globals on a dictionary in the GemStone Explorer.** Right-click a dictionary in the Dictionaries pane and choose **Show Globals** to open a tab listing every global in it that isn't a class, with its name, class, OOP and value. Each dictionary gets its own tab, so two can sit side by side; showing the same dictionary again brings its tab forward with fresh values. An abort re-reads every open tab. Double-click a row, or right-click it and choose **Inspect**, to inspect that global. It is always the one in that tab's dictionary and session, even when an earlier dictionary in the symbol list holds a global of the same name. ([#727](https://github.com/GemTalk/Jasper/issues/727))
+
 ### Fixed
 
 - **The senders and implementors CodeLens no longer shows `0` when it couldn't count.** This is the line of grey links (`3 senders`, `2 implementors`) above each Topaz `method:` block in a `.gs`, `.tpz` or `.gst` file or an unsaved Smalltalk editor. When counting failed, for example on a lost connection to the gem, or in only some environments up to **`gemstone.maxEnvironment`**, it showed `0` or a partial total. It now shows no number, and hovering over the link says why. The links in a selector's hover pop-up do the same. ([#911](https://github.com/GemTalk/Jasper/issues/911))

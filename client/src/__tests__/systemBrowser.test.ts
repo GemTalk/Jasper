@@ -37,7 +37,7 @@ vi.mock('../undo/queries/classSlotQueries', () => ({
   releaseStashKeys: vi.fn(),
 }));
 
-vi.mock('../globalsBrowser', () => ({
+vi.mock('../globalsBrowser/globalsBrowser', () => ({
   GlobalsBrowser: {
     showOrUpdate: vi.fn().mockResolvedValue(undefined),
     disposeForSession: vi.fn(),
@@ -98,7 +98,7 @@ import { captureMethodSlots } from '../undo/queries/methodSlotQueries';
 import { captureDictionary } from '../undo/queries/dictionaryQueries';
 import { captureClassSlots } from '../undo/queries/classSlotQueries';
 import { peekUndoEntry, resetUndoStacks } from '../undo/undoStack';
-import { GlobalsBrowser } from '../globalsBrowser';
+import { GlobalsBrowser } from '../globalsBrowser/globalsBrowser';
 import { ClassBrowser } from '../classBrowser';
 import { CommentBrowser } from '../commentBrowser';
 import type { ActiveSession } from '../sessionManager';
@@ -314,7 +314,7 @@ describe('SystemBrowser', () => {
     });
 
     vi.mocked(queries.getDictionaryNames).mockReturnValue(['UserGlobals', 'Globals']);
-    vi.mocked(queries.getGlobalsForDictionary).mockReturnValue([]);
+    vi.mocked(queries.getGlobalsForDictionary).mockResolvedValue([]);
     vi.mocked(queries.getDictionaryEntries).mockReturnValue([
       { isClass: true, category: 'Kernel', name: 'Array' },
       { isClass: true, category: 'Kernel', name: 'Set' },

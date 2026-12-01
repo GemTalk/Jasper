@@ -147,6 +147,7 @@ import { refreshUndoUi } from './undo/undoUi';
 import { undoLastCommand } from './undo/undoLastCommand';
 import { FS_CHANGED_COMMAND, SEARCH_RESYNC_COMMAND } from './undo/afterUndo';
 import { resyncEditorsAfterAbort } from './afterAbort';
+import { GlobalsBrowser } from './globalsBrowser/globalsBrowser';
 import { clearUndoStack, onUndoStackChanged } from './undo/undoStack';
 import {
   AUTO_COMMIT_NEEDS_AUTO_BEGIN,
@@ -2003,6 +2004,7 @@ export function activate(context: vscode.ExtensionContext) {
     if (viewReplaced) autoCommitTransactionSettled(session.id);
     await exportManager.refreshSession(session);
     SystemBrowser.refresh(session.id);
+    void GlobalsBrowser.refreshForSession(session.id);
     // The new view can hold classes/globals/dicts committed by other sessions —
     // rebuild an open GemStone Search's cached corpora so they show up, and drop
     // the cached ClassOrganizer whose class list they would be searched against.
@@ -3225,19 +3227,10 @@ export function activate(context: vscode.ExtensionContext) {
       },
     ),
 
-    vscode.commands.registerCommand(
-      'gemstone.inspectGlobal',
-      async (args: { className: string }) => {
-        // Inspecting the same global twice from the Globals view focuses the
-        // panel it already opened rather than adding a duplicate editor tab for
-        // the one object — the classic Inspector tree's reveal-existing rule,
-        // which only ever applied to this command. See revealInspect: the
-        // Enhanced Inspector was excluded from it then and still is.
-        const selected = sessionManager.getSelectedSession();
-        if (selected && revealInspect(selected, args.className)) return;
-        await codeExecutor.inspectExpression(args.className, args.className);
-      },
-    ),
+    GlobalsBrowser.registerCommands({
+      reveal: revealInspect,
+      inspect: (session, code, label) => codeExecutor.inspectExpressionIn(session, code, label),
+    }),
 
     vscode.commands.registerCommand(
       'gemstone.sendersOfSelector',
