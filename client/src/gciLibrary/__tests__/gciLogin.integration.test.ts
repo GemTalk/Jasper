@@ -6,13 +6,6 @@ import { requireParsedStoneNrs, resolveTestConnection } from '../../__tests__/te
 import { gemNrsFor, stoneNrsFor } from '../../loginTypes';
 import { explainLoginFailure, LOGIN_ERRORS } from '../../loginFailureMessage';
 import { requireGciCapability } from './requireGciCapability';
-import {
-  reportFailedLogin,
-  reportSession,
-  reportSessionClosed,
-  waitForRoomToLogIn,
-} from '../../__tests__/sessionGateClient';
-import { LOGIN_SERIAL_CODE } from '../../__tests__/sessionGateLedger';
 
 /**
  * The raw GCI login entry points (GciTsLogin, GciTsLogin_, GciTsNbLogin,
@@ -47,16 +40,9 @@ describe('GCI login (integration)', () => {
   // live, unarmed one. As strict as the harness's own `armCommitGuard`: a
   // guard that was already set is not this file's doing, so it fails too.
   // Either failure logs out first, so it doesn't leave the session open until
-  // the worker exits. It also reports the session to the session gate, or the
-  // failure when the login failed.
-  function armIfLive<T extends { session: unknown; err: unknown }>(
-    result: T,
-    startedAt: number,
-  ): T {
-    if (result.session === null) {
-      reportFailedLogin(startedAt, result.err);
-      return result;
-    }
+  // the worker exits.
+  function armIfLive<T extends { session: unknown; err: unknown }>(result: T): T {
+    if (result.session === null) return result;
     let armedNewly: boolean;
     try {
       armedNewly = gci.disableCommitsUntilLogout(result.session, COMMIT_GUARD_REASON);
@@ -74,20 +60,12 @@ describe('GCI login (integration)', () => {
         `gciLogin.integration.test: GemStone reports commits were already disabled on this fresh session, so the "no commits allowed" guard is not this file's doing. Usual causes: this user's UserProfile has "disableCommits" set, or the stone is mid-restore. Check the stone and the credentials in .env.test (or .env.test.local).`,
       );
     }
-    const serial = gci.executeAndFetchInteger(result.session, LOGIN_SERIAL_CODE);
-    serials.set(result.session, serial);
-    reportSession(serial);
     return result;
   }
-
-  // Each live session's login serial, for telling the session gate it logged out.
-  const serials = new Map<unknown, bigint>();
 
   function expectLiveSessionThenLogout(session: unknown) {
     expect(session).not.toBeNull();
     expect(gci.GciTsLogout(session).success).toBe(true);
-    const serial = serials.get(session);
-    if (serial !== undefined) reportSessionClosed(serial);
   }
 
   // Same 25ms cadence as sessionManager. The signal is the test's own, so a
@@ -104,13 +82,9 @@ describe('GCI login (integration)', () => {
   }
 
   // A non-blocking session is live only once polling reports success.
-  async function finishNbLogin(session: unknown, signal: AbortSignal, startedAt: number) {
+  async function finishNbLogin(session: unknown, signal: AbortSignal) {
     const finished = await pollNbLoginFinished(session, signal);
-    if (finished.result === 1) {
-      armIfLive({ session, err: undefined }, startedAt);
-    } else {
-      reportFailedLogin(startedAt, finished.err);
-    }
+    if (finished.result === 1) armIfLive({ session, err: undefined });
     return { session, ...finished };
   }
 
@@ -119,16 +93,12 @@ describe('GCI login (integration)', () => {
   // finishNbLogin): that is the guarantee lint gave before the calls moved in
   // here, and lint can't check it now.
   function gciTsLogin({ stone = stoneNrs, gem = gemNrs, password = gsPassword } = {}) {
-    waitForRoomToLogIn();
-    const startedAt = Date.now();
     // eslint-disable-next-line no-restricted-syntax -- this file's subject; the one GciTsLogin call site, armed by armIfLive
     const result = gci.GciTsLogin(stone, null, null, false, gem, gsUser, password, 0, 0);
-    return armIfLive(result, startedAt);
+    return armIfLive(result);
   }
 
   function gciTsLogin_() {
-    waitForRoomToLogIn();
-    const startedAt = Date.now();
     // eslint-disable-next-line no-restricted-syntax -- this file's subject; the one GciTsLogin_ call site, armed by armIfLive
     const result = gci.GciTsLogin_(
       stoneNrs,
@@ -142,12 +112,10 @@ describe('GCI login (integration)', () => {
       0,
       0,
     );
-    return armIfLive(result, startedAt);
+    return armIfLive(result);
   }
 
   async function gciTsNbLogin(signal: AbortSignal, { password = gsPassword } = {}) {
-    waitForRoomToLogIn();
-    const startedAt = Date.now();
     // eslint-disable-next-line no-restricted-syntax -- this file's subject; the one GciTsNbLogin call site, armed by finishNbLogin
     const { session } = gci.GciTsNbLogin(
       stoneNrs,
@@ -160,12 +128,10 @@ describe('GCI login (integration)', () => {
       0,
       0,
     );
-    return await finishNbLogin(session, signal, startedAt);
+    return await finishNbLogin(session, signal);
   }
 
   async function gciTsNbLogin_(signal: AbortSignal) {
-    waitForRoomToLogIn();
-    const startedAt = Date.now();
     // eslint-disable-next-line no-restricted-syntax -- this file's subject; the one GciTsNbLogin_ call site, armed by finishNbLogin
     const { session } = gci.GciTsNbLogin_(
       stoneNrs,
@@ -179,7 +145,7 @@ describe('GCI login (integration)', () => {
       0,
       0,
     );
-    return await finishNbLogin(session, signal, startedAt);
+    return await finishNbLogin(session, signal);
   }
 
   describe('successful login', () => {
