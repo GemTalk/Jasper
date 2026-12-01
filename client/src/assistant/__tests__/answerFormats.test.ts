@@ -5,6 +5,7 @@ import {
   answerClasses,
   answerSteps,
   answerBars,
+  answerLine,
   answerTable,
   CHART_SERIES_LIMIT,
   answerText,
@@ -52,8 +53,13 @@ describe('the formats an answer is offered in', () => {
 
     const counts = Object.values(menu).map((m) => m.suggested.length + m.more.length);
 
-    expect(new Set(counts)).toEqual(new Set([7]));
-    expect(menu.methods.more.map((f) => f.label)).toEqual(['Steps', 'Table', 'Bar Chart']);
+    expect(new Set(counts)).toEqual(new Set([8]));
+    expect(menu.methods.more.map((f) => f.label)).toEqual([
+      'Steps',
+      'Table',
+      'Bar Chart',
+      'Line Chart',
+    ]);
   });
 });
 
@@ -290,5 +296,81 @@ describe('a bar chart', () => {
     expect(needsAssistant(sides, 'barChart')).toBe(false);
     expect(needsAssistant(words, 'barChart')).toBe(true);
     expect(needsAssistant(classesAlone, 'barChart')).toBe(true);
+  });
+});
+
+describe('a line chart', () => {
+  const timings: AnswerData = {
+    kind: 'table',
+    title: 'Time to add',
+    columns: ['Elements', 'Set', 'Bag'],
+    rows: [
+      { cells: ['10,000', '12', '7'] },
+      { cells: ['1,000', '1', ''] },
+      { cells: ['5,000', '6', '3'] },
+    ],
+    chart: 'line',
+  };
+
+  it('shows first as a line chart when the assistant asked for one', () => {
+    expect(defaultFormat(timings)).toBe('lineChart');
+  });
+
+  it('draws a line for each column of numbers across the first column, in order of its numbers', () => {
+    const chart = answerLine(timings)!;
+
+    expect([chart.xColumn, chart.xKind, chart.series]).toEqual([
+      'Elements',
+      'number',
+      ['Set', 'Bag'],
+    ]);
+    expect(chart.rows.map((r) => [r.x, r.values])).toEqual([
+      [1000, [1, null]],
+      [5000, [6, 3]],
+      [10000, [12, 7]],
+    ]);
+  });
+
+  it('reads times as a stone prints them, microseconds and all', () => {
+    const sampled: AnswerData = {
+      ...timings,
+      columns: ['Time', 'Sessions'],
+      rows: [
+        { cells: ['2026-12-01T15:10:01.000123-08:00', '4'] },
+        { cells: ['2026-12-01T15:10:00.000123-08:00', '3'] },
+      ],
+    };
+
+    const chart = answerLine(sampled)!;
+
+    expect(chart.xKind).toBe('time');
+    expect(chart.rows.map((r) => r.values[0])).toEqual([3, 4]);
+    expect(chart.rows[1].x! - chart.rows[0].x!).toBe(1000);
+  });
+
+  it('keeps labels on the x axis in the order given', () => {
+    const steps: AnswerData = {
+      ...timings,
+      rows: [
+        { cells: ['small', '1', '1'] },
+        { cells: ['large', '9', '5'] },
+        { cells: ['medium', '4', '2'] },
+      ],
+    };
+
+    const chart = answerLine(steps)!;
+
+    expect([chart.xKind, chart.rows.map((r) => r.label)]).toEqual([
+      'label',
+      ['small', 'large', 'medium'],
+    ]);
+  });
+
+  it('asks the assistant for anything but a table of numbers', () => {
+    const words: AnswerData = { ...timings, rows: [{ cells: ['x', 'many', 'few'] }] };
+
+    expect(needsAssistant(timings, 'lineChart')).toBe(false);
+    expect(needsAssistant(words, 'lineChart')).toBe(true);
+    expect(needsAssistant(methods, 'lineChart')).toBe(true);
   });
 });

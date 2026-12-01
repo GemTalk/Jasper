@@ -3,11 +3,19 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import { chartHtml } from '../chartPage';
-import type { BarChart } from '../answerFormats';
+import type { BarChart, Chart } from '../answerFormats';
 
 interface ChartApi {
   onMessage(event: { data: unknown }): void;
-  state(): { orientation: string; mode: string; sort: string; hidden: number[] };
+  render(): void;
+  state(): {
+    orientation: string;
+    mode: string;
+    sort: string;
+    hidden: number[];
+    logScale: boolean;
+    steps: boolean;
+  };
 }
 interface ChartGlobal {
   wire(doc: Document, vscode: { postMessage(m: unknown): void }): ChartApi;
@@ -23,7 +31,7 @@ let posted: Array<Record<string, unknown>>;
 let api: ChartApi;
 
 /** The chart tab's page, as chartPanel.ts serves it, without its inlined script. */
-function mount(chart: BarChart): void {
+function mount(chart: Chart): void {
   const html = chartHtml();
   document.body.innerHTML = html.slice(html.indexOf('<body>') + 6, html.indexOf('<script'));
   posted = [];
@@ -179,5 +187,119 @@ describe('the axis', () => {
   it('ends on a round number at or past the largest bar', () => {
     expect(chartView().niceTicks(1205)).toEqual([0, 250, 500, 750, 1000, 1250]);
     expect(chartView().niceTicks(48)).toEqual([0, 10, 20, 30, 40, 50]);
+  });
+});
+
+describe('a line chart in its own tab', () => {
+  const timings: Chart = {
+    type: 'line',
+    title: 'Time to add',
+    subtitle: 'Milliseconds',
+    xColumn: 'Elements',
+    xKind: 'number',
+    series: ['Set', 'Bag'],
+    rows: [
+      { label: '1000', x: 1000, values: [1, 2] },
+      { label: '5000', x: 5000, values: [6, null] },
+      { label: '10000', x: 10000, values: [120, 7] },
+    ],
+  };
+  const lines = () => document.querySelectorAll('#plot .series-line');
+
+  beforeEach(() => mount(timings));
+
+  it('draws a line per series with a marker at each value, and offers no bar controls', () => {
+    expect(lines()).toHaveLength(2);
+    expect(document.querySelectorAll('#plot circle')).toHaveLength(5);
+    expect(document.getElementById('barTools')!.hidden).toBe(true);
+    expect(document.getElementById('lineTools')!.hidden).toBe(false);
+  });
+
+  it('breaks a line where a value is missing', () => {
+    const bag = document.querySelector('#plot .series-line[data-series="1"]')!.getAttribute('d')!;
+
+    expect(bag.match(/M/g)).toHaveLength(2);
+  });
+
+  it('names a few lines at their ends, and in a legend in their own order', () => {
+    expect(
+      [...document.querySelectorAll('#plot .end-label')].map((t) => t.textContent).sort(),
+    ).toEqual(['Bag', 'Set']);
+    expect(legend()).toEqual(['Set', 'Bag']);
+  });
+
+  it('puts the legend under the chart in a narrow tab', () => {
+    Object.defineProperty(document.getElementById('plot')!, 'clientWidth', { value: 400 });
+
+    api.render();
+
+    const first = document.querySelector('.legend-item rect')!;
+    expect(first.getAttribute('x')).toBe('0');
+    expect(document.querySelector('#plot svg')!.getAttribute('width')).toBe('400');
+  });
+
+  it('hides a line from its legend entry', () => {
+    document.querySelector('.legend-item[data-series="0"]')!.dispatchEvent(new MouseEvent('click'));
+
+    expect(lines()).toHaveLength(1);
+  });
+
+  it('spaces the values by powers of ten from Log scale', () => {
+    button('#logScale').click();
+
+    expect(api.state().logScale).toBe(true);
+    expect(texts()).toEqual(expect.arrayContaining(['1', '10', '100', '1,000']));
+  });
+
+  it('names every line’s value at the point nearest the pointer', () => {
+    document
+      .querySelector('#plot .crosshair')!
+      .dispatchEvent(new MouseEvent('mousemove', { clientX: 0, clientY: 10 }));
+
+    const tip = document.getElementById('tip')!;
+    expect(tip.hidden).toBe(false);
+    expect(tip.textContent).toContain('Elements 1,000');
+    expect(tip.textContent).toContain('Set1');
+    expect(tip.textContent).toContain('Bag2');
+  });
+});
+
+describe('a count sampled over time', () => {
+  const t0 = Date.parse('2026-12-01T15:10:00');
+  const sessions: Chart = {
+    type: 'line',
+    title: 'Sessions',
+    xColumn: 'Time',
+    xKind: 'time',
+    series: ['Sessions'],
+    rows: Array.from({ length: 20 }, (_, i) => ({
+      label: String(i),
+      x: t0 + i * 1000,
+      values: [i % 7 === 0 ? 3 : 4],
+    })),
+  };
+  const path = () => document.querySelector('#plot .series-line')!.getAttribute('d')!;
+
+  beforeEach(() => mount(sessions));
+
+  it('steps from one value to the next, as a count does, and draws straight lines from Steps', () => {
+    const stepped = path();
+
+    button('#steps').click();
+
+    expect(stepped).toContain('H');
+    expect(path()).not.toContain('H');
+    expect(api.state().steps).toBe(false);
+  });
+
+  it('leaves the markers off a dense line, and marks the value at the pointer', () => {
+    const markers = document.querySelectorAll('#plot circle').length;
+
+    document
+      .querySelector('#plot .crosshair')!
+      .dispatchEvent(new MouseEvent('mousemove', { clientX: 0, clientY: 10 }));
+
+    expect(markers).toBe(0);
+    expect(document.querySelectorAll('#plot .focus-dot')).toHaveLength(1);
   });
 });

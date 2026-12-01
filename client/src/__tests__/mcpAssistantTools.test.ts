@@ -62,6 +62,7 @@ const UI_TOOLS = [
   'show_classes_in_search',
   'show_example_in_workspace',
   'show_hierarchy_in_search',
+  'show_line_chart_in_jasper',
   'show_methods_in_search',
   'show_regex_source_search',
   'show_table_in_jasper',
@@ -197,5 +198,18 @@ describe("the assistant's tools that show answers in Jasper", () => {
     const [, columns, rows, chart, layout] = vi.mocked(ui.showTable).mock.calls[0];
     expect([columns, rows[0].cells, chart]).toEqual([['Class', 'Instances'], ['Set', '30'], 'bar']);
     expect(layout).toEqual({ subtitle: 'Instances of each class', orientation: 'horizontal' });
+  });
+
+  it('show a line chart from rows whose first column is x', async () => {
+    stoneAnswers([[TABLE, '0\t\t\t0\t1000\t12\nMETHODS\nTOTAL\t1\n']]);
+
+    await tools.get('show_line_chart_in_jasper')!({
+      title: 'Time to add',
+      columns: ['Elements', 'Milliseconds'],
+      code: 'x',
+    });
+
+    const [, columns, , chart] = vi.mocked(ui.showTable).mock.calls[0];
+    expect([columns, chart]).toEqual([['Elements', 'Milliseconds'], 'line']);
   });
 });

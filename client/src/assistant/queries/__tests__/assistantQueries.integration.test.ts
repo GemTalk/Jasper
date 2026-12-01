@@ -16,6 +16,7 @@ import { superclassChains } from '../hierarchy';
 import { startingPoints } from '../startingPoints';
 import { checkExample } from '../checkExample';
 import { tableFromCode } from '../tableFromCode';
+import { cellTime } from '../../answerFormats';
 
 describe("the assistant's queries (integration)", () => {
   let gci: GciLibrary;
@@ -157,5 +158,14 @@ describe("the assistant's queries (integration)", () => {
     const { rows, total } = tableFromCode(execute, '(1 to: 30) asArray', 10);
 
     expect([rows.length, total]).toEqual([10, 30]);
+  });
+
+  it('prints a time in a table cell as a line chart can read it', () => {
+    const { rows } = tableFromCode(execute, '{ { DateAndTime now. 1 } }');
+
+    const ms = cellTime(rows[0].cells[0]);
+
+    expect(ms).toBeDefined();
+    expect(Math.abs(ms! - Date.now())).toBeLessThan(24 * 3600 * 1000);
   });
 });

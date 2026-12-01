@@ -654,7 +654,8 @@ export function answerResults(
       return trailResults(answerSteps(data), sessionId);
     case 'table':
     case 'barChart':
-      // A bar chart opens in a chart tab of its own (see chartPanel.ts); its rows here are its table.
+    case 'lineChart':
+      // A chart opens in a chart tab of its own (see chartPanel.ts); its rows here are its table.
       return tableResults(answerTable(data).rows, sessionId);
     case 'text':
       if (data.kind === 'table') return tableResults(data.rows, sessionId);

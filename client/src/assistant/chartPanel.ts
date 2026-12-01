@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import type { BarChart, TableRow } from './answerFormats';
+import type { Chart, TableRow } from './answerFormats';
 import { chartHtml } from './chartPage';
 
 export interface ChartPanelDeps {
@@ -15,7 +15,7 @@ type Inbound =
 
 interface OpenChart {
   panel: vscode.WebviewPanel;
-  chart: BarChart;
+  chart: Chart;
   source: string;
   when: string;
 }
@@ -30,7 +30,7 @@ export class ChartPanels {
   constructor(private readonly deps: ChartPanelDeps) {}
 
   /** Show `chart`, `source` naming where its numbers came from (the session) in its footer. */
-  show(chart: BarChart, source: string): void {
+  show(chart: Chart, source: string): void {
     const when = new Date().toLocaleString();
     const found = this.open.get(chart.title);
     if (found) {
@@ -76,7 +76,7 @@ export class ChartPanels {
         case 'ready':
           return this.post(entry);
         case 'open': {
-          const row = entry.chart.rows[m.index];
+          const row = entry.chart.type === 'line' ? undefined : entry.chart.rows[m.index];
           if (row?.opens) await this.deps.openRow({ cells: [row.label], opens: row.opens });
           return;
         }

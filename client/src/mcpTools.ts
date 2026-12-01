@@ -58,13 +58,13 @@ export interface McpUiHooks {
   showHierarchy(title: string, classes: ClassNameEntry[], chains: ClassChain[]): Promise<string>;
   /** The methods to read, in order, to see how something works, each with its note. */
   showTrail(title: string, steps: FoundStep[]): Promise<string>;
-  /** Rows under `columns`, sortable by each; with `chart`, a stacked bar chart in a tab of its own,
-   *  laid out as `layout` says. */
+  /** Rows under `columns`, sortable by each; with `chart`, a stacked bar chart or a line chart in a
+   *  tab of its own, laid out as `layout` says. */
   showTable(
     title: string,
     columns: string[],
     rows: TableRow[],
-    chart?: 'bar',
+    chart?: 'bar' | 'line',
     layout?: { subtitle?: string; orientation?: 'vertical' | 'horizontal' },
   ): Promise<string>;
   showClass(className: string, dictName?: string): Promise<string>;
@@ -1030,7 +1030,7 @@ export function registerMcpTools(
         subtitle?: string;
         orientation?: 'vertical' | 'horizontal';
       },
-      chart?: 'bar',
+      chart?: 'bar' | 'line',
     ) =>
       uiTool(async () => {
         const session = getSession();
@@ -1090,6 +1090,29 @@ export function registerMcpTools(
           ),
       },
       async (args) => await showTableFromCode(args, 'bar'),
+    );
+
+    server.tool(
+      'show_line_chart_in_jasper',
+      'Show how numbers change as a line chart in an editor tab of its own, with an axis, a legend, ' +
+        'a crosshair tooltip and a log scale switch. Use it when the point of the answer is a trend: ' +
+        'a value sampled over time (sessions, cache use, object counts), or a cost as something ' +
+        'grows (how long an operation takes at each size). The first column is x: a number, a ' +
+        'DateAndTime, or a label in order; each other column of numbers is a line. To sample over ' +
+        'time, the code can wait between readings with `(Delay forMilliseconds: n) wait`, but keep ' +
+        'the whole run under 30 seconds, since the session is busy until it ends; to measure cost, ' +
+        'time each size with `Time millisecondsToRun: [...]`. ' +
+        TABLE_CODE,
+      {
+        ...tableArgs,
+        subtitle: z
+          .string()
+          .optional()
+          .describe(
+            'What the numbers measure and in what unit, e.g. "Milliseconds per 1,000 adds"',
+          ),
+      },
+      async (args) => await showTableFromCode(args, 'line'),
     );
 
     server.tool(

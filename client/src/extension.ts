@@ -192,7 +192,7 @@ import {
 import { provideDocumentFormattingEdits } from './formattingMiddleware';
 import { openExampleWorkspace, openWorkspace } from './workspace';
 import { HeldDisplay } from './assistant/heldDisplay';
-import { AnswerData, AnswerStore, answerBars, answerClasses } from './assistant/answerFormats';
+import { AnswerData, AnswerStore, answerChart, answerClasses } from './assistant/answerFormats';
 import { ChartPanels } from './assistant/chartPanel';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
 import { openScratchNotebook } from './scratchNotebook';
@@ -3757,7 +3757,7 @@ export function activate(context: vscode.ExtensionContext) {
       selectAnswerTab: (title) => void omniSearch.selectAnswerTab(title),
       revealChart: (title) => charts.reveal(title),
       showAnswerAs: async (data, format) => {
-        const chart = format === 'barChart' ? answerBars(data) : undefined;
+        const chart = answerChart(data, format);
         if (chart) return charts.show(chart, chartSource());
         let chains: ClassChain[] | undefined;
         if (format === 'hierarchy' && !(data.kind === 'classes' && data.chains)) {
@@ -3831,13 +3831,16 @@ export function activate(context: vscode.ExtensionContext) {
         const where = `in a new tab of the Assistant Results panel, titled "${title}"`;
         const data: AnswerData = { kind: 'table', title, columns, rows, chart, ...layout };
         answers.remember(data);
-        const bars = chart ? answerBars(data) : undefined;
-        if (bars) {
+        const drawn = chart
+          ? answerChart(data, chart === 'line' ? 'lineChart' : 'barChart')
+          : undefined;
+        if (drawn) {
           const inTab = `in an editor tab titled "${title}"`;
+          const what = `a ${chart} chart of ${rows.length} rows`;
           return await heldDisplay.show(async () => {
-            charts.show(bars, chartSource());
-            return `Showing a bar chart of ${rows.length} rows ${inTab}.`;
-          }, `Will show a bar chart of ${rows.length} rows ${inTab}, ${whenAnswered}.`);
+            charts.show(drawn, chartSource());
+            return `Showing ${what} ${inTab}.`;
+          }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
         }
         const as = chart ? 'as a table, since no column holds numbers to chart' : 'as a table';
         return await heldDisplay.show(async () => {

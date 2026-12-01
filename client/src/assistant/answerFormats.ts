@@ -29,7 +29,7 @@ export type AnswerData =
       columns: readonly string[];
       rows: readonly TableRow[];
       /** Shown first as a bar chart: the assistant asked for one. */
-      chart?: 'bar';
+      chart?: 'bar' | 'line';
       /** What the numbers count, for a chart's subtitle. */
       subtitle?: string;
       /** How the assistant wants a chart laid out. */
@@ -43,7 +43,7 @@ export interface TableRow {
 }
 
 export type AnswerFormat =
-  'list' | 'byClass' | 'hierarchy' | 'trail' | 'table' | 'barChart' | 'text';
+  'list' | 'byClass' | 'hierarchy' | 'trail' | 'table' | 'barChart' | 'lineChart' | 'text';
 
 export const FORMAT_LABELS: Record<AnswerFormat, string> = {
   list: 'List',
@@ -52,6 +52,7 @@ export const FORMAT_LABELS: Record<AnswerFormat, string> = {
   trail: 'Steps',
   table: 'Table',
   barChart: 'Bar Chart',
+  lineChart: 'Line Chart',
   text: 'Text in Chat',
 };
 
@@ -59,14 +60,21 @@ const ALL_FORMATS = Object.keys(FORMAT_LABELS) as AnswerFormat[];
 
 /** The chat tells kinds of answer apart by tool, before it has the data: see answerKind. */
 export type AnswerKind =
-  'methods' | 'classes' | 'classesWithMethods' | 'hierarchy' | 'trail' | 'table' | 'barChart';
+  | 'methods'
+  | 'classes'
+  | 'classesWithMethods'
+  | 'hierarchy'
+  | 'trail'
+  | 'table'
+  | 'barChart'
+  | 'lineChart';
 
 export function answerKind(data: AnswerData): AnswerKind {
   if (data.kind === 'classes') {
     if (data.chains) return 'hierarchy';
     return data.methods ? 'classesWithMethods' : 'classes';
   }
-  if (data.kind === 'table' && data.chart) return 'barChart';
+  if (data.kind === 'table' && data.chart) return data.chart === 'line' ? 'lineChart' : 'barChart';
   return data.kind;
 }
 
@@ -80,6 +88,7 @@ export const SUGGESTED_FORMATS: Record<AnswerKind, AnswerFormat[]> = {
   trail: ['trail', 'list', 'byClass', 'text'],
   table: ['table', 'barChart', 'text'],
   barChart: ['barChart', 'table', 'text'],
+  lineChart: ['lineChart', 'table', 'barChart', 'text'],
 };
 
 export function defaultFormat(data: AnswerData): AnswerFormat {
@@ -108,6 +117,7 @@ export function formatMenu(): Record<
  *  rows open nothing, or a bar chart from an answer with nothing to count. */
 export function needsAssistant(data: AnswerData, format: AnswerFormat): boolean {
   if (format === 'barChart') return answerBars(data) === undefined;
+  if (format === 'lineChart') return answerLine(data) === undefined;
   const wantsMethods = format === 'trail' || format === 'byClass';
   if (data.kind === 'table') {
     if (format === 'table' || format === 'text') return false;
@@ -128,6 +138,9 @@ const HOW_TO_SHOW: Partial<Record<AnswerFormat, string>> = {
   barChart:
     'as a bar chart with show_bar_chart_in_jasper: a bar for each item, sized by a number about ' +
     'it that helps answer the question it came from',
+  lineChart:
+    'as a line chart with show_line_chart_in_jasper: how a number about these changes, over ' +
+    'time or as something grows, that helps answer the question it came from',
 };
 
 /** What the assistant is told, in front of the user's request, to show `data` as `format`. */
@@ -262,6 +275,7 @@ export const CHART_SERIES_LIMIT = 8;
 
 /** A stacked bar chart: a bar per row, made of a segment per series, the first at the baseline. */
 export interface BarChart {
+  type?: 'bar';
   title: string;
   /** What the numbers count, under the title. */
   subtitle?: string;
@@ -270,6 +284,71 @@ export interface BarChart {
   rows: { label: string; values: number[]; opens?: TableRow['opens'] }[];
   /** Upright columns or bars lying flat; the chart picks one by the number of rows when not set. */
   orientation?: 'vertical' | 'horizontal';
+}
+
+/** A line chart: a line per series across its rows, which are in the order of their x. */
+export interface LineChart {
+  type: 'line';
+  title: string;
+  subtitle?: string;
+  xColumn: string;
+  /** How x is read: a number or a time is placed by its value, a label by its place in the rows. */
+  xKind: 'number' | 'time' | 'label';
+  series: string[];
+  /** `x` is the number, or the time in milliseconds; null in `values` is a gap in that line. */
+  rows: { label: string; x?: number; values: (number | null)[] }[];
+}
+
+export type Chart = BarChart | LineChart;
+
+/** A cell as a time in milliseconds, or undefined. A stone prints a DateAndTime with microseconds,
+ *  which Date.parse refuses, so the fraction is cut to milliseconds first. */
+export function cellTime(text: string): number | undefined {
+  const t = text.trim();
+  if (!/\d/.test(t) || !/[-/:]/.test(t)) return undefined;
+  const ms = Date.parse(t.replace(/(\.\d{3})\d+/, '$1'));
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+/** The answer as a line chart: a table's first column as x, each other column of numbers a line.
+ *  Undefined for anything else, or when no column holds numbers. */
+export function answerLine(data: AnswerData): LineChart | undefined {
+  if (data.kind !== 'table' || data.columns.length < 2) return undefined;
+  const cell = (r: number, i: number) => (data.rows[r].cells[i] ?? '').trim();
+  const rowsAt = data.rows.map((_, r) => r);
+  const seriesAt = data.columns
+    .map((_, i) => i)
+    .filter(
+      (i) =>
+        i > 0 &&
+        rowsAt.some((r) => cell(r, i) !== '') &&
+        rowsAt.every((r) => cell(r, i) === '' || cellNumber(cell(r, i)) !== undefined),
+    );
+  if (seriesAt.length === 0) return undefined;
+  const xs = rowsAt.map((r) => cell(r, 0));
+  const xKind = xs.every((x) => cellNumber(x) !== undefined)
+    ? 'number'
+    : xs.every((x) => cellTime(x) !== undefined)
+      ? 'time'
+      : 'label';
+  const xOf = (x: string) =>
+    xKind === 'number' ? cellNumber(x) : xKind === 'time' ? cellTime(x) : undefined;
+  const kept = seriesAt.slice(0, CHART_SERIES_LIMIT);
+  const rows = rowsAt.map((r) => ({
+    label: xs[r],
+    x: xOf(xs[r]),
+    values: kept.map((i) => cellNumber(cell(r, i)) ?? null),
+  }));
+  if (xKind !== 'label') rows.sort((a, b) => (a.x ?? 0) - (b.x ?? 0));
+  return {
+    type: 'line',
+    title: data.title,
+    subtitle: data.subtitle,
+    xColumn: data.columns[0],
+    xKind,
+    series: kept.map((i) => data.columns[i]),
+    rows,
+  };
 }
 
 /** A cell as a number, or undefined: digits with commas, as a stone prints a big count. */
@@ -365,6 +444,14 @@ function tableBars(data: Extract<AnswerData, { kind: 'table' }>): BarChart | und
     })),
     orientation: data.orientation,
   };
+}
+
+/** The answer as the chart `format` names, or undefined when it is not a chart or has nothing to
+ *  draw. */
+export function answerChart(data: AnswerData, format: AnswerFormat): Chart | undefined {
+  if (format === 'barChart') return answerBars(data);
+  if (format === 'lineChart') return answerLine(data);
+  return undefined;
 }
 
 /** The most rows of a table written into the chat: a longer one is for its tab. */

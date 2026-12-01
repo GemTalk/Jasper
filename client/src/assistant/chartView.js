@@ -32,10 +32,13 @@
   var GAP = 2;
   // Upright columns fit about this many rows before their labels crowd; past it, bars lie flat.
   var MOST_COLUMNS = 30;
+  // Narrower than this, the legend goes under the chart rather than beside it.
+  var NARROW = 640;
 
-  function niceTicks(max) {
-    if (!(max > 0)) return [0, 1];
-    var raw = max / 5;
+  /** Round ticks from at or below `lo` to at or past `hi`, about five steps of 1, 2, 2.5 or 5. */
+  function niceRange(lo, hi) {
+    if (!(hi > lo)) return lo === 0 && !(hi > 0) ? [0, 1] : [lo - 1, lo, lo + 1];
+    var raw = (hi - lo) / 5;
     var pow = Math.pow(10, Math.floor(Math.log10(raw)));
     var step = 10 * pow;
     var steps = [1, 2, 2.5, 5];
@@ -46,11 +49,29 @@
       }
     }
     var ticks = [];
-    for (var v = 0; v < max + step; v += step) {
+    for (var v = Math.floor(lo / step) * step; v < hi + step; v += step) {
       ticks.push(+v.toPrecision(12));
-      if (v >= max) break;
+      if (v >= hi) break;
     }
     return ticks;
+  }
+
+  function niceTicks(max) {
+    return niceRange(0, max);
+  }
+
+  /** A time as an axis label, as fine as the span it sits in needs. */
+  function timeLabel(ms, span) {
+    var d = new Date(ms);
+    var two = function (n) {
+      return (n < 10 ? '0' : '') + n;
+    };
+    var hm = two(d.getHours()) + ':' + two(d.getMinutes());
+    if (span <= 10 * 60 * 1000) return hm + ':' + two(d.getSeconds());
+    if (span <= 2 * 86400 * 1000) return hm;
+    var month = d.toLocaleString('en-US', { month: 'short' });
+    if (span <= 400 * 86400 * 1000) return month + ' ' + d.getDate();
+    return month + ' ' + d.getFullYear();
   }
 
   function fmt(n) {
@@ -82,6 +103,22 @@
     var mode = 'stacked';
     var sort = 'given';
     var hidden = {};
+    var logScale = false;
+    // Draw lines as steps: null until the user picks, when whole numbers over time are (stepped).
+    var steps = null;
+
+    /** Whether the lines are drawn as steps: a count sampled over time jumps, it does not slide. */
+    function stepped() {
+      if (steps !== null) return steps;
+      return (
+        chart.xKind === 'time' &&
+        chart.rows.every(function (r) {
+          return r.values.every(function (v) {
+            return v === null || v === undefined || Math.round(v) === v;
+          });
+        })
+      );
+    }
     var plotEl = doc.getElementById('plot');
     var tipEl = doc.getElementById('tip');
     var sortEl = doc.getElementById('sort');
@@ -224,11 +261,13 @@
       var gridInk = dark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.10)';
       var font = cssColor('--vscode-font-family', 'system-ui, sans-serif');
 
-      var width = Math.max(480, plotEl.clientWidth || 800);
+      var width = Math.max(320, plotEl.clientWidth || 800);
       var shown = shownSeries();
       var rows = order(shown);
       var many = chart.series.length > 1;
-      var legendW = many ? Math.min(240, 36 + CHAR * longest(chart.series)) : 0;
+      // A narrow tab has no room beside the plot: the legend goes under it instead.
+      var narrow = width < NARROW;
+      var legendW = many && !narrow ? Math.min(240, 36 + CHAR * longest(chart.series)) : 0;
       var vertical = orientation === 'vertical';
       var pct = mode === 'percent';
       var grouped = mode === 'grouped';
@@ -295,7 +334,19 @@
         });
       }
 
-      if (vertical) {
+      if (chart.type === 'line') {
+        height = drawLines(plot, hits, {
+          shown: shown,
+          width: width,
+          legendW: legendW,
+          plotTop: plotTop,
+          colors: colors,
+          ink: ink,
+          muted: muted,
+          gridInk: gridInk,
+          surface: surface,
+        });
+      } else if (vertical) {
         var tickW = CHAR * longest(ticks.map(tickText)) + 10;
         var plotX = tickW;
         var plotW = width - legendW - plotX - 12;
@@ -432,13 +483,19 @@
         height = y0 + rows.length * rowH + 40;
       }
 
-      if (many) drawLegend(svg, width - legendW + 12, plotTop, colors, ink, muted);
-      text(svg, 0, height - 10, source ? 'Source: ' + source : '', {
+      if (many && narrow) {
+        height += drawLegend(svg, 0, height - 18, colors, ink, muted, width);
+      } else if (many) {
+        drawLegend(svg, width - legendW + 12, plotTop, colors, ink, muted);
+      }
+      var credit = 'Jasper Assistant' + (when ? ' \u00b7 ' + when : '');
+      if (narrow) height += 16;
+      text(svg, 0, height - (narrow ? 26 : 10), source ? 'Source: ' + source : '', {
         fill: muted,
         'font-size': 11,
       });
-      text(svg, width, height - 10, 'Jasper Assistant' + (when ? ' · ' + when : ''), {
-        'text-anchor': 'end',
+      text(svg, narrow ? 0 : width, height - 10, credit, {
+        'text-anchor': narrow ? 'start' : 'end',
         fill: muted,
         'font-size': 11,
       });
@@ -448,13 +505,17 @@
       plotEl.appendChild(svg);
     }
 
-    /** The legend in stacking order: for upright columns the top segment first, as it is read. */
-    function drawLegend(svg, x, y, colors, ink, muted) {
+    /** The legend in stacking order: for upright columns the top segment first, as it is read. A
+     *  column of entries at (x, y); given `across`, rows of entries that wrap within that width,
+     *  answering the height they take. */
+    function drawLegend(svg, x, y, colors, ink, muted, across) {
       var ids = chart.series.map(function (_, i) {
         return i;
       });
-      if (orientation === 'vertical' && mode !== 'grouped') ids.reverse();
+      if (chart.type !== 'line' && orientation === 'vertical' && mode !== 'grouped') ids.reverse();
       var g = el('g', { class: 'legend' }, svg);
+      var ex = x;
+      var ey = y;
       ids.forEach(function (i, k) {
         var item = el(
           'g',
@@ -462,11 +523,20 @@
           g,
         );
         var off = !!hidden[i];
+        var w = 18 + CHAR * chart.series[i].length + 18;
+        if (across) {
+          if (ex > x && ex + w > x + across) {
+            ex = x;
+            ey += 20;
+          }
+        } else {
+          ey = y + k * 20;
+        }
         el(
           'rect',
           {
-            x: x,
-            y: y + k * 20,
+            x: ex,
+            y: ey,
             width: 11,
             height: 11,
             rx: 2,
@@ -475,7 +545,8 @@
           },
           item,
         );
-        var t = text(item, x + 18, y + k * 20 + 10, chart.series[i], { fill: off ? muted : ink });
+        var t = text(item, ex + 18, ey + 10, chart.series[i], { fill: off ? muted : ink });
+        if (across) ex += w;
         if (off) t.setAttribute('text-decoration', 'line-through');
         el('title', {}, item).textContent = (off ? 'Show ' : 'Hide ') + chart.series[i];
         var toggle = function () {
@@ -491,6 +562,312 @@
           }
         });
       });
+      return ey - y + 24;
+    }
+
+    /** The line chart: a 2px line per shown series, broken where a value is missing, with a
+     *  crosshair that names every line's value at the row nearest the pointer. Up to four lines are
+     *  also named at their ends. Answers the height drawn. */
+    function drawLines(plot, hits, c) {
+      var rows = chart.rows;
+      var n = rows.length;
+      var vals = [];
+      rows.forEach(function (r) {
+        c.shown.forEach(function (s) {
+          var v = r.values[s];
+          if (typeof v === 'number' && isFinite(v) && (!logScale || v > 0)) vals.push(v);
+        });
+      });
+      var lo = vals.length ? Math.min.apply(null, vals) : 0;
+      var hi = vals.length ? Math.max.apply(null, vals) : 1;
+      var yTicks;
+      var yOf;
+      var plotH = 300;
+      var plotTop = c.plotTop + 8;
+      if (logScale) {
+        var a = Math.floor(Math.log10(lo || 1));
+        var b = Math.ceil(Math.log10(hi || 10));
+        if (b <= a) b = a + 1;
+        yTicks = [];
+        for (var e = a; e <= b; e++) yTicks.push(Math.pow(10, e));
+        yOf = function (v) {
+          return plotTop + plotH - ((Math.log10(v) - a) / (b - a)) * plotH;
+        };
+      } else {
+        yTicks = niceRange(Math.min(0, lo), hi);
+        var y0 = yTicks[0];
+        var y1 = yTicks[yTicks.length - 1];
+        yOf = function (v) {
+          return plotTop + plotH - ((v - y0) / (y1 - y0)) * plotH;
+        };
+      }
+      var labelled = chart.series.length > 1 && c.shown.length <= 4;
+      var endW = labelled
+        ? 14 +
+          CHAR *
+            Math.min(
+              18,
+              longest(
+                c.shown.map(function (s) {
+                  return chart.series[s];
+                }),
+              ),
+            )
+        : 8;
+      var plotX = CHAR * longest(yTicks.map(fmt)) + 12;
+      var plotW = c.width - c.legendW - plotX - endW - 8;
+      var placed = chart.xKind === 'number' || chart.xKind === 'time';
+      var xs = rows.map(function (r, i) {
+        return placed ? r.x : i;
+      });
+      var xLo = n ? Math.min.apply(null, xs) : 0;
+      var xHi = n ? Math.max.apply(null, xs) : 1;
+      if (!(xHi > xLo)) {
+        xLo -= 1;
+        xHi += 1;
+      }
+      var xOf = function (x) {
+        return plotX + ((x - xLo) / (xHi - xLo)) * plotW;
+      };
+
+      yTicks.forEach(function (t, k) {
+        var y = yOf(t);
+        var baseline = !logScale && t === 0;
+        el(
+          'line',
+          {
+            x1: plotX,
+            x2: plotX + plotW,
+            y1: y,
+            y2: y,
+            stroke: baseline || k === 0 ? c.muted : c.gridInk,
+          },
+          plot,
+        );
+        text(plot, plotX - 6, y + 4, fmt(t), { 'text-anchor': 'end', fill: c.muted });
+      });
+      var xTickY = plotTop + plotH + 16;
+      if (chart.xKind === 'number') {
+        niceRange(xLo, xHi).forEach(function (t) {
+          if (t < xLo || t > xHi) return;
+          text(plot, xOf(t), xTickY, fmt(t), { 'text-anchor': 'middle', fill: c.muted });
+        });
+      } else {
+        var room = Math.max(
+          1,
+          Math.floor(
+            plotW /
+              (chart.xKind === 'time'
+                ? 90
+                : CHAR *
+                    Math.min(
+                      16,
+                      longest(
+                        rows.map(function (r) {
+                          return r.label;
+                        }),
+                      ),
+                    ) +
+                  12),
+          ),
+        );
+        var every = Math.max(1, Math.ceil(n / room));
+        rows.forEach(function (r, i) {
+          if (i % every !== 0) return;
+          var t = chart.xKind === 'time' ? timeLabel(r.x, xHi - xLo) : clip(r.label, 16);
+          // Kept inside the chart: the first and last labels would hang off its edges.
+          var half = (t.length * CHAR) / 2;
+          var at = Math.max(half, Math.min(c.width - half, xOf(xs[i])));
+          text(plot, at, xTickY, t, { 'text-anchor': 'middle', fill: c.muted });
+        });
+      }
+      if (chart.xColumn) {
+        text(plot, plotX + plotW / 2, xTickY + 20, chart.xColumn, {
+          'text-anchor': 'middle',
+          fill: c.muted,
+          'font-size': 11,
+        });
+      }
+
+      var ends = [];
+      c.shown.forEach(function (s) {
+        var color = c.colors[s % c.colors.length];
+        var d = '';
+        var pen = false;
+        var last = null;
+        var asSteps = stepped();
+        rows.forEach(function (r, i) {
+          var v = r.values[s];
+          if (typeof v !== 'number' || !isFinite(v) || (logScale && v <= 0)) {
+            pen = false;
+            return;
+          }
+          var px = xOf(xs[i]);
+          var py = yOf(v);
+          d +=
+            pen && asSteps
+              ? 'H' + px.toFixed(1) + 'V' + py.toFixed(1)
+              : (pen ? 'L' : 'M') + px.toFixed(1) + ',' + py.toFixed(1);
+          pen = true;
+          last = py;
+        });
+        if (d) {
+          el(
+            'path',
+            {
+              d: d,
+              fill: 'none',
+              stroke: color,
+              'stroke-width': 2,
+              'stroke-linejoin': 'round',
+              'stroke-linecap': 'round',
+              class: 'series-line',
+              'data-series': s,
+            },
+            plot,
+          );
+        }
+        // Markers only where there are few points: on a dense line they hide it.
+        if (n <= 12) {
+          rows.forEach(function (r, i) {
+            var v = r.values[s];
+            if (typeof v !== 'number' || !isFinite(v) || (logScale && v <= 0)) return;
+            el(
+              'circle',
+              {
+                cx: xOf(xs[i]),
+                cy: yOf(v),
+                r: 4,
+                fill: color,
+                stroke: c.surface,
+                'stroke-width': 2,
+              },
+              plot,
+            );
+          });
+        }
+        if (last !== null) ends.push({ s: s, y: last });
+      });
+      if (labelled) {
+        ends.sort(function (p, q) {
+          return p.y - q.y;
+        });
+        // Apart by a line each, and inside the plot: names of lines that end together would
+        // otherwise pile onto the axis below it.
+        var bottom = plotTop + plotH - 4;
+        for (var k = 1; k < ends.length; k++) ends[k].y = Math.max(ends[k].y, ends[k - 1].y + 14);
+        if (ends.length) ends[ends.length - 1].y = Math.min(ends[ends.length - 1].y, bottom);
+        for (var j = ends.length - 2; j >= 0; j--)
+          ends[j].y = Math.min(ends[j].y, ends[j + 1].y - 14);
+        ends.forEach(function (end) {
+          text(plot, plotX + plotW + 10, end.y + 4, clip(chart.series[end.s], 18), {
+            fill: c.ink,
+            class: 'end-label',
+          });
+        });
+      }
+
+      var cross = el(
+        'line',
+        {
+          y1: plotTop,
+          y2: plotTop + plotH,
+          stroke: c.muted,
+          'stroke-dasharray': '3 3',
+          visibility: 'hidden',
+        },
+        hits,
+      );
+      var focus = el('g', { 'pointer-events': 'none' }, hits);
+      var area = el(
+        'rect',
+        {
+          x: plotX,
+          y: plotTop,
+          width: plotW,
+          height: plotH,
+          fill: 'transparent',
+          class: 'crosshair',
+        },
+        hits,
+      );
+      area.addEventListener('mousemove', function (ev) {
+        var box = area.getBoundingClientRect();
+        var px = box.width > 0 ? plotX + ((ev.clientX - box.left) / box.width) * plotW : plotX;
+        var best = 0;
+        for (var i = 1; i < n; i++) {
+          if (Math.abs(xOf(xs[i]) - px) < Math.abs(xOf(xs[best]) - px)) best = i;
+        }
+        var at = xOf(xs[best]);
+        cross.setAttribute('x1', at);
+        cross.setAttribute('x2', at);
+        cross.setAttribute('visibility', 'visible');
+        focus.textContent = '';
+        c.shown.forEach(function (s) {
+          var v = rows[best].values[s];
+          if (typeof v !== 'number' || !isFinite(v) || (logScale && v <= 0)) return;
+          el(
+            'circle',
+            {
+              cx: at,
+              cy: yOf(v),
+              r: 4.5,
+              fill: c.colors[s % c.colors.length],
+              stroke: c.surface,
+              'stroke-width': 2,
+              class: 'focus-dot',
+            },
+            focus,
+          );
+        });
+        showLineTip(best, ev, c.colors);
+      });
+      area.addEventListener('mouseleave', function () {
+        cross.setAttribute('visibility', 'hidden');
+        focus.textContent = '';
+        hideTip();
+      });
+      return plotTop + plotH + 46 + 34;
+    }
+
+    function showLineTip(r, ev, colors) {
+      var row = chart.rows[r];
+      tipEl.textContent = '';
+      var head = doc.createElement('div');
+      head.className = 'tip-head';
+      var x =
+        chart.xKind === 'number' && typeof row.x === 'number'
+          ? fmt(row.x)
+          : chart.xKind === 'time' && typeof row.x === 'number'
+            ? new Date(row.x).toLocaleString()
+            : row.label;
+      head.textContent = (chart.xColumn ? chart.xColumn + ' ' : '') + x;
+      tipEl.appendChild(head);
+      shownSeries().forEach(function (s) {
+        var v = row.values[s];
+        var line = doc.createElement('div');
+        line.className = 'tip-line';
+        var swatch = doc.createElement('span');
+        swatch.className = 'swatch';
+        swatch.style.background = colors[s % colors.length];
+        var name = doc.createElement('span');
+        name.textContent = chart.series[s];
+        var value = doc.createElement('span');
+        value.className = 'tip-value';
+        value.textContent = typeof v === 'number' ? fmt(v) : '\u2013';
+        line.appendChild(swatch);
+        line.appendChild(name);
+        line.appendChild(value);
+        tipEl.appendChild(line);
+      });
+      placeTip(ev);
+    }
+
+    function placeTip(ev) {
+      tipEl.hidden = false;
+      var w = doc.defaultView.innerWidth || 800;
+      tipEl.style.left = Math.min(ev.clientX + 14, w - 240) + 'px';
+      tipEl.style.top = ev.clientY + 14 + 'px';
     }
 
     function showTip(r, ev) {
@@ -543,10 +920,7 @@
         hint.textContent = 'Click to open';
         tipEl.appendChild(hint);
       }
-      tipEl.hidden = false;
-      var w = doc.defaultView.innerWidth || 800;
-      tipEl.style.left = Math.min(ev.clientX + 14, w - 240) + 'px';
-      tipEl.style.top = ev.clientY + 14 + 'px';
+      placeTip(ev);
     }
 
     function hideTip() {
@@ -593,6 +967,18 @@
         setPressed('data-mode', mode);
         render();
       });
+    });
+    var stepsEl = doc.getElementById('steps');
+    stepsEl.addEventListener('click', function () {
+      steps = !stepped();
+      stepsEl.setAttribute('aria-pressed', steps ? 'true' : 'false');
+      render();
+    });
+    var logEl = doc.getElementById('logScale');
+    logEl.addEventListener('click', function () {
+      logScale = !logScale;
+      logEl.setAttribute('aria-pressed', logScale ? 'true' : 'false');
+      render();
     });
     sortEl.addEventListener('change', function () {
       sort = sortEl.value;
@@ -641,8 +1027,16 @@
       chart = msg.chart;
       source = msg.source || '';
       when = msg.when || '';
+      var line = chart.type === 'line';
       orientation =
-        chart.orientation || (chart.rows.length > MOST_COLUMNS ? 'horizontal' : 'vertical');
+        (!line && chart.orientation) ||
+        (chart.rows.length > MOST_COLUMNS ? 'horizontal' : 'vertical');
+      logScale = false;
+      logEl.setAttribute('aria-pressed', 'false');
+      steps = null;
+      stepsEl.setAttribute('aria-pressed', line && stepped() ? 'true' : 'false');
+      doc.getElementById('barTools').hidden = line;
+      doc.getElementById('lineTools').hidden = !line;
       mode = chart.series.length > 1 ? mode : 'stacked';
       sort = 'given';
       hidden = {};
@@ -678,6 +1072,8 @@
           mode: mode,
           sort: sort,
           hidden: Object.keys(hidden).map(Number),
+          logScale: logScale,
+          steps: chart && chart.type === 'line' ? stepped() : false,
         };
       },
     };
