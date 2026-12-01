@@ -85,12 +85,20 @@ export class AssistantResultsView implements vscode.WebviewViewProvider {
   }
 
   /** Add `list` as a new tab and show it, bringing the view up without taking the focus (except the
-   *  first time, when only focusing it makes VS Code create it). The first list in an empty view
-   *  also makes the panel tall enough to see, so the change is noticed; after that, a height the
-   *  user chose is left alone. */
-  async open(deps: OmniPanelDeps, list: ReferenceView): Promise<void> {
+   *  first time, when only focusing it makes VS Code create it). With `redraw`, the newest tab with
+   *  the same title shows `list` instead, keeping its name and question. The first list in an empty
+   *  view also makes the panel tall enough to see, so the change is noticed; after that, a height
+   *  the user chose is left alone. */
+  async open(deps: OmniPanelDeps, list: ReferenceView, redraw = false): Promise<void> {
     const engine = createOmniEngine(deps);
     engine.showList(list);
+    const same = redraw ? this.tabs.filter((t) => t.title === list.title).pop() : undefined;
+    if (same) {
+      Object.assign(same, { deps, engine, filter: '', results: list.results });
+      this.activeId = same.id;
+      this.view?.show(true);
+      return await this.showActive();
+    }
     const tab: ResultTab = {
       id: this.nextId++,
       label: `Results ${this.nextNumber++}`,
@@ -114,6 +122,15 @@ export class AssistantResultsView implements vscode.WebviewViewProvider {
     }
     // A view still loading reports its height late, so wait longer for it.
     if (this.tabs.length === 1) await this.grower.growTo(ASSISTANT_RESULTS_MIN_HEIGHT, 3000);
+  }
+
+  /** Show the newest tab titled `title`; false when none is open. */
+  selectByTitle(title: string): boolean {
+    const tab = this.tabs.filter((t) => t.title === title).pop();
+    if (!tab) return false;
+    this.activeId = tab.id;
+    void this.showActive();
+    return true;
   }
 
   private active(): ResultTab | undefined {

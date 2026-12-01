@@ -3,7 +3,9 @@ export type LogMessage =
   | { command: 'user'; text: string; about?: string }
   | { command: 'event'; event: unknown }
   | { command: 'error'; text: string }
-  | { command: 'stopped' };
+  | { command: 'stopped' }
+  /** Text in Chat: a list Jasper wrote out itself, not the assistant. */
+  | { command: 'shown'; text: string };
 
 /** The most of one tool result written out; the rest is cut, since a list can run to pages. */
 const MAX_RESULT_CHARS = 2000;
@@ -53,6 +55,9 @@ export function conversationMarkdown(log: readonly LogMessage[]): string {
         break;
       case 'stopped':
         out.push('*Stopped.*');
+        break;
+      case 'shown':
+        out.push('## Shown by Jasper', m.text);
         break;
       case 'event': {
         const event = m.event as { type?: string; duration_ms?: number; total_cost_usd?: number };

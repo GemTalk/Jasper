@@ -41,6 +41,12 @@ describe('the conversation written out as Markdown', () => {
     );
   });
 
+  it("marks a list Jasper wrote out as its own, not the assistant's", () => {
+    const text = conversationMarkdown([{ command: 'shown', text: '**Lending**' }]);
+
+    expect(text).toContain('## Shown by Jasper\n\n**Lending**');
+  });
+
   it('shortens a long tool result and says how much was left out', () => {
     const md = conversationMarkdown([result('x'.repeat(2500))]);
 

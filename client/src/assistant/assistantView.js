@@ -13,14 +13,16 @@
     'show_class_in_explorer',
     'show_example_in_workspace',
   ]);
-  // GUI tools whose result is not in GemStone Search, so their banner has no button to reveal it.
-  // The button under a tool's banner, and the view it brings up. Only a regular-expression search
-  // uses GemStone Search; lists go to Assistant Results.
+  // The list tools, by the kind of answer each finds. Their card offers Show Answer As, whose
+  // pressed button also brings up the list's tab; the other GUI tools' cards have a plain button,
+  // or none for what opens in the Explorer or a Workspace.
+  const ANSWER_KIND = {
+    show_methods_in_search: () => 'methods',
+    show_classes_in_search: (input) => (input.withMethods ? 'classesWithMethods' : 'classes'),
+    show_trail_in_search: () => 'trail',
+  };
   const REVEAL_BUTTON = {
     show_regex_source_search: { label: 'Show GemStone Search', command: 'revealSearch' },
-    show_methods_in_search: { label: 'Show Assistant Results', command: 'revealResults' },
-    show_classes_in_search: { label: 'Show Assistant Results', command: 'revealResults' },
-    show_trail_in_search: { label: 'Show Assistant Results', command: 'revealResults' },
   };
 
   const HELP_TEXT = [
@@ -39,7 +41,8 @@
     "- With **Show results in Jasper (if possible)** ticked, lists open in the **Assistant Results** panel, one tab each, instead of in the chat, with the question it answers. The **Clear Assistant Results** button in the panel's title bar closes them all. Your GemStone Search is left alone.",
     '- To ask about rows of a list, select them (Ctrl+click or Shift+click for several; Cmd+click on a Mac) and press **Ask about this** beside the filter box. The chat opens with them named over the box.',
     '- A regular-expression search opens in GemStone Search instead.',
-    '- A blue banner in the chat gives the count, with a button that brings up the panel.',
+    '- A blue card under the answer names each list and its size.',
+    '- On that card, **Show Answer As** shows the list another way: **List**, **By Class**, **Steps**, or **Text in Chat** to write it out here. The pressed button is the way its tab shows it now; click it to bring that tab up. **More…** offers the ways that fit it less well. When Jasper does not have what one needs (steps from a list of classes alone), it asks the assistant to do its best.',
     '- Lists, the Explorer and example Workspaces change when the answer is finished, all at once. A regular-expression search shows straight away.',
     '- A class the assistant creates, or one you ask to see, opens in the GemStone Explorer with its definition; the methods it created follow in Assistant Results.',
     '- When it creates several classes at once, they are listed in Assistant Results instead, each with its methods under it, and the Explorer opens on the one you would use first.',
@@ -153,6 +156,10 @@
     const workingTime = doc.getElementById('workingTime');
 
     const toolCards = new Map();
+    // The extension's formats for each kind of answer (answerFormats.ts), sent when the page opens.
+    let formatMenu = {};
+    // The cards of the answer in progress, moved under its text when it ends.
+    let answerCards = [];
     const history = ((vscode.getState() || {}).history || []).slice();
     let historyIndex = history.length;
     let draft = '';
@@ -248,23 +255,102 @@
       const input = JSON.parse(card.dataset.input || '{}');
       const banner = doc.createElement('div');
       banner.className = 'gui-result';
-      banner.innerHTML =
-        '<span>🔎</span><span class="headline">' +
-        escapeHtml(text) +
-        '</span>' +
-        (REVEAL_BUTTON[card.dataset.tool]
-          ? '<button type="button">' + REVEAL_BUTTON[card.dataset.tool].label + '</button>'
-          : '') +
-        (input.pattern
-          ? '<span class="pattern">Pattern: <code>' + escapeHtml(input.pattern) + '</code></span>'
-          : '');
-      const reveal = banner.querySelector('button');
-      if (reveal) {
-        const command = REVEAL_BUTTON[card.dataset.tool].command;
-        reveal.addEventListener('click', () => vscode.postMessage({ command }));
+      const kind = ANSWER_KIND[card.dataset.tool] && ANSWER_KIND[card.dataset.tool](input);
+      const menu = kind && formatMenu[kind];
+      if (menu && input.title) {
+        // "Will show 40 classes… when your answer is finished" stops being true once it is, so the
+        // card names the list and its size instead.
+        const count = /(\d+) (classes|methods|steps)/.exec(text);
+        banner.classList.add('answer-card');
+        banner.innerHTML =
+          '<span>🔎</span><span class="headline">' +
+          escapeHtml(input.title) +
+          '</span>' +
+          (count ? '<span class="count">' + escapeHtml(count[0]) + '</span>' : '');
+        banner.title = text;
+        banner.appendChild(showAsButtons(input.title, menu));
+      } else {
+        const reveal = REVEAL_BUTTON[card.dataset.tool];
+        banner.innerHTML =
+          '<span>🔎</span><span class="headline">' +
+          escapeHtml(text) +
+          '</span>' +
+          (reveal ? '<button type="button">' + reveal.label + '</button>' : '') +
+          (input.pattern
+            ? '<span class="pattern">Pattern: <code>' + escapeHtml(input.pattern) + '</code></span>'
+            : '');
+        if (reveal) {
+          banner
+            .querySelector('button')
+            .addEventListener('click', () => vscode.postMessage({ command: reveal.command }));
+        }
       }
       card.after(banner);
+      answerCards.push(banner);
       scrollToEnd();
+    }
+
+    /** Move the cards of the answer just finished under its text, where the reader ends up. */
+    function cardsToEnd() {
+      answerCards.forEach((banner) => log.appendChild(banner));
+      answerCards = [];
+      scrollToEnd();
+    }
+
+    /** Show Answer As: a button for each format that fits the answer, the one its tab shows
+     *  pressed; More… offers the rest. Clicking the pressed one brings up the tab. */
+    function showAsButtons(title, menu) {
+      const row = doc.createElement('div');
+      row.className = 'show-as';
+      row.dataset.title = title;
+      row.appendChild(doc.createTextNode('Show Answer As:'));
+      menu.suggested.forEach((f, i) => {
+        const b = doc.createElement('button');
+        b.type = 'button';
+        b.textContent = f.label;
+        b.dataset.format = f.id;
+        b.setAttribute('aria-pressed', i === 0 ? 'true' : 'false');
+        b.addEventListener('click', () =>
+          vscode.postMessage(
+            b.getAttribute('aria-pressed') === 'true'
+              ? { command: 'revealResults', title }
+              : { command: 'showAs', title, format: f.id },
+          ),
+        );
+        row.appendChild(b);
+      });
+      if (menu.more.length) {
+        const more = doc.createElement('button');
+        more.type = 'button';
+        more.textContent = 'More…';
+        more.addEventListener('click', () => vscode.postMessage({ command: 'showAsMore', title }));
+        row.appendChild(more);
+      }
+      markTitles(row);
+      return row;
+    }
+
+    /** What each button does, on hover: the pressed one shows the tab as it is. */
+    function markTitles(row) {
+      row.querySelectorAll('button[data-format]').forEach((b) => {
+        b.title =
+          b.getAttribute('aria-pressed') === 'true'
+            ? 'Show it in Assistant Results'
+            : 'Show it as ' + b.textContent;
+      });
+    }
+
+    /** Press the button of the format an answer's tab now shows. Text in Chat leaves the tab as it
+     *  was, so its button is never left pressed. */
+    function markShownAs(title, format) {
+      if (format === 'text') return;
+      log.querySelectorAll('.show-as').forEach((row) => {
+        if (row.dataset.title !== title) return;
+        row.querySelectorAll('button[data-format]').forEach((b) => {
+          b.setAttribute('aria-pressed', b.dataset.format === format ? 'true' : 'false');
+        });
+        markTitles(row);
+      });
     }
 
     function onToolResult(block) {
@@ -336,6 +422,7 @@
         case 'result': {
           dropLive();
           setBusy(false);
+          cardsToEnd();
           if (event.is_error || event.subtype !== 'success') {
             append('error', escapeHtml(event.result || event.subtype || 'The request failed.'));
           }
@@ -463,6 +550,7 @@
           // when the panel closed.
           log.innerHTML = '';
           toolCards.clear();
+          answerCards = [];
           (msg.log || []).forEach(onMessage);
           dropLive();
           setBusy(false);
@@ -483,6 +571,24 @@
         case 'guiUpdates':
           guiUpdates.checked = msg.on;
           return;
+        case 'answerFormats':
+          formatMenu = msg.menu || {};
+          return;
+        case 'askFor':
+          // Show Answer As in a format only the assistant can make: sent as though typed, unless
+          // an answer is still running, when it waits in the box for Send.
+          input.value = msg.text;
+          send();
+          return;
+        case 'shownAs':
+          markShownAs(msg.title, msg.format);
+          return;
+        case 'shown':
+          append(
+            'assistant shown',
+            '<div class="shown-by">Shown by Jasper</div>' + renderMarkdown(msg.text),
+          );
+          return;
         case 'error':
           started = false;
           dropLive();
@@ -493,6 +599,7 @@
           started = false;
           dropLive();
           setBusy(false);
+          cardsToEnd();
           append('meta', 'Stopped.');
           return;
         case 'cleared':
@@ -500,6 +607,7 @@
           dropLive();
           setBusy(false);
           toolCards.clear();
+          answerCards = [];
           log.innerHTML = '';
           showAbout(null);
           return;

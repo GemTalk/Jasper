@@ -17,6 +17,17 @@ import { readWebviewScript } from '../webviewAssets';
 import { McpReport } from '../mcpWindowStatus';
 import { OMNI_VIEW_ID } from '../omniSearch/omniSearchViewProvider';
 import { ASSISTANT_RESULTS_VIEW_ID } from '../omniSearch/assistantResultsView';
+import {
+  AnswerData,
+  AnswerFormat,
+  AnswerStore,
+  FORMAT_LABELS,
+  answerKind,
+  needsAssistant,
+  showAsContext,
+  answerText,
+  formatMenu,
+} from './answerFormats';
 import { HeldDisplay } from './heldDisplay';
 import { conversationMarkdown, LogMessage } from './conversationMarkdown';
 
@@ -56,6 +67,12 @@ export interface AssistantPanelDeps {
   memento: vscode.Memento;
   /** Held from each message sent until its answer ends. */
   heldDisplay: HeldDisplay;
+  /** What the list tools found, for Show Answer As. */
+  answers: AnswerStore;
+  /** Bring an answer's tab to the front in Assistant Results, if it is still open. */
+  selectAnswerTab: (title: string) => void;
+  /** Redraw an answer's tab in Assistant Results as `format`. */
+  showAnswerAs: (data: AnswerData, format: AnswerFormat) => Promise<void>;
 }
 
 type Inbound =
@@ -67,8 +84,10 @@ type Inbound =
   | { command: 'setGuiUpdates'; on: boolean }
   | { command: 'openMethod'; className: string; isMeta: boolean; selector: string }
   | { command: 'revealSearch' }
-  | { command: 'revealResults' }
-  | { command: 'clearAbout' };
+  | { command: 'revealResults'; title?: string }
+  | { command: 'clearAbout' }
+  | { command: 'showAs'; title: string; format: AnswerFormat }
+  | { command: 'showAsMore'; title: string };
 
 /** What the next question is about (Ask about this, in Assistant Results): `label` is shown over
  *  the chat's input; `context` goes to Claude in front of the question. */
@@ -155,6 +174,7 @@ export class AssistantPanel {
       case 'ready':
         this.postMcpStatus();
         this.post({ command: 'guiUpdates', on: this.guiUpdates() });
+        this.post({ command: 'answerFormats', menu: formatMenu() });
         if (AssistantPanel.conversation.log.length > 0) {
           this.post({ command: 'replay', log: AssistantPanel.conversation.log });
         }
@@ -208,7 +228,44 @@ export class AssistantPanel {
         return;
       case 'revealResults':
         await vscode.commands.executeCommand(`${ASSISTANT_RESULTS_VIEW_ID}.focus`);
+        if (msg.title) this.deps.selectAnswerTab(msg.title);
         return;
+      case 'showAs':
+        return await this.showAnswerAs(msg.title, msg.format);
+      case 'showAsMore': {
+        const data = this.deps.answers.get(msg.title);
+        const more = data ? formatMenu()[answerKind(data)].more : [];
+        const picked = await vscode.window.showQuickPick(
+          more.map((f) => ({ label: f.label, id: f.id })),
+          { title: `Show "${msg.title}" as` },
+        );
+        if (picked) await this.showAnswerAs(msg.title, picked.id);
+        return;
+      }
+    }
+  }
+
+  /** Show the answer titled `title` again as `format`: Text in Chat here, the rest in its tab, or,
+   *  when Jasper does not have what that format needs, by asking the assistant. */
+  private async showAnswerAs(title: string, format: AnswerFormat): Promise<void> {
+    const data = this.deps.answers.get(title);
+    if (!data) {
+      void vscode.window.showWarningMessage(
+        `Jasper no longer has "${title}". Ask the assistant again to show it.`,
+      );
+      return;
+    }
+    if (needsAssistant(data, format)) {
+      this.setAbout({ label: data.title, context: showAsContext(data, format) });
+      this.post({ command: 'askFor', text: `Show it as ${FORMAT_LABELS[format]}` });
+      return;
+    }
+    try {
+      if (format === 'text') this.postLog({ command: 'shown', text: answerText(data) });
+      else await this.deps.showAnswerAs(data, format);
+      this.post({ command: 'shownAs', title, format });
+    } catch (err) {
+      void vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -506,8 +563,20 @@ code.mlink { color: var(--vscode-textLink-foreground); cursor: pointer; text-dec
   background: var(--vscode-editor-inactiveSelectionBackground, rgba(128,128,128,.12));
 }
 .gui-result .headline { font-weight: 600; }
+.gui-result .count { color: var(--muted); }
 .gui-result .pattern { color: var(--muted); flex-basis: 100%; }
-.gui-result button { margin-left: auto; }
+.gui-result > button { margin-left: auto; }
+.show-as { flex-basis: 100%; display: flex; gap: .35rem; align-items: center; flex-wrap: wrap; color: var(--muted); }
+.show-as button {
+  padding: .1rem .55rem; border-radius: 10px; cursor: pointer; font: inherit; font-size: .9em;
+  color: var(--vscode-foreground); background: transparent; border: 1px solid var(--line);
+}
+.show-as button[aria-pressed="true"] {
+  color: var(--vscode-button-foreground); background: var(--vscode-button-background);
+  border-color: var(--vscode-button-background);
+}
+.msg.shown { border-left: 3px solid var(--line); padding-left: .6rem; }
+.msg.shown .shown-by { color: var(--muted); font-size: .85em; }
 .about { margin: .4rem 1rem 0; padding: .2rem .5rem; display: flex; gap: .4rem; align-items: center; border-left: 3px solid var(--vscode-focusBorder); background: var(--vscode-editorWidget-background); color: var(--muted); }
 .about[hidden] { display: none; }
 .about #aboutLabel { color: var(--vscode-foreground); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

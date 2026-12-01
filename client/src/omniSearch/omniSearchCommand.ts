@@ -482,14 +482,13 @@ export interface OmniSearchRegistration extends vscode.Disposable {
   notifySessionSynced(sessionId: number): void;
   /** Run a regex source search in the docked view; see OmniSearchViewProvider.showRegexSearch. */
   showRegexSearch: OmniSearchViewProvider['showRegexSearch'];
-  /** Show a list of methods in the Assistant Results view; see OmniSearchViewProvider.showMethodList. */
-  showMethodList: OmniSearchViewProvider['showMethodList'];
-  /** Show a list of classes in the Assistant Results view; see OmniSearchViewProvider.showClassList. */
-  showClassList: OmniSearchViewProvider['showClassList'];
-  /** Show a trail of methods in the Assistant Results view; see OmniSearchViewProvider.showTrail. */
-  showTrail: OmniSearchViewProvider['showTrail'];
+  /** Show what an Assistant list tool found in the Assistant Results view; see
+   *  OmniSearchViewProvider.showAnswer. */
+  showAnswer: OmniSearchViewProvider['showAnswer'];
   /** Where Assistant Results learns the question each list answers; see AssistantResultsView. */
   setQuestionSource: AssistantResultsView['setQuestionSource'];
+  /** Bring a list's tab to the front in Assistant Results; see AssistantResultsView. */
+  selectAnswerTab: AssistantResultsView['selectByTitle'];
 }
 
 export function registerOmniSearch(
@@ -632,10 +631,9 @@ export function registerOmniSearch(
     notifyClassRemoved: (sessionId, className) => foldClassChange(sessionId, className),
     showRegexSearch: (pattern) => viewProvider.showRegexSearch(pattern),
     // Spread, not named: a parameter added later then cannot be dropped here unnoticed.
-    showClassList: (...args) => viewProvider.showClassList(...args),
-    showMethodList: (...args) => viewProvider.showMethodList(...args),
-    showTrail: (...args) => viewProvider.showTrail(...args),
+    showAnswer: (...args) => viewProvider.showAnswer(...args),
     setQuestionSource: (...args) => assistantResults.setQuestionSource(...args),
+    selectAnswerTab: (...args) => assistantResults.selectByTitle(...args),
     notifySessionSynced: (sessionId) => {
       void viewProvider.onSessionSynced(sessionId);
       OmniSearchPanel.onSessionSynced(sessionId);

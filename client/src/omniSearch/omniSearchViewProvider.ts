@@ -27,6 +27,14 @@
  */
 import { MethodNote, methodNoteKey } from '../assistant/queries/startingPoints';
 import type { FoundStep } from '../assistant/queries/trail';
+import {
+  AnswerData,
+  AnswerFormat,
+  answerClasses,
+  answerMethods,
+  answerSteps,
+  defaultFormat,
+} from '../assistant/answerFormats';
 import { AssistantResultsView } from './assistantResultsView';
 import { ASSISTANT_RESULTS_MIN_HEIGHT, ViewGrower } from './viewGrower';
 import * as vscode from 'vscode';
@@ -357,7 +365,7 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
       }
       await engine.toggleRegex();
     }
-    // While a list is up (a reference pivot, or one shown by showMethodList), Enter filters that list
+    // While a list is up (a reference pivot), Enter filters that list
     // by the box instead of searching, so a pattern submitted now would quietly match nothing.
     await engine.exitPivot();
     const view = await engine.submit(pattern);
@@ -367,70 +375,23 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
     return { shownCount: view.shownCount, exact: view.exact, notice: view.notice };
   }
 
-  /** Show a list of methods someone else found (the MCP tool the Jasper Assistant uses), under
-   *  `title`, in a tab of its own (showListOnBehalf). The preview marks sends of each `highlight` selector;
-   *  a row's note (`notes`, keyed by methodNoteKey) follows its dictionary name, with its tip on hover. */
-  async showMethodList(
-    title: string,
-    methods: readonly MethodSearchResult[],
-    highlight?: readonly string[],
-    notes?: ReadonlyMap<string, MethodNote>,
-  ): Promise<{ shownCount: number } | { error: string }> {
-    // Space-separated: no selector or global name contains one (see pivotSendRanges in the webview).
-    const target = highlight?.length ? highlight.join(' ') : undefined;
-    return await this.showListOnBehalf(title, target, (sessionId) =>
-      methods.flatMap((m) => {
-        const note = notes?.get(methodNoteKey(m.className, m.isMeta, m.selector));
-        return methodRowsToResults([m], sessionId, 'methods', m.environmentId).map((r) =>
-          note
-            ? {
-                ...r,
-                description: r.description ? `${r.description} · ${note.text}` : note.text,
-                detail: note.tip,
-              }
-            : r,
-        );
-      }),
-    );
-  }
-
-  /** Show a list of classes someone else found, as showMethodList does methods. Each row opens its
-   *  class, as a Classes result does. With `methods`, each class's methods follow it, noted as in
-   *  showMethodList: see classListResults. */
-  async showClassList(
-    title: string,
-    classes: readonly ClassNameEntry[],
-    methods?: readonly MethodSearchResult[],
-    notes?: ReadonlyMap<string, MethodNote>,
-  ): Promise<{ shownCount: number } | { error: string }> {
-    return await this.showListOnBehalf(title, undefined, (sessionId) =>
-      classListResults(classes, methods ?? [], sessionId, notes),
-    );
-  }
-
-  /** Show the methods to read, in order, to see how something works: each row is numbered and
-   *  carries its step's note. See trailResults. */
-  async showTrail(
-    title: string,
-    steps: readonly FoundStep[],
-  ): Promise<{ shownCount: number } | { error: string }> {
-    return await this.showListOnBehalf(title, undefined, (sessionId) =>
-      trailResults(steps, sessionId),
-    );
-  }
-
-  /** Open `toResults` in a tab of its own in the Assistant Results view, leaving this view's search
-   *  alone. */
-  private async showListOnBehalf(
-    title: string,
-    target: string | undefined,
-    toResults: (sessionId: number) => OmniResult[],
+  /** Show what one of the Jasper Assistant's list tools found, as `format` (by default the one
+   *  that fits it best), in a tab of its own in the Assistant Results view, leaving this view's
+   *  search alone. With `redraw`, a tab already showing that answer is redrawn instead (Show
+   *  Answer As). `text` is the chat's to show, so it is shown as a list here. */
+  async showAnswer(
+    data: AnswerData,
+    format: AnswerFormat = defaultFormat(data),
+    redraw = false,
   ): Promise<{ shownCount: number } | { error: string }> {
     const ctx = await this.resolveContext();
     if (!ctx) return { error: NO_SESSION_MESSAGE };
     if (!this.results) return { error: 'This window has no Assistant Results view.' };
-    const results = toResults(ctx.sessionId);
-    await this.results.open(ctx.deps, { title, target, results });
+    const results = answerResults(data, format, ctx.sessionId);
+    // Space-separated: no selector or global name contains one (see pivotSendRanges in the webview).
+    const target =
+      data.kind === 'methods' && data.highlight?.length ? data.highlight.join(' ') : undefined;
+    await this.results.open(ctx.deps, { title: data.title, target, results }, redraw);
     return { shownCount: results.length };
   }
 
@@ -648,6 +609,47 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
         this.post(configMessage(this.deps.config, false, this.engine.state()));
     }
   }
+}
+
+/** The rows that show `data` as `format`. */
+export function answerResults(
+  data: AnswerData,
+  format: AnswerFormat,
+  sessionId: number,
+): OmniResult[] {
+  const { methods, notes } = answerMethods(data);
+  switch (format) {
+    case 'byClass':
+      return classListResults(answerClasses(data), methods, sessionId, notes);
+    case 'trail':
+      return trailResults(answerSteps(data), sessionId);
+    case 'list':
+    case 'text':
+      return data.kind === 'classes' && !data.methods
+        ? classListResults(data.classes, [], sessionId)
+        : methodListResults(methods, sessionId, notes);
+  }
+}
+
+/** A row per method, its note (`notes`, keyed by methodNoteKey) after its dictionary name, with its
+ *  tip on hover. */
+export function methodListResults(
+  methods: readonly MethodSearchResult[],
+  sessionId: number,
+  notes?: ReadonlyMap<string, MethodNote>,
+): OmniResult[] {
+  return methods.flatMap((m) => {
+    const note = notes?.get(methodNoteKey(m.className, m.isMeta, m.selector));
+    return methodRowsToResults([m], sessionId, 'methods', m.environmentId).map((r) =>
+      note
+        ? {
+            ...r,
+            description: r.description ? `${r.description} · ${note.text}` : note.text,
+            detail: note.tip,
+          }
+        : r,
+    );
+  });
 }
 
 /** A row per class, each followed by its own methods from `methods`, indented and named by selector

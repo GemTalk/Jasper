@@ -213,6 +213,31 @@ describe('the Assistant Results view', () => {
     expect(tabs().tabs.map((t) => t.label)).toEqual(['Results 1']);
   });
 
+  it('redraws the tab of an answer shown another way, rather than adding one', async () => {
+    const { results, rows, tabs } = mount();
+    await results.open(deps(), library);
+    await results.open(deps(), trail);
+
+    await results.open(deps(), { ...library, results: [method('addBook:')] }, true);
+
+    expect(tabs().tabs.map((t) => t.label)).toEqual(['Results 1', 'Results 2']);
+    expect(tabs().active).toBe(tabs().tabs[0].id);
+    expect(rows()).toEqual(['Library>>addBook:']);
+  });
+
+  it("brings an answer's tab to the front, from the chat's banner", async () => {
+    const { results, rows, tabs } = mount();
+    await results.open(deps(), library);
+    await results.open(deps(), trail);
+
+    const found = results.selectByTitle('Methods in Library');
+    await vi.waitFor(() => expect(tabs().active).toBe(tabs().tabs[0].id));
+
+    expect(found).toBe(true);
+    expect(rows()).toEqual(['Library>>addBook:', 'Library>>lend:to:']);
+    expect(results.selectByTitle('Closed long ago')).toBe(false);
+  });
+
   it('opens the chat to ask about the selected row', async () => {
     const { results, send } = mount();
     await results.open(deps(), trail);

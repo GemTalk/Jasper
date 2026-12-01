@@ -191,6 +191,7 @@ import {
 import { provideDocumentFormattingEdits } from './formattingMiddleware';
 import { openExampleWorkspace, openWorkspace } from './workspace';
 import { HeldDisplay } from './assistant/heldDisplay';
+import { AnswerData, AnswerStore } from './assistant/answerFormats';
 import { openScratchNotebook } from './scratchNotebook';
 import {
   chooseActiveSession,
@@ -3744,6 +3745,7 @@ export function activate(context: vscode.ExtensionContext) {
       (message) => void vscode.window.showWarningMessage(message),
     );
     omniSearch.setQuestionSource(() => heldDisplay.question);
+    const answers = new AnswerStore();
     const assistantDeps = (): AssistantPanelDeps => ({
       extensionPath: context.extensionPath,
       socketPath: () => mcpSocketServer.socketPath,
@@ -3751,6 +3753,12 @@ export function activate(context: vscode.ExtensionContext) {
       mcpReport: () => mcpReport(mcpOwnership()),
       memento: context.globalState,
       heldDisplay,
+      answers,
+      selectAnswerTab: (title) => void omniSearch.selectAnswerTab(title),
+      showAnswerAs: async (data, format) => {
+        const outcome = await omniSearch.showAnswer(data, format, true);
+        if ('error' in outcome) throw new Error(outcome.error);
+      },
     });
     const whenAnswered = 'when your answer is finished';
     const mcpUi: McpUiHooks = {
@@ -3766,24 +3774,30 @@ export function activate(context: vscode.ExtensionContext) {
       showClassList: async (title, classes, methods, notes) => {
         const capped = classes.length >= CLASSES_FROM_CODE_LIMIT ? ' (the most it shows)' : '';
         const where = `in a new tab of the Assistant Results panel, titled "${title}"`;
+        const data: AnswerData = { kind: 'classes', title, classes, methods, notes };
+        answers.remember(data);
         return await heldDisplay.show(async () => {
-          const outcome = await omniSearch.showClassList(title, classes, methods, notes);
+          const outcome = await omniSearch.showAnswer(data);
           if ('error' in outcome) throw new Error(outcome.error);
           return `Showing ${outcome.shownCount} classes${capped} ${where}.`;
         }, `Will show ${classes.length} classes${capped} ${where}, ${whenAnswered}.`);
       },
       showMethodList: async (title, methods, highlight, notes) => {
         const where = `in a new tab of the Assistant Results panel, titled "${title}"`;
+        const data: AnswerData = { kind: 'methods', title, methods, highlight, notes };
+        answers.remember(data);
         return await heldDisplay.show(async () => {
-          const outcome = await omniSearch.showMethodList(title, methods, highlight, notes);
+          const outcome = await omniSearch.showAnswer(data);
           if ('error' in outcome) throw new Error(outcome.error);
           return `Showing ${outcome.shownCount} methods ${where}.`;
         }, `Will show ${methods.length} methods ${where}, ${whenAnswered}.`);
       },
       showTrail: async (title, steps) => {
         const where = `in a new tab of the Assistant Results panel, titled "${title}"`;
+        const data: AnswerData = { kind: 'trail', title, steps };
+        answers.remember(data);
         return await heldDisplay.show(async () => {
-          const outcome = await omniSearch.showTrail(title, steps);
+          const outcome = await omniSearch.showAnswer(data);
           if ('error' in outcome) throw new Error(outcome.error);
           return `Showing ${outcome.shownCount} steps ${where}.`;
         }, `Will show ${steps.length} steps ${where}, ${whenAnswered}.`);

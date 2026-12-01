@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
-import { classListResults, trailResults } from '../omniSearchViewProvider';
+import { answerResults, classListResults, trailResults } from '../omniSearchViewProvider';
 import type { MethodSearchResult } from '../../queries/methodSearch';
 import { methodNoteKey } from '../../assistant/queries/startingPoints';
 
@@ -155,5 +155,40 @@ describe('a trail of methods to read', () => {
     const rows = trailResults(steps, 7);
 
     expect(rows.map((r) => r.highlight)).toEqual(['isOnLoan', undefined]);
+  });
+});
+
+describe('an answer shown in another format', () => {
+  const trail = {
+    kind: 'trail' as const,
+    title: 'How lending works',
+    steps: [
+      { method: method('Library', 'lend:to:'), note: 'checks the book is in' },
+      { method: method('Book', 'isOnLoan'), note: 'asks the book', depth: 1 },
+    ],
+  };
+
+  it('shows a trail as a plain list, unnumbered, each note after its dictionary', () => {
+    const rows = answerResults(trail, 'list', 7);
+
+    expect(rows.map((r) => [r.label, r.coach])).toEqual([
+      ['Library>>lend:to:', undefined],
+      ['Book>>isOnLoan', undefined],
+    ]);
+    expect(rows[0].description).toContain('checks the book is in');
+  });
+
+  it('shows a trail by class, each step under its class', () => {
+    const rows = answerResults(trail, 'byClass', 7);
+
+    expect(rows.map((r) => r.label)).toEqual(['Library', 'lend:to:', 'Book', 'isOnLoan']);
+  });
+
+  it('shows a method list as steps, even though it was not one', () => {
+    const list = { kind: 'methods' as const, title: 'T', methods: [method('Book', 'isOnLoan')] };
+
+    const rows = answerResults(list, 'trail', 7);
+
+    expect(rows.map((r) => r.label)).toEqual(['1. Book>>isOnLoan']);
   });
 });

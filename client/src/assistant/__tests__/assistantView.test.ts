@@ -84,13 +84,13 @@ describe('a reopened assistant panel', () => {
 });
 
 describe('the banner under a result shown in Jasper', () => {
-  function showResult(tool: string): HTMLButtonElement | null {
+  function showResult(tool: string, input: Record<string, unknown> = {}): HTMLButtonElement | null {
     post({
       command: 'event',
       event: {
         type: 'assistant',
         message: {
-          content: [{ type: 'tool_use', id: 't1', name: `mcp__jasper__${tool}`, input: {} }],
+          content: [{ type: 'tool_use', id: 't1', name: `mcp__jasper__${tool}`, input }],
         },
       },
     });
@@ -103,16 +103,6 @@ describe('the banner under a result shown in Jasper', () => {
     });
     return document.querySelector<HTMLButtonElement>('.gui-result button');
   }
-
-  it('brings up Assistant Results for a list', () => {
-    const vscode = mount();
-
-    const button = showResult('show_trail_in_search')!;
-    button.click();
-
-    expect(button.textContent).toBe('Show Assistant Results');
-    expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'revealResults' });
-  });
 
   it('brings up GemStone Search for a regular-expression search', () => {
     mount();
@@ -128,6 +118,144 @@ describe('the banner under a result shown in Jasper', () => {
     const button = showResult('show_class_in_explorer');
 
     expect(button).toBeNull();
+  });
+});
+
+describe('Show Answer As, under a list shown in Jasper', () => {
+  const menu = {
+    methods: {
+      suggested: [
+        { id: 'list', label: 'List' },
+        { id: 'byClass', label: 'By Class' },
+      ],
+      more: [{ id: 'trail', label: 'Steps' }],
+    },
+  };
+
+  function showList(title: string): void {
+    post({ command: 'answerFormats', menu });
+    post({
+      command: 'event',
+      event: {
+        type: 'assistant',
+        message: {
+          content: [
+            {
+              type: 'tool_use',
+              id: 't1',
+              name: 'mcp__jasper__show_methods_in_search',
+              input: { title, code: 'x' },
+            },
+          ],
+        },
+      },
+    });
+    post({
+      command: 'event',
+      event: {
+        type: 'user',
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: 't1', content: 'Will show 3 methods.' }],
+        },
+      },
+    });
+  }
+  const buttons = () => [...document.querySelectorAll<HTMLButtonElement>('.show-as button')];
+  const pressed = () =>
+    buttons()
+      .filter((b) => b.getAttribute('aria-pressed') === 'true')
+      .map((b) => b.textContent);
+
+  it('offers the formats that fit, with the one shown pressed, and More… for the rest', () => {
+    mount();
+
+    showList('Methods in Library');
+
+    expect(buttons().map((b) => b.textContent)).toEqual(['List', 'By Class', 'More…']);
+    expect(pressed()).toEqual(['List']);
+  });
+
+  it('asks for the answer in the format clicked', () => {
+    const vscode = mount();
+    showList('Methods in Library');
+
+    buttons()[1].click();
+
+    expect(vscode.postMessage).toHaveBeenCalledWith({
+      command: 'showAs',
+      title: 'Methods in Library',
+      format: 'byClass',
+    });
+  });
+
+  it("brings up the list's tab when the format it shows is clicked", () => {
+    const vscode = mount();
+    showList('Methods in Library');
+
+    buttons()[0].click();
+
+    expect(vscode.postMessage).toHaveBeenCalledWith({
+      command: 'revealResults',
+      title: 'Methods in Library',
+    });
+  });
+
+  it('names the list and its size, not what will happen once the answer ends', () => {
+    mount();
+
+    showList('Methods in Library');
+
+    const card = document.querySelector('.gui-result')!;
+    expect(card.querySelector('.headline')!.textContent).toBe('Methods in Library');
+    expect(card.querySelector('.count')!.textContent).toBe('3 methods');
+  });
+
+  it('moves the card under the answer once the answer ends', () => {
+    mount();
+    showList('Methods in Library');
+
+    post({
+      command: 'event',
+      event: {
+        type: 'assistant',
+        message: { content: [{ type: 'text', text: 'Here they are.' }] },
+      },
+    });
+    post({ command: 'event', event: { type: 'result', subtype: 'success' } });
+
+    const log = document.getElementById('log')!;
+    expect(log.lastElementChild!.classList.contains('gui-result')).toBe(true);
+  });
+
+  it('asks which other format to use from More…', () => {
+    const vscode = mount();
+    showList('Methods in Library');
+
+    buttons()[2].click();
+
+    expect(vscode.postMessage).toHaveBeenCalledWith({
+      command: 'showAsMore',
+      title: 'Methods in Library',
+    });
+  });
+
+  it('presses the format the answer is shown in once it is redrawn', () => {
+    mount();
+    showList('Methods in Library');
+
+    post({ command: 'shownAs', title: 'Methods in Library', format: 'byClass' });
+
+    expect(pressed()).toEqual(['By Class']);
+  });
+
+  it('shows a list written out by Jasper apart from the answers', () => {
+    mount();
+
+    post({ command: 'shown', text: '**Methods in Library**' });
+
+    const shown = document.querySelector('.msg.shown')!;
+    expect(shown.textContent).toContain('Shown by Jasper');
+    expect(shown.querySelector('strong')!.textContent).toBe('Methods in Library');
   });
 });
 
