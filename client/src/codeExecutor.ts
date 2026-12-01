@@ -899,6 +899,11 @@ export class CodeExecutor {
     await this.executeAndInspect(session, code, label);
   }
 
+  /** Inspect in a given session, for a view that belongs to one, not the selected one. */
+  async inspectExpressionIn(session: ActiveSession, code: string, label: string): Promise<void> {
+    await this.executeAndInspect(session, code, label);
+  }
+
   private async executeAndInspect(
     session: ActiveSession,
     code: string,
