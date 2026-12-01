@@ -15,7 +15,7 @@ import { notifyUndoable } from './undo/undoableToast';
  * the class's gemstone://…/comment document, but as a persistent panel that refills
  * as the user browses classes rather than sharing the definition/method preview slot.
  *
- * One panel per session (keyed like GlobalsBrowser); disposed on logout via
+ * One panel per session, keyed by session id; disposed on logout via
  * disposeForSession.
  */
 export class CommentBrowser {

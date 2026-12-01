@@ -84,12 +84,15 @@ export class OmniSearchPanel {
   // drives the same native command) — one source of truth, so both act identically. Cached here and
   // refreshed from `onDidChangeTabs`.
   private pinned = false;
+  /** Text to search for once a newly opened Spotter's webview has loaded. */
+  private seedOnReady: string | undefined;
+  private pageReady = false;
   // Guard so an initial "inactive" view-state event can't dispose the panel before it's ever focused.
   private hasBeenActive = false;
 
   /** Open (or reveal) the Spotter. Only one exists at a time. A second invocation for the SAME
    *  session just refocuses it; one for a DIFFERENT session re-points it at that session's deps. */
-  static show(deps: OmniPanelDeps): void {
+  static show(deps: OmniPanelDeps, seed?: string): void {
     const existing = OmniSearchPanel.current;
     if (existing) {
       if (existing.deps.sessionId !== deps.sessionId) {
@@ -100,7 +103,10 @@ export class OmniSearchPanel {
         existing.rebindTo(deps);
       }
       existing.panel.reveal(existing.panel.viewColumn);
-      existing.panel.webview.postMessage({ command: 'focusInput' });
+      existing.panel.webview.postMessage({ command: 'focusInput', seed });
+      // Before `ready` that message is lost, so `ready` sends this text instead. After it, this is the
+      // newest text, and an earlier click's, still held while the data loads, must not follow it.
+      if (seed) existing.seedOnReady = existing.pageReady ? undefined : seed;
       return;
     }
     const panel = vscode.window.createWebviewPanel(
@@ -110,6 +116,7 @@ export class OmniSearchPanel {
       { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [] },
     );
     OmniSearchPanel.current = new OmniSearchPanel(panel, deps);
+    OmniSearchPanel.current.seedOnReady = seed;
   }
 
   /** Fold a locally-compiled class into the open Spotter's cache (if any), redrawing only if it
@@ -312,10 +319,15 @@ export class OmniSearchPanel {
       }
       switch (m.command) {
         case 'ready': {
+          this.pageReady = true;
           this.panel.webview.postMessage(
             configMessage(this.deps.config, this.pinned, engine.state()),
           );
           await engine.prime(this.deps.onError);
+          if (this.seedOnReady) {
+            this.panel.webview.postMessage({ command: 'focusInput', seed: this.seedOnReady });
+            this.seedOnReady = undefined;
+          }
           return;
         }
         case 'togglePin':

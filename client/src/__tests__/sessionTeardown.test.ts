@@ -8,7 +8,7 @@ vi.mock('../enhancedInspector/enhancedInspector', () => ({ EnhancedInspector: pa
 vi.mock('../basicInspector/basicInspector', () => ({ BasicInspector: panelMock() }));
 vi.mock('../debugger/debuggerPanel', () => ({ DebuggerPanel: panelMock() }));
 vi.mock('../systemBrowser', () => ({ SystemBrowser: panelMock() }));
-vi.mock('../globalsBrowser', () => ({ GlobalsBrowser: panelMock() }));
+vi.mock('../globalsBrowser/globalsBrowser', () => ({ GlobalsBrowser: panelMock() }));
 vi.mock('../commentBrowser', () => ({ CommentBrowser: panelMock() }));
 // The pin registry is the real one; only its calls to the stone are stubbed.
 vi.mock('../debugger/debugQueries', () => ({ saveObjs: vi.fn(), releaseObjs: vi.fn() }));
@@ -22,7 +22,7 @@ import { EnhancedInspector } from '../enhancedInspector/enhancedInspector';
 import { BasicInspector } from '../basicInspector/basicInspector';
 import { DebuggerPanel } from '../debugger/debuggerPanel';
 import { SystemBrowser } from '../systemBrowser';
-import { GlobalsBrowser } from '../globalsBrowser';
+import { GlobalsBrowser } from '../globalsBrowser/globalsBrowser';
 import { CommentBrowser } from '../commentBrowser';
 import { pinCount, pinObject, unpinObjects } from '../exportSetPins';
 import { releaseObjs } from '../debugger/debugQueries';

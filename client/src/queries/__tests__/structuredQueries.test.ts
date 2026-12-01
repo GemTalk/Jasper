@@ -1,7 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { NbQueryExecutor, QueryExecutor } from '../types';
 import { getDictionaryEntries } from '../getDictionaryEntries';
-import { getGlobalsForDictionary } from '../getGlobalsForDictionary';
 import { getAllClassNames } from '../getAllClassNames';
 import { getClassEnvironments } from '../getClassEnvironments';
 import { baseMethodSource } from '../getBaseMethodSource';
@@ -34,27 +33,6 @@ describe('getDictionaryEntries', () => {
     );
     expect(results).toHaveLength(1);
     expect(results[0].name).toBe('Foo');
-  });
-});
-
-describe('getGlobalsForDictionary', () => {
-  it('preserves tabs inside the value field', () => {
-    const raw = 'X\tArray\tvalue\twith\ttabs\n';
-    const results = getGlobalsForDictionary(
-      vi.fn<QueryExecutor>(() => raw),
-      1,
-    );
-    expect(results[0].value).toBe('value\twith\ttabs');
-  });
-
-  it('skips lines without at least two tabs', () => {
-    const raw = 'bogus\noneTab\tonly\nok\tArray\tvalue\n';
-    const results = getGlobalsForDictionary(
-      vi.fn<QueryExecutor>(() => raw),
-      1,
-    );
-    expect(results).toHaveLength(1);
-    expect(results[0].name).toBe('ok');
   });
 });
 
