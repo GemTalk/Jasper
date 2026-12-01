@@ -22,11 +22,12 @@ work on `main`.
 
 ## Made non-blocking since the hand-off
 
-| Feature                                                                  | Category | PR   |
-| ------------------------------------------------------------------------ | -------- | ---- |
-| VS Code's Find All References on a selector in a Smalltalk editor        | E        | #940 |
-| The **Class Hierarchy** command, once a class is picked                  | E        | #940 |
-| An Inspector's **Print** tab, and the Enhanced Inspector's **Show all…** | D        | #957 |
+| Feature                                                                  | Category | PR    |
+| ------------------------------------------------------------------------ | -------- | ----- |
+| VS Code's Find All References on a selector in a Smalltalk editor        | E        | #940  |
+| The **Class Hierarchy** command, once a class is picked                  | E        | #940  |
+| An Inspector's **Print** tab, and the Enhanced Inspector's **Show all…** | D        | #957  |
+| Clicking a class in the GemStone Explorer's **Hierarchy** pane           | D        | #1007 |
 
 ## Still blocking, though it looks done
 
@@ -46,9 +47,9 @@ Most other GemStone calls still block too; the hand-off's
 
 The hand-off's "Remaining work" list, by its own numbers. Items not listed have not started.
 
-| Item | Work                                                                   | PR   |
-| ---- | ---------------------------------------------------------------------- | ---- |
-| 2    | More E and D features (VS Code's Find All References, Class Hierarchy) | #940 |
+| Item | Work                                                                                                  | PR          |
+| ---- | ----------------------------------------------------------------------------------------------------- | ----------- |
+| 2    | More E and D features (VS Code's Find All References, Class Hierarchy, the Explorer's Hierarchy pane) | #940, #1007 |
 
 ## Open issues fixed since the hand-off
 
@@ -60,3 +61,6 @@ From the hand-off's "Open issues from this work" list.
 | #930  | A test refused in a debug run, because an Execute It started between two tests, is skipped rather than reported as an error                 | #969  |
 | #931  | Notebook Run All stops at the first cell the session refuses: busy, logged out, stopped, disconnected, or GemStone aborted it automatically | #965  |
 | #910  | Senders and implementors CodeLens counts stay filled in with two editors open, and a busy session is not asked again and again for them     | #1006 |
+| #911  | Senders and implementors counts show no number, rather than a false 0, when a lookup fails, and are counted again after methods change      | #1001 |
+| #905  | A class or dictionary click refused while the session is busy is read once, and its highlight moves back once                               | #1007 |
+| #907  | A Hierarchy-pane click made while a class or dictionary click loads waits for it instead of being refused; a method click already did       | #1007 |

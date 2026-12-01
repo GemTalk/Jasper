@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 vi.mock('../../browserQueries', async (orig) => ({
@@ -43,6 +43,7 @@ import { GCI_ERR_OP_IN_PROGRESS } from '../../gciConstants';
 import type { SessionManager, ActiveSession } from '../../sessionManager';
 import { fakeViews } from '../helpers/explorerContainerFocus';
 import { highlightMoveHeldBack, settle } from '../helpers/explorerClicks';
+import { SECOND_REPORT_MS } from '../../gemstoneExplorer';
 
 type DictRow = Parameters<ExplorerController['selectDict']>[0];
 const dictRow = (dictName: string, dictIndex: number) => ({ dictName, dictIndex }) as DictRow;
@@ -235,6 +236,35 @@ describe('a dictionary click while the session is busy', () => {
   });
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('a dictionary click refused before VS Code has reported it twice', () => {
+  // Frozen so the two reports fall inside the window however slow the runner.
+  beforeEach(() => vi.useFakeTimers({ toFake: ['Date'] }));
+
+  it('reads the dictionary once', async () => {
+    const { ctl } = controllerOnAlpha();
+    sessionBusy = true;
+
+    await ctl.selectDictFromTree(new DictItem('BetaDict', 2));
+    await ctl.selectDictFromTree(new DictItem('BetaDict', 2));
+
+    expect(classesReadFor()).toEqual([2]);
+  });
+
+  it('moves the highlight back once', async () => {
+    const { ctl, dict } = controllerOnAlpha();
+    sessionBusy = true;
+
+    await ctl.selectDictFromTree(new DictItem('BetaDict', 2));
+    await ctl.selectDictFromTree(new DictItem('BetaDict', 2));
+
+    expect(dict.reveal).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('a dictionary click refused while no dictionary is selected', () => {
   function controllerWithNothingSelected() {
     const session = { id: 1 } as ActiveSession;
@@ -265,10 +295,12 @@ describe('a dictionary click refused while no dictionary is selected', () => {
   });
 
   it('selects the dictionary when it is clicked again once the run ends', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     const { ctl } = controllerWithNothingSelected();
     sessionBusy = true;
     await ctl.selectDictFromTree(BETA);
     sessionBusy = false;
+    vi.setSystemTime(Date.now() + SECOND_REPORT_MS + 1);
 
     await ctl.selectDictFromTree(BETA);
 
