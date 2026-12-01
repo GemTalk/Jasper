@@ -773,3 +773,81 @@ describe('GemStone Search docked panel — failed actions', () => {
     );
   });
 });
+
+describe('GemStone Search docked panel — opened with text to search for', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  /** A provider whose view exists and whose page has loaded. */
+  async function loadedPanel() {
+    const provider = new OmniSearchViewProvider(async () => null);
+    const { view, on } = fakeView(true);
+    provider.resolveWebviewView(view as never);
+    await on.message({ command: 'ready' });
+    return { provider, view, on };
+  }
+
+  it('hands the text to the search field with the focus', async () => {
+    const { provider, view } = await loadedPanel();
+
+    await provider.focus('printOn:');
+
+    expect(view.webview.postMessage).toHaveBeenCalledWith({
+      command: 'focusInput',
+      seed: 'printOn:',
+    });
+  });
+
+  it('searches the text only once, not again on the next plain open', async () => {
+    const { provider, view } = await loadedPanel();
+
+    await provider.focus('printOn:');
+    await provider.focus();
+
+    expect(view.webview.postMessage).toHaveBeenLastCalledWith({
+      command: 'focusInput',
+      seed: undefined,
+    });
+  });
+
+  it('on a first open, holds the text until the page has loaded, then searches it', async () => {
+    const provider = new OmniSearchViewProvider(async () => null);
+    const { view, on } = fakeView(true);
+
+    const opening = provider.focus('printOn:');
+    provider.resolveWebviewView(view as never); // the view exists, but its page is still loading
+    await opening;
+    // Sent now, the message would be dropped by the loading page.
+    expect(view.webview.postMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ command: 'focusInput' }),
+    );
+
+    await on.message({ command: 'ready' });
+
+    // The view hands messages on without awaiting them, so wait for the ready handler to finish.
+    await vi.waitFor(() =>
+      expect(view.webview.postMessage).toHaveBeenCalledWith({
+        command: 'focusInput',
+        seed: 'printOn:',
+      }),
+    );
+  });
+
+  it('keeps text still on its way when a plain open follows, as the reveal after a login does', async () => {
+    const provider = new OmniSearchViewProvider(async () => null);
+    const { view, on } = fakeView(true);
+
+    const withText = provider.focus('printOn:');
+    const plain = provider.focus();
+    provider.resolveWebviewView(view as never);
+    await Promise.all([withText, plain]);
+    await on.message({ command: 'ready' });
+
+    // The view hands messages on without awaiting them, so wait for the ready handler to finish.
+    await vi.waitFor(() =>
+      expect(view.webview.postMessage).toHaveBeenCalledWith({
+        command: 'focusInput',
+        seed: 'printOn:',
+      }),
+    );
+  });
+});

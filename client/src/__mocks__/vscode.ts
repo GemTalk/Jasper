@@ -799,6 +799,9 @@ export class Range {
   get isEmpty(): boolean {
     return this.start.line === this.end.line && this.start.character === this.end.character;
   }
+  get isSingleLine(): boolean {
+    return this.start.line === this.end.line;
+  }
 }
 
 export class CodeLens {
