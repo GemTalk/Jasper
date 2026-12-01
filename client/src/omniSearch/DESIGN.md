@@ -170,7 +170,8 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
    earlier `shift+enter` default shadowed the notebook's run-cell. The double-Shift aspiration
    is a follow-up (would need a fragile keystroke hack).
 
-   Two more ways in start from the editor's selected text, when it is on one line: a GemStone gem
+   Two more ways in start from the editor's selected text, when it is on one line and at most 100
+   characters: a GemStone gem
    button in the title bar of VS Code's own Search view (`gemstone.search.fromSearchView`, shown
    even while logged out, when it says a login is needed), and **Search in GemStone** on the
    editor's right-click menu (`gemstone.search.selection`, while logged in). VS Code gives extensions

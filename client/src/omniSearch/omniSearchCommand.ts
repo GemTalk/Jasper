@@ -455,12 +455,17 @@ export async function openWithEditorSelection(
   if (pick === 'Show Logins') await vscode.commands.executeCommand('gemstoneLogins.focus');
 }
 
-/** The active editor's selected text, when it is on one line; a multi-line selection is not a search
- *  term (VS Code's own Search declines to seed from one too). */
+/** Longer than any selector or name a user means to search: the longest class-definition keyword
+ *  selector is 93 characters. Cutting a longer selection short would search a meaningless fragment. */
+export const SEED_MAX_LENGTH = 100;
+
+/** The active editor's selected text, when it is on one line and no longer than `SEED_MAX_LENGTH`;
+ *  a multi-line selection is not a search term (VS Code's own Search declines to seed from one too). */
 export function editorSelectionSeed(): string | undefined {
   const editor = vscode.window.activeTextEditor;
   if (!editor || editor.selection.isEmpty || !editor.selection.isSingleLine) return undefined;
-  return editor.document.getText(editor.selection).trim() || undefined;
+  const text = editor.document.getText(editor.selection).trim();
+  return text && text.length <= SEED_MAX_LENGTH ? text : undefined;
 }
 
 /** Context key gating Search in GemStone on the right-click menu: true exactly when there is text to seed. */

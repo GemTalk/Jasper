@@ -104,8 +104,9 @@ export class OmniSearchPanel {
       }
       existing.panel.reveal(existing.panel.viewColumn);
       existing.panel.webview.postMessage({ command: 'focusInput', seed });
-      // Still loading: that message is lost, and `ready` must search this text, not an earlier click's.
-      if (!existing.pageReady && seed) existing.seedOnReady = seed;
+      // Before `ready` that message is lost, so `ready` sends this text instead. After it, this is the
+      // newest text, and an earlier click's, still held while the data loads, must not follow it.
+      if (seed) existing.seedOnReady = existing.pageReady ? undefined : seed;
       return;
     }
     const panel = vscode.window.createWebviewPanel(

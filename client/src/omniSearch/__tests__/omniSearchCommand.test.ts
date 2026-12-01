@@ -13,6 +13,7 @@ import {
   editorSelectionSeed,
   openWithEditorSelection,
   registerOmniSearch,
+  SEED_MAX_LENGTH,
   revealPanelAfterLogin,
 } from '../omniSearchCommand';
 import { OMNI_VIEW_ID, OmniSearchViewProvider } from '../omniSearchViewProvider';
@@ -392,6 +393,19 @@ describe('the text GemStone Search starts with when opened on the editor selecti
 
   it('is nothing for a selection over several lines', () => {
     editorWith('anObject printOn: aStream', 0, 3, 2);
+    expect(editorSelectionSeed()).toBeUndefined();
+  });
+
+  it('is a selection as long as the longest class-definition selector', () => {
+    const selector =
+      'indexableSubclass:instVarNames:classVars:classInstVars:poolDictionaries:inDictionary:options:';
+    editorWith(selector, 0, selector.length);
+    expect(editorSelectionSeed()).toBe(selector);
+  });
+
+  it('is nothing for a selection longer than any name, rather than a fragment of it', () => {
+    const line = 'x'.repeat(SEED_MAX_LENGTH + 1);
+    editorWith(line, 0, line.length);
     expect(editorSelectionSeed()).toBeUndefined();
   });
 
