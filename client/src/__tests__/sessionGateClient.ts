@@ -226,13 +226,10 @@ export function loggingInFor<T>(socket: Socket | undefined, login: () => T): T {
  * to look it up by.
  */
 export function reportedSerialOf(own: ActiveSession): string {
-  let handle: unknown;
-  try {
-    handle = own['handle']();
-  } catch {
+  if (own.isLoggedOut()) {
     throw new Error("Session gate: ask for a session's serial before logging it out");
   }
-  const serial = reported.get(handle)?.serial;
+  const serial = reported.get(own['handle']())?.serial;
   if (serial === undefined) {
     throw new Error(
       'Session gate: this session was never reported; it logged in while this file held no booking',
@@ -254,7 +251,10 @@ export function reportUnfinishedLogins(socket: Socket): void {
   }
 }
 
-/** The GCI library calls that log a session in or out. Named here so a rename fails to compile. */
+/**
+ * The GCI library calls that log a session in or out, and the one that reads
+ * its login serial. Named here so a rename fails to compile.
+ */
 export type GciLoginCalls = Pick<
   GciLibrary,
   | 'GciTsLogin'

@@ -665,6 +665,7 @@ describe("a test file's side of the session gate", () => {
 
     it('asks for a serial to be taken before its session logs out', () => {
       const own = {
+        isLoggedOut: () => true,
         handle: () => {
           throw new Error('logged out');
         },
@@ -678,7 +679,7 @@ describe("a test file's side of the session gate", () => {
     it('remembers the serial a session was reported with', () => {
       const { socket } = fakeGate();
       const handle = loggingInFor(socket, blockingLogin);
-      const own = { handle: () => handle } as unknown as ActiveSession;
+      const own = { isLoggedOut: () => false, handle: () => handle } as unknown as ActiveSession;
 
       const serial = reportedSerialOf(own);
 
@@ -687,7 +688,7 @@ describe("a test file's side of the session gate", () => {
 
     it('refuses the serial of a session that was never reported', () => {
       const handle = blockingLogin();
-      const own = { handle: () => handle } as unknown as ActiveSession;
+      const own = { isLoggedOut: () => false, handle: () => handle } as unknown as ActiveSession;
 
       const asking = () => reportedSerialOf(own);
 
