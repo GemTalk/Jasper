@@ -1276,3 +1276,76 @@ describe('createOmniEngine — the term the current rows answer', () => {
     expect(engine.state().term).toBe('Foo ');
   });
 });
+
+describe('createOmniEngine — a corpus load a busy session refused', () => {
+  const refusal = new Error('a run holds the session');
+  const failure = new Error('the stone answered an error');
+
+  function failingProvider(error: Error): OmniProvider {
+    return {
+      category: CATEGORY_BY_ID.classes,
+      prime: () => {
+        throw error;
+      },
+      reprime: () => {
+        throw error;
+      },
+      search: () => [],
+    };
+  }
+
+  const isRefusal = (e: unknown) => e === refusal;
+
+  it('is not reported as an error when it will be loaded again once the session is free', async () => {
+    const onError = vi.fn();
+    const engine = createOmniEngine({
+      providers: [failingProvider(refusal)],
+      config: cfg(),
+      loadRefused: isRefusal,
+    });
+
+    await engine.prime(onError);
+    await engine.resync(onError);
+    await engine.refresh(onError);
+
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('is offered each load that fails, on a first load and on a reload', async () => {
+    const loadRefused = vi.fn(isRefusal);
+    const engine = createOmniEngine({
+      providers: [failingProvider(refusal), failingProvider(failure)],
+      config: cfg(),
+      loadRefused,
+    });
+
+    await engine.prime();
+    await engine.resync();
+
+    expect(loadRefused.mock.calls.map(([e]) => e)).toEqual([refusal, failure, refusal, failure]);
+  });
+
+  it('still reports any other load failure as an error', async () => {
+    const onError = vi.fn();
+    const engine = createOmniEngine({
+      providers: [failingProvider(failure)],
+      config: cfg(),
+      loadRefused: isRefusal,
+    });
+
+    await engine.prime(onError);
+    await engine.resync(onError);
+
+    expect(onError.mock.calls).toEqual([[failure.message], [failure.message]]);
+  });
+
+  // The editor-tab Search loads its data again each time it opens.
+  it('is reported as an error when nothing will load it again', async () => {
+    const onError = vi.fn();
+    const engine = createOmniEngine({ providers: [failingProvider(refusal)], config: cfg() });
+
+    await engine.prime(onError);
+
+    expect(onError).toHaveBeenCalledWith(refusal.message);
+  });
+});

@@ -184,6 +184,9 @@ export interface OmniEngineDeps {
    *  does not turn off `.*` or undo Aa. Each overrides the setting it started from; leave out any whose
    *  own setting was the one changed (`carriedEngineState`). */
   carryOver?: CarriedEngineState;
+  /** Offered each corpus load that throws. True when a busy session refused it and it will be
+   *  loaded again once the session is free, so it is not reported as an error. */
+  loadRefused?: (e: unknown) => boolean;
 }
 
 /** The part of an engine's live state worth keeping across a rebuild. */
@@ -612,17 +615,22 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
   }
 
   /** Drop + reload every cached corpus. A provider that throws just keeps the cache it had — a partial
-   *  reload is better than none, and the error is surfaced rather than swallowed. */
+   *  reload is better than none, and the error is surfaced rather than swallowed (see `loadFailed`). */
   async function reprimeAll(onError?: (message: string) => void): Promise<void> {
     await Promise.all(
       providers.map(async (p) => {
         try {
           await (p.reprime ?? p.prime)?.(NEVER_CANCELLED);
         } catch (e: unknown) {
-          onError?.(e instanceof Error ? e.message : String(e));
+          loadFailed(e, onError);
         }
       }),
     );
+  }
+
+  function loadFailed(e: unknown, onError?: (message: string) => void): void {
+    if (deps.loadRefused?.(e)) return;
+    onError?.(e instanceof Error ? e.message : String(e));
   }
 
   /** The view for a regex search's answer, or for the pending state when `answer` is not for `term`. */
@@ -817,7 +825,7 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
           try {
             await p.prime?.({ isCancelled: false });
           } catch (e: unknown) {
-            onError?.(e instanceof Error ? e.message : String(e));
+            loadFailed(e, onError);
           }
         }),
       );

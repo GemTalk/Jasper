@@ -4,6 +4,7 @@ import { parseTopazDocument } from './topazFileIn';
 import { extractSelector } from './methodPattern';
 import * as queries from './browserQueries';
 import { onDidChangeMethods } from './methodsChanged';
+import { RetryWhenFree } from './retryWhenFree';
 import { SMALLTALK_LANGUAGE } from './languageIds';
 
 /**
@@ -32,15 +33,6 @@ export const CODE_LENS_SELECTORS: vscode.DocumentFilter[] = [
   { scheme: 'file', language: 'gemstone-topaz' },
   { scheme: 'file', language: 'gemstone-tonel' },
 ];
-
-/**
- * How long a session that refused a lookup must stay free before its lenses
- * are counted again. A run made of many calls frees the session between them
- * for microseconds: a Transcript-streaming Execute It resumes once per write,
- * and a conditional breakpoint once per hit. Recounting at each of those gaps
- * would redraw every lens and have each lookup refused (and logged) again.
- */
-const RECOUNT_AFTER_FREE_MS = 200;
 
 /**
  * How long after the last "methods changed" announcement the lenses are counted
@@ -178,17 +170,14 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
   private pending = new Set<string>();
 
   /**
-   * The ids of the sessions that refused a lookup, or were too busy to be
-   * asked, not yet recounted.
-   * Explorer queries free a session on every click and expand, so without it
-   * each one would redraw every open file's lenses for nothing, and a session
-   * freeing up would recount lenses another, still busy, session refused.
+   * The sessions that refused a lookup, or were too busy to be asked, not yet
+   * recounted. Explorer queries free a session on every click and expand, so
+   * without it each one would redraw every open file's lenses for nothing, and
+   * a session freeing up would recount lenses another, still busy, session
+   * refused.
    */
-  private refusedBy = new Set<number>();
+  private refusals: RetryWhenFree;
   private subscriptions: vscode.Disposable[];
-
-  /** Per session id, the wait for that session to stay free (see {@link RECOUNT_AFTER_FREE_MS}). */
-  private recountTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
   /** The wait for announcements to stop (see {@link RECOUNT_AFTER_CHANGE_MS}). */
   private changeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -198,34 +187,14 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
     private sessionManager: SessionManager,
     methodsChanged: vscode.Event<unknown> = onDidChangeMethods,
   ) {
-    this.subscriptions = [
-      sessionManager.onDidFreeSession((id) => this.recountOnceStillFree(id)),
-      methodsChanged(() => this.refreshOnceSettled()),
-    ];
-  }
-
-  /**
-   * Waits for session `id` to stay free a moment, then recounts what it
-   * refused. A session busy again by then waits for its next free-up; one that
-   * logged out meanwhile has nothing left to recount.
-   */
-  private recountOnceStillFree(id: number): void {
-    if (!this.refusedBy.has(id)) return;
-    clearTimeout(this.recountTimers.get(id));
-    this.recountTimers.set(
-      id,
-      setTimeout(() => {
-        this.recountTimers.delete(id);
-        const session = this.sessionManager.getSession(id);
-        if (!session || session.isLoggedOut()) {
-          this.forgetRefusals(id);
-          return;
-        }
-        if (session.isBusy()) return;
+    this.refusals = new RetryWhenFree(sessionManager, {
+      retry: (id) => {
         this.forgetRefusals(id);
         this._onDidChangeCodeLenses.fire();
-      }, RECOUNT_AFTER_FREE_MS),
-    );
+      },
+      gone: (id) => this.forgetRefusals(id),
+    });
+    this.subscriptions = [methodsChanged(() => this.refreshOnceSettled())];
   }
 
   private refreshOnceSettled(): void {
@@ -234,15 +203,9 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
   }
 
   private forgetRefusals(id: number): void {
-    this.refusedBy.delete(id);
     for (const [key, refusingId] of this.uncounted) {
       if (refusingId === id) this.uncounted.delete(key);
     }
-  }
-
-  private clearRecountTimers(): void {
-    for (const timer of this.recountTimers.values()) clearTimeout(timer);
-    this.recountTimers.clear();
   }
 
   refresh(): void {
@@ -254,8 +217,7 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
     this.countCache.clear();
     this.uncounted.clear();
     this.unavailable.clear();
-    this.refusedBy.clear();
-    this.clearRecountTimers();
+    this.refusals.forgetAll();
     this.pending.clear();
     this._onDidChangeCodeLenses.fire();
   }
@@ -369,7 +331,7 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
     // again on every redraw for as long as the session stays busy. A refusal `isBusy()` can't
     // see still goes through `uncounted`.
     if (!session.isLoggedOut() && session.isBusy()) {
-      this.refusedBy.add(session.id);
+      this.refusals.refused(session.id);
       codeLens.command = this.countCommand(undefined, data, session.id);
       return codeLens;
     }
@@ -437,7 +399,7 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
       }
       if (refused) {
         this.uncounted.set(cacheKey, session.id);
-        this.refusedBy.add(session.id);
+        this.refusals.refused(session.id);
       } else if (failure !== undefined) {
         this.unavailable.set(cacheKey, failure);
       } else {
@@ -458,8 +420,7 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
     this.uncounted.clear();
     this.unavailable.clear();
     this.pending.clear();
-    this.refusedBy.clear();
-    this.clearRecountTimers();
+    this.refusals.dispose();
     for (const subscription of this.subscriptions) subscription.dispose();
     this._onDidChangeCodeLenses.dispose();
   }

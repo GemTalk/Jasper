@@ -19,6 +19,11 @@ vi.mock('../omniEngine', async (importOriginal) => ({
 }));
 
 import { createOmniEngine } from '../omniEngine';
+import { EventEmitter } from '../../__mocks__/vscode';
+import { BrowserQueryError } from '../../browserQueries';
+import { GCI_ERR_OP_IN_PROGRESS } from '../../gciConstants';
+import { RETRY_AFTER_FREE_MS } from '../../retryWhenFree';
+import type { SessionManager } from '../../sessionManager';
 import {
   OmniSearchViewProvider,
   OmniViewContext,
@@ -849,5 +854,182 @@ describe('GemStone Search docked panel — opened with text to search for', () =
         seed: 'printOn:',
       }),
     );
+  });
+});
+
+describe('GemStone Search docked panel — opened while a run holds the session', () => {
+  const busy = () => new BrowserQueryError('busy', GCI_ERR_OP_IN_PROGRESS);
+  let freed: EventEmitter<number>;
+  let sessionBusy: boolean;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    freed = new EventEmitter<number>();
+    sessionBusy = false;
+  });
+
+  afterEach(() => vi.useRealTimers());
+
+  const sessions = () =>
+    ({
+      onDidFreeSession: freed.event,
+      getSession: (id: number) => ({
+        id,
+        isBusy: () => sessionBusy,
+        isLoggedOut: () => false,
+      }),
+    }) as unknown as SessionManager;
+
+  async function freeUp(id = 1) {
+    freed.fire(id);
+    await vi.advanceTimersByTimeAsync(RETRY_AFTER_FREE_MS);
+  }
+
+  /** Opens the panel for `sessionId`; `refuse` makes its first load refused by a run. */
+  async function open(opts: { visible?: boolean; refuse?: boolean; sessionId?: number } = {}) {
+    const { visible = true, refuse = true } = opts;
+    let sessionId = opts.sessionId ?? 1;
+    const provider = new OmniSearchViewProvider(
+      vi.fn(async () => fakeContext(sessionId)),
+      sessions(),
+    );
+    const { view, on } = fakeView(visible);
+    provider.resolveWebviewView(view as never);
+    // The engine is built by the first message; make its loads refused before it primes.
+    vi.mocked(createOmniEngine).mockImplementationOnce((deps) => {
+      const engine = {
+        prime: vi.fn(async () => {
+          if (refuse) deps.loadRefused?.(busy());
+        }),
+        applyChange: vi.fn(async () => null),
+        resync: vi.fn(async () => null),
+        refresh: vi.fn(async () => null),
+        search: vi.fn(async () => null),
+        state: () => ({ scopeId: null, caseSensitive: false }),
+        submit: vi.fn(async () => null),
+        lastRegexAnswer: vi.fn(() => null),
+        dispose: vi.fn(() => false),
+      };
+      return engine as never;
+    });
+    await on.message({ command: 'ready' });
+    const engine = vi.mocked(createOmniEngine).mock.results.at(-1)!.value;
+    const deps = vi.mocked(createOmniEngine).mock.calls.at(-1)![0];
+    return {
+      provider,
+      view,
+      on,
+      engine,
+      deps,
+      switchTo: (id: number) => (sessionId = id),
+    };
+  }
+
+  it('does not report a load the run refused as an error', async () => {
+    const { deps } = await open({ refuse: false });
+
+    expect(deps.loadRefused?.(busy())).toBe(true);
+    expect(deps.loadRefused?.(new BrowserQueryError('no such class'))).toBe(false);
+  });
+
+  it('loads its data again once the run ends, without the refresh button', async () => {
+    const { engine } = await open();
+
+    await freeUp();
+
+    expect(engine.resync).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the search again once the data is loaded', async () => {
+    const { view, engine } = await open();
+    engine.resync.mockResolvedValueOnce({
+      rows: [],
+      shownCount: 0,
+      hasMore: false,
+      exact: true,
+      pivot: false,
+    });
+
+    await freeUp();
+
+    expect(view.webview.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ command: 'results' }),
+    );
+  });
+
+  it('loads again once for several loads refused together', async () => {
+    const { engine, deps } = await open();
+    deps.loadRefused?.(busy());
+    deps.loadRefused?.(busy());
+
+    await freeUp();
+
+    expect(engine.resync).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits while the run frees the session only between its calls', async () => {
+    const { engine } = await open();
+    sessionBusy = true;
+
+    await freeUp();
+
+    expect(engine.resync).not.toHaveBeenCalled();
+    sessionBusy = false;
+    await freeUp();
+    expect(engine.resync).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for the next end of a run when the reload is refused too', async () => {
+    const { engine, deps } = await open();
+    engine.resync.mockImplementationOnce(async () => {
+      deps.loadRefused?.(busy());
+      return null;
+    });
+    await freeUp();
+
+    await freeUp();
+
+    expect(engine.resync).toHaveBeenCalledTimes(2);
+  });
+
+  it('loads nothing again when no load was refused', async () => {
+    const { engine } = await open({ refuse: false });
+
+    await freeUp();
+
+    expect(engine.resync).not.toHaveBeenCalled();
+  });
+
+  it('loads nothing again when another session frees up', async () => {
+    const { engine } = await open();
+
+    await freeUp(2);
+
+    expect(engine.resync).not.toHaveBeenCalled();
+  });
+
+  it('loads nothing again for a session it no longer searches', async () => {
+    const { provider, engine, switchTo } = await open();
+    switchTo(2);
+    await provider.onSessionSelectionChanged();
+
+    await freeUp(1);
+
+    expect(engine.resync).not.toHaveBeenCalled();
+  });
+
+  // A hidden panel pays for a reload on its next reveal, as it does for a commit or abort.
+  it('waits for a hidden panel to be shown again before loading', async () => {
+    const { view, engine, on } = await open();
+    view.visible = false;
+
+    await freeUp();
+
+    expect(engine.resync).not.toHaveBeenCalled();
+    view.visible = true;
+    on.visibility();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(engine.resync).toHaveBeenCalledTimes(1);
   });
 });
