@@ -81,6 +81,7 @@ let versions: Map<string, { current: number; total: number }>;
 let sessionBusy: boolean;
 // Calls the Explorer itself has in flight, which hold the session too.
 let callsInFlight: number;
+let loggedOut: boolean;
 // Whether each dictionary read ran through `quietly`, refused or not.
 let dictionaryReadsQuiet: boolean[];
 let detailsBusy: boolean;
@@ -113,6 +114,7 @@ beforeEach(() => {
   versions = new Map();
   sessionBusy = false;
   callsInFlight = 0;
+  loggedOut = false;
   dictionaryReadsQuiet = [];
   detailsBusy = false;
   hierarchyBusy = false;
@@ -198,7 +200,7 @@ function explorer(): Harness {
     sessions.set(id, {
       id,
       isBusy: () => sessionBusy || callsInFlight > 0,
-      isLoggedOut: () => false,
+      isLoggedOut: () => loggedOut,
     } as unknown as ActiveSession);
   }
   let selected: ActiveSession | undefined = sessions.get(1);
@@ -439,19 +441,42 @@ describe("the class rows' details reloaded while a run holds the session", () =>
     expect(classRowContents).toHaveBeenCalledTimes(2);
   });
 
-  // A refresh during a run keeps the old details while the dictionary moves on the symbol list.
-  it("does not keep details read for the dictionary's old place on the symbol list", async () => {
+  // A refresh during a run finds the selected dictionary at another place on the symbol list.
+  it('keeps the details of a dictionary that only moved on the symbol list', async () => {
     const h = onAlpha();
     dictionaries = ['Globals', 'UserGlobals'];
     detailsBusy = true;
-    await h.ctl.refreshRetainingSelection({ reveal: false });
 
+    await h.ctl.refreshRetainingSelection({ reveal: false });
     h.ctl.onExternalClassCompiled(1, 'Beta', 'UserGlobals', 2);
 
+    expect(h.ctl.classHasDefinedVars('Alpha')).toBe(true);
+  });
+
+  it("does not show another dictionary's details on a class revealed there during a run", async () => {
+    const h = onAlpha();
+    detailsBusy = true;
+
+    h.ctl.onExternalClassCompiled(1, 'Gamma', 'Globals', 2);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(h.ctl.state.dictName).toBe('Globals');
     expect(h.ctl.classHasDefinedVars('Alpha')).toBe(false);
     detailsBusy = false;
     await h.freeUp();
     expect(quietReads).toEqual(['row details of dictionary 2']);
+    expect(h.ctl.classHasDefinedVars('Gamma')).toBe(true);
+  });
+
+  it('reads them again once a run that refused a Refresh ends', async () => {
+    const h = onAlpha();
+    detailsBusy = true;
+    await h.ctl.refreshRetainingSelection({ reveal: false });
+    detailsBusy = false;
+
+    await h.freeUp();
+
+    expect(quietReads).toContain('row details of dictionary 1');
   });
 
   it('does not read them again when nothing was refused', async () => {
@@ -486,6 +511,31 @@ describe('the Hierarchy pane reloaded while a run holds the session', () => {
 
     expect(quietReads).toContain('hierarchy of Alpha');
     expect(h.hierarchyRedraws()).toBe(before + 1);
+  });
+
+  it('reads it again once a run that refused a Refresh ends', async () => {
+    const h = onAlpha();
+    hierarchyBusy = true;
+    await h.ctl.refreshRetainingSelection({ reveal: false });
+    hierarchyBusy = false;
+
+    await h.freeUp();
+
+    expect(quietReads).toContain('hierarchy of Alpha');
+  });
+
+  it('shows the hierarchy of a class revealed during a run once the run ends', async () => {
+    const h = onAlpha();
+    hierarchyBusy = true;
+    compileBeta(h);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.ctl.state.className).toBe('Beta');
+    expect(hierarchySelf(h.ctl)).toEqual([]);
+    hierarchyBusy = false;
+
+    await h.freeUp();
+
+    expect(hierarchySelf(h.ctl)).toEqual(['Beta']);
   });
 
   it('reads only what was refused', async () => {
@@ -588,5 +638,63 @@ describe('a click made while the Explorer waits to read again', () => {
 
     expect(h.ctl.state.className).toBe('Alpha');
     expect(quietReads).toContain('hierarchy of Alpha');
+  });
+});
+
+describe('a session switch while a run holds the session', () => {
+  it('selects the default dictionary once the run ends', async () => {
+    const h = explorer();
+    sessionBusy = true;
+    h.ctl.reset();
+    expect(h.ctl.state.dictName).toBeUndefined();
+    sessionBusy = false;
+
+    await h.freeUp();
+
+    expect(h.ctl.state.dictName).toBe('UserGlobals');
+  });
+
+  it('keeps a dictionary the user selected before the run ended', async () => {
+    const h = explorer();
+    sessionBusy = true;
+    h.ctl.reset();
+    sessionBusy = false;
+    h.ctl.selectDict({ dictName: 'Globals', dictIndex: 2 });
+
+    await h.freeUp();
+
+    expect(h.ctl.state.dictName).toBe('Globals');
+  });
+});
+
+describe('what the Explorer forgets', () => {
+  it('drops what a session refused once that session logs out', async () => {
+    const h = onAlpha();
+    hierarchyBusy = true;
+    await reshapeAwayFromSelection(h);
+    hierarchyBusy = false;
+    loggedOut = true;
+    await h.freeUp();
+    loggedOut = false;
+    sessionBusy = true;
+    dictNamesShown(h.ctl);
+    sessionBusy = false;
+
+    await h.freeUp();
+
+    expect(quietReads).toEqual([]);
+    expect(h.dictRedraws()).toBe(1);
+  });
+});
+
+describe('a Dictionaries pane read that fails for another reason', () => {
+  it('reports the failure rather than showing an empty pane, and says nothing about a run', () => {
+    const { ctl, views } = explorer();
+    vi.mocked(getDictionaryNames).mockImplementation(() => {
+      throw new BrowserQueryError('no access to the symbol list');
+    });
+
+    expect(() => dictNamesShown(ctl)).toThrow('no access to the symbol list');
+    expect(views.dict.message).toBeUndefined();
   });
 });

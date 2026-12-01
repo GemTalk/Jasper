@@ -34,6 +34,7 @@ import { unboundHierarchyMarker, unboundHierarchyTooltip } from './hierarchyBind
 import { isRunning, NbCancelledError, RUN_IN_PROGRESS_MESSAGE, stoppedRunHolds } from './nbRunner';
 import { SESSION_BUSY_MESSAGE } from './gciLibraryError';
 import { RetryWhenFree } from './retryWhenFree';
+import { messageOf } from './messageOf';
 import { ALL_METHODS_CATEGORY, SESSION_METHODS_CATEGORY } from './systemBrowser';
 import {
   escapeSelectorSlashes,
@@ -213,7 +214,7 @@ export const RUN_HOLDS_DICTIONARIES_MESSAGE =
   'To stop the run, press Cancel on its progress notification.';
 
 /** A read a run refused, read again once the session is free. */
-type RefusedRead = 'dictionaries' | 'rowDetails' | 'hierarchy';
+type RefusedRead = 'dictionaries' | 'defaultDictionary' | 'rowDetails' | 'hierarchy';
 
 // Button on a rename-failure notification; reveals the channel holding the full list.
 
@@ -1215,6 +1216,21 @@ const noClassRowMetadata = (): ClassRowMetadata => ({
   classVersions: new Map(),
 });
 
+// `read`'s answer. When a run refuses it, what `kept` answers (what is already shown for the same
+// target, if anything) or else `empty`, with `refused` set. Any other failure answers `empty`.
+function readOrKeep<T>(
+  read: () => T,
+  kept: () => T | undefined,
+  empty: () => T,
+): { value: T; refused: boolean } {
+  try {
+    return { value: read(), refused: false };
+  } catch (e) {
+    const refused = queries.isBusyRefusal(e);
+    return { value: (refused ? kept() : undefined) ?? empty(), refused };
+  }
+}
+
 // `read`'s answer, or an empty map when it fails for any reason but a busy session. A
 // busy refusal says nothing about the answer, so it is thrown for the caller to keep what
 // it has.
@@ -1316,7 +1332,7 @@ export class ExplorerController {
   // Per session, the reads a run refused that nothing has read since. Read again once the
   // session is free; a click or a refresh that reads one in the meantime takes it off.
   private readonly refusedReads = new Map<number, Set<RefusedRead>>();
-  private retryWhenFree?: RetryWhenFree;
+  private readonly retryWhenFree: RetryWhenFree;
   // The names the Dictionaries pane last showed, kept on screen while a run refuses a redraw.
   private shownDictionaries?: { sessionId: number; names: string[] };
   // The dictionary the class rows' details were read for, and the class and dictionary the
@@ -1557,7 +1573,12 @@ export class ExplorerController {
      *  the one they cannot see — a class or method created by executing code in a
      *  workspace, which the stone announces to nobody. */
     private readonly onImageReread?: () => void,
-  ) {}
+  ) {
+    this.retryWhenFree = new RetryWhenFree(sessionManager, {
+      retry: (id) => this.readAgain(id),
+      gone: (id) => this.refusedReads.delete(id),
+    });
+  }
 
   /**
    * True when SUnit would run this selector of the class the Methods pane is
@@ -2009,13 +2030,9 @@ export class ExplorerController {
     this.state.selectedIsMeta = undefined;
     this.state.selectedMethodCategory = undefined;
     this.classCategoryEntries = [];
-    this.definedIvarCounts = new Map();
-    this.classVersions = new Map();
-    this.forgetClassRows();
-    this.definedClassVarCounts = new Map();
+    this.commitClassRowMetadata(noClassRowMetadata(), undefined);
     this.envLines = [];
-    this.hierChain = [];
-    this.hierSubs = [];
+    this.commitHierarchy(noHierarchy(), undefined, undefined);
     this.hierarchyCollapsedByUser.clear();
     this.newClassCategories.clear();
     this.newMethodCategories.instance.clear();
@@ -2042,20 +2059,24 @@ export class ExplorerController {
   // current selection (the manual Refresh button uses refreshRetainingSelection,
   // which does NOT call this). Lets a freshly-connected session land on a populated
   // dictionary instead of empty class/category panes. No-op without a session or
-  // dictionaries.
+  // dictionaries. A run refusing it selects one once the run ends, unless the user has.
   private autoSelectDefaultDict(): void {
     const session = this.session();
     if (session === undefined) return;
     let names: string[];
     try {
       names = queries.getDictionaryNames(session);
-    } catch {
+    } catch (e) {
+      if (queries.isBusyRefusal(e)) this.readAgainOnceFree('defaultDictionary');
       return;
     }
     const i = defaultDictionaryIndex(names);
     if (i < 0) return;
     const item = new DictItem(names[i], i + 1);
-    this.selectDict(item);
+    if (!this.unlessBusy(() => this.selectDict(item))) {
+      this.readAgainOnceFree('defaultDictionary');
+      return;
+    }
     // A cascade: selecting the dictionary above is what populates the panes, and
     // the reveal only scrolls the row into sight -- worth nothing to someone not
     // looking at it, and worth less than the sidebar being yanked away from what
@@ -2115,6 +2136,10 @@ export class ExplorerController {
       }
       currentDictIndex = pos;
       this.state.dictIndex = currentDictIndex;
+      // The same dictionary at a new position: what was read for it still describes it.
+      if (this.rowDetailsDictIndex === dictIndex) this.rowDetailsDictIndex = pos;
+      if (this.hierarchyFor.dictIndex === dictIndex)
+        this.hierarchyFor = { ...this.hierarchyFor, dictIndex: pos };
     } catch {
       /* keep the retained index if the dictionary list can't be read */
     }
@@ -2133,11 +2158,7 @@ export class ExplorerController {
     this.forgetClassRows();
     if (listingRead) {
       // The rows' details describe the listing, so they are re-read only with it.
-      try {
-        this.commitClassRowMetadata(this.fetchClassRowMetadata(currentDictIndex), currentDictIndex);
-      } catch {
-        /* a busy session refused it: keep stale */
-      }
+      this.loadClassRowMetadata();
       // Only against a listing that was actually re-read: a failed fetch leaves the stale
       // one, which says nothing about what is bound now.
       this.dropVanishedSelection();
@@ -2154,11 +2175,7 @@ export class ExplorerController {
       } catch {
         /* keep stale on failure */
       }
-      try {
-        this.commitHierarchy(this.fetchHierarchy(stillSelected), stillSelected, currentDictIndex);
-      } catch {
-        /* a busy session refused it: keep stale */
-      }
+      this.loadHierarchy();
     }
 
     this.dictProvider.refresh();
@@ -2268,6 +2285,7 @@ export class ExplorerController {
     this.state.selectedIsMeta = undefined;
     this.state.selectedMethodCategory = undefined;
     this.envLines = [];
+    this.readSinceRefused('defaultDictionary');
     this.commitHierarchy(noHierarchy(), undefined, item.dictIndex);
     this.newClassCategories.clear();
     this.newMethodCategories.instance.clear();
@@ -3088,26 +3106,22 @@ export class ExplorerController {
   // Fetch the selected class's superclass chain + immediate subclasses.
   private loadHierarchy(): void {
     const { className, dictIndex } = this.state;
-    const { hierarchy, refused } = this.readHierarchy(className, dictIndex);
-    this.commitHierarchy(hierarchy, className, dictIndex);
-    if (refused) this.readAgainOnceFree('hierarchy');
+    const lineage = this.readHierarchy(className, dictIndex);
+    this.commitHierarchy(lineage.value, className, dictIndex);
+    if (lineage.refused) this.readAgainOnceFree('hierarchy');
   }
 
-  // The Hierarchy pane's rows for `className` in dictionary `dictIndex`. When a run refuses
-  // the read, the rows already read for that class there, if any, and `refused` is set.
-  private readHierarchy(
-    className: string | undefined,
-    dictIndex: number | undefined,
-  ): { hierarchy: ClassHierarchy; refused: boolean } {
-    try {
-      return { hierarchy: this.fetchHierarchy(className, dictIndex), refused: false };
-    } catch (e) {
-      const refused = queries.isBusyRefusal(e);
-      const shown = this.hierarchyFor;
-      const keep = refused && shown.className === className && shown.dictIndex === dictIndex;
-      const hierarchy = keep ? { chain: this.hierChain, subs: this.hierSubs } : noHierarchy();
-      return { hierarchy, refused };
-    }
+  // The Hierarchy pane's rows for `className` in dictionary `dictIndex`; see readOrKeep.
+  private readHierarchy(className: string | undefined, dictIndex: number | undefined) {
+    const shown = this.hierarchyFor;
+    return readOrKeep(
+      () => this.fetchHierarchy(className, dictIndex),
+      () =>
+        shown.className === className && shown.dictIndex === dictIndex
+          ? { chain: this.hierChain, subs: this.hierSubs }
+          : undefined,
+      noHierarchy,
+    );
   }
 
   private commitHierarchy(
@@ -3411,31 +3425,25 @@ export class ExplorerController {
   // just render flat and untagged.
   private loadClassRowMetadata(): void {
     const { dictIndex } = this.state;
-    const { metadata, refused } = this.readClassRowMetadata(dictIndex);
-    this.commitClassRowMetadata(metadata, dictIndex);
-    if (refused) this.readAgainOnceFree('rowDetails');
+    const rowDetails = this.readClassRowMetadata(dictIndex);
+    this.commitClassRowMetadata(rowDetails.value, dictIndex);
+    if (rowDetails.refused) this.readAgainOnceFree('rowDetails');
   }
 
-  // Dictionary `dictIndex`'s row metadata. When a run refuses the read, the metadata already
-  // read for that dictionary, if any, and `refused` is set.
-  private readClassRowMetadata(dictIndex: number | undefined): {
-    metadata: ClassRowMetadata;
-    refused: boolean;
-  } {
-    try {
-      return { metadata: this.fetchClassRowMetadata(dictIndex), refused: false };
-    } catch (e) {
-      const refused = queries.isBusyRefusal(e);
-      const metadata =
-        refused && this.rowDetailsDictIndex === dictIndex
+  // Dictionary `dictIndex`'s row metadata; see readOrKeep.
+  private readClassRowMetadata(dictIndex: number | undefined) {
+    return readOrKeep(
+      () => this.fetchClassRowMetadata(dictIndex),
+      () =>
+        this.rowDetailsDictIndex === dictIndex
           ? {
               definedIvarCounts: this.definedIvarCounts,
               definedClassVarCounts: this.definedClassVarCounts,
               classVersions: this.classVersions,
             }
-          : noClassRowMetadata();
-      return { metadata, refused };
-    }
+          : undefined,
+      noClassRowMetadata,
+    );
   }
 
   // The row metadata of dictionary `dictIndex`. A read a busy session refused is thrown;
@@ -3600,10 +3608,6 @@ export class ExplorerController {
     let reads = this.refusedReads.get(session.id);
     if (!reads) this.refusedReads.set(session.id, (reads = new Set()));
     reads.add(read);
-    this.retryWhenFree ??= new RetryWhenFree(this.sessionManager, {
-      retry: (id) => this.readAgain(id),
-      gone: (id) => this.refusedReads.delete(id),
-    });
     this.retryWhenFree.refused(session.id);
   }
 
@@ -3621,6 +3625,8 @@ export class ExplorerController {
       this.refusedReads.delete(id);
       if (!reads || this.session()?.id !== id) return;
       queries.quietly(() => {
+        if (reads.has('defaultDictionary') && this.state.dictName === undefined)
+          this.autoSelectDefaultDict();
         if (reads.has('rowDetails')) {
           this.loadClassRowMetadata();
           this.classProvider.refresh();
@@ -3631,9 +3637,7 @@ export class ExplorerController {
         }
       });
       if (reads.has('dictionaries')) this.dictProvider.refresh();
-    }).catch((e: unknown) =>
-      logWarning(`Explorer read after a run failed: ${e instanceof Error ? e.message : String(e)}`),
-    );
+    }).catch((e: unknown) => logWarning(`Explorer read after a run failed: ${messageOf(e)}`));
   }
 
   // Rename this instance variable across its defining class and every subclass,
@@ -7179,7 +7183,7 @@ export class ExplorerController {
     const lineage = this.readHierarchy(className, dictIndex);
     const committed = this.commitReveal(
       { dictName, dictIndex, className },
-      { entries, metadata: rowDetails.metadata, envLines, hierarchy: lineage.hierarchy },
+      { entries, metadata: rowDetails.value, envLines, hierarchy: lineage.value },
       opts,
     );
     // After the commit, which takes off what it reads; it commits before its first await.

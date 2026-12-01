@@ -1339,7 +1339,26 @@ describe('createOmniEngine — a corpus load a busy session refused', () => {
     expect(onError.mock.calls).toEqual([[failure.message], [failure.message]]);
   });
 
-  // The editor-tab Search loads its data again each time it opens.
+  // The reload after a run is made quiet by wrapping the call that starts it, which only covers
+  // what runs before its first await.
+  it('starts every reload before its first await', () => {
+    const reprimed: string[] = [];
+    const provider = (id: 'classes' | 'globals'): OmniProvider => ({
+      category: CATEGORY_BY_ID[id],
+      prime: () => {},
+      reprime: () => void reprimed.push(id),
+      search: () => [],
+    });
+    const engine = createOmniEngine({
+      providers: [provider('classes'), provider('globals')],
+      config: cfg(),
+    });
+
+    void engine.resync();
+
+    expect(reprimed).toEqual(['classes', 'globals']);
+  });
+
   it('is reported as an error when nothing will load it again', async () => {
     const onError = vi.fn();
     const engine = createOmniEngine({ providers: [failingProvider(refusal)], config: cfg() });

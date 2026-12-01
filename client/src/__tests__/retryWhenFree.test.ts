@@ -288,18 +288,6 @@ describe('forgetting refusals', () => {
 
     expect(retried).toEqual([]);
   });
-
-  it('says whether a session has a refusal waiting', () => {
-    session(1);
-    expect(retry.isWaiting(1)).toBe(false);
-
-    retry.refused(1);
-    expect(retry.isWaiting(1)).toBe(true);
-
-    announceFree(1);
-    settle();
-    expect(retry.isWaiting(1)).toBe(false);
-  });
 });
 
 describe('listening for free sessions', () => {

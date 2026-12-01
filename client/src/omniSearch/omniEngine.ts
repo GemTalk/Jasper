@@ -28,6 +28,7 @@ import {
   changeCategoryId,
 } from './omniTypes';
 import { match, compareMatches, MatchMode } from './omniMatch';
+import { messageOf } from '../messageOf';
 import { compareMethodRows } from './rank';
 import { referenceRequestFor } from './references';
 
@@ -629,8 +630,7 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
   }
 
   function loadFailed(e: unknown, onError?: (message: string) => void): void {
-    if (deps.loadRefused?.(e)) return;
-    onError?.(e instanceof Error ? e.message : String(e));
+    if (!deps.loadRefused?.(e)) onError?.(messageOf(e));
   }
 
   /** The view for a regex search's answer, or for the pending state when `answer` is not for `term`. */

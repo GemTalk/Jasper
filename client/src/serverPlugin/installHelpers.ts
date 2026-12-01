@@ -71,9 +71,7 @@ export function safeAbort(session: ActiveSession): void {
 }
 
 /** Extract a human-readable message from a thrown value. */
-export function messageOf(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
-}
+export { messageOf } from '../messageOf';
 
 /** Yield to the event loop so a progress notification can paint between
  *  (synchronous) server calls. */

@@ -26,10 +26,7 @@
  * never on the hidden path itself.
  */
 import * as vscode from 'vscode';
-import { isBusyRefusal } from '../browserQueries';
 import { codePointMatchesToUtf16 } from '../matchOffsets';
-import { RetryWhenFree } from '../retryWhenFree';
-import type { SessionManager } from '../sessionManager';
 import {
   CarriedEngineState,
   carriedEngineState,
@@ -102,16 +99,8 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
   // inspecting `this.view`, which only reports whether the view has EVER been built (it is set once in
   // `resolveWebviewView` and never cleared) and so cannot tell a landed reveal from a lost one.
   private readonly onDidResolveView = new vscode.EventEmitter<void>();
-  // Loads a run refused, reloaded once the session frees up. Absent without a session manager.
-  private readonly retryWhenFree: RetryWhenFree | undefined;
 
-  constructor(
-    private readonly resolveContext: () => Promise<OmniViewContext | null>,
-    sessions?: Pick<SessionManager, 'onDidFreeSession' | 'getSession'>,
-  ) {
-    this.retryWhenFree =
-      sessions && new RetryWhenFree(sessions, { retry: (id) => void this.onSessionSynced(id) });
-  }
+  constructor(private readonly resolveContext: () => Promise<OmniViewContext | null>) {}
 
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
@@ -355,11 +344,7 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
     if (this.engine && this.builtForSession === ctx.sessionId) return true;
     this.deps = ctx.deps;
     this.engine?.dispose();
-    this.engine = createOmniEngine({
-      ...ctx.deps,
-      carryOver: this.carryOver,
-      loadRefused: (e) => this.loadRefused(ctx.sessionId, e),
-    });
+    this.engine = createOmniEngine({ ...ctx.deps, carryOver: this.carryOver });
     this.carryOver = undefined;
     this.builtForSession = ctx.sessionId;
     this.syncPending = false; // a brand-new engine primes below, so there is no stale corpus to catch up
@@ -374,13 +359,6 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
       this.rerunAfterRebuild = undefined;
       void this.rerun(engine, rerun);
     }
-    return true;
-  }
-
-  // A load for `sessionId` failed: one a run refused is loaded again once the session is free.
-  private loadRefused(sessionId: number, e: unknown): boolean {
-    if (!this.retryWhenFree || !isBusyRefusal(e)) return false;
-    this.retryWhenFree.refused(sessionId);
     return true;
   }
 

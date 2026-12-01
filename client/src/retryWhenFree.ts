@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { logWarning } from './gciLog';
+import { messageOf } from './messageOf';
 import type { SessionManager } from './sessionManager';
 
 /**
@@ -48,10 +49,6 @@ export class RetryWhenFree implements vscode.Disposable {
     this.refusedBy.add(sessionId);
   }
 
-  isWaiting(sessionId: number): boolean {
-    return this.refusedBy.has(sessionId);
-  }
-
   /** Drop session `sessionId`'s refusals, and a retry it was waiting to make. */
   forget(sessionId: number): void {
     this.refusedBy.delete(sessionId);
@@ -60,7 +57,8 @@ export class RetryWhenFree implements vscode.Disposable {
   }
 
   forgetAll(): void {
-    for (const id of [...this.refusedBy, ...this.timers.keys()]) this.forget(id);
+    // A session waiting to be retried is always one that refused.
+    for (const id of [...this.refusedBy]) this.forget(id);
   }
 
   dispose(): void {
@@ -93,10 +91,7 @@ export class RetryWhenFree implements vscode.Disposable {
     try {
       this.handlers.retry(id);
     } catch (e) {
-      logWarning(
-        `[Session ${id}] Reading again after a run ended failed: ` +
-          (e instanceof Error ? e.message : String(e)),
-      );
+      logWarning(`[Session ${id}] Reading again after a run ended failed: ${messageOf(e)}`);
     }
   }
 }
