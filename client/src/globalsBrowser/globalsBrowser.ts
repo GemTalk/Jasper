@@ -5,6 +5,7 @@ import * as queries from '../browserQueries';
 import { globalLookup } from './queries/getGlobalsForDictionary';
 import { logError } from '../gciLog';
 import { globalsBrowserHtml } from './globalsBrowserHtml';
+import { SessionPanelTitle } from '../activeSessionDisplay';
 
 /** How a Globals tab opens an inspector; supplied by the extension at activation. */
 export interface GlobalsInspector {
@@ -101,6 +102,8 @@ export class GlobalsBrowser {
     private dictIndex: number,
   ) {
     this.panel = panel;
+    // Two sessions can each have a tab on the same dictionary; the session tag tells them apart.
+    this.disposables.push(new SessionPanelTitle(panel, session.id, `Globals: ${dictName}`));
     this.panel.webview.html = this.getHtml();
 
     this.panel.onDidDispose(() => this.dispose(), null, this.disposables);

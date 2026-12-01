@@ -1,8 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
-vi.mock('../../browserQueries', () => ({
+vi.mock('../../browserQueries', async (importOriginal) => ({
   getDictionaryNames: vi.fn(() => ['UserGlobals']),
+  isBusyRefusal: (await importOriginal<typeof import('../../browserQueries')>()).isBusyRefusal,
+  BrowserQueryError: (await importOriginal<typeof import('../../browserQueries')>())
+    .BrowserQueryError,
 }));
 vi.mock('../../globalsBrowser/globalsBrowser', () => ({
   GlobalsBrowser: { showOrUpdate: vi.fn(async () => {}), registerCommands: vi.fn() },
@@ -10,6 +13,9 @@ vi.mock('../../globalsBrowser/globalsBrowser', () => ({
 
 import * as vscode from 'vscode';
 import { GlobalsBrowser } from '../../globalsBrowser/globalsBrowser';
+import { BrowserQueryError } from '../../browserQueries';
+import { NbCancelledError } from '../../nbRunner';
+import { GCI_ERR_OP_IN_PROGRESS } from '../../gciConstants';
 import { DictItem, ExplorerController, registerGemStoneExplorer } from '../../gemstoneExplorer';
 import type { SessionManager, ActiveSession } from '../../sessionManager';
 
@@ -56,6 +62,27 @@ describe('Show Globals on a dictionary', () => {
     expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
       'Could not read the globals of UserGlobals: session is busy',
     );
+  });
+
+  it('adds no second message when the session is busy, which has already been said', async () => {
+    vi.mocked(GlobalsBrowser.showOrUpdate).mockRejectedValue(
+      new BrowserQueryError(
+        'Another run is still in progress on this session.',
+        GCI_ERR_OP_IN_PROGRESS,
+      ),
+    );
+
+    await makeController().showGlobals(new DictItem('UserGlobals', 3));
+
+    expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+  });
+
+  it('adds no message when the read was stopped', async () => {
+    vi.mocked(GlobalsBrowser.showOrUpdate).mockRejectedValue(new NbCancelledError());
+
+    await makeController().showGlobals(new DictItem('UserGlobals', 3));
+
+    expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
   });
 });
 

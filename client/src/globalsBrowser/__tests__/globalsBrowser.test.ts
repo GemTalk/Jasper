@@ -6,7 +6,7 @@ vi.mock('../../browserQueries', () => ({
   getGlobalsForDictionary: vi.fn(),
 }));
 
-import { window, commands, ViewColumn } from '../../__mocks__/vscode';
+import { window, commands, ViewColumn, __setConfig, __resetConfig } from '../../__mocks__/vscode';
 import { GlobalsBrowser } from '../globalsBrowser';
 import * as queries from '../../browserQueries';
 import type { ActiveSession } from '../../sessionManager';
@@ -69,6 +69,7 @@ describe('GlobalsBrowser', () => {
 
   afterEach(() => {
     (GlobalsBrowser as unknown as { panels: Map<number, unknown> }).panels = new Map();
+    __resetConfig();
   });
 
   describe('showOrUpdate (first call)', () => {
@@ -196,6 +197,25 @@ describe('GlobalsBrowser', () => {
 
       expect(first.dispose).toHaveBeenCalled();
       expect(second.dispose).toHaveBeenCalled();
+    });
+  });
+
+  describe('the same dictionary in two sessions', () => {
+    it("names each tab's session when several sessions can be logged in", async () => {
+      __setConfig('gemstone', 'sessionMode', 'multiple');
+      await GlobalsBrowser.showOrUpdate(makeSession(1), 'UserGlobals', 3);
+      const first = mockPanel;
+      await GlobalsBrowser.showOrUpdate(makeSession(2), 'UserGlobals', 3);
+
+      expect(first.title).toBe('Globals: UserGlobals · Session 1');
+      expect(mockPanel.title).toBe('Globals: UserGlobals · Session 2');
+    });
+
+    it('leaves the session out of the title when only one session can be logged in', async () => {
+      __setConfig('gemstone', 'sessionMode', 'single');
+      await GlobalsBrowser.showOrUpdate(session, 'UserGlobals', 3);
+
+      expect(mockPanel.title).toBe('Globals: UserGlobals');
     });
   });
 

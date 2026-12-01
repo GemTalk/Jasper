@@ -8386,6 +8386,8 @@ export class ExplorerController {
     try {
       await GlobalsBrowser.showOrUpdate(session, node.dictName, node.dictIndex);
     } catch (e) {
+      // A busy session has already been told so; a second message would only repeat it.
+      if (queries.isBusyRefusal(e) || e instanceof NbCancelledError) return;
       const msg = e instanceof Error ? e.message : String(e);
       void vscode.window.showErrorMessage(`Could not read the globals of ${node.dictName}: ${msg}`);
     }
