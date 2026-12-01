@@ -435,9 +435,8 @@ export async function runOmniSearch(
 }
 
 /** The gem button in VS Code's own Search view, and Search in GemStone on the editor's right-click menu.
- *  The gem shows with or without a login, so that a user who sees it isn't left wondering where it
- *  went; without a session it says why nothing opens. VS Code gives extensions no way to read its
- *  Search box, so the editor selection seeds the search. */
+ *  The gem shows even while logged out, on purpose; it then says why nothing opens. VS Code gives
+ *  extensions no way to read its Search box, so the editor selection seeds the search. */
 export async function openWithEditorSelection(
   sessionManager: Pick<SessionManager, 'getSessions'>,
 ): Promise<void> {
@@ -463,6 +462,9 @@ export function editorSelectionSeed(): string | undefined {
   if (!editor || editor.selection.isEmpty || !editor.selection.isSingleLine) return undefined;
   return editor.document.getText(editor.selection).trim() || undefined;
 }
+
+/** Context key gating Search in GemStone on the right-click menu: true exactly when there is text to seed. */
+const SEARCHABLE_SELECTION_KEY = 'gemstone.hasSearchableSelection';
 
 /** globalState flag: the one-time "Ctrl/Cmd+Shift+A opens GemStone Search" tip has been shown. */
 const SEARCH_TIP_SHOWN_KEY = 'gemstone.gemstoneSearchTipShown';
@@ -584,9 +586,20 @@ export function registerOmniSearch(
   syncStatus();
   maybeTip();
 
+  let searchableSelection: boolean | undefined;
+  const syncSearchableSelection = (): void => {
+    const now = editorSelectionSeed() !== undefined;
+    if (now === searchableSelection) return; // selection events are frequent; setContext only on a change
+    searchableSelection = now;
+    void vscode.commands.executeCommand('setContext', SEARCHABLE_SELECTION_KEY, now);
+  };
+  syncSearchableSelection();
+
   const disposable = vscode.Disposable.from(
     status,
     sessionManager.onDidChangeSelection(onSelection),
+    vscode.window.onDidChangeTextEditorSelection(syncSearchableSelection),
+    vscode.window.onDidChangeActiveTextEditor(syncSearchableSelection),
     // The docked panel caches a session-bound engine that also baked in the settings live at build
     // time; drop it when any `gemstone.omniSearch` setting changes so the edit takes effect at once.
     vscode.workspace.onDidChangeConfiguration((e) => {
@@ -596,7 +609,7 @@ export function registerOmniSearch(
     vscode.window.registerWebviewViewProvider(OMNI_VIEW_ID, viewProvider, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
-    // Only the Search view's gem button passes text; the keybinding and the palette pass nothing.
+    // Only the gem and Search in GemStone pass text; the keybinding and the palette pass nothing.
     vscode.commands.registerCommand('gemstone.search', (seed?: unknown) =>
       runOmniSearch(sessionManager, viewProvider, typeof seed === 'string' ? seed : undefined),
     ),

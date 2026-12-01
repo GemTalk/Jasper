@@ -3646,7 +3646,7 @@
         },
         {
           "command": "gemstone.search.selection",
-          "when": "editorHasSelection && gemstone.hasActiveSession",
+          "when": "gemstone.hasSearchableSelection && gemstone.hasActiveSession",
           "group": "2_navigation@3"
         },
         {

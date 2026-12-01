@@ -169,12 +169,11 @@ describe('Method History in-editor entry points', () => {
 });
 
 describe('Search in GemStone on the editor right-click menu', () => {
-  // Not limited to Smalltalk editors: a name selected in a stack dump, a log or a Tonel file is just as
-  // worth looking up. Hidden while logged out, where it could only say "log in first".
-  it('offers "Search in GemStone" on selected text in any editor while logged in', () => {
+  // Deliberately not limited to the Smalltalk languages, unlike Senders Of and Implementors Of.
+  it('offers "Search in GemStone" on searchable selected text in any editor while logged in', () => {
     expect(getMenuItem('gemstone.search.selection')).toEqual({
       command: 'gemstone.search.selection',
-      when: 'editorHasSelection && gemstone.hasActiveSession',
+      when: 'gemstone.hasSearchableSelection && gemstone.hasActiveSession',
       group: '2_navigation@3',
     });
   });

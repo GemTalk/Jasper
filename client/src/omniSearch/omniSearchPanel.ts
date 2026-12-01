@@ -86,6 +86,7 @@ export class OmniSearchPanel {
   private pinned = false;
   /** Text to search for once a newly opened Spotter's webview has loaded. */
   private seedOnReady: string | undefined;
+  private pageReady = false;
   // Guard so an initial "inactive" view-state event can't dispose the panel before it's ever focused.
   private hasBeenActive = false;
 
@@ -103,6 +104,8 @@ export class OmniSearchPanel {
       }
       existing.panel.reveal(existing.panel.viewColumn);
       existing.panel.webview.postMessage({ command: 'focusInput', seed });
+      // Still loading: that message is lost, and `ready` must search this text, not an earlier click's.
+      if (!existing.pageReady && seed) existing.seedOnReady = seed;
       return;
     }
     const panel = vscode.window.createWebviewPanel(
@@ -315,6 +318,7 @@ export class OmniSearchPanel {
       }
       switch (m.command) {
         case 'ready': {
+          this.pageReady = true;
           this.panel.webview.postMessage(
             configMessage(this.deps.config, this.pinned, engine.state()),
           );

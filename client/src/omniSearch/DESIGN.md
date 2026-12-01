@@ -170,6 +170,13 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
    earlier `shift+enter` default shadowed the notebook's run-cell. The double-Shift aspiration
    is a follow-up (would need a fragile keystroke hack).
 
+   Two more ways in start from the editor's selected text, when it is on one line: a GemStone gem
+   button in the title bar of VS Code's own Search view (`gemstone.search.fromSearchView`, shown
+   even while logged out, when it says a login is needed), and **Search in GemStone** on the
+   editor's right-click menu (`gemstone.search.selection`, while logged in). VS Code gives extensions
+   no way to read its Search box, so the selection is the only text we can carry over. The text
+   travels as the `seed` of the `focusInput` message, which each host holds until its page is `ready`.
+
 6. **Reference Search (Wishlist Task 1).** A result can pivot to "who references it": a **method** row →
    **senders** of its selector, a **class** row → **references to** it (via the shared
    `sendersOf` / `referencesToObject` queries). The pivot sweeps every method environment

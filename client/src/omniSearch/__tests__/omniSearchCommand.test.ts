@@ -399,3 +399,52 @@ describe('the text GemStone Search starts with when opened on the editor selecti
     expect(editorSelectionSeed()).toBeUndefined();
   });
 });
+
+describe('Search in GemStone appears on the right-click menu only for text it can search', () => {
+  const window = vscode.window as { activeTextEditor: unknown };
+  afterEach(() => {
+    window.activeTextEditor = undefined;
+  });
+
+  function select(fromLine: number, from: number, toLine: number, to: number) {
+    window.activeTextEditor = {
+      selection: new vscode.Selection(
+        new vscode.Position(fromLine, from),
+        new vscode.Position(toLine, to),
+      ),
+      document: { getText: () => 'printOn:' },
+    };
+  }
+
+  function searchableAfterSelecting(apply: () => void): unknown {
+    vi.clearAllMocks();
+    const disposable = registerOmniSearch({
+      getSessions: () => [],
+      getSelectedSession: () => undefined,
+      onDidChangeSelection: () => ({ dispose: () => {} }),
+    } as never);
+    const onSelectionChange = vi.mocked(vscode.window.onDidChangeTextEditorSelection).mock
+      .calls[0][0] as () => void;
+    apply();
+    onSelectionChange();
+    disposable.dispose();
+    const calls = vi
+      .mocked(vscode.commands.executeCommand)
+      .mock.calls.filter(
+        (c) => c[0] === 'setContext' && c[1] === 'gemstone.hasSearchableSelection',
+      );
+    return calls.at(-1)?.[2];
+  }
+
+  it('offers it for a selection on one line', () => {
+    expect(searchableAfterSelecting(() => select(0, 9, 0, 17))).toBe(true);
+  });
+
+  it('hides it for a selection over several lines, which it could not search', () => {
+    expect(searchableAfterSelecting(() => select(0, 0, 2, 3))).toBe(false);
+  });
+
+  it('hides it when nothing is selected', () => {
+    expect(searchableAfterSelecting(() => select(0, 4, 0, 4))).toBe(false);
+  });
+});
