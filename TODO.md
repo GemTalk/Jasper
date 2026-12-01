@@ -60,8 +60,8 @@ exercised the `gemstone` MCP server retroactively after a CLI workflow. Items gr
 
 ## Ideas
 
-Several former entries now live in the issue tracker or as roadmap themes (see
-[ROADMAP.md](ROADMAP.md)); those are pointers below. The rest are still-unfiled ideas.
+Several former entries now live in the issue tracker or as roadmap themes (see the
+[milestones](https://github.com/GemTalk/Jasper/milestones)); those are pointers below. The rest are still-unfiled ideas.
 
 - **Configurable Rowan repo location** — Rowan repos currently always land in the open
   workspace (git clones and copied-in local folders alike), and the sidebar Repositories list
@@ -88,7 +88,7 @@ Several former entries now live in the issue tracker or as roadmap themes (see
 - **Breakpoint Hit Counts** — conditions, logpoints and triggered breakpoints shipped with [#536](https://github.com/GemTalk/Jasper/issues/536); hit counts are still not honoured. Debugging parity is tracked under roadmap theme [#277](https://github.com/GemTalk/Jasper/issues/277).
 - **System Administration** — the base tooling shipped (Databases view, Quick Setup,
   backup/restore, process management); further work is tracked as the `sysadmin` roadmap
-  themes in [ROADMAP.md](ROADMAP.md) ([#279](https://github.com/GemTalk/Jasper/issues/279)–[#282](https://github.com/GemTalk/Jasper/issues/282), [#298](https://github.com/GemTalk/Jasper/issues/298)–[#300](https://github.com/GemTalk/Jasper/issues/300)).
+  themes in the [milestones](https://github.com/GemTalk/Jasper/milestones) ([#279](https://github.com/GemTalk/Jasper/issues/279)–[#282](https://github.com/GemTalk/Jasper/issues/282), [#298](https://github.com/GemTalk/Jasper/issues/298)–[#300](https://github.com/GemTalk/Jasper/issues/300)).
 
 ## Bugs
 
