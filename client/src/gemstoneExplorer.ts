@@ -1284,7 +1284,7 @@ export class ExplorerController {
   // click's move-back, or a committed click's row after one). The move fires the pane's
   // selection event like a user's click would, and it can arrive after the user has
   // clicked another row; startClick must not read it as the user going back.
-  private readonly rowsBeingRehighlighted = new Set<ClassItem | DictItem>();
+  private readonly rowsBeingRehighlighted = new Set<ClickedRow>();
   // className → {current,total} position in its class history, for classes with
   // more than one version in the current dictionary; fetched once per dict so a
   // reshaped class row can render `Foo[2/3]`. Single-version classes are absent
@@ -3191,11 +3191,16 @@ export class ExplorerController {
       !this.hierarchyCollapsedByUser.has(
         hierarchyRowKey(self.className, self.dictIndex, self.dictName),
       );
-    await this.revealCascade(this.views?.hierarchy, self, {
-      select: true,
-      focus: false,
-      ...(expand ? { expand: true } : {}),
-    });
+    this.rowsBeingRehighlighted.add(self);
+    try {
+      await this.revealCascade(this.views?.hierarchy, self, {
+        select: true,
+        focus: false,
+        ...(expand ? { expand: true } : {}),
+      });
+    } finally {
+      this.rowsBeingRehighlighted.delete(self);
+    }
   }
 
   onHierarchyRowCollapsed(item: HierarchyItem): void {
@@ -3245,17 +3250,17 @@ export class ExplorerController {
    * Navigates to the class of a Hierarchy node the user clicked, reloading the panes
    * around it, and reads it without blocking VS Code.
    *
-   * It is a row click like a class or dictionary click: the latest click wins, and a
-   * jump made while it reads replaces it. When it doesn't take, the Hierarchy pane's
-   * highlight goes back to the selected class.
+   * It is a row click like a class or dictionary click: the latest click wins, a jump made
+   * while it reads replaces it, and a click back on the selected class's own row cancels it.
+   * When it doesn't take, the Hierarchy pane's highlight goes back to the selected class.
    *
    * @returns A promise that settles once the click has been committed or dropped, and
    * never rejects.
    */
   selectHierarchyNode(item: HierarchyItem): Promise<void> {
-    if (item.role === 'self') return Promise.resolve(); // already the current class
-    // An ancestor or subclass is never the selected class.
-    return this.startClick(item, false, (isLatest) => this.revealHierarchyNode(item, isLatest));
+    return this.startClick(item, item.role === 'self', (isLatest) =>
+      this.revealHierarchyNode(item, isLatest),
+    );
   }
 
   private async revealHierarchyNode(item: HierarchyItem, isLatest: () => boolean): Promise<void> {

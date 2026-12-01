@@ -33,6 +33,7 @@ import {
   ClassCategoryItem,
   HierarchyItem,
   MethodItem,
+  SECOND_REPORT_MS,
 } from '../../gemstoneExplorer';
 import {
   BrowserQueryError,
@@ -61,7 +62,6 @@ import {
   unhandledRejections,
 } from '../helpers/explorerClicks';
 import { isRunning, RUN_IN_PROGRESS_MESSAGE } from '../../nbRunner';
-import { SECOND_REPORT_MS } from '../../gemstoneExplorer';
 
 const methodsOf = (className: string) => [
   { isMeta: false, envId: 0, category: `${className} methods`, selectors: ['foo'] },
@@ -72,6 +72,9 @@ const hierarchyOf = (className: string) => [
 const busy = () => new BrowserQueryError('busy', GCI_ERR_OP_IN_PROGRESS);
 const gammaNode = () =>
   new HierarchyItem('Gamma', 'UserGlobals', 'ancestor', 0, true, undefined, 1);
+// The selected class's own row, as the Hierarchy pane shows it.
+const selfRow = (ctl: ExplorerController) =>
+  ctl.hierarchyChildren().find((row) => row.role === 'self')!;
 
 let sessionBusy = false;
 
@@ -876,6 +879,54 @@ describe('a class click and a Hierarchy click made one after the other', () => {
     await Promise.all([hierarchyClick, classClick]);
 
     expect(ctl.state).toMatchObject({ dictIndex: 1, className: 'Gamma' });
+  });
+});
+
+describe("a click back on the selected class's own Hierarchy row", () => {
+  it('cancels a Hierarchy click that is still loading', async () => {
+    const { ctl } = controllerOnClass('Alpha');
+    const gamma = methodsHeldBack('Gamma');
+    const hierarchyClick = ctl.selectHierarchyNode(gammaNode());
+    await settle();
+
+    await ctl.selectHierarchyNode(selfRow(ctl));
+    gamma.answer();
+    await hierarchyClick;
+
+    expect(ctl.state.className).toBe('Alpha');
+  });
+
+  it('does not cancel a Hierarchy click when the Explorer itself moves the highlight back to that row', async () => {
+    const { ctl, hierarchy } = controllerOnClass('Alpha');
+    const moveBack = highlightMoveHeldBack(hierarchy);
+    sessionBusy = true;
+    await ctl.selectHierarchyNode(new HierarchyItem('Beta', 'UserGlobals', 'subclass', -1, false));
+    sessionBusy = false;
+    const gamma = methodsHeldBack('Gamma');
+    const hierarchyClick = ctl.selectHierarchyNode(gammaNode());
+    await settle();
+
+    await ctl.selectHierarchyNode(selfRow(ctl));
+    gamma.answer();
+    moveBack.finish();
+    await hierarchyClick;
+
+    expect(ctl.state.className).toBe('Gamma');
+  });
+});
+
+describe("a Hierarchy node whose class can't be found", () => {
+  it('says so, keeps the selected class and moves the Hierarchy highlight back to it', async () => {
+    const { ctl, hierarchy } = controllerOnClass('Alpha');
+
+    await ctl.selectHierarchyNode(new HierarchyItem('Ghost', '', 'ancestor', 0, true));
+
+    expect(window.showWarningMessage).toHaveBeenCalledWith("Can't locate class Ghost.");
+    expect(ctl.state.className).toBe('Alpha');
+    expect(hierarchy.reveal.mock.calls.at(-1)?.[0]).toMatchObject({
+      className: 'Alpha',
+      role: 'self',
+    });
   });
 });
 
