@@ -13,7 +13,6 @@ import { GemStoneHoverProvider } from '../gemstoneHoverProvider';
 import { GemStoneCompletionProvider } from '../gemstoneCompletionProvider';
 import { testActiveSession } from './testActiveSession';
 import { useIntegrationTest } from './useIntegrationTest';
-import { reportingLoginsOf } from './sessionGateClient';
 
 const CLS = 'StoneMethodSessionDemo';
 
@@ -31,7 +30,7 @@ describe('a method editor whose session is not the active one (integration)', ()
   function activeAndOther() {
     __setConfig('gemstone', 'sessionMode', 'multiple');
     onTestFinished(() => __resetConfig());
-    const manager = reportingLoginsOf(new SessionManager());
+    const manager = new SessionManager();
     const libraryPath = process.env.VITE_GEMSTONE_GCI_LIBRARY_PATH!;
     const active = manager.login(harness.login, libraryPath);
     const other = manager.login(harness.login, libraryPath);

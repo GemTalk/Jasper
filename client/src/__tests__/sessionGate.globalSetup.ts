@@ -262,7 +262,7 @@ export async function startGate(
     const missed = ledger.loginsNeverSeen(watcher.serial, endSerial);
     if (missed.length > 0) {
       throw new Error(
-        `session gate: ${missed.length} login(s) came and went between two looks at the stone, and no file reported them. A test, or app code it called, logged in without reporting it (see reportLogin in sessionGateClient.ts), or the stone refused a login that no file reported as refused. A login from outside the run during it shows up here too.\n${missed.map((m) => describeUnseen(ledger, m)).join('\n')}`,
+        `session gate: ${missed.length} login(s) came and went between two looks at the stone, and no file reported them. A test logged in while its file held no booking, or started a gem some way other than through the GCI library, which reports every login made through it while its file holds a booking (see reportLoginsThrough in sessionGateClient.ts); or the stone refused a login that no file reported as refused. A login from outside the run during it shows up here too.\n${missed.map((m) => describeUnseen(ledger, m)).join('\n')}`,
       );
     }
     // Files catch their own unreported logins in afterAll; this catches the rest,
@@ -270,7 +270,7 @@ export async function startGate(
     const stray = ledger.stray();
     if (stray.length > 0) {
       throw new Error(
-        `session gate: ${stray.length} login(s) from test workers were never reported to the gate, outside any file's booking: ${stray.map((x) => `login serial ${x.serial} (worker process ${x.pid})`).join(', ')}. Every login a test makes, or makes app code make, must be reported (see reportLogin in sessionGateClient.ts).`,
+        `session gate: ${stray.length} login(s) from test workers were never reported to the gate, outside any file's booking: ${stray.map((x) => `login serial ${x.serial} (worker process ${x.pid})`).join(', ')}. The GCI library reports every login made through it while its file holds a booking (see reportLoginsThrough in sessionGateClient.ts); a login outside any booking, or a gem started another way, goes unreported.`,
       );
     }
   };

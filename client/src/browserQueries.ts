@@ -29,7 +29,10 @@ import {
   methodSource as sharedMethodSource,
 } from './queries/getMethodSource';
 import { baseMethodSource as sharedBaseMethodSource } from './queries/getBaseMethodSource';
-import { getDictionaryNames as sharedGetDictionaryNames } from './queries/getDictionaryNames';
+import {
+  getDictionaryNames as sharedGetDictionaryNames,
+  getDictionaryNamesAsync as sharedGetDictionaryNamesAsync,
+} from './queries/getDictionaryNames';
 import { getClassNames as sharedGetClassNames } from './queries/getClassNames';
 import {
   ClassCategoryEntry,
@@ -59,7 +62,10 @@ import {
   storedClassComment as sharedStoredClassComment,
 } from './queries/getStoredClassComment';
 import { canClassBeWritten as sharedCanClassBeWritten } from './queries/canClassBeWritten';
-import { getAllClassNames as sharedGetAllClassNames } from './queries/getAllClassNames';
+import {
+  getAllClassNames as sharedGetAllClassNames,
+  getClassNameEntriesForAsync as sharedGetClassNameEntriesForAsync,
+} from './queries/getAllClassNames';
 import {
   getClassHierarchy as sharedGetClassHierarchy,
   getClassHierarchyAsync as sharedGetClassHierarchyAsync,
@@ -865,6 +871,12 @@ export function getDictionaryNames(session: ActiveSession): string[] {
   return sharedGetDictionaryNames(defaultQueryExecutorUsing(session));
 }
 
+export function getDictionaryNamesAsync(session: ActiveSession): Promise<string[]> {
+  return sharedGetDictionaryNamesAsync(
+    queuedNbQueryExecutorUsing(session, 'GemStone: Loading dictionaries…'),
+  );
+}
+
 // ── Rowan browser queries ─────────────────────────────────────────────────
 
 export function getGemCacheKB(session: ActiveSession) {
@@ -1159,6 +1171,14 @@ export function canClassBeWritten(
 
 export function getAllClassNames(session: ActiveSession) {
   return sharedGetAllClassNames(defaultQueryExecutorUsing(session));
+}
+
+/** Every dictionary that binds `className` to a class, in symbol-list order. */
+export function getClassNameEntriesForAsync(session: ActiveSession, className: string) {
+  return sharedGetClassNameEntriesForAsync(
+    queuedNbQueryExecutorUsing(session, 'GemStone: Finding class…'),
+    className,
+  );
 }
 
 export function getClassHierarchy(

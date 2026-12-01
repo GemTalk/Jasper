@@ -27,12 +27,12 @@ A `login()` from _inside_ a test gets a session of its own, which starts outside
 
 ## Hook order
 
-| Hook         | Does, in order                                                                                                                                                                                                                                                                       |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `beforeAll`  | Set `GEMSTONE_GLOBAL_DIR` → fail if the test stone's plugin isn't this checkout's → book the file's sessions with the session gate → load the GCI library → login → report its serial to the gate → **arm the commit guard** → `resetNonTransactionalSessionState` → fire `callback` |
-| `beforeEach` | Poison check (fail fast if a previous test's cleanup failed) → auto re-login if a prior test called `logout()` → `beginTransaction` → open the `allowedCommits` level budget (a no-op at `0`) → `resetNonTransactionalSessionState`                                                  |
-| `afterEach`  | **assert the commit guard is still armed** → read the transaction level and unwind every level → `resetNonTransactionalSessionState` → the budget floor check (skipped at `allowedCommits: 0`)                                                                                       |
-| `afterAll`   | logout → **fail if a login was never reported to the gate** → give the booking back → restore `GEMSTONE_GLOBAL_DIR`                                                                                                                                                                  |
+| Hook         | Does, in order                                                                                                                                                                                                                                                                                |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `beforeAll`  | Set `GEMSTONE_GLOBAL_DIR` → fail if the test stone's plugin isn't this checkout's → book the file's sessions with the session gate → load the GCI library → login (the GCI library reports it to the gate) → **arm the commit guard** → `resetNonTransactionalSessionState` → fire `callback` |
+| `beforeEach` | Poison check (fail fast if a previous test's cleanup failed) → auto re-login if a prior test called `logout()` → `beginTransaction` → open the `allowedCommits` level budget (a no-op at `0`) → `resetNonTransactionalSessionState`                                                           |
+| `afterEach`  | **assert the commit guard is still armed** → read the transaction level and unwind every level → `resetNonTransactionalSessionState` → the budget floor check (skipped at `allowedCommits: 0`)                                                                                                |
+| `afterAll`   | logout → **fail if a login was never reported to the gate** → give the booking back → restore `GEMSTONE_GLOBAL_DIR`                                                                                                                                                                           |
 
 ## `login({ user })` and `withTransientSession`
 
@@ -48,16 +48,14 @@ Use `withTransientSession` when a test needs a second, independent session (e.g.
 
 The test stone takes only 10 sessions at once (the gate asks the stone for its `StnMaxSessions` when the first file books). A run in which no file books, such as one of unit tests only, never logs the gate in to the stone. Before logging in, each file books the sessions it will use and waits, first come first served, until the stone has room, so a login is never refused for want of a slot (`sessionGate.globalSetup.ts`). Each `useIntegrationTest` call books its `sessions` option: the most sessions its suite has logged in at once. Most suites need 1, the default. A gem that has logged out but not yet left the stone still takes a slot, for a moment that can reach a few hundred ms, and it counts against its file's booking until it leaves. So before each login the file waits, if it must, for its own leaving gems until the login fits its booking (`waitForRoomToLogIn` in `sessionGateClient.ts`, which reads the watcher's latest look). Without that wait, a test that logs out and straight back in holds one session more than it booked, after the gate has given the rest to other files, and the stone refuses whichever login comes next.
 
-For that, the gate has to know which sessions on the stone are whose, so **every login a test makes must be reported to it**, including logins made by app code the test calls:
+For that, the gate has to know which sessions on the stone are whose, so **every login a test makes is reported to it**, including logins made by app code the test calls. You don't report them yourself. `sessionGateClient.ts` hooks the GCI library's login and logout calls (`reportLoginsThrough`), so every login through the library while a file holds a booking is reported to that booking, whoever makes it. Each login first waits for room. A refused login is reported with the time it began, because a login the stone refuses (a wrong user or password) uses up a login serial when it begins, and the refusal can take seconds to come back. A logout is reported once GemStone says it freed the session. A non-blocking login nobody polled to the end is reported as failed when the file's booking is checked.
 
-- a second session: `reportedTransientLogin(session)`, never `session.transientLogin(...)`, which lint rejects in tests;
-- a `SessionManager` the test builds: wrap it in `reportingLoginsOf(...)`, which also reports the logins it makes for itself, such as the one that ends a stopped run's gem;
-- any other login: call `waitForRoomToLogIn()` just before it, then `reportLogin(own)`, which also reports its logout, or `reportFailedLogin(startedAt, err)` for a login that fails. Only a login the stone itself refused (`deniedByStone(err)`: a wrong user or password) uses up a login serial, when the login begins, and the refusal can take seconds to come back, so pass `Date.now()` from just before the login. A login that never reached the stone, to an unknown stone or NetLDI, uses none; the gate keeps it only to list it if it blames the file.
+Two things the hook can't see:
+
 - a gem the test forks: call `waitForRoomToLogIn()` before forking, report its login serial with `reportSession(serial)`, and book it, as `forkGem.integration.test.ts` does. Lint holds that file to its reporting `fork()` helper; every other test file is barred from forking at all.
+- a gem ended some way other than a logout, such as `System stopSession:`: report it with `reportSessionClosed(serial)`, as `endGemAfterTest` in `leftoverGem.ts` does.
 
-A reported session's serial is kept: `reportedSerialOf(own)` answers it without asking the stone again.
-
-The harness's own `login()`, `withTransientSession`, `reportedTransientLogin` and `reportingLoginsOf` report each login, and wait for room, for you.
+A second session still goes through `reportedTransientLogin(session)`, not `session.transientLogin(...)`, which lint rejects in tests. A reported session's serial is kept: `reportedSerialOf(own)` answers it without asking the stone again, as long as you ask before logging the session out.
 
 ## The commit invariant
 

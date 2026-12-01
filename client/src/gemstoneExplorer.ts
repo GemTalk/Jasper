@@ -1092,13 +1092,32 @@ interface ClassHierarchy {
 
 const noHierarchy = (): ClassHierarchy => ({ chain: [], subs: [] });
 
-function sameRow(a: ClassItem | DictItem, b: ClassItem | DictItem): boolean {
+/**
+ * How soon after a row click that was dropped a report of a click on the same row counts as
+ * that click's second report rather than a click of its own, timed from the click: a slow read
+ * can drop it long after. Measured on Linux with a local stone:
+ * the second report came 0.3–2.9 ms after the first (about 30 clicks), and the fastest
+ * deliberate repeat click 165 ms after the one before. Some clicks are reported only once, so
+ * a window as long as a quick repeat click would swallow it.
+ */
+export const SECOND_REPORT_MS = 50;
+
+/** A row whose click reads GemStone: a dictionary, a class, or a Hierarchy node. */
+type ClickedRow = ClassItem | DictItem | HierarchyItem;
+
+function sameRow(a: ClickedRow, b: ClickedRow): boolean {
+  if (a instanceof HierarchyItem) return b instanceof HierarchyItem && a.id === b.id;
   if (a instanceof ClassItem) return b instanceof ClassItem && a.className === b.className;
   return b instanceof DictItem && a.dictName === b.dictName && a.dictIndex === b.dictIndex;
 }
 
-function samePane(a: ClassItem | DictItem, b: ClassItem | DictItem): boolean {
-  return a instanceof ClassItem === b instanceof ClassItem;
+function samePane(a: ClickedRow, b: ClickedRow): boolean {
+  return paneOf(a) === paneOf(b);
+}
+
+function paneOf(row: ClickedRow): 'hierarchy' | 'class' | 'dict' {
+  if (row instanceof HierarchyItem) return 'hierarchy';
+  return row instanceof ClassItem ? 'class' : 'dict';
 }
 
 // A read that failed with a BrowserQueryError has already given the busy notice or logged
@@ -1133,9 +1152,30 @@ interface ClassSelection {
   hierarchy: ClassHierarchy;
 }
 
+/** Where revealClass puts the panes. */
+interface RevealTarget {
+  dictName: string;
+  dictIndex: number;
+  className: string;
+}
+
+interface RevealOptions {
+  revealMethod?: { selector: string; isMeta: boolean };
+  /** Reveal the method row with the tree's focus rather than leaving it in the
+   *  editor -- see revealMethodRow. Only an explicit "take me there" gesture sets
+   *  it; it is threaded through rather than kept on the controller so a sync that
+   *  overlaps one cannot read it by accident. */
+  keepTreeFocus?: boolean;
+  /** Select the class's own category, overriding the rule in commitReveal. Only a class
+   *  just created from the New Class template asks for it. */
+  selectOwnCategory?: boolean;
+}
+
 /** A row click whose reads haven't answered yet. */
 interface PendingClick {
-  item: ClassItem | DictItem;
+  item: ClickedRow;
+  /** When the click was made, as `Date.now()`. */
+  startedAt: number;
   /** Settles once the click has been committed or dropped; never rejects. */
   done: Promise<void>;
   /** A move-back took the pane's highlight off this click's row while it read. */
@@ -1236,6 +1276,8 @@ export class ExplorerController {
   // The row click still waiting for its reads. Only this one may commit: a newer click
   // replaces it, and every commit clears it, so a jump made meanwhile wins too.
   private pendingClick: PendingClick | undefined;
+  // The latest row click dropped, and when, so its second report is not read as a new click.
+  private droppedClick: { item: ClickedRow; at: number } | undefined;
   // Counts refreshes. A dictionary click reads by the clicked row's index, which a refresh
   // can shift to another dictionary, so a click that read across one is dropped.
   private refreshes = 0;
@@ -1243,7 +1285,7 @@ export class ExplorerController {
   // click's move-back, or a committed click's row after one). The move fires the pane's
   // selection event like a user's click would, and it can arrive after the user has
   // clicked another row; startClick must not read it as the user going back.
-  private readonly rowsBeingRehighlighted = new Set<ClassItem | DictItem>();
+  private readonly rowsBeingRehighlighted = new Set<ClickedRow>();
   // className → {current,total} position in its class history, for classes with
   // more than one version in the current dictionary; fetched once per dict so a
   // reshaped class row can render `Foo[2/3]`. Single-version classes are absent
@@ -2635,30 +2677,40 @@ export class ExplorerController {
     };
   }
 
-  // Runs a row click, unless it repeats the one still pending (VS Code reports a class or
-  // dictionary click twice, once as a selection and once through the row's command) or
-  // clicks the row already selected. Clicking the
+  // Runs a row click, unless it repeats the one still pending or just dropped (VS Code
+  // reports a class or dictionary click twice, once as a selection and once through the
+  // row's command) or clicks the row already selected. Clicking the
   // selected row abandons a click pending in the same pane: the user went back. One
   // pending in another pane is left alone, and so is one in the same pane while that
   // row is being highlighted again, since that highlight's selection event lands here
   // too. A real click back to that row during the move is indistinguishable and is
   // ignored too; the window lasts until the reveal settles.
   private startClick(
-    item: ClassItem | DictItem,
+    item: ClickedRow,
     alreadySelected: boolean,
     run: (isLatest: () => boolean) => Promise<void>,
   ): Promise<void> {
     const pending = this.pendingClick;
     if (pending && sameRow(pending.item, item)) return pending.done;
+    const dropped = this.droppedClick;
+    if (dropped && sameRow(dropped.item, item) && Date.now() - dropped.at < SECOND_REPORT_MS) {
+      this.droppedClick = undefined;
+      return Promise.resolve();
+    }
     if (alreadySelected) {
-      if (pending && samePane(pending.item, item)) {
+      // A pending Hierarchy click would change the class too.
+      const goesBack =
+        pending &&
+        (samePane(pending.item, item) ||
+          (item instanceof ClassItem && pending.item instanceof HierarchyItem));
+      if (pending && goesBack) {
         const rehighlighting = [...this.rowsBeingRehighlighted].some((row) => sameRow(row, item));
         if (rehighlighting) pending.highlightMoved = true;
         else this.pendingClick = undefined;
       }
       return Promise.resolve();
     }
-    const click: PendingClick = { item, done: Promise.resolve() };
+    const click: PendingClick = { item, startedAt: Date.now(), done: Promise.resolve() };
     this.pendingClick = click;
     click.done = run(() => this.pendingClick === click);
     return click.done;
@@ -2689,8 +2741,11 @@ export class ExplorerController {
 
   // Ends a click that didn't commit. Answers whether its pane's highlight should go back to
   // the selection: not when a later click in the same pane has already moved it.
-  private dropClick(item: ClassItem | DictItem, isLatest: () => boolean): boolean {
-    if (isLatest()) this.pendingClick = undefined;
+  private dropClick(item: ClickedRow, isLatest: () => boolean): boolean {
+    if (isLatest() && this.pendingClick) {
+      this.droppedClick = { item, at: this.pendingClick.startedAt };
+      this.pendingClick = undefined;
+    }
     const later = this.pendingClick;
     return !(later && samePane(later.item, item));
   }
@@ -2715,6 +2770,25 @@ export class ExplorerController {
       if (index > 0) return { dictName, dictIndex: index };
     }
     const match = queries.getAllClassNames(session).find((e) => e.className === className);
+    return match ? { dictName: match.dictName, dictIndex: match.dictIndex } : undefined;
+  }
+
+  // resolveClassDict without blocking VS Code. A Hierarchy node names its dictionary when
+  // the hierarchy query could place the class; one it couldn't, such as a class reachable
+  // only in another symbol-list scope, is looked up by name so nodes like Object always
+  // navigate.
+  private async resolveClassDictAsync(
+    session: ActiveSession,
+    className: string,
+    dictName?: string,
+    dictIndex?: number,
+  ): Promise<{ dictName: string; dictIndex: number } | undefined> {
+    if (dictName) {
+      const names = await queries.getDictionaryNamesAsync(session);
+      const index = resolveDictionaryIndex(names, dictName, dictIndex);
+      if (index > 0) return { dictName, dictIndex: index };
+    }
+    const [match] = await queries.getClassNameEntriesForAsync(session, className);
     return match ? { dictName: match.dictName, dictIndex: match.dictIndex } : undefined;
   }
 
@@ -3010,7 +3084,10 @@ export class ExplorerController {
   // The Hierarchy pane's rows for `className` in the selected dictionary. A read a busy
   // session refused is thrown, since it says nothing about the class; any other failure
   // answers no rows.
-  private fetchHierarchy(className: string | undefined): ClassHierarchy {
+  private fetchHierarchy(
+    className: string | undefined,
+    dictIndex = this.state.dictIndex,
+  ): ClassHierarchy {
     const session = this.session();
     if (!session || className === undefined) return noHierarchy();
     let entries: queries.ClassHierarchyEntry[];
@@ -3018,7 +3095,7 @@ export class ExplorerController {
       // Scope the lookup to the selected dictionary: without dictIndex, a class
       // name shadowed across dictionaries resolves to the global first match, so
       // the Hierarchy pane would show the OTHER dictionary's class's lineage.
-      entries = queries.getClassHierarchy(session, className, this.state.dictIndex);
+      entries = queries.getClassHierarchy(session, className, dictIndex);
     } catch (e) {
       if (queries.isBusyRefusal(e)) throw e;
       return noHierarchy();
@@ -3115,11 +3192,16 @@ export class ExplorerController {
       !this.hierarchyCollapsedByUser.has(
         hierarchyRowKey(self.className, self.dictIndex, self.dictName),
       );
-    await this.revealCascade(this.views?.hierarchy, self, {
-      select: true,
-      focus: false,
-      ...(expand ? { expand: true } : {}),
-    });
+    this.rowsBeingRehighlighted.add(self);
+    try {
+      await this.revealCascade(this.views?.hierarchy, self, {
+        select: true,
+        focus: false,
+        ...(expand ? { expand: true } : {}),
+      });
+    } finally {
+      this.rowsBeingRehighlighted.delete(self);
+    }
   }
 
   onHierarchyRowCollapsed(item: HierarchyItem): void {
@@ -3165,19 +3247,69 @@ export class ExplorerController {
     );
   }
 
-  // Clicking a hierarchy node navigates to that class (which reloads the
-  // hierarchy centered on it, plus the methods and the other panes).
-  selectHierarchyNode(item: HierarchyItem): void {
-    if (item.role === 'self') return; // already the current class
-    // The hierarchy query supplies a dict name and position, but they can be blank (a
-    // class reachable only in another symbol-list scope); the resolver falls back to a
-    // full class-name lookup so nodes like Object always navigate.
-    const resolved = this.resolveClassDict(item.className, item.dictName, item.dictIndex);
-    if (!resolved) {
-      void vscode.window.showWarningMessage(`Can't locate class ${item.className}.`);
-      return;
+  /**
+   * Navigates to the class of a Hierarchy node the user clicked, reloading the panes
+   * around it, and reads it without blocking VS Code.
+   *
+   * It is a row click like a class or dictionary click: the latest click wins, a jump made
+   * while it reads replaces it, and a click back on the selected class's own row cancels it.
+   * When it doesn't take, the Hierarchy pane's highlight goes back to the selected class.
+   *
+   * @returns A promise that settles once the click has been committed or dropped, and
+   * never rejects.
+   */
+  selectHierarchyNode(item: HierarchyItem): Promise<void> {
+    return this.startClick(item, item.role === 'self', (isLatest) =>
+      this.revealHierarchyNode(item, isLatest),
+    );
+  }
+
+  private async revealHierarchyNode(item: HierarchyItem, isLatest: () => boolean): Promise<void> {
+    const session = this.session();
+    // A refresh can move the dictionary the node resolved to to another index.
+    const refreshes = this.refreshes;
+    const stillApplies = () => isLatest() && this.refreshes === refreshes;
+    try {
+      const read = await this.inReadOrder(() => this.readHierarchyNode(item, stillApplies));
+      if (read && stillApplies()) return await this.commitReveal(read.target, read.selection);
+      if (read === null && stillApplies())
+        void vscode.window.showWarningMessage(`Can't locate class ${item.className}.`);
+    } catch (e) {
+      logClickFailure(e, this.session() !== session);
     }
-    void this.revealClass(resolved.dictName, resolved.dictIndex, item.className);
+    if (this.dropClick(item, isLatest)) void this.revealHierarchySelf();
+  }
+
+  // What revealing the node's class would show: null when the class can't be found,
+  // undefined once the click no longer applies, so the reads it hasn't started are skipped.
+  private async readHierarchyNode(
+    item: HierarchyItem,
+    stillApplies: () => boolean,
+  ): Promise<
+    { target: RevealTarget; selection: DictSelection & ClassSelection } | null | undefined
+  > {
+    const session = this.session();
+    if (!session || !stillApplies()) return undefined;
+    const where = await this.resolveClassDictAsync(
+      session,
+      item.className,
+      item.dictName,
+      item.dictIndex,
+    );
+    if (!where) return null;
+    if (!stillApplies()) return undefined;
+    const dict = await this.readDictSelection(
+      new DictItem(where.dictName, where.dictIndex),
+      stillApplies,
+    );
+    if (!dict) return undefined;
+    const klass = await this.readClassSelection(
+      new ClassItem(item.className),
+      where.dictIndex,
+      stillApplies,
+    );
+    if (!klass) return undefined;
+    return { target: { ...where, className: item.className }, selection: { ...dict, ...klass } };
   }
 
   // All distinct category paths in the current dictionary (incl. just-created).
@@ -6894,17 +7026,7 @@ export class ExplorerController {
     dictName: string,
     dictIndex: number,
     className: string,
-    opts: {
-      revealMethod?: { selector: string; isMeta: boolean };
-      /** Reveal the method row with the tree's focus rather than leaving it in the
-       *  editor -- see revealMethodRow. Only an explicit "take me there" gesture sets
-       *  it; it is threaded through rather than kept on the controller so a sync that
-       *  overlaps one cannot read it by accident. */
-      keepTreeFocus?: boolean;
-      /** Select the class's own category, overriding the rule below. Only a class just
-       *  created from the New Class template asks for it. */
-      selectOwnCategory?: boolean;
-    } = {},
+    opts: RevealOptions = {},
   ): Promise<void> {
     const session = this.session();
     if (!session) return;
@@ -6923,7 +7045,31 @@ export class ExplorerController {
       );
       return;
     }
+    let metadata: ClassRowMetadata;
+    try {
+      metadata = this.fetchClassRowMetadata(dictIndex);
+    } catch {
+      metadata = noClassRowMetadata();
+    }
+    let hierarchy: ClassHierarchy;
+    try {
+      hierarchy = this.fetchHierarchy(className, dictIndex);
+    } catch {
+      hierarchy = noHierarchy();
+    }
+    await this.commitReveal(
+      { dictName, dictIndex, className },
+      { entries, metadata, envLines, hierarchy },
+      opts,
+    );
+  }
 
+  // Puts the panes on a class whose reads are done, and highlights it across them.
+  private async commitReveal(
+    { dictName, dictIndex, className }: RevealTarget,
+    { entries, metadata, envLines, hierarchy }: DictSelection & ClassSelection,
+    opts: RevealOptions = {},
+  ): Promise<void> {
     // Captured BEFORE the dictionary is switched below: whether to keep the user's category
     // depends on where they were, not where they are going.
     const previousDictIndex = this.state.dictIndex;
@@ -6934,7 +7080,7 @@ export class ExplorerController {
     this.state.dictName = dictName;
     this.state.dictIndex = dictIndex;
     this.classCategoryEntries = entries;
-    this.loadClassRowMetadata();
+    this.commitClassRowMetadata(metadata);
     const catEntry = this.classCategoryEntries.find((e) => e.className === className);
     // Do NOT pin the pane to the revealed class's OWN category. That filters the Classes pane down
     // to that category -- often a single class -- so the rest of the dictionary looks like it
@@ -6963,7 +7109,7 @@ export class ExplorerController {
     this.newMethodCategories.meta.clear();
     this.pendingNewMethod = undefined;
     this.envLines = envLines;
-    this.loadHierarchy();
+    this.commitHierarchy(hierarchy);
     this.clearFilters(VIEW_CATEGORIES, VIEW_CLASSES, VIEW_METHODS);
     this.categoryProvider.refresh();
     this.classProvider.refresh();
@@ -9725,7 +9871,7 @@ export function registerGemStoneExplorer(
     if (node instanceof ClassItem) void ctl.selectClassFromTree(node);
   });
   hierarchyView.onDidChangeSelection((e) => {
-    if (e.selection[0]) ctl.selectHierarchyNode(e.selection[0]);
+    if (e.selection[0]) void ctl.selectHierarchyNode(e.selection[0]);
   });
   hierarchyView.onDidCollapseElement((e) => ctl.onHierarchyRowCollapsed(e.element));
   hierarchyView.onDidExpandElement((e) => ctl.onHierarchyRowExpanded(e.element));

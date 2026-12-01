@@ -14,7 +14,7 @@ import {
   knownGemStoneBugs,
   skipForKnownGemStoneBug,
 } from './knownGemStoneBugs';
-import { reportedSerialOf, reportedTransientLogin, reportingLoginsOf } from './sessionGateClient';
+import { reportedSerialOf, reportedTransientLogin } from './sessionGateClient';
 
 /**
  * A logout while a call on the session is still running on a worker thread.
@@ -135,7 +135,7 @@ describe('a logout while a call runs on a worker thread (integration)', () => {
       !isVersionKnownBroken(knownGemStoneBugs.logoutRefusalUnexplained, version),
       'skipping: only a release that fails a logout without an error number reaches this path',
     );
-    const manager = reportingLoginsOf(new SessionManager());
+    const manager = new SessionManager();
     const own = manager.login(session.login, process.env.VITE_GEMSTONE_GCI_LIBRARY_PATH!);
     const serial = reportedSerialOf(own);
     endGemAfterTest(() => session, own);

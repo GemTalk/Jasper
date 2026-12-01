@@ -1,4 +1,4 @@
-import { QueryExecutor } from './types';
+import { NbQueryExecutor, QueryExecutor } from './types';
 import { escapeString } from './util';
 
 export interface ClassNameEntry {
@@ -51,8 +51,19 @@ export function getClassNameEntriesFor(
   execute: QueryExecutor,
   className: string,
 ): ClassNameEntry[] {
+  return parseClassNameEntries(execute(classNameEntriesForCode(className)));
+}
+
+export async function getClassNameEntriesForAsync(
+  execute: NbQueryExecutor,
+  className: string,
+): Promise<ClassNameEntry[]> {
+  return parseClassNameEntries(await execute(classNameEntriesForCode(className)));
+}
+
+function classNameEntriesForCode(className: string): string {
   const esc = escapeString(className);
-  const code = `| ws sl target |
+  return `| ws sl target |
 ws := WriteStream on: Unicode7 new.
 sl := System myUserProfile symbolList.
 target := #'${esc}'.
@@ -63,8 +74,9 @@ target := #'${esc}'.
   (v ~~ nil and: [v isBehavior]) ifTrue: [
     ws nextPutAll: idx printString; tab; nextPutAll: dict name; tab; nextPutAll: target; lf]].
 ws contents`;
+}
 
-  const raw = execute(code);
+function parseClassNameEntries(raw: string): ClassNameEntry[] {
   const results: ClassNameEntry[] = [];
   for (const line of raw.split('\n')) {
     if (line.length === 0) continue;
