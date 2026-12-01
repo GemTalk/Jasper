@@ -43,6 +43,7 @@ function open() {
     heldDisplay: new HeldDisplay(() => {}),
     answers,
     selectAnswerTab: vi.fn(),
+    revealChart: vi.fn(() => true),
     showAnswerAs: vi.fn(async () => {}),
   };
   AssistantPanel.show(deps);
@@ -115,6 +116,13 @@ describe('Show Answer As, in the chat panel', () => {
     await opened.send({ command: 'showAsMore', title: 'Lending' });
 
     await vi.waitFor(() => expect(opened.deps.showAnswerAs).toHaveBeenCalledWith(methods, 'trail'));
+  });
+
+  it("brings up an answer's chart tab from its card, leaving Assistant Results alone", async () => {
+    await opened.send({ command: 'revealResults', title: 'Lending', format: 'barChart' });
+
+    expect(opened.deps.revealChart).toHaveBeenCalledWith('Lending');
+    expect(opened.deps.selectAnswerTab).not.toHaveBeenCalled();
   });
 
   it("brings up an answer's tab from its card", async () => {

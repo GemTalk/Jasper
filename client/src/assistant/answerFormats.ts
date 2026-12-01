@@ -23,7 +23,18 @@ export type AnswerData =
       chains?: readonly ClassChain[];
     }
   | { kind: 'trail'; title: string; steps: readonly FoundStep[] }
-  | { kind: 'table'; title: string; columns: readonly string[]; rows: readonly TableRow[] };
+  | {
+      kind: 'table';
+      title: string;
+      columns: readonly string[];
+      rows: readonly TableRow[];
+      /** Shown first as a bar chart: the assistant asked for one. */
+      chart?: 'bar';
+      /** What the numbers count, for a chart's subtitle. */
+      subtitle?: string;
+      /** How the assistant wants a chart laid out. */
+      orientation?: 'vertical' | 'horizontal';
+    };
 
 /** A row of a table, and the class or method it opens, when it stands for one. */
 export interface TableRow {
@@ -31,7 +42,8 @@ export interface TableRow {
   opens?: { kind: 'class'; entry: ClassNameEntry } | { kind: 'method'; method: MethodSearchResult };
 }
 
-export type AnswerFormat = 'list' | 'byClass' | 'hierarchy' | 'trail' | 'table' | 'text';
+export type AnswerFormat =
+  'list' | 'byClass' | 'hierarchy' | 'trail' | 'table' | 'barChart' | 'text';
 
 export const FORMAT_LABELS: Record<AnswerFormat, string> = {
   list: 'List',
@@ -39,6 +51,7 @@ export const FORMAT_LABELS: Record<AnswerFormat, string> = {
   hierarchy: 'By Hierarchy',
   trail: 'Steps',
   table: 'Table',
+  barChart: 'Bar Chart',
   text: 'Text in Chat',
 };
 
@@ -46,13 +59,14 @@ const ALL_FORMATS = Object.keys(FORMAT_LABELS) as AnswerFormat[];
 
 /** The chat tells kinds of answer apart by tool, before it has the data: see answerKind. */
 export type AnswerKind =
-  'methods' | 'classes' | 'classesWithMethods' | 'hierarchy' | 'trail' | 'table';
+  'methods' | 'classes' | 'classesWithMethods' | 'hierarchy' | 'trail' | 'table' | 'barChart';
 
 export function answerKind(data: AnswerData): AnswerKind {
   if (data.kind === 'classes') {
     if (data.chains) return 'hierarchy';
     return data.methods ? 'classesWithMethods' : 'classes';
   }
+  if (data.kind === 'table' && data.chart) return 'barChart';
   return data.kind;
 }
 
@@ -64,7 +78,8 @@ export const SUGGESTED_FORMATS: Record<AnswerKind, AnswerFormat[]> = {
   classesWithMethods: ['byClass', 'hierarchy', 'list', 'text'],
   hierarchy: ['hierarchy', 'list', 'text'],
   trail: ['trail', 'list', 'byClass', 'text'],
-  table: ['table', 'text'],
+  table: ['table', 'barChart', 'text'],
+  barChart: ['barChart', 'table', 'text'],
 };
 
 export function defaultFormat(data: AnswerData): AnswerFormat {
@@ -89,9 +104,10 @@ export function formatMenu(): Record<
 }
 
 /** Whether Jasper cannot show `data` as `format` from what it has, and the assistant must: steps
- *  or classes with their methods, from classes found without them, or a list from a table whose
- *  rows open nothing. */
+ *  or classes with their methods, from classes found without them, a list from a table whose
+ *  rows open nothing, or a bar chart from an answer with nothing to count. */
 export function needsAssistant(data: AnswerData, format: AnswerFormat): boolean {
+  if (format === 'barChart') return answerBars(data) === undefined;
   const wantsMethods = format === 'trail' || format === 'byClass';
   if (data.kind === 'table') {
     if (format === 'table' || format === 'text') return false;
@@ -109,6 +125,9 @@ const HOW_TO_SHOW: Partial<Record<AnswerFormat, string>> = {
   byClass:
     'with each class followed by its methods that answer the question it came from, using ' +
     'show_methods_in_search',
+  barChart:
+    'as a bar chart with show_bar_chart_in_jasper: a bar for each item, sized by a number about ' +
+    'it that helps answer the question it came from',
 };
 
 /** What the assistant is told, in front of the user's request, to show `data` as `format`. */
@@ -235,6 +254,117 @@ function plainMethodName(m: MethodSearchResult): string {
 
 function methodName(m: MethodSearchResult): string {
   return `\`${plainMethodName(m)}\``;
+}
+
+/** The most series a bar chart stacks: past it, the rest are summed into "Other". Eight is as many
+ *  colours as stay apart for colour-blind readers (the chart palette in chartView.js). */
+export const CHART_SERIES_LIMIT = 8;
+
+/** A stacked bar chart: a bar per row, made of a segment per series, the first at the baseline. */
+export interface BarChart {
+  title: string;
+  /** What the numbers count, under the title. */
+  subtitle?: string;
+  labelColumn: string;
+  series: string[];
+  rows: { label: string; values: number[]; opens?: TableRow['opens'] }[];
+  /** Upright columns or bars lying flat; the chart picks one by the number of rows when not set. */
+  orientation?: 'vertical' | 'horizontal';
+}
+
+/** A cell as a number, or undefined: digits with commas, as a stone prints a big count. */
+export function cellNumber(text: string): number | undefined {
+  if (text.trim() === '') return undefined;
+  const n = Number(text.replace(/,/g, ''));
+  return Number.isFinite(n) ? n : undefined;
+}
+
+/** Whether column `at` totals the others in every row, or is named so: stacking it would count
+ *  everything twice, and the bar's length already shows it. */
+function isTotalColumn(
+  name: string,
+  at: number,
+  numericAt: readonly number[],
+  values: (row: number, col: number) => number,
+  rowCount: number,
+): boolean {
+  if (/^\s*(total|sum|all)\b/i.test(name)) return true;
+  const others = numericAt.filter((i) => i !== at);
+  if (others.length < 2 || rowCount === 0) return false;
+  for (let r = 0; r < rowCount; r++) {
+    const sum = others.reduce((acc, i) => acc + values(r, i), 0);
+    if (Math.abs(sum - values(r, at)) > 1e-9 * Math.max(1, Math.abs(sum))) return false;
+  }
+  return true;
+}
+
+/** The answer as a stacked bar chart. A table: a bar per row, labelled by its first column of text,
+ *  a segment for each column of numbers except a total. Methods: a bar per class, a segment for
+ *  each side. Undefined when there is nothing to count. */
+export function answerBars(data: AnswerData): BarChart | undefined {
+  if (data.kind === 'table') return tableBars(data);
+  const { methods } = answerMethods(data);
+  if (methods.length === 0) return undefined;
+  const counts = new Map<string, [number, number]>();
+  for (const m of methods) {
+    const key = `${m.dictName}\t${m.className}`;
+    const c = counts.get(key) ?? [0, 0];
+    c[m.isMeta ? 1 : 0]++;
+    counts.set(key, c);
+  }
+  const rows = answerClasses(data).map((c) => ({
+    label: c.className,
+    values: counts.get(`${c.dictName}\t${c.className}`) ?? [0, 0],
+    opens: { kind: 'class' as const, entry: c },
+  }));
+  const classSide = rows.some((r) => r.values[1] > 0);
+  return {
+    title: data.title,
+    subtitle: 'Methods in the answer, by class',
+    labelColumn: 'Class',
+    series: classSide ? ['Instance side', 'Class side'] : ['Methods'],
+    rows: rows
+      .map((r) => (classSide ? r : { ...r, values: [r.values[0]] }))
+      .sort((a, b) => sum(b.values) - sum(a.values)),
+  };
+}
+
+function sum(values: readonly number[]): number {
+  return values.reduce((a, b) => a + b, 0);
+}
+
+function tableBars(data: Extract<AnswerData, { kind: 'table' }>): BarChart | undefined {
+  const cell = (r: number, i: number) => data.rows[r].cells[i] ?? '';
+  const numeric = data.columns.map(
+    (_, i) =>
+      data.rows.some((_r, r) => cell(r, i).trim() !== '') &&
+      data.rows.every((_r, r) => cell(r, i).trim() === '' || cellNumber(cell(r, i)) !== undefined),
+  );
+  const labelAt = numeric.indexOf(false);
+  const numericAt = numeric.flatMap((n, i) => (n && i !== labelAt ? [i] : []));
+  const value = (r: number, i: number) => cellNumber(cell(r, i)) ?? 0;
+  const seriesAt = numericAt.filter(
+    (i) => !isTotalColumn(data.columns[i], i, numericAt, value, data.rows.length),
+  );
+  if (seriesAt.length === 0) return undefined;
+  const kept =
+    seriesAt.length > CHART_SERIES_LIMIT ? seriesAt.slice(0, CHART_SERIES_LIMIT - 1) : seriesAt;
+  const folded = seriesAt.slice(kept.length);
+  return {
+    title: data.title,
+    subtitle: data.subtitle,
+    labelColumn: labelAt >= 0 ? data.columns[labelAt] : '',
+    series: [...kept.map((i) => data.columns[i]), ...(folded.length ? ['Other'] : [])],
+    rows: data.rows.map((row, r) => ({
+      label: labelAt >= 0 ? cell(r, labelAt) : String(r + 1),
+      values: [
+        ...kept.map((i) => value(r, i)),
+        ...(folded.length ? [folded.reduce((acc, i) => acc + value(r, i), 0)] : []),
+      ],
+      opens: row.opens,
+    })),
+    orientation: data.orientation,
+  };
 }
 
 /** The most rows of a table written into the chat: a longer one is for its tab. */

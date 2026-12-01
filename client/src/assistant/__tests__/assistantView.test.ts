@@ -200,7 +200,7 @@ describe('Show Answer As, under a list shown in Jasper', () => {
     });
   });
 
-  it("brings up the list's tab when the format it shows is clicked", () => {
+  it("brings up the list's tab, saying in which format, when the format it shows is clicked", () => {
     const vscode = mount();
     showList('Methods in Library');
 
@@ -209,6 +209,7 @@ describe('Show Answer As, under a list shown in Jasper', () => {
     expect(vscode.postMessage).toHaveBeenCalledWith({
       command: 'revealResults',
       title: 'Methods in Library',
+      format: 'list',
     });
   });
 

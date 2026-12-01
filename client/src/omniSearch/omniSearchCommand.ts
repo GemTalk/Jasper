@@ -485,6 +485,8 @@ export interface OmniSearchRegistration extends vscode.Disposable {
   /** Show what an Assistant list tool found in the Assistant Results view; see
    *  OmniSearchViewProvider.showAnswer. */
   showAnswer: OmniSearchViewProvider['showAnswer'];
+  /** Open the class or method a chart's bar stands for; see OmniSearchViewProvider. */
+  openAnswerRow: OmniSearchViewProvider['openAnswerRow'];
   /** Where Assistant Results learns the question each list answers; see AssistantResultsView. */
   setQuestionSource: AssistantResultsView['setQuestionSource'];
   /** Bring a list's tab to the front in Assistant Results; see AssistantResultsView. */
@@ -632,6 +634,7 @@ export function registerOmniSearch(
     showRegexSearch: (pattern) => viewProvider.showRegexSearch(pattern),
     // Spread, not named: a parameter added later then cannot be dropped here unnoticed.
     showAnswer: (...args) => viewProvider.showAnswer(...args),
+    openAnswerRow: (...args) => viewProvider.openAnswerRow(...args),
     setQuestionSource: (...args) => assistantResults.setQuestionSource(...args),
     selectAnswerTab: (...args) => assistantResults.selectByTitle(...args),
     notifySessionSynced: (sessionId) => {

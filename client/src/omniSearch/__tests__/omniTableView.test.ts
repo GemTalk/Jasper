@@ -95,3 +95,31 @@ describe('a table in Assistant Results', () => {
     expect(document.querySelector('#results .row .label')!.textContent).toBe('Set');
   });
 });
+
+describe('the divider between the list and the preview', () => {
+  /** The share of the width the list asks for, in percent. */
+  const flex = () => parseFloat(document.getElementById('results')!.style.flex.split(' ')[2]);
+  const press = (key: string) =>
+    document
+      .getElementById('splitter')!
+      .dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+
+  it('gives the list more or less room from the arrow keys, and resets on a double-click', () => {
+    mountOmniView();
+
+    press('ArrowRight');
+    const wider = flex();
+    document.getElementById('splitter')!.dispatchEvent(new MouseEvent('dblclick'));
+
+    expect(wider).toBe(60);
+    expect(flex()).toBe(55);
+  });
+
+  it('never squeezes either side away', () => {
+    mountOmniView();
+
+    for (let i = 0; i < 20; i++) press('ArrowLeft');
+
+    expect(flex()).toBe(20);
+  });
+});

@@ -191,7 +191,8 @@ import {
 import { provideDocumentFormattingEdits } from './formattingMiddleware';
 import { openExampleWorkspace, openWorkspace } from './workspace';
 import { HeldDisplay } from './assistant/heldDisplay';
-import { AnswerData, AnswerStore, answerClasses } from './assistant/answerFormats';
+import { AnswerData, AnswerStore, answerBars, answerClasses } from './assistant/answerFormats';
+import { ChartPanels } from './assistant/chartPanel';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
 import { openScratchNotebook } from './scratchNotebook';
 import {
@@ -3747,6 +3748,11 @@ export function activate(context: vscode.ExtensionContext) {
     );
     omniSearch.setQuestionSource(() => heldDisplay.question);
     const answers = new AnswerStore();
+    const charts = new ChartPanels({ openRow: (row) => omniSearch.openAnswerRow(row) });
+    const chartSource = () => {
+      const session = sessionManager.getSelectedSession();
+      return session ? loginLabel(session.login) : '';
+    };
     const assistantDeps = (): AssistantPanelDeps => ({
       extensionPath: context.extensionPath,
       socketPath: () => mcpSocketServer.socketPath,
@@ -3756,7 +3762,10 @@ export function activate(context: vscode.ExtensionContext) {
       heldDisplay,
       answers,
       selectAnswerTab: (title) => void omniSearch.selectAnswerTab(title),
+      revealChart: (title) => charts.reveal(title),
       showAnswerAs: async (data, format) => {
+        const chart = format === 'barChart' ? answerBars(data) : undefined;
+        if (chart) return charts.show(chart, chartSource());
         let chains: ClassChain[] | undefined;
         if (format === 'hierarchy' && !(data.kind === 'classes' && data.chains)) {
           const session = sessionManager.getSelectedSession();
@@ -3825,15 +3834,24 @@ export function activate(context: vscode.ExtensionContext) {
           return `Showing ${outcome.shownCount} steps ${where}.`;
         }, `Will show ${steps.length} steps ${where}, ${whenAnswered}.`);
       },
-      showTable: async (title, columns, rows) => {
+      showTable: async (title, columns, rows, chart, layout) => {
         const where = `in a new tab of the Assistant Results panel, titled "${title}"`;
-        const data: AnswerData = { kind: 'table', title, columns, rows };
+        const data: AnswerData = { kind: 'table', title, columns, rows, chart, ...layout };
         answers.remember(data);
+        const bars = chart ? answerBars(data) : undefined;
+        if (bars) {
+          const inTab = `in an editor tab titled "${title}"`;
+          return await heldDisplay.show(async () => {
+            charts.show(bars, chartSource());
+            return `Showing a bar chart of ${rows.length} rows ${inTab}.`;
+          }, `Will show a bar chart of ${rows.length} rows ${inTab}, ${whenAnswered}.`);
+        }
+        const as = chart ? 'as a table, since no column holds numbers to chart' : 'as a table';
         return await heldDisplay.show(async () => {
-          const outcome = await omniSearch.showAnswer(data);
+          const outcome = await omniSearch.showAnswer(data, 'table');
           if ('error' in outcome) throw new Error(outcome.error);
-          return `Showing ${outcome.shownCount} rows as a table ${where}.`;
-        }, `Will show ${rows.length} rows as a table ${where}, ${whenAnswered}.`);
+          return `Showing ${outcome.shownCount} rows ${as} ${where}.`;
+        }, `Will show ${rows.length} rows ${as} ${where}, ${whenAnswered}.`);
       },
       showClass: async (className, dictName) => {
         const where = `${className} in the GemStone Explorer, with its definition open`;

@@ -662,6 +662,57 @@
       updateScopeHint();
     }
 
+    // ── The divider between the list and the source preview: drag it, or use the arrow keys on it.
+    // The share the list takes is kept in the webview's state, so it survives the panel hiding.
+    var splitterEl = doc.getElementById('splitter');
+    var bodyEl = doc.getElementById('body');
+    var DEFAULT_SPLIT = 0.55;
+    var split = DEFAULT_SPLIT;
+
+    function setSplit(share, save) {
+      split = Math.max(0.2, Math.min(0.85, share));
+      resultsEl.style.flex = '1 1 ' + (split * 100).toFixed(1) + '%';
+      if (previewEl) previewEl.style.flex = '1 1 ' + ((1 - split) * 100).toFixed(1) + '%';
+      if (splitterEl) splitterEl.setAttribute('aria-valuenow', String(Math.round(split * 100)));
+      if (save && vscode.setState) {
+        var state = (vscode.getState && vscode.getState()) || {};
+        state.split = split;
+        vscode.setState(state);
+      }
+    }
+
+    if (splitterEl && bodyEl) {
+      var saved = vscode.getState && vscode.getState();
+      if (saved && typeof saved.split === 'number') setSplit(saved.split, false);
+      splitterEl.addEventListener('pointerdown', function (ev) {
+        ev.preventDefault();
+        if (splitterEl.setPointerCapture) splitterEl.setPointerCapture(ev.pointerId);
+        splitterEl.classList.add('dragging');
+        var move = function (e) {
+          var box = bodyEl.getBoundingClientRect();
+          if (box.width > 0) setSplit((e.clientX - box.left) / box.width, false);
+        };
+        var up = function () {
+          splitterEl.removeEventListener('pointermove', move);
+          splitterEl.removeEventListener('pointerup', up);
+          splitterEl.classList.remove('dragging');
+          setSplit(split, true);
+        };
+        splitterEl.addEventListener('pointermove', move);
+        splitterEl.addEventListener('pointerup', up);
+      });
+      splitterEl.addEventListener('keydown', function (ev) {
+        if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+        // The page's own arrow keys move through the rows.
+        ev.preventDefault();
+        ev.stopPropagation();
+        setSplit(split + (ev.key === 'ArrowLeft' ? -0.05 : 0.05), true);
+      });
+      splitterEl.addEventListener('dblclick', function () {
+        setSplit(DEFAULT_SPLIT, true);
+      });
+    }
+
     // ── Tables: rows with cells, under headings that sort them. The sort is kept per list title, so
     // filtering or coming back to a tab keeps it. Rows are sorted here, not by the host, since their
     // ids, not their order, tie them to what they open.

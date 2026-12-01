@@ -401,6 +401,14 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
     return { shownCount: results.length };
   }
 
+  /** Open the class or method `row` stands for, as its row in Assistant Results would. */
+  async openAnswerRow(row: TableRow): Promise<void> {
+    const ctx = await this.resolveContext();
+    if (!ctx) throw new Error(NO_SESSION_MESSAGE);
+    const [result] = tableResults([row], ctx.sessionId);
+    await ctx.deps.activate(result, { beside: false, preserveFocus: false });
+  }
+
   /** Put a view up now, or once the webview is ready to take it; `pattern` also goes in the box. */
   private showOnBehalf(view: OmniViewData, pattern?: string): void {
     if (!this.webviewReady) {
@@ -638,6 +646,8 @@ export function answerResults(
     case 'trail':
       return trailResults(answerSteps(data), sessionId);
     case 'table':
+    case 'barChart':
+      // A bar chart opens in a chart tab of its own (see chartPanel.ts); its rows here are its table.
       return tableResults(answerTable(data).rows, sessionId);
     case 'text':
       if (data.kind === 'table') return tableResults(data.rows, sessionId);

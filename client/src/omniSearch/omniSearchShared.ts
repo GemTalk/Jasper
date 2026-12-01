@@ -472,6 +472,11 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
       display: none;
     }
     #preview.has-content { display: block; }
+    /* Sits in the gaps either side of it, so the list and preview stay as far apart as before. */
+    #splitter { display: none; flex: 0 0 4px; margin: 0 -8px; cursor: col-resize; z-index: 1; border-radius: 2px; }
+    #body:has(#preview.has-content) #splitter { display: block; }
+    body.no-preview #splitter { display: none; }
+    #splitter:hover, #splitter:focus-visible, #splitter.dragging { background: var(--vscode-sash-hoverBorder, var(--vscode-focusBorder)); outline: none; }
     .preview-title { font-weight: 600; margin-bottom: 6px; color: var(--vscode-descriptionForeground); word-break: break-all; }
     .preview-src { margin: 0; white-space: pre-wrap; font-family: var(--vscode-editor-font-family, monospace); font-size: 0.9em; }
     .preview-src mark {
@@ -751,6 +756,7 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
     <div id="error"></div>
     <div id="body">
       <ul id="results"></ul>
+      <div id="splitter" role="separator" aria-orientation="vertical" aria-label="Resize the source preview" title="Drag to resize; double-click to reset" tabindex="0"></div>
       <div id="preview"></div>
     </div>
     <div id="footer">

@@ -4,7 +4,9 @@ import {
   AnswerStore,
   answerClasses,
   answerSteps,
+  answerBars,
   answerTable,
+  CHART_SERIES_LIMIT,
   answerText,
   defaultFormat,
   formatMenu,
@@ -50,8 +52,8 @@ describe('the formats an answer is offered in', () => {
 
     const counts = Object.values(menu).map((m) => m.suggested.length + m.more.length);
 
-    expect(new Set(counts)).toEqual(new Set([6]));
-    expect(menu.methods.more.map((f) => f.label)).toEqual(['Steps', 'Table']);
+    expect(new Set(counts)).toEqual(new Set([7]));
+    expect(menu.methods.more.map((f) => f.label)).toEqual(['Steps', 'Table', 'Bar Chart']);
   });
 });
 
@@ -206,5 +208,87 @@ describe('a table', () => {
     };
 
     expect(answerText(long)).toMatch(/…and 5 more rows\.$/);
+  });
+});
+
+describe('a bar chart', () => {
+  const sides: AnswerData = {
+    kind: 'table',
+    title: 'Methods per class',
+    columns: ['Class', 'Instance side', 'Class side', 'Total'],
+    rows: [{ cells: ['Set', '30', '2', '32'] }, { cells: ['Bag', '1,200', '5', '1,205'] }],
+    chart: 'bar',
+    subtitle: 'Methods each class defines',
+    orientation: 'horizontal',
+  };
+
+  it('shows first as a bar chart when the assistant asked for one', () => {
+    expect(defaultFormat(sides)).toBe('barChart');
+    expect(defaultFormat({ ...sides, chart: undefined })).toBe('table');
+  });
+
+  it('stacks each column of numbers in a bar labelled by the first column of text, leaving out the total', () => {
+    const chart = answerBars(sides)!;
+
+    expect([chart.labelColumn, chart.series]).toEqual(['Class', ['Instance side', 'Class side']]);
+    expect(chart.rows.map((r) => [r.label, r.values])).toEqual([
+      ['Set', [30, 2]],
+      ['Bag', [1200, 5]],
+    ]);
+    expect([chart.subtitle, chart.orientation]).toEqual([
+      'Methods each class defines',
+      'horizontal',
+    ]);
+  });
+
+  it('knows a column is a total by its numbers, whatever it is called', () => {
+    const renamed: AnswerData = {
+      ...sides,
+      columns: ['Class', 'Instance side', 'Class side', 'All of them'],
+    };
+    const sumless: AnswerData = {
+      ...sides,
+      columns: ['Class', 'A', 'B', 'C'],
+      rows: [{ cells: ['Set', '1', '2', '4'] }],
+    };
+
+    expect(answerBars(renamed)!.series).toEqual(['Instance side', 'Class side']);
+    expect(answerBars(sumless)!.series).toEqual(['A', 'B', 'C']);
+  });
+
+  it(`adds the series past ${CHART_SERIES_LIMIT} together as Other`, () => {
+    const names = Array.from({ length: 10 }, (_, i) => `S${i + 1}`);
+    const wide: AnswerData = {
+      kind: 'table',
+      title: 'W',
+      columns: ['Name', ...names],
+      rows: [{ cells: ['x', ...names.map((_, i) => String(i + 1))] }],
+    };
+
+    const chart = answerBars(wide)!;
+
+    expect(chart.series).toHaveLength(CHART_SERIES_LIMIT);
+    expect(chart.series.at(-1)).toBe('Other');
+    expect(chart.rows[0].values.at(-1)).toBe(8 + 9 + 10);
+  });
+
+  it('counts an answer’s methods by class, a segment for each side, largest first', () => {
+    const chart = answerBars(methods)!;
+
+    expect(chart.series).toEqual(['Instance side', 'Class side']);
+    expect(chart.rows.map((r) => [r.label, r.values])).toEqual([
+      ['Library', [1, 1]],
+      ['Book', [1, 0]],
+    ]);
+    expect(chart.rows[0].opens).toMatchObject({ kind: 'class' });
+  });
+
+  it('asks the assistant when there is nothing to count', () => {
+    const words: AnswerData = { ...sides, rows: [{ cells: ['Set', 'many', 'lots', 'all'] }] };
+    const classesAlone: AnswerData = { kind: 'classes', title: 'C', classes: [] };
+
+    expect(needsAssistant(sides, 'barChart')).toBe(false);
+    expect(needsAssistant(words, 'barChart')).toBe(true);
+    expect(needsAssistant(classesAlone, 'barChart')).toBe(true);
   });
 });

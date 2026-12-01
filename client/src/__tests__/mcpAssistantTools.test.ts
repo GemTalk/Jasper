@@ -58,6 +58,7 @@ const TABLE = /tableRows := \[/;
 const method = (cls: string, sel: string) => `UserGlobals\t${cls}\t0\t${sel}\taccessing\t0`;
 
 const UI_TOOLS = [
+  'show_bar_chart_in_jasper',
   'show_classes_in_search',
   'show_example_in_workspace',
   'show_hierarchy_in_search',
@@ -180,5 +181,21 @@ describe("the assistant's tools that show answers in Jasper", () => {
     });
 
     expect(result.content[0].text).toContain('Only the first 1 of 5000 rows are shown.');
+  });
+
+  it('show a bar chart laid out as the assistant asks', async () => {
+    stoneAnswers([[TABLE, '0\t\t\t0\tSet\t30\nMETHODS\nTOTAL\t1\n']]);
+
+    await tools.get('show_bar_chart_in_jasper')!({
+      title: 'Instances',
+      columns: ['Class', 'Instances'],
+      code: 'x',
+      subtitle: 'Instances of each class',
+      orientation: 'horizontal',
+    });
+
+    const [, columns, rows, chart, layout] = vi.mocked(ui.showTable).mock.calls[0];
+    expect([columns, rows[0].cells, chart]).toEqual([['Class', 'Instances'], ['Set', '30'], 'bar']);
+    expect(layout).toEqual({ subtitle: 'Instances of each class', orientation: 'horizontal' });
   });
 });
