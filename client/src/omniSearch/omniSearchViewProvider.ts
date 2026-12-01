@@ -27,6 +27,7 @@
  */
 import { MethodNote, methodNoteKey } from '../assistant/queries/startingPoints';
 import type { FoundStep } from '../assistant/queries/trail';
+import { ClassChain, HierarchyNode, hierarchyTree } from '../assistant/queries/hierarchy';
 import {
   AnswerData,
   AnswerFormat,
@@ -378,16 +379,18 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
   /** Show what one of the Jasper Assistant's list tools found, as `format` (by default the one
    *  that fits it best), in a tab of its own in the Assistant Results view, leaving this view's
    *  search alone. With `redraw`, a tab already showing that answer is redrawn instead (Show
-   *  Answer As). `text` is the chat's to show, so it is shown as a list here. */
+   *  Answer As). `text` is the chat's to show, so it is shown as a list here. `chains` are the
+   *  classes' superclasses, which By Hierarchy needs; see answerResults. */
   async showAnswer(
     data: AnswerData,
     format: AnswerFormat = defaultFormat(data),
     redraw = false,
+    chains?: readonly ClassChain[],
   ): Promise<{ shownCount: number } | { error: string }> {
     const ctx = await this.resolveContext();
     if (!ctx) return { error: NO_SESSION_MESSAGE };
     if (!this.results) return { error: 'This window has no Assistant Results view.' };
-    const results = answerResults(data, format, ctx.sessionId);
+    const results = answerResults(data, format, ctx.sessionId, chains);
     // Space-separated: no selector or global name contains one (see pivotSendRanges in the webview).
     const target =
       data.kind === 'methods' && data.highlight?.length ? data.highlight.join(' ') : undefined;
@@ -611,14 +614,22 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
   }
 }
 
-/** The rows that show `data` as `format`. */
+/** The rows that show `data` as `format`. By Hierarchy without `chains` falls back to By Class. */
 export function answerResults(
   data: AnswerData,
   format: AnswerFormat,
   sessionId: number,
+  chains?: readonly ClassChain[],
 ): OmniResult[] {
   const { methods, notes } = answerMethods(data);
   switch (format) {
+    case 'hierarchy': {
+      // A hierarchy the assistant showed is about where its classes sit, so it starts at Object.
+      const own = data.kind === 'classes' ? data.chains : undefined;
+      const found = chains ?? own;
+      if (found) return hierarchyResults(hierarchyTree(found, !own), methods, sessionId, notes);
+      return classListResults(answerClasses(data), methods, sessionId, notes);
+    }
     case 'byClass':
       return classListResults(answerClasses(data), methods, sessionId, notes);
     case 'trail':
@@ -661,34 +672,72 @@ export function classListResults(
   sessionId: number,
   notes?: ReadonlyMap<string, MethodNote>,
 ): OmniResult[] {
-  return classes.flatMap((c) => {
-    const own = methods.filter((m) => m.className === c.className && m.dictName === c.dictName);
-    const classRow: OmniResult = {
-      categoryId: 'classes',
-      label: c.className,
-      description: c.dictName,
-      score: 0,
-      ranges: [],
-      action: {
-        kind: 'openClass',
-        sessionId,
-        dictName: c.dictName,
-        className: c.className,
-        dictIndex: c.dictIndex,
-      },
+  return classes.flatMap((c) => [
+    classRow(c, sessionId),
+    ...methodsUnder(c, methods, sessionId, notes),
+  ]);
+}
+
+/** A class per row, indented under its superclass, each followed by its own methods from
+ *  `methods`, indented one more. A superclass shown only to connect the others says so. */
+export function hierarchyResults(
+  tree: readonly HierarchyNode[],
+  methods: readonly MethodSearchResult[],
+  sessionId: number,
+  notes?: ReadonlyMap<string, MethodNote>,
+): OmniResult[] {
+  return tree.flatMap((node) => {
+    const row = classRow(node.entry, sessionId);
+    const shown = {
+      ...row,
+      depth: node.depth,
+      ...(node.listed ? {} : { description: 'superclass, not in the answer' }),
     };
-    const methodRows = methodRowsToResults(own, sessionId).map((r, i) => {
-      const m = own[i];
-      const note = notes?.get(methodNoteKey(m.className, m.isMeta, m.selector));
-      return {
+    return [
+      shown,
+      ...methodsUnder(node.entry, methods, sessionId, notes).map((r) => ({
         ...r,
-        label: `${m.isMeta ? 'class ' : ''}${m.selector}`,
-        description: note?.text,
-        detail: note?.tip,
-        nested: true,
-      };
-    });
-    return [classRow, ...methodRows];
+        depth: node.depth + 1,
+      })),
+    ];
+  });
+}
+
+function classRow(c: ClassNameEntry, sessionId: number): OmniResult {
+  return {
+    categoryId: 'classes',
+    label: c.className,
+    description: c.dictName,
+    score: 0,
+    ranges: [],
+    action: {
+      kind: 'openClass',
+      sessionId,
+      dictName: c.dictName,
+      className: c.className,
+      dictIndex: c.dictIndex,
+    },
+  };
+}
+
+/** `c`'s own methods from `methods`, named by selector alone, since the class is the row above. */
+function methodsUnder(
+  c: ClassNameEntry,
+  methods: readonly MethodSearchResult[],
+  sessionId: number,
+  notes?: ReadonlyMap<string, MethodNote>,
+): OmniResult[] {
+  const own = methods.filter((m) => m.className === c.className && m.dictName === c.dictName);
+  return methodRowsToResults(own, sessionId).map((r, i) => {
+    const m = own[i];
+    const note = notes?.get(methodNoteKey(m.className, m.isMeta, m.selector));
+    return {
+      ...r,
+      label: `${m.isMeta ? 'class ' : ''}${m.selector}`,
+      description: note?.text,
+      detail: note?.tip,
+      nested: true,
+    };
   });
 }
 

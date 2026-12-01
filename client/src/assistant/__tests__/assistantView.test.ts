@@ -112,6 +112,18 @@ describe('the banner under a result shown in Jasper', () => {
     expect(button!.textContent).toBe('Show GemStone Search');
   });
 
+  it('offers Show Answer As for a hierarchy', () => {
+    mount();
+    post({
+      command: 'answerFormats',
+      menu: { hierarchy: { suggested: [{ id: 'hierarchy', label: 'By Hierarchy' }], more: [] } },
+    });
+
+    showResult('show_hierarchy_in_search', { title: 'Hierarchy of Collection' });
+
+    expect(document.querySelector('.show-as button')!.textContent).toBe('By Hierarchy');
+  });
+
   it('has no button for what opens in the Explorer', () => {
     mount();
 

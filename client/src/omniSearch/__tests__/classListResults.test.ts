@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
-import { answerResults, classListResults, trailResults } from '../omniSearchViewProvider';
+import {
+  answerResults,
+  classListResults,
+  hierarchyResults,
+  trailResults,
+} from '../omniSearchViewProvider';
 import type { MethodSearchResult } from '../../queries/methodSearch';
 import { methodNoteKey } from '../../assistant/queries/startingPoints';
 
@@ -190,5 +195,64 @@ describe('an answer shown in another format', () => {
     const rows = answerResults(list, 'trail', 7);
 
     expect(rows.map((r) => r.label)).toEqual(['1. Book>>isOnLoan']);
+  });
+});
+
+describe('an answer shown as a hierarchy', () => {
+  const entry = (className: string) => ({ dictIndex: 1, dictName: 'UserGlobals', className });
+
+  it('indents each class under its superclass, its own methods one deeper', () => {
+    const tree = [
+      { entry: entry('Library'), depth: 0, listed: false },
+      { entry: entry('Branch'), depth: 1, listed: true },
+    ];
+
+    const rows = hierarchyResults(tree, [method('Branch', 'open')], 7);
+
+    expect(rows.map((r) => [r.label, r.depth])).toEqual([
+      ['Library', 0],
+      ['Branch', 1],
+      ['open', 2],
+    ]);
+  });
+
+  it('says which classes are there only to connect the others', () => {
+    const tree = [
+      { entry: entry('Library'), depth: 0, listed: false },
+      { entry: entry('Branch'), depth: 1, listed: true },
+    ];
+
+    const rows = hierarchyResults(tree, [], 7);
+
+    expect(rows.map((r) => r.description)).toEqual([
+      'superclass, not in the answer',
+      'UserGlobals',
+    ]);
+  });
+
+  it('draws a hierarchy the assistant showed from Object down', () => {
+    const g = (className: string) => ({ dictIndex: 2, dictName: 'Globals', className });
+    const shown = {
+      kind: 'classes' as const,
+      title: 'Hierarchy of Set',
+      classes: [g('Set')],
+      chains: [[g('Object'), g('Collection'), g('Set')]],
+    };
+
+    const rows = answerResults(shown, 'hierarchy', 7);
+
+    expect(rows.map((r) => [r.label, r.depth])).toEqual([
+      ['Object', 0],
+      ['Collection', 1],
+      ['Set', 2],
+    ]);
+  });
+
+  it('groups by class when the superclasses could not be read', () => {
+    const list = { kind: 'methods' as const, title: 'T', methods: [method('Book', 'isOnLoan')] };
+
+    const rows = answerResults(list, 'hierarchy', 7);
+
+    expect(rows.map((r) => r.label)).toEqual(['Book', 'isOnLoan']);
   });
 });

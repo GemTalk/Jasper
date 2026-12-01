@@ -47,7 +47,7 @@ describe('the formats an answer is offered in', () => {
 
     const counts = Object.values(menu).map((m) => m.suggested.length + m.more.length);
 
-    expect(new Set(counts)).toEqual(new Set([4]));
+    expect(new Set(counts)).toEqual(new Set([5]));
     expect(menu.methods.more.map((f) => f.label)).toEqual(['Steps']);
   });
 });
@@ -99,5 +99,25 @@ describe('the answers kept for Show Answer As', () => {
     for (const title of ['a', 'b', 'c']) store.remember({ ...methods, title });
 
     expect(['a', 'b', 'c'].map((t) => store.get(t) !== undefined)).toEqual([false, true, true]);
+  });
+});
+
+describe('a hierarchy the assistant showed', () => {
+  const g = (className: string) => ({ dictIndex: 2, dictName: 'Globals', className });
+  const hierarchy: AnswerData = {
+    kind: 'classes',
+    title: 'Hierarchy of Dictionary',
+    classes: [g('Dictionary')],
+    chains: [[g('Object'), g('Collection'), g('Dictionary')]],
+  };
+
+  it('shows first as a hierarchy', () => {
+    expect(defaultFormat(hierarchy)).toBe('hierarchy');
+  });
+
+  it('writes out as an indented tree from Object, the classes asked about in bold', () => {
+    const text = answerText(hierarchy);
+
+    expect(text).toContain('- Object\n   - Collection\n      - **Dictionary**');
   });
 });

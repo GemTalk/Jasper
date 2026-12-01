@@ -2,6 +2,7 @@ import type { ClassNameEntry } from '../queries/getAllClassNames';
 import type { MethodSearchResult } from '../queries/methodSearch';
 import { MethodNote, methodNoteKey } from './queries/startingPoints';
 import type { FoundStep } from './queries/trail';
+import { ClassChain, hierarchyTree } from './queries/hierarchy';
 
 /** What one of the Jasper Assistant's list tools found, kept so it can be shown again another way. */
 export type AnswerData =
@@ -18,14 +19,17 @@ export type AnswerData =
       classes: readonly ClassNameEntry[];
       methods?: readonly MethodSearchResult[];
       notes?: ReadonlyMap<string, MethodNote>;
+      /** Their superclasses, when the answer is a hierarchy: shown from Object down. */
+      chains?: readonly ClassChain[];
     }
   | { kind: 'trail'; title: string; steps: readonly FoundStep[] };
 
-export type AnswerFormat = 'list' | 'byClass' | 'trail' | 'text';
+export type AnswerFormat = 'list' | 'byClass' | 'hierarchy' | 'trail' | 'text';
 
 export const FORMAT_LABELS: Record<AnswerFormat, string> = {
   list: 'List',
   byClass: 'By Class',
+  hierarchy: 'By Hierarchy',
   trail: 'Steps',
   text: 'Text in Chat',
 };
@@ -33,19 +37,23 @@ export const FORMAT_LABELS: Record<AnswerFormat, string> = {
 const ALL_FORMATS = Object.keys(FORMAT_LABELS) as AnswerFormat[];
 
 /** The chat tells kinds of answer apart by tool, before it has the data: see answerKind. */
-export type AnswerKind = 'methods' | 'classes' | 'classesWithMethods' | 'trail';
+export type AnswerKind = 'methods' | 'classes' | 'classesWithMethods' | 'hierarchy' | 'trail';
 
 export function answerKind(data: AnswerData): AnswerKind {
-  if (data.kind === 'classes') return data.methods ? 'classesWithMethods' : 'classes';
+  if (data.kind === 'classes') {
+    if (data.chains) return 'hierarchy';
+    return data.methods ? 'classesWithMethods' : 'classes';
+  }
   return data.kind;
 }
 
 /** For each kind of answer, the formats offered as buttons, the first shown at once; every other
  *  format is under More…, since the user may want one that does not fit. */
 export const SUGGESTED_FORMATS: Record<AnswerKind, AnswerFormat[]> = {
-  methods: ['list', 'byClass', 'text'],
-  classes: ['list', 'text'],
-  classesWithMethods: ['byClass', 'list', 'text'],
+  methods: ['list', 'byClass', 'hierarchy', 'text'],
+  classes: ['list', 'hierarchy', 'text'],
+  classesWithMethods: ['byClass', 'hierarchy', 'list', 'text'],
+  hierarchy: ['hierarchy', 'list', 'text'],
   trail: ['trail', 'list', 'byClass', 'text'],
 };
 
@@ -155,6 +163,11 @@ export function answerText(data: AnswerData): string {
       const indent = '   '.repeat(s.depth ?? 0);
       lines.push(`${indent}${i + 1}. ${withNote(methodName(s.method), s.note)}`);
     });
+  } else if (data.kind === 'classes' && data.chains) {
+    for (const node of hierarchyTree(data.chains, false)) {
+      const name = node.listed ? `**${node.entry.className}**` : node.entry.className;
+      lines.push(`${'   '.repeat(node.depth)}- ${name}`);
+    }
   } else if (data.kind === 'classes') {
     for (const c of data.classes) {
       lines.push(`- **${c.className}** (${c.dictName})`);

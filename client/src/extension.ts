@@ -191,7 +191,8 @@ import {
 import { provideDocumentFormattingEdits } from './formattingMiddleware';
 import { openExampleWorkspace, openWorkspace } from './workspace';
 import { HeldDisplay } from './assistant/heldDisplay';
-import { AnswerData, AnswerStore } from './assistant/answerFormats';
+import { AnswerData, AnswerStore, answerClasses } from './assistant/answerFormats';
+import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
 import { openScratchNotebook } from './scratchNotebook';
 import {
   chooseActiveSession,
@@ -3756,7 +3757,19 @@ export function activate(context: vscode.ExtensionContext) {
       answers,
       selectAnswerTab: (title) => void omniSearch.selectAnswerTab(title),
       showAnswerAs: async (data, format) => {
-        const outcome = await omniSearch.showAnswer(data, format, true);
+        let chains: ClassChain[] | undefined;
+        if (format === 'hierarchy' && !(data.kind === 'classes' && data.chains)) {
+          const session = sessionManager.getSelectedSession();
+          if (!session) throw new Error('Log in to GemStone to see the hierarchy.');
+          const classes = answerClasses(data);
+          if (classes.length > HIERARCHY_LIMIT) {
+            void vscode.window.showInformationMessage(
+              `The hierarchy shows the first ${HIERARCHY_LIMIT} of ${classes.length} classes.`,
+            );
+          }
+          chains = await superclassChains(queries.queuedNbQueryExecutorUsing(session), classes);
+        }
+        const outcome = await omniSearch.showAnswer(data, format, true, chains);
         if ('error' in outcome) throw new Error(outcome.error);
       },
     });
@@ -3781,6 +3794,16 @@ export function activate(context: vscode.ExtensionContext) {
           if ('error' in outcome) throw new Error(outcome.error);
           return `Showing ${outcome.shownCount} classes${capped} ${where}.`;
         }, `Will show ${classes.length} classes${capped} ${where}, ${whenAnswered}.`);
+      },
+      showHierarchy: async (title, classes, chains) => {
+        const where = `in a new tab of the Assistant Results panel, titled "${title}"`;
+        const data: AnswerData = { kind: 'classes', title, classes, chains };
+        answers.remember(data);
+        return await heldDisplay.show(async () => {
+          const outcome = await omniSearch.showAnswer(data);
+          if ('error' in outcome) throw new Error(outcome.error);
+          return `Showing ${outcome.shownCount} classes in their hierarchy ${where}.`;
+        }, `Will show ${classes.length} classes in their hierarchy ${where}, ${whenAnswered}.`);
       },
       showMethodList: async (title, methods, highlight, notes) => {
         const where = `in a new tab of the Assistant Results panel, titled "${title}"`;

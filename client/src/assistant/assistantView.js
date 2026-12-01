@@ -10,6 +10,7 @@
     'show_methods_in_search',
     'show_classes_in_search',
     'show_trail_in_search',
+    'show_hierarchy_in_search',
     'show_class_in_explorer',
     'show_example_in_workspace',
   ]);
@@ -20,6 +21,7 @@
     show_methods_in_search: () => 'methods',
     show_classes_in_search: (input) => (input.withMethods ? 'classesWithMethods' : 'classes'),
     show_trail_in_search: () => 'trail',
+    show_hierarchy_in_search: () => 'hierarchy',
   };
   const REVEAL_BUTTON = {
     show_regex_source_search: { label: 'Show GemStone Search', command: 'revealSearch' },
@@ -42,10 +44,11 @@
     '- To ask about rows of a list, select them (Ctrl+click or Shift+click for several; Cmd+click on a Mac) and press **Ask about this** beside the filter box. The chat opens with them named over the box.',
     '- A regular-expression search opens in GemStone Search instead.',
     '- A blue card under the answer names each list and its size.',
-    '- On that card, **Show Answer As** shows the list another way: **List**, **By Class**, **Steps**, or **Text in Chat** to write it out here. The pressed button is the way its tab shows it now; click it to bring that tab up. **More…** offers the ways that fit it less well. When Jasper does not have what one needs (steps from a list of classes alone), it asks the assistant to do its best.',
+    '- On that card, **Show Answer As** shows the list another way: **List**, **By Class**, **By Hierarchy** (each class under its superclass), **Steps**, or **Text in Chat** to write it out here. The pressed button is the way its tab shows it now; click it to bring that tab up. **More…** offers the ways that fit it less well. When Jasper does not have what one needs (steps from a list of classes alone), it asks the assistant to do its best.',
     '- Lists, the Explorer and example Workspaces change when the answer is finished, all at once. A regular-expression search shows straight away.',
     '- A class the assistant creates, or one you ask to see, opens in the GemStone Explorer with its definition; the methods it created follow in Assistant Results.',
     '- When it creates several classes at once, they are listed in Assistant Results instead, each with its methods under it, and the Explorer opens on the one you would use first.',
+    '- Ask about a hierarchy ("the hierarchy of Collection", "the superclasses of Dictionary") and it opens as a tree in Assistant Results, each class under its superclass, from Object down.',
     '- Ask how something works, and the assistant lists the methods to read, in order, in Assistant Results, each with a note on its part. A card under the first step explains it; **Next** and **Back** walk the steps, **Open** opens one in an editor, and **Ask about this** brings you back here to ask about that step; asking how it works as a whole also brings a new trail into it.',
     '- A method written like `Class>>selector` in an answer is a link: click it to open the method. After creating a class, the assistant lists where to start reading it.',
     '- After creating classes, the assistant also opens a new Workspace with a short example of using them. Put the cursor on an expression and Display It or Inspect It to see what it answers. Jasper compiles the example first, without running it, so it will not hold a typo or a message nothing implements. It cannot tell what an expression does when run, so read each one before running it.',

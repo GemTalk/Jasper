@@ -23,6 +23,7 @@ import type { MethodSearchResult } from './queries/methodSearch';
 import { methodsFromCode } from './assistant/queries/methodsFromCode';
 import { MethodNote, startingPointNotes, startingPoints } from './assistant/queries/startingPoints';
 import { classesFromCode } from './assistant/queries/classesFromCode';
+import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
 import { checkExample } from './assistant/queries/checkExample';
 import { classMethodsCode } from './assistant/queries/classMethodsCode';
 import { FoundStep, matchTrail, trailCode } from './assistant/queries/trail';
@@ -51,6 +52,8 @@ export interface McpUiHooks {
     methods?: MethodSearchResult[],
     notes?: ReadonlyMap<string, MethodNote>,
   ): Promise<string>;
+  /** `classes` drawn as a tree from Object, each under its superclass (`chains`). */
+  showHierarchy(title: string, classes: ClassNameEntry[], chains: ClassChain[]): Promise<string>;
   /** The methods to read, in order, to see how something works, each with its note. */
   showTrail(title: string, steps: FoundStep[]): Promise<string>;
   showClass(className: string, dictName?: string): Promise<string>;
@@ -951,6 +954,43 @@ export function registerMcpTools(
           return more
             ? `${shown} Only the first ${limit} of their methods are listed ` +
                 '(gemstone.omniSearch.maxServerScan).'
+            : shown;
+        })(),
+    );
+
+    server.tool(
+      'show_hierarchy_in_search',
+      "Show classes as a tree in a new tab of Jasper's Assistant Results panel, each under its " +
+        'superclass, from Object down, the classes asked about in bold and the superclasses that ' +
+        'connect them plain. Use it whenever the user asks about a hierarchy, superclasses or ' +
+        'subclasses, instead of writing the tree in chat. `code` is Smalltalk run on the stone as ' +
+        'the body of a block, as for show_classes_in_search, whose last expression is the classes ' +
+        'to place: for "the hierarchy of Collection" include its subclasses, e.g. ' +
+        '`Collection allSubclasses asArray copyWith: Collection`; their superclasses are added ' +
+        `for you. At most ${HIERARCHY_LIMIT} are shown. Afterwards reply with one or two sentences; ` +
+        'do not draw the tree again.',
+      {
+        title: z.string().min(1).describe('What the tree is, e.g. "Hierarchy of Collection"'),
+        code: z
+          .string()
+          .min(1)
+          .describe('Smalltalk whose last expression is a collection of classes'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const classes = classesFromCode((code) => executeString(session, code), args.code);
+          if (classes.length === 0) {
+            return 'The code answered no classes that a dictionary holds, so nothing was shown.';
+          }
+          const chains = await superclassChains(
+            async (code) => executeString(session, code),
+            classes,
+          );
+          const shown = await ui.showHierarchy(args.title, classes, chains);
+          return classes.length > HIERARCHY_LIMIT
+            ? `${shown} Only the first ${HIERARCHY_LIMIT} are placed in the tree.`
             : shown;
         })(),
     );
