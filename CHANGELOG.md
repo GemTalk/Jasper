@@ -4,6 +4,10 @@ All notable changes to the **GemStone Smalltalk** extension will be documented i
 
 ## [Unreleased]
 
+### Added
+
+- **VS Code's Search view now has a button that opens GemStone Search.** The magnifying glass in the activity bar is where VS Code users look first, but it searches files on disk, not the code in the stone. Its title bar now shows a GemStone gem button that opens GemStone Search. If you have text of up to 100 characters selected on one line in the editor, GemStone Search searches for it. When you aren't logged in, the button is still there and says you need to log in first, with a **Show Logins** button that takes you to **Logins & Sessions**. While you're logged in, right-clicking text selected on one line in any editor also offers **Search in GemStone**. ([#620](https://github.com/GemTalk/Jasper/issues/620))
+
 ### Fixed
 
 - **Clicking a class in the Explorer's Hierarchy pane no longer freezes VS Code, and works while another click is loading.** The click used to read the class with calls that froze VS Code until the stone answered. While a class or dictionary click was still loading, it was refused and showed the "session is busy" notice. Now it reads without freezing, waits for the earlier click to finish, and then selects the class. The latest click wins, as in the other panes, and clicking the class's own row cancels a Hierarchy click that is still loading. While a run holds the session, it shows the busy notice once and moves the Hierarchy pane's highlight back to the selected class, and clicking that class again once the run ends selects it. ([#907](https://github.com/GemTalk/Jasper/issues/907))

@@ -795,6 +795,10 @@
           }
           break;
         case 'focusInput':
+          if (msg.seed) {
+            inputEl.value = msg.seed;
+            inputEl.dispatchEvent(new Event('input')); // search it as if typed
+          }
           inputEl.focus();
           inputEl.select();
           break;

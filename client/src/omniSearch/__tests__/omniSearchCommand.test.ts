@@ -8,7 +8,14 @@ vi.mock('../../gciLog', async () => {
 import * as vscode from 'vscode';
 import { __resetConfig, __setConfig } from '../../__mocks__/vscode';
 import { logWarning } from '../../gciLog';
-import { buildOmniHandlers, registerOmniSearch, revealPanelAfterLogin } from '../omniSearchCommand';
+import {
+  buildOmniHandlers,
+  editorSelectionSeed,
+  openWithEditorSelection,
+  registerOmniSearch,
+  SEED_MAX_LENGTH,
+  revealPanelAfterLogin,
+} from '../omniSearchCommand';
 import { OMNI_VIEW_ID, OmniSearchViewProvider } from '../omniSearchViewProvider';
 import { OmniSearchPanel } from '../omniSearchPanel';
 
@@ -311,5 +318,147 @@ describe('registerOmniSearch: a GemStone Search setting changes', () => {
     expect(onConfigChanged).toHaveBeenCalledOnce();
     disposable.dispose();
     onConfigChanged.mockRestore();
+  });
+});
+
+describe('opening GemStone Search on the editor selection, from the gem or the right-click menu', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  afterEach(() => {
+    (vscode.window as { activeTextEditor: unknown }).activeTextEditor = undefined;
+  });
+
+  it('opens GemStone Search when a session is logged in', async () => {
+    await openWithEditorSelection({ getSessions: () => [{}] } as never);
+
+    expect(vscode.commands.executeCommand).toHaveBeenCalledWith('gemstone.search', undefined);
+    expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+  });
+
+  it('says a login is needed, in a dialog, when no session is logged in', async () => {
+    await openWithEditorSelection({ getSessions: () => [] });
+
+    expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(
+      expect.stringContaining('logged-in GemStone session'),
+      expect.objectContaining({ modal: true }),
+      'Show Logins',
+    );
+    expect(vscode.commands.executeCommand).not.toHaveBeenCalledWith('gemstone.search', undefined);
+  });
+
+  it('takes the user to Logins & Sessions when they choose Show Logins', async () => {
+    vi.mocked(vscode.window.showInformationMessage).mockResolvedValueOnce('Show Logins' as never);
+
+    await openWithEditorSelection({ getSessions: () => [] });
+
+    expect(vscode.commands.executeCommand).toHaveBeenCalledWith('gemstoneLogins.focus');
+  });
+});
+
+describe('the text GemStone Search starts with when opened on the editor selection', () => {
+  const window = vscode.window as { activeTextEditor: unknown };
+  afterEach(() => {
+    window.activeTextEditor = undefined;
+  });
+
+  /** An editor showing `text` with characters `from`..`to` selected; `toLine` makes it span lines. */
+  function editorWith(text: string, from: number, to: number, toLine = 0) {
+    const selection = new vscode.Selection(
+      new vscode.Position(0, from),
+      new vscode.Position(toLine, to),
+    );
+    window.activeTextEditor = {
+      selection,
+      document: { getText: () => text.slice(from, to) },
+    };
+  }
+
+  it('is the text selected in the editor', async () => {
+    editorWith('anObject printOn: aStream', 9, 17);
+
+    await openWithEditorSelection({ getSessions: () => [{}] } as never);
+
+    expect(vscode.commands.executeCommand).toHaveBeenCalledWith('gemstone.search', 'printOn:');
+  });
+
+  it('is the selection without the spaces around it', () => {
+    editorWith('a  printOn:  b', 1, 13);
+    expect(editorSelectionSeed()).toBe('printOn:');
+  });
+
+  it('is nothing when nothing is selected, so the field keeps what is in it', () => {
+    editorWith('anObject printOn: aStream', 4, 4);
+    expect(editorSelectionSeed()).toBeUndefined();
+  });
+
+  it('is nothing for a selection over several lines', () => {
+    editorWith('anObject printOn: aStream', 0, 3, 2);
+    expect(editorSelectionSeed()).toBeUndefined();
+  });
+
+  it('is a selection as long as the longest class-definition selector', () => {
+    const selector =
+      'indexableSubclass:instVarNames:classVars:classInstVars:poolDictionaries:inDictionary:options:';
+    editorWith(selector, 0, selector.length);
+    expect(editorSelectionSeed()).toBe(selector);
+  });
+
+  it('is nothing for a selection longer than any name, rather than a fragment of it', () => {
+    const line = 'x'.repeat(SEED_MAX_LENGTH + 1);
+    editorWith(line, 0, line.length);
+    expect(editorSelectionSeed()).toBeUndefined();
+  });
+
+  it('is nothing with no editor open', () => {
+    expect(editorSelectionSeed()).toBeUndefined();
+  });
+});
+
+describe('Search in GemStone appears on the right-click menu only for text it can search', () => {
+  const window = vscode.window as { activeTextEditor: unknown };
+  afterEach(() => {
+    window.activeTextEditor = undefined;
+  });
+
+  function select(fromLine: number, from: number, toLine: number, to: number) {
+    window.activeTextEditor = {
+      selection: new vscode.Selection(
+        new vscode.Position(fromLine, from),
+        new vscode.Position(toLine, to),
+      ),
+      document: { getText: () => 'printOn:' },
+    };
+  }
+
+  function searchableAfterSelecting(apply: () => void): unknown {
+    vi.clearAllMocks();
+    const disposable = registerOmniSearch({
+      getSessions: () => [],
+      getSelectedSession: () => undefined,
+      onDidChangeSelection: () => ({ dispose: () => {} }),
+    } as never);
+    const onSelectionChange = vi.mocked(vscode.window.onDidChangeTextEditorSelection).mock
+      .calls[0][0] as () => void;
+    apply();
+    onSelectionChange();
+    disposable.dispose();
+    const calls = vi
+      .mocked(vscode.commands.executeCommand)
+      .mock.calls.filter(
+        (c) => c[0] === 'setContext' && c[1] === 'gemstone.hasSearchableSelection',
+      );
+    return calls.at(-1)?.[2];
+  }
+
+  it('offers it for a selection on one line', () => {
+    expect(searchableAfterSelecting(() => select(0, 9, 0, 17))).toBe(true);
+  });
+
+  it('hides it for a selection over several lines, which it could not search', () => {
+    expect(searchableAfterSelecting(() => select(0, 0, 2, 3))).toBe(false);
+  });
+
+  it('hides it when nothing is selected', () => {
+    expect(searchableAfterSelecting(() => select(0, 4, 0, 4))).toBe(false);
   });
 });

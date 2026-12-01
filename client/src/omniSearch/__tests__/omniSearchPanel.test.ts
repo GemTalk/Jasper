@@ -336,3 +336,91 @@ describe('OmniSearchPanel with regex search', () => {
     );
   });
 });
+
+describe('the Spotter opened with text to search for', () => {
+  let panel: ReturnType<typeof open> | undefined;
+  beforeEach(() => vi.clearAllMocks());
+  afterEach(() => panel?.dispose());
+
+  it('a new Spotter searches the text once its page has loaded', async () => {
+    OmniSearchPanel.show(deps(1), 'printOn:');
+    const created = vi.mocked(vscode.window.createWebviewPanel).mock.results;
+    panel = created[created.length - 1].value;
+
+    // Before the page loads, a message to it would be lost.
+    expect(panel.webview.postMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ command: 'focusInput' }),
+    );
+    messagesTo(panel)({ command: 'ready' });
+
+    await vi.waitFor(() =>
+      expect(panel.webview.postMessage).toHaveBeenCalledWith({
+        command: 'focusInput',
+        seed: 'printOn:',
+      }),
+    );
+  });
+
+  it('a second click while the new Spotter is still loading searches the newer text', async () => {
+    OmniSearchPanel.show(deps(1), 'Foo');
+    const created = vi.mocked(vscode.window.createWebviewPanel).mock.results;
+    panel = created[created.length - 1].value;
+
+    OmniSearchPanel.show(deps(1), 'Bar');
+    messagesTo(panel)({ command: 'ready' });
+
+    await vi.waitFor(() =>
+      expect(panel.webview.postMessage).toHaveBeenLastCalledWith({
+        command: 'focusInput',
+        seed: 'Bar',
+      }),
+    );
+    expect(panel.webview.postMessage).not.toHaveBeenCalledWith({
+      command: 'focusInput',
+      seed: 'Foo',
+    });
+  });
+
+  it('a second click while the new Spotter is still loading its data searches the newer text', async () => {
+    let finishLoading: () => void = () => {};
+    vi.mocked(createOmniEngine).mockImplementationOnce(
+      () =>
+        ({
+          prime: vi.fn(() => new Promise<void>((resolve) => (finishLoading = resolve))),
+          resync: vi.fn(async () => null),
+          refresh: vi.fn(async () => null),
+          search: vi.fn(async () => null),
+          state: vi.fn(() => ({ scopeId: null, regex: false, regexAvailable: false })),
+          dispose: vi.fn(),
+        }) as never,
+    );
+    OmniSearchPanel.show(deps(1), 'Foo');
+    const created = vi.mocked(vscode.window.createWebviewPanel).mock.results;
+    panel = created[created.length - 1].value;
+    messagesTo(panel)({ command: 'ready' }); // the page is up; its data is still loading
+
+    OmniSearchPanel.show(deps(1), 'Bar');
+    finishLoading();
+
+    await new Promise((r) => setTimeout(r, 0)); // let the ready handler finish after the load
+    expect(panel.webview.postMessage).toHaveBeenLastCalledWith({
+      command: 'focusInput',
+      seed: 'Bar',
+    });
+    expect(panel.webview.postMessage).not.toHaveBeenCalledWith({
+      command: 'focusInput',
+      seed: 'Foo',
+    });
+  });
+
+  it('an open Spotter searches the text at once', () => {
+    panel = open(1);
+
+    OmniSearchPanel.show(deps(1), 'printOn:');
+
+    expect(panel.webview.postMessage).toHaveBeenCalledWith({
+      command: 'focusInput',
+      seed: 'printOn:',
+    });
+  });
+});
