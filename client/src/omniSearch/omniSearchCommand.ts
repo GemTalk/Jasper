@@ -414,9 +414,11 @@ function currentSession(sessionManager: SessionManager): ActiveSession | undefin
   return sessionManager.getSelectedSession() ?? (sessions.length === 1 ? sessions[0] : undefined);
 }
 
+/** `seed`, when given, replaces the search field's text and is searched at once. */
 export async function runOmniSearch(
   sessionManager: SessionManager,
   viewProvider?: OmniSearchViewProvider,
+  seed?: string,
 ): Promise<void> {
   // Which GemStone Search UI to open: the bottom-PANEL view (default) or the editor-tab Spotter. The
   // Spotter needs an eagerly-resolved session; the panel view resolves its own session lazily.
@@ -424,12 +426,42 @@ export async function runOmniSearch(
   if (ui === 'spotter') {
     const session = await sessionManager.resolveSession();
     if (!session) return;
-    OmniSearchPanel.show(buildSpotterDeps(session));
+    OmniSearchPanel.show(buildSpotterDeps(session), seed);
     return;
   }
 
   // Default (and only other) UI: the docked bottom-panel view.
-  if (viewProvider) await viewProvider.focus();
+  if (viewProvider) await viewProvider.focus(seed);
+}
+
+/** The gem button in VS Code's own Search view, and Search in GemStone on the editor's right-click menu.
+ *  The gem shows with or without a login, so that a user who sees it isn't left wondering where it
+ *  went; without a session it says why nothing opens. VS Code gives extensions no way to read its
+ *  Search box, so the editor selection seeds the search. */
+export async function openWithEditorSelection(
+  sessionManager: Pick<SessionManager, 'getSessions'>,
+): Promise<void> {
+  if (sessionManager.getSessions().length > 0) {
+    await vscode.commands.executeCommand('gemstone.search', editorSelectionSeed());
+    return;
+  }
+  const pick = await vscode.window.showInformationMessage(
+    'GemStone Search needs a logged-in GemStone session.',
+    {
+      modal: true,
+      detail: 'Log in to a stone from Logins & Sessions, then click this button again.',
+    },
+    'Show Logins',
+  );
+  if (pick === 'Show Logins') await vscode.commands.executeCommand('gemstoneLogins.focus');
+}
+
+/** The active editor's selected text, when it is on one line; a multi-line selection is not a search
+ *  term (VS Code's own Search declines to seed from one too). */
+export function editorSelectionSeed(): string | undefined {
+  const editor = vscode.window.activeTextEditor;
+  if (!editor || editor.selection.isEmpty || !editor.selection.isSingleLine) return undefined;
+  return editor.document.getText(editor.selection).trim() || undefined;
 }
 
 /** globalState flag: the one-time "Ctrl/Cmd+Shift+A opens GemStone Search" tip has been shown. */
@@ -564,8 +596,15 @@ export function registerOmniSearch(
     vscode.window.registerWebviewViewProvider(OMNI_VIEW_ID, viewProvider, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
-    vscode.commands.registerCommand('gemstone.search', () =>
-      runOmniSearch(sessionManager, viewProvider),
+    // Only the Search view's gem button passes text; the keybinding and the palette pass nothing.
+    vscode.commands.registerCommand('gemstone.search', (seed?: unknown) =>
+      runOmniSearch(sessionManager, viewProvider, typeof seed === 'string' ? seed : undefined),
+    ),
+    vscode.commands.registerCommand('gemstone.search.fromSearchView', () =>
+      openWithEditorSelection(sessionManager),
+    ),
+    vscode.commands.registerCommand('gemstone.search.selection', () =>
+      openWithEditorSelection(sessionManager),
     ),
     // The ⟳ in the panel title bar, and a palette entry. Sent to BOTH hosts: only one is in use for a
     // given `ui` setting, and each no-ops when it has nothing open, so there is nothing to branch on.

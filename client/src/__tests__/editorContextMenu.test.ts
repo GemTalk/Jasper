@@ -37,6 +37,7 @@ describe('editor/context menu', () => {
       'gemstone.sendersOf',
       'gemstone.implementorsOf',
       'gemstone.methodHistoryFromEditor',
+      'gemstone.search.selection',
       'gemstone.breakpoints.toggleAtCursor',
       'gemstone.breakpoints.enableAtCursor',
       'gemstone.breakpoints.disableAtCursor',
@@ -164,5 +165,24 @@ describe('Method History in-editor entry points', () => {
     const palette: MenuItem[] = pkg.contributes.menus.commandPalette ?? [];
     const item = palette.find((i) => i.command === cmd);
     expect(item?.when).toBe('gemstone.methodEditorActive');
+  });
+});
+
+describe('Search in GemStone on the editor right-click menu', () => {
+  // Not limited to Smalltalk editors: a name selected in a stack dump, a log or a Tonel file is just as
+  // worth looking up. Hidden while logged out, where it could only say "log in first".
+  it('offers "Search in GemStone" on selected text in any editor while logged in', () => {
+    expect(getMenuItem('gemstone.search.selection')).toEqual({
+      command: 'gemstone.search.selection',
+      when: 'editorHasSelection && gemstone.hasActiveSession',
+      group: '2_navigation@3',
+    });
+  });
+
+  it('keeps "Search in GemStone" out of the Command Palette, where GemStone Search… already is', () => {
+    expect(pkg.contributes.menus.commandPalette).toContainEqual({
+      command: 'gemstone.search.selection',
+      when: 'false',
+    });
   });
 });

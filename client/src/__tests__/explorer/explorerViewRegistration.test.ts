@@ -74,7 +74,8 @@ describe('command manifest consistency', () => {
 // of its menu clauses weren't. Guard every view reference so a renamed or
 // mistyped id fails a test instead of quietly dropping a menu item.
 describe('menu view-id consistency', () => {
-  const declaredViews = new Set<string>();
+  // VS Code's own views, which a menu may name but our manifest never declares.
+  const declaredViews = new Set<string>(['workbench.view.search']);
   for (const views of Object.values(
     pkg.contributes.views as Record<string, Array<{ id: string }>>,
   )) {

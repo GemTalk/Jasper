@@ -336,3 +336,39 @@ describe('OmniSearchPanel with regex search', () => {
     );
   });
 });
+
+describe('the Spotter opened with text to search for', () => {
+  let panel: ReturnType<typeof open> | undefined;
+  beforeEach(() => vi.clearAllMocks());
+  afterEach(() => panel?.dispose());
+
+  it('a new Spotter searches the text once its page has loaded', async () => {
+    OmniSearchPanel.show(deps(1), 'printOn:');
+    const created = vi.mocked(vscode.window.createWebviewPanel).mock.results;
+    panel = created[created.length - 1].value;
+
+    // Before the page loads, a message to it would be lost.
+    expect(panel.webview.postMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ command: 'focusInput' }),
+    );
+    messagesTo(panel)({ command: 'ready' });
+
+    await vi.waitFor(() =>
+      expect(panel.webview.postMessage).toHaveBeenCalledWith({
+        command: 'focusInput',
+        seed: 'printOn:',
+      }),
+    );
+  });
+
+  it('an open Spotter searches the text at once', () => {
+    panel = open(1);
+
+    OmniSearchPanel.show(deps(1), 'printOn:');
+
+    expect(panel.webview.postMessage).toHaveBeenCalledWith({
+      command: 'focusInput',
+      seed: 'printOn:',
+    });
+  });
+});

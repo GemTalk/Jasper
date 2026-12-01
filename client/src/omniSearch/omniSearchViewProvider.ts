@@ -76,6 +76,7 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
   // A focus() that arrives before the webview has loaded can't deliver `focusInput`; remember it and
   // replay once the webview signals `ready`, so the open shortcut always lands the cursor in the field.
   private focusPending = false;
+  private pendingSeed: string | undefined;
   // A session sync that landed while the view was hidden: the cached corpora are stale but we have NOT
   // reloaded them yet (see onSessionSynced). Cleared by flushPendingSync, and whenever the engine is
   // dropped or rebuilt — a fresh engine primes its corpora, so there is nothing left to catch up on.
@@ -297,8 +298,9 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
    *  view's `when` clause is still false shows nothing at all, so a caller revealing on a login needs
    *  to know rather than assume (see `revealPanelAfterLogin`). The wait is on the resolve event, not a
    *  poll: `resolveWebviewView` is the only definitive signal that the view exists. */
-  async focus(): Promise<boolean> {
+  async focus(seed?: string): Promise<boolean> {
     this.focusPending = true;
+    this.pendingSeed = seed;
     // Reveal (and, if needed, create) the view; then ask the field to take the cursor. If the webview
     // is still loading, the message is lost — the `ready` handler replays it (see onMessage).
     await vscode.commands.executeCommand(`${OMNI_VIEW_ID}.focus`);
@@ -310,7 +312,8 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
   private deliverFocus(): void {
     if (!this.focusPending || !this.view) return;
     this.focusPending = false;
-    this.view.webview.postMessage({ command: 'focusInput' });
+    this.view.webview.postMessage({ command: 'focusInput', seed: this.pendingSeed });
+    this.pendingSeed = undefined;
   }
 
   private post(msg: Record<string, unknown>): void {

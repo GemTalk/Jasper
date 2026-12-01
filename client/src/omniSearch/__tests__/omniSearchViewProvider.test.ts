@@ -773,3 +773,34 @@ describe('GemStone Search docked panel — failed actions', () => {
     );
   });
 });
+
+describe('GemStone Search docked panel — opened with text to search for', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('hands the text to the search field with the focus', async () => {
+    const provider = new OmniSearchViewProvider(async () => null);
+    const { view } = fakeView(true);
+    provider.resolveWebviewView(view as never);
+
+    await provider.focus('printOn:');
+
+    expect(view.webview.postMessage).toHaveBeenCalledWith({
+      command: 'focusInput',
+      seed: 'printOn:',
+    });
+  });
+
+  it('searches the text only once, not again on the next plain open', async () => {
+    const provider = new OmniSearchViewProvider(async () => null);
+    const { view } = fakeView(true);
+    provider.resolveWebviewView(view as never);
+
+    await provider.focus('printOn:');
+    await provider.focus();
+
+    expect(view.webview.postMessage).toHaveBeenLastCalledWith({
+      command: 'focusInput',
+      seed: undefined,
+    });
+  });
+});
