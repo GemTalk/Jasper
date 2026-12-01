@@ -40,7 +40,7 @@ import {
 } from '../transcriptSink';
 import { testActiveSession } from './testActiveSession';
 import { useIntegrationTest } from './useIntegrationTest';
-import { forceStopSupport } from './forceStopSupport';
+import { forceStopSupport, ignoresBreak } from './forceStopSupport';
 
 describe('Force Stop (integration)', () => {
   let session: ActiveSession;
@@ -57,16 +57,27 @@ describe('Force Stop (integration)', () => {
     setStillRunningHandler(undefined);
   });
 
-  const { armedSession, deps, stopAndAbandon, settled, armed } = forceStopSupport(() => session);
+  const { armedSession, deps, stopAndAbandon, loopUntilFinished, settled, armed } =
+    forceStopSupport(() => session);
 
   it('stops a run that ignores the stop, keeping the session and its uncommitted changes', async () => {
     const own = armedSession();
     own.executeAndFetchString(`UserGlobals at: #ForceStopProbe put: 1. 'ok'`);
-    await stopAndAbandon(own, '[[true] whileTrue: [nil]] on: Break do: [:e | e resume]');
+    await stopAndAbandon(own, ignoresBreak);
 
-    const startedAt = Date.now();
-    await expect(forceStop(own, deps)).resolves.toBe(true);
-    expect(Date.now() - startedAt).toBeLessThan(FORCE_STOP_WAIT_MS);
+    // FORCE_STOP_WAIT_MS bounds the wait after the signal, so the clock starts once
+    // the signal's login is in: that login can first wait at the session gate.
+    let loggedInAt: number | undefined;
+    const timedDeps = {
+      loginTransient: (from: ActiveSession) => {
+        const sender = deps.loginTransient(from);
+        loggedInAt = Date.now();
+        return sender;
+      },
+    };
+    await expect(forceStop(own, timedDeps)).resolves.toBe(true);
+    expect(loggedInAt, 'Force Stop sent no signal').toBeDefined();
+    expect(Date.now() - loggedInAt!).toBeLessThan(FORCE_STOP_WAIT_MS);
 
     expect(own.executeAndFetchString('System needsCommit printString')).toBe('true');
     expect(own.executeAndFetchString('(3 + 4) printString')).toBe('7');
@@ -149,7 +160,7 @@ describe('Force Stop (integration)', () => {
   it('can stop the same session again', async () => {
     const own = armedSession();
     for (let i = 0; i < 2; i++) {
-      await stopAndAbandon(own, '[[true] whileTrue: [nil]] on: Break do: [:e | e resume]');
+      await stopAndAbandon(own, ignoresBreak);
       await expect(forceStop(own, deps)).resolves.toBe(true);
     }
     expect(own.executeAndFetchString('(3 + 4) printString')).toBe('7');
@@ -189,14 +200,14 @@ describe('Force Stop (integration)', () => {
   it('says a run that catches every exception is still going, and re-arms once it ends', async () => {
     setStoppedRunCollectedHandler(rearmAfterForceStop);
     const own = armedSession();
-    await stopAndAbandon(
-      own,
-      '| t | t := Time millisecondClockValue. ' +
-        '[[(Time millisecondClockValue - t) < 9000] whileTrue: [nil]] on: Exception do: [:e | e resume]',
-    );
+    // Ended by the test rather than after a set time: a login before Force Stop's
+    // signal can wait 10 s at the session gate.
+    const { loop, finish } = loopUntilFinished(own);
+    await stopAndAbandon(own, { loop, catching: 'Exception' });
 
     await expect(forceStop(own, deps)).resolves.toBe(false);
     expect(stoppedRunHolds(own)).toBe(true);
+    finish();
 
     const deadline = Date.now() + 15_000;
     while (stoppedRunHolds(own) && Date.now() < deadline) {

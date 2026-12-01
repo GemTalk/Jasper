@@ -3,6 +3,7 @@ import { SessionManager, ActiveSession } from './sessionManager';
 import { parseTopazDocument } from './topazFileIn';
 import { extractSelector } from './methodPattern';
 import * as queries from './browserQueries';
+import { onDidChangeMethods } from './methodsChanged';
 import { SMALLTALK_LANGUAGE } from './languageIds';
 
 /**
@@ -41,6 +42,14 @@ export const CODE_LENS_SELECTORS: vscode.DocumentFilter[] = [
  */
 const RECOUNT_AFTER_FREE_MS = 200;
 
+/**
+ * How long after the last "methods changed" announcement the lenses are counted
+ * again. Extract Method announces twice, with its new method's editor opening in
+ * between; without this wait every visible lens would be counted twice, each
+ * lookup blocking the extension host (~36 ms per lens on a 3.6.2 base image).
+ */
+export const RECOUNT_AFTER_CHANGE_MS = 250;
+
 interface CodeLensData {
   selector: string;
   className?: string;
@@ -51,6 +60,17 @@ interface CodeLensData {
   // dispatches to senders only) gives the user two clickable links — one
   // per concept — and lets each link compute only its own count.
   kind: 'senders' | 'implementors';
+}
+
+/** A senders/implementors lens. It carries its own data because VS Code may resolve
+ *  it after other files' lenses have been provided. */
+class MethodCountLens extends vscode.CodeLens {
+  constructor(
+    range: vscode.Range,
+    readonly data: CodeLensData,
+  ) {
+    super(range);
+  }
 }
 
 /** Files `gemstone.fileInFile` can act on — the same pair of terms its editor menus
@@ -106,8 +126,6 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
   private countTimers = new Set<ReturnType<typeof setTimeout>>();
   private disposed = false;
 
-  private codeLensData = new Map<vscode.CodeLens, CodeLensData>();
-
   /**
    * Cache of resolved senders/implementors counts. Each `resolveCodeLens` runs
    * server `sendersOf`/`implementorsOf` lookups, which are costly for a popular
@@ -115,20 +133,21 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
    * ANY CodeLens provider on that document fires a change — e.g. the debugger's
    * inline-values toggle — so without this cache every such toggle re-counted
    * senders/implementors (seconds for a method like `initialize`). Keyed by
-   * kind|selector|class|meta|session|maxEnv; cleared on `refresh()`. Counts are
-   * already effectively static between refreshes (this provider doesn't re-fire on
-   * recompile today), so caching introduces no new staleness.
+   * kind|selector|class|meta|session|maxEnv; cleared on `refresh()`, which runs
+   * once the extension stops announcing that methods changed on the stone.
    */
   private countCache = new Map<string, number>();
 
   /**
    * Counts whose last lookup a busy session refused, keyed like
    * {@link countCache}, each mapped to the id of the session that refused it.
-   * A refusal isn't cached as a count (that would show `0 senders` until the
-   * next refresh). The next resolve shows the lens without a number and forgets
+   * A refusal isn't cached as a count (that would show `0 senders` until
+   * methods next change). The next resolve shows the lens without a number and forgets
    * the key; the resolve after that looks up again. Retrying straight away
    * would loop while the session stays busy: the change fired after a lookup is
-   * itself what makes VS Code re-resolve.
+   * itself what makes VS Code re-resolve. The busy check in `resolveCodeLens`
+   * stops that loop whenever `isBusy()` can see the busy call; this map still
+   * covers a refusal it can't, such as GemStone reporting a call in progress.
    *
    * A session that stays free a moment also has its keys forgotten, and the
    * lenses redrawn so they look up again. Forgetting matters: the session may
@@ -137,6 +156,15 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
    * fire again. Only the refused keys go; the counts that succeeded stay.
    */
   private uncounted = new Map<string, number>();
+
+  /**
+   * Counts whose lookup failed for a reason other than a busy session (a lost
+   * connection, say), keyed like {@link countCache}, each mapped to the error.
+   * Shown without a number, with the error as tooltip, and not looked up again
+   * until methods change: a lens resolves on every scroll and edit, and each
+   * retry would flash the spinner and log the failure again.
+   */
+  private unavailable = new Map<string, string>();
 
   /**
    * Counts currently being computed (keyed like {@link countCache}). The
@@ -150,19 +178,30 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
   private pending = new Set<string>();
 
   /**
-   * The ids of the sessions that refused a lookup not yet recounted.
+   * The ids of the sessions that refused a lookup, or were too busy to be
+   * asked, not yet recounted.
    * Explorer queries free a session on every click and expand, so without it
    * each one would redraw every open file's lenses for nothing, and a session
    * freeing up would recount lenses another, still busy, session refused.
    */
   private refusedBy = new Set<number>();
-  private freedSubscription: vscode.Disposable;
+  private subscriptions: vscode.Disposable[];
 
   /** Per session id, the wait for that session to stay free (see {@link RECOUNT_AFTER_FREE_MS}). */
   private recountTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
-  constructor(private sessionManager: SessionManager) {
-    this.freedSubscription = sessionManager.onDidFreeSession((id) => this.recountOnceStillFree(id));
+  /** The wait for announcements to stop (see {@link RECOUNT_AFTER_CHANGE_MS}). */
+  private changeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** @param methodsChanged fires when methods may have changed on the stone, so every count is stale. */
+  constructor(
+    private sessionManager: SessionManager,
+    methodsChanged: vscode.Event<unknown> = onDidChangeMethods,
+  ) {
+    this.subscriptions = [
+      sessionManager.onDidFreeSession((id) => this.recountOnceStillFree(id)),
+      methodsChanged(() => this.refreshOnceSettled()),
+    ];
   }
 
   /**
@@ -189,6 +228,11 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
     );
   }
 
+  private refreshOnceSettled(): void {
+    clearTimeout(this.changeTimer);
+    this.changeTimer = setTimeout(() => this.refresh(), RECOUNT_AFTER_CHANGE_MS);
+  }
+
   private forgetRefusals(id: number): void {
     this.refusedBy.delete(id);
     for (const [key, refusingId] of this.uncounted) {
@@ -202,8 +246,14 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
   }
 
   refresh(): void {
+    clearTimeout(this.changeTimer);
+    this.changeTimer = undefined;
+    // A count waiting to run would run again for the resolve this refresh asks for.
+    for (const timer of this.countTimers) clearTimeout(timer);
+    this.countTimers.clear();
     this.countCache.clear();
     this.uncounted.clear();
+    this.unavailable.clear();
     this.refusedBy.clear();
     this.clearRecountTimers();
     this.pending.clear();
@@ -212,7 +262,6 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
 
   provideCodeLenses(document: vscode.TextDocument): vscode.CodeLens[] {
     const lenses: vscode.CodeLens[] = [];
-    this.codeLensData.clear();
 
     if (document.uri.scheme === 'gemstone') {
       return this.provideGemstoneCodeLenses(document);
@@ -275,18 +324,14 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
     className: string | undefined,
     isMeta: boolean,
   ): vscode.CodeLens[] {
-    const out: vscode.CodeLens[] = [];
-    for (const kind of ['senders', 'implementors'] as const) {
-      const lens = new vscode.CodeLens(range);
-      this.codeLensData.set(lens, { selector, className, isMeta, kind });
-      out.push(lens);
-    }
-    return out;
+    return (['senders', 'implementors'] as const).map(
+      (kind) => new MethodCountLens(range, { selector, className, isMeta, kind }),
+    );
   }
 
   resolveCodeLens(codeLens: vscode.CodeLens): vscode.CodeLens {
-    const data = this.codeLensData.get(codeLens);
-    if (!data) return codeLens;
+    if (!(codeLens instanceof MethodCountLens)) return codeLens;
+    const data = codeLens.data;
 
     const session = this.sessionManager.getSelectedSession();
     if (!session) {
@@ -311,6 +356,23 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
       codeLens.command = this.countCommand(undefined, data, session.id);
       return codeLens;
     }
+    const failure = this.unavailable.get(cacheKey);
+    if (failure !== undefined) {
+      codeLens.command = {
+        ...this.countCommand(undefined, data, session.id),
+        tooltip: `Count unavailable: ${failure}`,
+      };
+      return codeLens;
+    }
+    // Asking would only be refused, and each refusal redraws. The refusal is shown once per
+    // key (see `uncounted`), so a second lens on the same method, in another editor, would ask
+    // again on every redraw for as long as the session stays busy. A refusal `isBusy()` can't
+    // see still goes through `uncounted`.
+    if (!session.isLoggedOut() && session.isBusy()) {
+      this.refusedBy.add(session.id);
+      codeLens.command = this.countCommand(undefined, data, session.id);
+      return codeLens;
+    }
 
     // Not counted yet: show a spinner and compute on a later tick (see
     // `pending`). When the count lands, scheduleCount fires a change so VS Code
@@ -323,7 +385,8 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
 
   /**
    * The resolved link (singular/plural + click command); without a count when
-   * the lookup was refused, still clickable since the list runs its own lookup.
+   * the lookup was refused or failed, still clickable since the list runs its
+   * own lookup.
    */
   private countCommand(
     count: number | undefined,
@@ -357,6 +420,7 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
       if (this.disposed) return; // editor/extension torn down before the timer fired
       let count = 0;
       let refused = false;
+      let failure: string | undefined;
       for (let env = 0; env <= maxEnv; env++) {
         try {
           count += queries.quietly(() =>
@@ -365,15 +429,17 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
               : queries.implementorsOf(session, data.selector, env).length,
           );
         } catch (e) {
-          // A busy session's refusal leaves the count unknown. Any other
-          // failure would fail again, so this env counts as none and the total
-          // is cached, sparing a re-count on every resolve.
+          // Either way the total is unknown, not zero. A refusal wins: the
+          // session freeing up gives it a recount that may succeed.
           if (queries.isBusyRefusal(e)) refused = true;
+          else failure ??= e instanceof Error ? e.message : String(e);
         }
       }
       if (refused) {
         this.uncounted.set(cacheKey, session.id);
         this.refusedBy.add(session.id);
+      } else if (failure !== undefined) {
+        this.unavailable.set(cacheKey, failure);
       } else {
         this.countCache.set(cacheKey, count);
       }
@@ -386,13 +452,15 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
   /** Cancel pending count lookups and release the change emitter on teardown. */
   dispose(): void {
     this.disposed = true;
+    clearTimeout(this.changeTimer);
     for (const timer of this.countTimers) clearTimeout(timer);
     this.countTimers.clear();
     this.uncounted.clear();
+    this.unavailable.clear();
     this.pending.clear();
     this.refusedBy.clear();
     this.clearRecountTimers();
-    this.freedSubscription.dispose();
+    for (const subscription of this.subscriptions) subscription.dispose();
     this._onDidChangeCodeLenses.dispose();
   }
 }

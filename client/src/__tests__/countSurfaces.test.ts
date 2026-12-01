@@ -96,7 +96,8 @@ describe('senders/implementors count surfaces', () => {
       vi.useFakeTimers();
       try {
         const sessionManager = new SessionManager();
-        sessionManager.getSelectedSession = () => ({ id: 1 }) as never;
+        sessionManager.getSelectedSession = () =>
+          ({ id: 1, isLoggedOut: () => false, isBusy: () => false }) as never;
         const provider = new GemStoneCodeLensProvider(sessionManager);
         const document = {
           uri: Uri.file('/test.gs'),

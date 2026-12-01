@@ -9,9 +9,9 @@ import { SessionManager } from '../sessionManager';
 import { endServerSession } from '../forceStop';
 import { testActiveSession } from './testActiveSession';
 import { useIntegrationTest } from './useIntegrationTest';
-import { forceStopSupport } from './forceStopSupport';
+import { forceStopSupport, ignoresBreak, ignoresEverything } from './forceStopSupport';
 import { endGemAfterTest, waitUntilOffTheStone } from './leftoverGem';
-import { reportedSerialOf, reportedTransientLogin, reportingLoginsOf } from './sessionGateClient';
+import { reportedSerialOf, reportedTransientLogin } from './sessionGateClient';
 
 describe('Force Stop at logout (integration)', () => {
   let session: ActiveSession;
@@ -48,24 +48,22 @@ describe('Force Stop at logout (integration)', () => {
   }, 30_000);
 
   describe('logging out a session whose stopped run is still going', () => {
-    /** A logged-in session of its own, running `code` that the user has stopped. */
+    /** A logged-in session of its own, whose run `startAndStop` starts and the user stops. */
     async function loggedInAndStopped(
       manager: SessionManager,
-      code: string,
-      stop: (own: ActiveSession, code: string) => Promise<void> = stopAndAbandon,
+      startAndStop: (own: ActiveSession) => Promise<void>,
     ) {
       const own = manager.login(session.login, process.env.VITE_GEMSTONE_GCI_LIBRARY_PATH!);
       const serial = reportedSerialOf(own);
       endGemAfterTest(() => session, own);
-      await stop(own, code);
+      await startAndStop(own);
       return { own, serial };
     }
 
     it('ends the gem of a run that ignores the stop', async () => {
-      const manager = reportingLoginsOf(new SessionManager());
-      const { own, serial } = await loggedInAndStopped(
-        manager,
-        '[[true] whileTrue: [nil]] on: Break do: [:e | e resume]',
+      const manager = new SessionManager();
+      const { own, serial } = await loggedInAndStopped(manager, (on) =>
+        stopAndAbandon(on, ignoresBreak),
       );
 
       await expect(manager.logout(own.id)).resolves.toBe(true);
@@ -77,26 +75,23 @@ describe('Force Stop at logout (integration)', () => {
       // The clean-up runs only once the run is stopped and thrown away, so the
       // Force Stop signal has already been used on the run; logging out is the
       // way out, as for any run Force Stop can't end.
-      const manager = reportingLoginsOf(new SessionManager());
+      const manager = new SessionManager();
       const ignoresStop = '[[true] whileTrue: [nil]] on: Break do: [:e | e resume]';
       // A Break that lands outside the handler can stop the run outright; the
       // logout must end the gem either way.
-      const { own, serial } = await loggedInAndStopped(
-        manager,
-        `[${ignoresStop}] ensure: [${ignoresStop}]`,
-        async (on, code) => {
-          let cancel: (() => void) | undefined;
-          const run = runNbCall(
-            on,
-            () => on.GciTsNbExecute(code, OOP_CLASS_UTF8, OOP_ILLEGAL, OOP_NIL, 0, 0),
-            () => on.GciTsNbResult(),
-            { suppressNotification: true, disposableProcess: true, onStart: (c) => (cancel = c) },
-          );
-          run.catch(() => {});
-          cancel!();
-          await settled(run);
-        },
-      );
+      const code = `[${ignoresStop}] ensure: [${ignoresStop}]`;
+      const { own, serial } = await loggedInAndStopped(manager, async (on) => {
+        let cancel: (() => void) | undefined;
+        const run = runNbCall(
+          on,
+          () => on.GciTsNbExecute(code, OOP_CLASS_UTF8, OOP_ILLEGAL, OOP_NIL, 0, 0),
+          () => on.GciTsNbResult(),
+          { suppressNotification: true, disposableProcess: true, onStart: (c) => (cancel = c) },
+        );
+        run.catch(() => {});
+        cancel!();
+        await settled(run);
+      });
 
       const startedAt = Date.now();
       await expect(manager.logout(own.id)).resolves.toBe(true);
@@ -106,10 +101,9 @@ describe('Force Stop at logout (integration)', () => {
     }, 60_000);
 
     it('ends the gem of a run that ignores Force Stop too', async () => {
-      const manager = reportingLoginsOf(new SessionManager());
-      const { own, serial } = await loggedInAndStopped(
-        manager,
-        '[[true] whileTrue: [nil]] on: Exception do: [:e | e resume]',
+      const manager = new SessionManager();
+      const { own, serial } = await loggedInAndStopped(manager, (on) =>
+        stopAndAbandon(on, ignoresEverything),
       );
 
       await expect(manager.logout(own.id)).resolves.toBe(true);
