@@ -1,0 +1,125 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
+
+import * as vscode from 'vscode';
+import { AssistantPanel, AssistantPanelDeps } from '../assistantPanel';
+import { AnswerData, AnswerStore } from '../answerFormats';
+import { HeldDisplay } from '../heldDisplay';
+
+const methods: AnswerData = {
+  kind: 'methods',
+  title: 'Lending',
+  methods: [
+    {
+      dictName: 'UserGlobals',
+      className: 'Library',
+      isMeta: false,
+      selector: 'lend:to:',
+      category: 'x',
+      environmentId: 0,
+    },
+  ],
+};
+const classesAlone: AnswerData = {
+  kind: 'classes',
+  title: 'Classes that implement add:',
+  classes: [{ dictIndex: 1, dictName: 'Globals', className: 'Set' }],
+};
+
+type Msg = Record<string, unknown>;
+
+/** The chat panel, opened on fake deps, with a way to play its page and see what it posted. The
+ *  panel does not wait for its handler, so an effect after the handler's first wait is waited for. */
+function open() {
+  const answers = new AnswerStore();
+  answers.remember(methods);
+  answers.remember(classesAlone);
+  const deps: AssistantPanelDeps = {
+    extensionPath: '/ext',
+    socketPath: () => '/sock',
+    proxyScriptPath: '/proxy.js',
+    mcpReport: () => ({ state: 'this' }) as ReturnType<AssistantPanelDeps['mcpReport']>,
+    memento: { get: (_k: string, d: unknown) => d, update: vi.fn() } as unknown as vscode.Memento,
+    heldDisplay: new HeldDisplay(() => {}),
+    answers,
+    selectAnswerTab: vi.fn(),
+    showAnswerAs: vi.fn(async () => {}),
+  };
+  AssistantPanel.show(deps);
+  const panel = vi.mocked(vscode.window.createWebviewPanel).mock.results.at(-1)!.value;
+  const handler = vi.mocked(panel.webview.onDidReceiveMessage).mock.calls[0][0] as (
+    m: Msg,
+  ) => Promise<void>;
+  const posted = (): Msg[] =>
+    vi.mocked(panel.webview.postMessage).mock.calls.map((c: unknown[]) => c[0] as Msg);
+  return { deps, panel, send: (m: Msg) => handler(m), posted };
+}
+
+describe('Show Answer As, in the chat panel', () => {
+  let opened: ReturnType<typeof open>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    opened = open();
+  });
+
+  afterEach(() => opened.panel.dispose());
+
+  it('writes the answer into the chat for Text in Chat', async () => {
+    await opened.send({ command: 'showAs', title: 'Lending', format: 'text' });
+
+    expect(opened.posted()).toContainEqual(
+      expect.objectContaining({ command: 'shown', text: expect.stringContaining('**Lending**') }),
+    );
+    expect(opened.deps.showAnswerAs).not.toHaveBeenCalled();
+  });
+
+  it("redraws the answer's tab in another format, and says which it shows", async () => {
+    await opened.send({ command: 'showAs', title: 'Lending', format: 'byClass' });
+
+    expect(opened.deps.showAnswerAs).toHaveBeenCalledWith(methods, 'byClass');
+    await vi.waitFor(() =>
+      expect(opened.posted()).toContainEqual({
+        command: 'shownAs',
+        title: 'Lending',
+        format: 'byClass',
+      }),
+    );
+  });
+
+  it('asks the assistant for a format Jasper cannot make from what it has', async () => {
+    await opened.send({ command: 'showAs', title: 'Classes that implement add:', format: 'trail' });
+
+    expect(opened.deps.showAnswerAs).not.toHaveBeenCalled();
+    expect(opened.posted()).toContainEqual({
+      command: 'about',
+      label: 'Classes that implement add:',
+    });
+    expect(opened.posted()).toContainEqual({ command: 'askFor', text: 'Show it as Steps' });
+  });
+
+  it('says when it no longer has the answer', async () => {
+    await opened.send({ command: 'showAs', title: 'Long gone', format: 'list' });
+
+    expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(
+      expect.stringContaining('"Long gone"'),
+    );
+  });
+
+  it('offers the formats that fit less well under More…, and shows the one picked', async () => {
+    vi.mocked(vscode.window.showQuickPick).mockImplementationOnce(async (items) => {
+      const list = (await items) as { label: string; id: string }[];
+      return list.find((i) => i.label === 'Steps');
+    });
+
+    await opened.send({ command: 'showAsMore', title: 'Lending' });
+
+    await vi.waitFor(() => expect(opened.deps.showAnswerAs).toHaveBeenCalledWith(methods, 'trail'));
+  });
+
+  it("brings up an answer's tab from its card", async () => {
+    await opened.send({ command: 'revealResults', title: 'Lending' });
+
+    expect(opened.deps.selectAnswerTab).toHaveBeenCalledWith('Lending');
+  });
+});

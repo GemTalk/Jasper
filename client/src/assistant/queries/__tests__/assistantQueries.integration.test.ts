@@ -1,0 +1,132 @@
+// The Smalltalk behind the Jasper Assistant's tools that show answers in Jasper: only a real stone
+// shows the code compiles and answers what the tools parse.
+import { describe, it, expect, vi } from 'vitest';
+vi.mock('vscode', () => import('../../../__mocks__/vscode.js'));
+
+import { useIntegrationTest } from '../../../__tests__/useIntegrationTest';
+import { testActiveSession } from '../../../__tests__/testActiveSession';
+import { GciLibrary } from '../../../gciLibrary';
+import * as q from '../../../browserQueries';
+import { QueryExecutor } from '../../../queries/types';
+import { classesFromCode } from '../classesFromCode';
+import { methodsFromCode } from '../methodsFromCode';
+import { classMethodsCode } from '../classMethodsCode';
+import { matchTrail, trailCode } from '../trail';
+import { superclassChains } from '../hierarchy';
+import { startingPoints } from '../startingPoints';
+import { checkExample } from '../checkExample';
+
+describe("the assistant's queries (integration)", () => {
+  let gci: GciLibrary;
+  let handle: unknown;
+  let execute: QueryExecutor;
+  useIntegrationTest((testContext) => {
+    gci = testContext.gciLibrary;
+    handle = testContext.session;
+    execute = (code) => gci.executeAndFetchString(handle, code);
+  });
+
+  const CLS = 'AssistantQueriesDemo';
+
+  /** A transient fixture, rolled back by the harness's abort: `run` sends `step`, so only `run`
+   *  and the class-side `new` are where reading starts. */
+  function defineFixture(): void {
+    const session = testActiveSession(gci, handle);
+    q.compileClassDefinition(
+      session,
+      `Object subclass: '${CLS}' instVarNames: #() classVars: #() ` +
+        'classInstVars: #() poolDictionaries: #() inDictionary: UserGlobals',
+    );
+    q.compileMethod(session, CLS, false, 'running', 'run\n\t^self step');
+    q.compileMethod(session, CLS, false, 'running', 'step\n\t^1');
+    q.compileMethod(session, CLS, true, 'instance creation', 'make\n\t^self new run');
+  }
+
+  it('finds classes from code, each once, a metaclass standing for its class', () => {
+    const classes = classesFromCode(execute, '{ Set. OrderedCollection. Set class. 3 }');
+
+    expect(classes.map((c) => [c.dictName, c.className])).toEqual([
+      ['Globals', 'Set'],
+      ['Globals', 'OrderedCollection'],
+    ]);
+  });
+
+  it('finds methods from code, and says when more match than are shown', () => {
+    const one = methodsFromCode(execute, '{ OrderedCollection compiledMethodAt: #add: }', 10);
+    const capped = methodsFromCode(
+      execute,
+      'OrderedCollection selectors asArray collect: [:s | OrderedCollection compiledMethodAt: s]',
+      2,
+    );
+
+    expect(one.methods.map((m) => `${m.className}>>${m.selector}`)).toEqual([
+      'OrderedCollection>>add:',
+    ]);
+    expect([capped.methods.length, capped.more]).toEqual([2, true]);
+  });
+
+  it("lists a class's methods on both sides", () => {
+    defineFixture();
+    const [entry] = classesFromCode(execute, `{ ${CLS} }`);
+
+    const { methods } = methodsFromCode(execute, classMethodsCode([entry]), 50);
+
+    expect(methods.map((m) => `${m.isMeta ? 'class ' : ''}${m.selector}`).sort()).toEqual([
+      'class make',
+      'run',
+      'step',
+    ]);
+  });
+
+  it('finds where reading a class starts', () => {
+    defineFixture();
+
+    const found = startingPoints(execute, CLS, 'UserGlobals');
+
+    expect(found?.starts.map((s) => `${s.isMeta ? 'class ' : ''}${s.selector}`)).toEqual([
+      'class make',
+    ]);
+  });
+
+  it('finds each step of a trail where it is defined, and leaves out one that is not there', () => {
+    const steps = [
+      { className: 'OrderedCollection', selector: 'add:', note: 'adds at the end' },
+      { className: 'Set', selector: 'printString', note: 'inherited from Object' },
+      { className: 'Set', selector: 'noSuchSelectorHere', note: 'not there' },
+    ];
+    const { methods } = methodsFromCode(execute, trailCode(steps), steps.length);
+
+    const { found, missing } = matchTrail(steps, methods);
+
+    expect(found.map((s) => `${s.method.className}>>${s.method.selector}`)).toEqual([
+      'OrderedCollection>>add:',
+      'Object>>printString',
+    ]);
+    expect(missing.map((s) => s.selector)).toEqual(['noSuchSelectorHere']);
+  });
+
+  it("answers each class's superclasses from Object down, leaving out a class that is gone", async () => {
+    const chains = await superclassChains(
+      async (code) => execute(code),
+      [
+        { dictIndex: 0, dictName: 'Globals', className: 'Set' },
+        { dictIndex: 0, dictName: 'Globals', className: 'NoSuchClassHere' },
+      ],
+    );
+
+    expect(chains.map((chain) => chain.map((c) => c.className))).toHaveLength(1);
+    expect(chains[0][0].className).toBe('Object');
+    expect(chains[0][chains[0].length - 1]).toMatchObject({
+      dictName: 'Globals',
+      className: 'Set',
+    });
+  });
+
+  it('accepts an example that compiles, and names what is wrong with one that does not', () => {
+    const good = checkExample(execute, '"Display It: a Set"\nSet new add: 3; yourself');
+    const bad = checkExample(execute, 'Set new add: 3;;\n\nSet new noSuchMessageAnywhere');
+
+    expect(good).toEqual([]);
+    expect(bad).toHaveLength(2);
+  });
+});

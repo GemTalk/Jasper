@@ -1,0 +1,155 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+vi.mock('vscode', () => import('../__mocks__/vscode.js'));
+vi.mock('../browserQueries', () => ({
+  executeFetchString: vi.fn(() => ''),
+  BrowserQueryError: class BrowserQueryError extends Error {},
+}));
+
+import * as queries from '../browserQueries';
+import { McpUiHooks, registerMcpTools } from '../mcpTools';
+import { fakeActiveSession } from './fakeActiveSession';
+
+type Handler = (
+  args: Record<string, unknown>,
+) => Promise<{ content: Array<{ type: string; text: string }>; isError?: boolean }>;
+
+function register(ui: McpUiHooks | undefined) {
+  const tools = new Map<string, Handler>();
+  const server = {
+    tool: (name: string, _description: string, _schema: unknown, handler: Handler) =>
+      tools.set(name, handler),
+  };
+  registerMcpTools(
+    server as unknown as Parameters<typeof registerMcpTools>[0],
+    () => fakeActiveSession({ id: 1, gci: {}, handle: {}, stoneVersion: '3.7.4' }),
+    () => {},
+    ui,
+  );
+  return tools;
+}
+
+function fakeUi(): McpUiHooks {
+  return {
+    showRegexSearch: vi.fn(async () => 'regex shown'),
+    showMethodList: vi.fn(async () => 'methods shown.'),
+    showClassList: vi.fn(async () => 'classes shown.'),
+    showHierarchy: vi.fn(async () => 'hierarchy shown.'),
+    showTrail: vi.fn(async () => 'trail shown.'),
+    showClass: vi.fn(async () => 'class shown'),
+    showExample: vi.fn(async () => 'example shown'),
+    maxMethods: () => 200,
+  };
+}
+
+/** What the stone answers each query the tools send, told apart by a phrase of its code. */
+function stoneAnswers(answers: Array<[RegExp, string]>): void {
+  vi.mocked(queries.executeFetchString).mockImplementation((_session, code: string) => {
+    const hit = answers.find(([re]) => re.test(code));
+    return hit ? hit[1] : '';
+  });
+}
+
+const CLASSES = /seen := IdentitySet new/;
+const METHODS = /respondsTo: #inClass/;
+const CHAINS = /k := k superclass/;
+const method = (cls: string, sel: string) => `UserGlobals\t${cls}\t0\t${sel}\taccessing\t0`;
+
+const UI_TOOLS = [
+  'show_classes_in_search',
+  'show_example_in_workspace',
+  'show_hierarchy_in_search',
+  'show_methods_in_search',
+  'show_regex_source_search',
+  'show_trail_in_search',
+];
+
+describe("the assistant's tools that show answers in Jasper", () => {
+  let ui: McpUiHooks;
+  let tools: Map<string, Handler>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    ui = fakeUi();
+    tools = register(ui);
+  });
+
+  it('are offered only to a window that can show them', () => {
+    const without = [...register(undefined).keys()];
+
+    expect(UI_TOOLS.filter((t) => tools.has(t))).toEqual(UI_TOOLS);
+    expect(UI_TOOLS.filter((t) => without.includes(t))).toEqual([]);
+  });
+
+  it('show a method list under its title, in the shared method order', async () => {
+    stoneAnswers([[METHODS, [method('Library', 'lend:to:'), method('Book', 'title')].join('\n')]]);
+
+    await tools.get('show_methods_in_search')!({ title: 'Lending', code: 'x' });
+
+    const [title, methods] = vi.mocked(ui.showMethodList).mock.calls[0];
+    expect(title).toBe('Lending');
+    expect(methods.map((m) => `${m.className}>>${m.selector}`)).toEqual([
+      'Library>>lend:to:',
+      'Book>>title',
+    ]);
+  });
+
+  it('say so, and show nothing, when the code finds no methods', async () => {
+    stoneAnswers([]);
+
+    const result = await tools.get('show_methods_in_search')!({ title: 'None', code: 'x' });
+
+    expect(result.content[0].text).toContain('nothing was shown');
+    expect(ui.showMethodList).not.toHaveBeenCalled();
+  });
+
+  it('show a class list', async () => {
+    stoneAnswers([[CLASSES, '1\tUserGlobals\tLibrary\n1\tUserGlobals\tBook\n']]);
+
+    await tools.get('show_classes_in_search')!({ title: 'Classes', code: 'x' });
+
+    const [, classes] = vi.mocked(ui.showClassList).mock.calls[0];
+    expect(classes.map((c) => c.className)).toEqual(['Library', 'Book']);
+  });
+
+  it('show a hierarchy with each class’s superclasses', async () => {
+    stoneAnswers([
+      [CLASSES, '2\tGlobals\tSet\n'],
+      [CHAINS, '2\tGlobals\tObject\t2\tGlobals\tCollection\t2\tGlobals\tSet\n'],
+    ]);
+
+    await tools.get('show_hierarchy_in_search')!({ title: 'Hierarchy of Set', code: 'x' });
+
+    const [title, classes, chains] = vi.mocked(ui.showHierarchy).mock.calls[0];
+    expect([title, classes.length]).toEqual(['Hierarchy of Set', 1]);
+    expect(chains[0].map((c) => c.className)).toEqual(['Object', 'Collection', 'Set']);
+  });
+
+  it('show a trail, each step with its note, and name the steps that do not exist', async () => {
+    stoneAnswers([[METHODS, method('Library', 'lend:to:')]]);
+
+    const result = await tools.get('show_trail_in_search')!({
+      title: 'How lending works',
+      steps: [
+        { className: 'Library', selector: 'lend:to:', note: 'checks the book is in' },
+        { className: 'Library', selector: 'ghost', note: 'is not there' },
+      ],
+    });
+
+    const [, found] = vi.mocked(ui.showTrail).mock.calls[0];
+    expect(found.map((s) => s.note)).toEqual(['checks the book is in']);
+    expect(result.content[0].text).toContain(
+      'Left out, since no such method exists: Library>>ghost',
+    );
+  });
+
+  it('report a failure to show as an error the assistant can read', async () => {
+    stoneAnswers([[CLASSES, '1\tUserGlobals\tLibrary\n']]);
+    vi.mocked(ui.showClassList).mockRejectedValueOnce(new Error('No Assistant Results view'));
+
+    const result = await tools.get('show_classes_in_search')!({ title: 'C', code: 'x' });
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('No Assistant Results view');
+  });
+});
