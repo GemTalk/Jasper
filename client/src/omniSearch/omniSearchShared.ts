@@ -203,7 +203,7 @@ export function dispatchEngineMessage(
     case 'toggleCase':
       return engine.toggleCase();
     case 'toggleRegex':
-      return engine.toggleRegex();
+      return engine.toggleRegex(m.scopeId);
     case 'submit':
       return engine.submit(m.value ?? '');
     case 'loadMore':

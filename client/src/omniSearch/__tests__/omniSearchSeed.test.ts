@@ -60,12 +60,13 @@ describe('GemStone Search opened with text to search for', () => {
     expect(posted).toContainEqual({ command: 'query', value: 'Object>>' });
   });
 
-  it('turns regex mode off for a class to search inside, so its methods are listed', () => {
+  it('turns regex mode off and lands on the Methods tab in one step, for a class to search inside', () => {
     const { view, posted } = mountOmniView({ categories: [], regex: true, regexAvailable: true });
 
     view.onMessage({ data: { command: 'focusInput', seed: 'Object class>>' } });
 
-    expect(posted).toContainEqual({ command: 'toggleRegex' });
+    expect(posted).toContainEqual({ command: 'toggleRegex', scopeId: 'methods' });
+    expect(posted.map((m) => m.command)).not.toContain('setScope');
     expect(posted).toContainEqual({ command: 'query', value: 'Object class>>' });
   });
 

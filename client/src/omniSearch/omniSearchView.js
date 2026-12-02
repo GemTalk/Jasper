@@ -801,11 +801,14 @@
           // would list none of its methods, and regex mode would search method source for the text.
           var classSeed = !!msg.seed && CLASS_SCOPE_SEED.test(msg.seed);
           if (classSeed) {
+            // One message: a separate setScope would be dropped while regex waits for a running
+            // search to stop.
             if (regexOn) {
-              post('toggleRegex');
+              post('toggleRegex', { scopeId: 'methods' });
               setRegex(false, regexAvailable);
+            } else if (lastScopeId !== 'methods') {
+              post('setScope', { scopeId: 'methods' });
             }
-            if (lastScopeId !== 'methods') post('setScope', { scopeId: 'methods' });
           }
           if (msg.seed) {
             inputEl.value = msg.seed;
