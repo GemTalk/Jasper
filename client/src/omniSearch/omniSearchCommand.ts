@@ -18,7 +18,10 @@ import {
   getClassDefinition,
   executeFetchStringAsync,
   BrowserQueryError,
+  isBusyRefusal,
+  quietly,
 } from '../browserQueries';
+import { RetryWhenFree } from '../retryWhenFree';
 import { dropCachedClassOrganizer } from '../classOrganizerCache';
 import { clearClassOrganizerCode } from '../queries/classOrganizer';
 import { getAllClassNames, getClassNameEntriesFor } from '../queries/getAllClassNames';
@@ -27,6 +30,7 @@ import { getAllClassCategories } from '../queries/getAllClassCategories';
 import { getDictionaryNames } from '../queries/getDictionaryNames';
 import { searchSelectors } from '../queries/searchSelectors';
 import { lookupMethod } from './queries/lookupMethod';
+import { classSelectors } from './queries/classSelectors';
 import {
   searchMethodSource,
   literalSymbolReferences,
@@ -76,8 +80,22 @@ export type OmniOpenOptions = OpenDocumentOptions;
 async function openResultDocument(
   uri: vscode.Uri,
   openOptions: OmniOpenOptions | undefined,
+  { closeMethodsFindBox = false } = {},
 ): Promise<void> {
-  if (!openOptions?.preserveFocus) await focusGemStoneExplorer();
+  if (!openOptions?.preserveFocus) {
+    await focusGemStoneExplorer();
+    // VS Code's find box in the Methods pane would hide the method's row. Best-effort: a failure
+    // here must not cost the user the open they asked for.
+    if (closeMethodsFindBox) {
+      try {
+        await vscode.commands.executeCommand('gemstone.explorer.closeMethodsFindBox');
+      } catch (e: unknown) {
+        logWarning(
+          `Could not close the Methods pane's find box: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
+    }
+  }
   await vscode.commands.executeCommand('gemstone.openDocument', uri, openOptions);
 }
 
@@ -116,6 +134,7 @@ export function buildOmniHandlers(openOptions?: OmniOpenOptions): OmniActionHand
       void openResultDocument(
         uri,
         a.matches ? { ...openOptions, matches: a.matches } : openOptions,
+        { closeMethodsFindBox: true },
       );
     },
     revealDictionary(a) {
@@ -287,6 +306,7 @@ export function buildProviders(session: ActiveSession, enabled: readonly string[
       session.id,
       (term, limit, ignoreCase) => searchSelectors(exec, term, { limit, ignoreCase }),
       (className, isMeta, selector) => lookupMethod(exec, className, isMeta, selector),
+      (className, isMeta) => classSelectors(exec, className, isMeta),
     ),
     createDictionariesProvider(session.id, () => getDictionaryNames(exec)),
     createGlobalsProvider(session.id, () => getAllGlobalNames(exec)),
@@ -333,6 +353,20 @@ export function buildPreviewSource(session: ActiveSession): (result: OmniResult)
   };
 }
 
+// Corpus loads a run refused, in either Search host, loaded again once that session is free. Set
+// while Search is registered.
+let refusedLoads: RetryWhenFree | undefined;
+
+// Offered each of `session`'s corpus loads that fails: true when a run refused it, so it is loaded
+// again once the session is free rather than reported as an error.
+function retryLoadOnceFree(session: ActiveSession): (e: unknown) => boolean {
+  return (e) => {
+    if (!refusedLoads || !isBusyRefusal(e)) return false;
+    refusedLoads.refused(session.id);
+    return true;
+  };
+}
+
 /** A non-prompting resolver of the current session's Omni deps for the bottom-panel view — used when
  *  the view lazily (re)builds its engine. Prefers the selected session; falls back to the sole
  *  session; returns null (→ "log in" notice) when there's nothing to search. The view's activation
@@ -367,6 +401,7 @@ export function buildViewContextResolver(
           ),
         previewSource: buildPreviewSource(session),
         onError: (message) => void vscode.window.showErrorMessage(`GemStone Search: ${message}`),
+        loadRefused: retryLoadOnceFree(session),
         dropClassIndex: () => dropCachedClassOrganizer(session),
       },
     };
@@ -404,6 +439,7 @@ export function buildSpotterDeps(session: ActiveSession): OmniPanelDeps {
       ),
     previewSource: buildPreviewSource(session),
     onError: (message) => void vscode.window.showErrorMessage(`GemStone Search: ${message}`),
+    loadRefused: retryLoadOnceFree(session),
     dropClassIndex: () => dropCachedClassOrganizer(session),
   };
 }
@@ -544,6 +580,16 @@ export function registerOmniSearch(
     assistantResults,
   );
 
+  // A commit or abort, or a session freeing up after a run refused its corpus loads.
+  const resync = (sessionId: number): void => {
+    void viewProvider.onSessionSynced(sessionId);
+    OmniSearchPanel.onSessionSynced(sessionId);
+  };
+  // Quiet, since nobody asked for this reload. Its loads are synchronous and start before the
+  // hosts' first await, so `quietly` covers them.
+  const loads = new RetryWhenFree(sessionManager, { retry: (id) => quietly(() => resync(id)) });
+  refusedLoads = loads;
+
   // Discoverability clue #1 (persistent): a status-bar button that opens GemStone Search and, via its
   // tooltip, teaches the shortcut that works from anywhere in a session. Shown only while a session
   // is active (the shortcut's own `when`).
@@ -683,7 +729,11 @@ export function registerOmniSearch(
   };
 
   return {
-    dispose: () => disposable.dispose(),
+    dispose: () => {
+      disposable.dispose();
+      loads.dispose();
+      if (refusedLoads === loads) refusedLoads = undefined;
+    },
     notifyClassCompiled: foldClassChange,
     // A removal reuses the compile fold: the provider re-looks-up the name, the lookup comes back
     // empty, and the entry drops out — no full corpus re-enumeration for a delete.
@@ -694,9 +744,6 @@ export function registerOmniSearch(
     openAnswerRow: (...args) => viewProvider.openAnswerRow(...args),
     setQuestionSource: (...args) => assistantResults.setQuestionSource(...args),
     selectAnswerTab: (...args) => assistantResults.selectByTitle(...args),
-    notifySessionSynced: (sessionId) => {
-      void viewProvider.onSessionSynced(sessionId);
-      OmniSearchPanel.onSessionSynced(sessionId);
-    },
+    notifySessionSynced: resync,
   };
 }

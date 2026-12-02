@@ -19,7 +19,7 @@
  *
  * Covers https://github.com/GemTalk/Jasper/issues/629
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 vi.mock('../../gciLog', async () => {
@@ -117,4 +117,60 @@ describe('opening a Search result', () => {
     expect(container).toBeGreaterThanOrEqual(0);
     expect(container).toBeLessThan(open);
   });
+});
+
+describe("opening a Search result with the Methods pane's find box open", () => {
+  const CLOSE = 'gemstone.explorer.closeMethodsFindBox';
+  const method = {
+    kind: 'openMethod',
+    sessionId: 7,
+    dictName: 'UserGlobals',
+    className: 'Account',
+    isMeta: false,
+    category: 'accessing',
+    selector: 'balance',
+    environmentId: 0,
+    dictIndex: 1,
+  } as const;
+  const run = () => executeCommand.mock.calls.map((c) => String(c[0]));
+
+  it('closes the find box before opening the method, so the method gets a row to land on', async () => {
+    void buildOmniHandlers().openMethod(method);
+    await settled();
+
+    expect(run().indexOf(CLOSE)).toBeGreaterThanOrEqual(0);
+    expect(run().indexOf(CLOSE)).toBeLessThan(run().indexOf('gemstone.openDocument'));
+  });
+
+  it('leaves the find box alone when arrow-keying through the Spotter keeps the focus', async () => {
+    void buildOmniHandlers({ preserveFocus: true, preview: false }).openMethod(method);
+    await settled();
+
+    expect(run()).not.toContain(CLOSE);
+  });
+
+  it('leaves the find box alone when a class is opened', async () => {
+    void buildOmniHandlers().openClass({
+      kind: 'openClass',
+      sessionId: 7,
+      dictName: 'UserGlobals',
+      className: 'Account',
+      dictIndex: 1,
+    });
+    await settled();
+
+    expect(run()).not.toContain(CLOSE);
+  });
+
+  it('still opens the method when closing the find box fails', async () => {
+    executeCommand.mockImplementation((id: string) =>
+      id === CLOSE ? Promise.reject(new Error('no such command')) : Promise.resolve(undefined),
+    );
+    void buildOmniHandlers().openMethod(method);
+    await settled();
+
+    expect(run()).toContain('gemstone.openDocument');
+  });
+
+  afterEach(() => executeCommand.mockReset());
 });

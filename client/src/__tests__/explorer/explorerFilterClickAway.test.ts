@@ -4,6 +4,8 @@ import * as path from 'path';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 vi.mock('../../browserQueries', () => ({
+  quietly: <T>(query: () => T): T => query(),
+  isBusyRefusal: () => false,
   getDictionaryNames: vi.fn(() => ['UserGlobals', 'Globals']),
 }));
 

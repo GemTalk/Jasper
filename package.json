@@ -1857,6 +1857,12 @@
         "icon": "$(add)"
       },
       {
+        "command": "gemstone.explorer.searchClassMethods",
+        "title": "Search This Class's Methods",
+        "category": "GemStone",
+        "icon": "$(search)"
+      },
+      {
         "command": "gemstone.explorer.newInstanceMethod",
         "title": "New Instance Method",
         "category": "GemStone",
@@ -2951,6 +2957,11 @@
           "command": "gemstone.explorer.newMethodCategory",
           "when": "view == gemstoneExplorerMethods",
           "group": "navigation@4"
+        },
+        {
+          "command": "gemstone.explorer.searchClassMethods",
+          "when": "view == gemstoneExplorerMethods",
+          "group": "navigation@0"
         },
         {
           "command": "gemstone.explorer.newMethod",

@@ -28,6 +28,7 @@ import {
   changeCategoryId,
 } from './omniTypes';
 import { match, compareMatches, MatchMode } from './omniMatch';
+import { messageOf } from '../messageOf';
 import { compareMethodRows } from './rank';
 import { referenceRequestFor } from './references';
 
@@ -194,6 +195,9 @@ export interface OmniEngineDeps {
    *  does not turn off `.*` or undo Aa. Each overrides the setting it started from; leave out any whose
    *  own setting was the one changed (`carriedEngineState`). */
   carryOver?: CarriedEngineState;
+  /** Offered each corpus load that throws. True when a busy session refused it and it will be
+   *  loaded again once the session is free, so it is not reported as an error. */
+  loadRefused?: (e: unknown) => boolean;
 }
 
 /** The part of an engine's live state worth keeping across a rebuild. */
@@ -413,8 +417,10 @@ export interface OmniEngine {
   /** Toggle case-sensitive matching; re-runs the current term. */
   toggleCase(): Promise<OmniViewData | null>;
   /** Turn regex search on (moving to the Source scope, the only one it searches) or off (back to the
-   *  scope the user was on). Turning it on searches nothing until Enter; see `submit`. */
-  toggleRegex(): Promise<OmniViewData | null>;
+   *  scope the user was on, or to `landOn` when given). Turning it on searches nothing until Enter;
+   *  see `submit`. `landOn` exists because a separate `setScope` sent alongside would be dropped
+   *  while turning off waits for a running regex search to stop. */
+  toggleRegex(landOn?: OmniCategoryId | null): Promise<OmniViewData | null>;
   /** Enter in the search field while regex is on: run the regex search for `rawValue`. Answers the
    *  current view, unchanged, when regex is off. */
   submit(rawValue: string): Promise<OmniViewData | null>;
@@ -632,17 +638,21 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
   }
 
   /** Drop + reload every cached corpus. A provider that throws just keeps the cache it had — a partial
-   *  reload is better than none, and the error is surfaced rather than swallowed. */
+   *  reload is better than none, and the error is surfaced rather than swallowed (see `loadFailed`). */
   async function reprimeAll(onError?: (message: string) => void): Promise<void> {
     await Promise.all(
       providers.map(async (p) => {
         try {
           await (p.reprime ?? p.prime)?.(NEVER_CANCELLED);
         } catch (e: unknown) {
-          onError?.(e instanceof Error ? e.message : String(e));
+          loadFailed(e, onError);
         }
       }),
     );
+  }
+
+  function loadFailed(e: unknown, onError?: (message: string) => void): void {
+    if (!deps.loadRefused?.(e)) onError?.(messageOf(e));
   }
 
   /** The view for a regex search's answer, or for the pending state when `answer` is not for `term`. */
@@ -837,7 +847,7 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
           try {
             await p.prime?.({ isCancelled: false });
           } catch (e: unknown) {
-            onError?.(e instanceof Error ? e.message : String(e));
+            loadFailed(e, onError);
           }
         }),
       );
@@ -938,7 +948,7 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
       caseSensitive = !caseSensitive;
       return await runSearch(lastRawValue, { runRegex: searched });
     },
-    async toggleRegex() {
+    async toggleRegex(landOn) {
       // Turning it off is always allowed: the support may have been uninstalled while it was on.
       if (!regex && !regexAvailable()) return await runSearch(lastRawValue);
       pivot = null;
@@ -956,7 +966,7 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
         // An Enter pressed while this waits starts another search: stop that one too.
         while (regexInFlight) await stopRegexSearch();
         regex = false;
-        scopeId = scopeBeforeRegex;
+        scopeId = landOn === undefined ? scopeBeforeRegex : landOn;
         scopeBeforeRegex = null;
       }
       regexAnswer = null;

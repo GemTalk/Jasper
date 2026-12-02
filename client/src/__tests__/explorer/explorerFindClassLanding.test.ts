@@ -15,6 +15,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 vi.mock('../../browserQueries', () => ({
+  quietly: <T>(query: () => T): T => query(),
+  isBusyRefusal: () => false,
   getAllClassNames: vi.fn(() => []),
   getClassesWithCategory: vi.fn(() => []),
   getClassEnvironments: vi.fn(() => []),

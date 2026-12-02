@@ -132,4 +132,12 @@ describe('dispatchEngineMessage', () => {
 
     expect(toggleRegex).toHaveBeenCalledOnce();
   });
+
+  it('passes on the tab a .* toggle should land on', () => {
+    const { engine, toggleRegex } = engineWith();
+
+    void dispatchEngineMessage(engine, { command: 'toggleRegex', scopeId: 'methods' });
+
+    expect(toggleRegex).toHaveBeenCalledWith('methods');
+  });
 });

@@ -1,5 +1,19 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
+// Records whether each reload ran through `quietly`, which refuses without the busy notice.
+const quiet = vi.hoisted(() => ({ now: false }));
+vi.mock('../../browserQueries', async (orig) => ({
+  ...(await orig<typeof import('../../browserQueries')>()),
+  quietly: <T>(query: () => T): T => {
+    const was = quiet.now;
+    quiet.now = true;
+    try {
+      return query();
+    } finally {
+      quiet.now = was;
+    }
+  },
+}));
 vi.mock('../../gciLog', async () => {
   const actual = await vi.importActual<typeof import('../../gciLog')>('../../gciLog');
   return { ...actual, logWarning: vi.fn() };
@@ -18,6 +32,12 @@ import {
 } from '../omniSearchCommand';
 import { OMNI_VIEW_ID, OmniSearchViewProvider } from '../omniSearchViewProvider';
 import { OmniSearchPanel } from '../omniSearchPanel';
+import { buildSpotterDeps, buildViewContextResolver } from '../omniSearchCommand';
+import { EventEmitter } from '../../__mocks__/vscode';
+import { BrowserQueryError } from '../../browserQueries';
+import { GCI_ERR_OP_IN_PROGRESS } from '../../gciConstants';
+import { RETRY_AFTER_FREE_MS } from '../../retryWhenFree';
+import type { ActiveSession, SessionManager } from '../../sessionManager';
 
 describe('buildOmniHandlers', () => {
   beforeEach(() => vi.clearAllMocks());
@@ -460,5 +480,106 @@ describe('Search in GemStone appears on the right-click menu only for text it ca
 
   it('hides it when nothing is selected', () => {
     expect(searchableAfterSelecting(() => select(0, 4, 0, 4))).toBe(false);
+  });
+});
+
+describe('registerOmniSearch: a corpus load a run refused', () => {
+  const busy = () => new BrowserQueryError('busy', GCI_ERR_OP_IN_PROGRESS);
+  let sessionBusy: boolean;
+  let freed: EventEmitter<number>;
+  let session: ActiveSession;
+  let manager: SessionManager;
+  let reloads: { host: string; sessionId: number; quiet: boolean }[];
+  let registration: ReturnType<typeof registerOmniSearch>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    sessionBusy = false;
+    freed = new EventEmitter<number>();
+    session = {
+      id: 4,
+      isBusy: () => sessionBusy,
+      isLoggedOut: () => false,
+    } as unknown as ActiveSession;
+    manager = {
+      getSessions: () => [session],
+      getSelectedSession: () => session,
+      getSession: (id: number) => (id === session.id ? session : undefined),
+      onDidChangeSelection: () => ({ dispose: () => {} }),
+      onDidFreeSession: freed.event,
+    } as unknown as SessionManager;
+    reloads = [];
+    vi.spyOn(OmniSearchViewProvider.prototype, 'onSessionSynced').mockImplementation(
+      async (sessionId) => void reloads.push({ host: 'docked view', sessionId, quiet: quiet.now }),
+    );
+    vi.spyOn(OmniSearchPanel, 'onSessionSynced').mockImplementation(
+      (sessionId) => void reloads.push({ host: 'Spotter', sessionId, quiet: quiet.now }),
+    );
+    registration = registerOmniSearch(manager);
+  });
+
+  afterEach(() => {
+    registration.dispose();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  async function freeUp(id = session.id) {
+    freed.fire(id);
+    await vi.advanceTimersByTimeAsync(RETRY_AFTER_FREE_MS);
+  }
+
+  describe.each([
+    ['the docked view', async () => (await buildViewContextResolver(manager)())!.deps],
+    ['the Spotter', () => Promise.resolve(buildSpotterDeps(session))],
+  ])('in %s', (_host, depsFor) => {
+    it('is not reported as an error, since it is loaded again once the run ends', async () => {
+      const deps = await depsFor();
+
+      expect(deps.loadRefused?.(busy())).toBe(true);
+    });
+
+    it('still reports any other load failure as an error', async () => {
+      const deps = await depsFor();
+
+      expect(deps.loadRefused?.(new BrowserQueryError('no such class'))).toBe(false);
+    });
+
+    it('is reloaded in both hosts, without the busy notice, once the session is free', async () => {
+      (await depsFor()).loadRefused?.(busy());
+
+      await freeUp();
+
+      expect(reloads).toEqual([
+        { host: 'docked view', sessionId: 4, quiet: true },
+        { host: 'Spotter', sessionId: 4, quiet: true },
+      ]);
+    });
+  });
+
+  it('reloads nothing when no load was refused', async () => {
+    await freeUp();
+
+    expect(reloads).toEqual([]);
+  });
+
+  it('waits while the run frees the session only between its calls', async () => {
+    buildSpotterDeps(session).loadRefused?.(busy());
+    sessionBusy = true;
+
+    await freeUp();
+
+    expect(reloads).toEqual([]);
+    sessionBusy = false;
+    await freeUp();
+    expect(reloads).toHaveLength(2);
+  });
+
+  it('reports a refused load as an error once Search is no longer registered', () => {
+    const deps = buildSpotterDeps(session);
+    registration.dispose();
+
+    expect(deps.loadRefused?.(busy())).toBe(false);
   });
 });
