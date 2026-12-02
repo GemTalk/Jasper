@@ -46,10 +46,17 @@
   function tabsFor(header) {
     var tabs = [];
     if (!header) return [{ id: 'print', label: 'Print' }];
+    // An empty collection the user can add to still gets its tab: that is
+    // where Add is.
+    var growable = header.writable !== false;
     if (header.namedSize > 0) tabs.push({ id: 'slots', label: 'Slots' });
-    if (header.isDictionary && header.entryCount > 0)
+    if (header.isDictionary && (header.entryCount > 0 || (growable && header.addKind === 'entry')))
       tabs.push({ id: 'entries', label: 'Entries' });
-    if (!header.isDictionary && header.itemCount > 0) tabs.push({ id: 'items', label: 'Items' });
+    if (
+      !header.isDictionary &&
+      (header.itemCount > 0 || (growable && header.addKind === 'element'))
+    )
+      tabs.push({ id: 'items', label: 'Items' });
     if (header.isBytes) tabs.push({ id: 'bytes', label: 'Bytes' });
     tabs.push({ id: 'print', label: 'Print' });
     tabs.push({ id: 'meta', label: 'Meta' });
@@ -172,6 +179,22 @@
     );
   }
 
+  /**
+   * The user may change the object in this column. A header from an older
+   * panel, or none at all, says nothing either way and is taken as writable; the
+   * stone still refuses a write it won't allow.
+   */
+  function canChange(col) {
+    return !!col.header && col.header.writable !== false;
+  }
+
+  /** The tab offers Add: Items on a collection, Entries on a dictionary. */
+  function canAddOn(col, tab) {
+    if (!canChange(col)) return false;
+    var kind = col.header.addKind;
+    return (tab === 'items' && kind === 'element') || (tab === 'entries' && kind === 'entry');
+  }
+
   /** The write-kind for rows on a tab; null when the tab isn't editable. */
   function slotKindFor(tab) {
     if (tab === 'slots') return 'instvar';
@@ -263,6 +286,7 @@
     col.evalVarsRequested = false;
     col.editing = null;
     col.editError = null;
+    col.adding = null;
     col.stoppedAtLimit = Object.create(null);
     col.loadAllRows = Object.create(null);
     col.restoreScrollTop = 0;
@@ -428,14 +452,29 @@
     // Sorting in place keeps `data-row` pointing at the same row the user sees;
     // every action on a row goes through this array.
     if (tab === 'slots') sortSlots(rows);
-    if (total > rows.length) {
+    var partial = total > rows.length;
+    var addable = canAddOn(col, tab);
+    if (!canChange(col)) {
       html +=
-        '<div class="toolbar"><span class="toolbar-label">Showing ' +
-        rows.length +
-        ' of ' +
-        total +
-        '</span>' +
-        moreButtons(col, tab, total - rows.length) +
+        '<div class="load-note read-only-note">You can\'t change this object: it is ' +
+        "invariant, or your object security policy doesn't let you write it.</div>";
+    }
+    if (partial || addable) {
+      html +=
+        '<div class="toolbar">' +
+        (addable
+          ? '<button class="btn" data-add="1" title="Add ' +
+            (tab === 'entries' ? 'a key and its value' : 'an element') +
+            '">Add&#8230;</button>'
+          : '') +
+        (partial
+          ? '<span class="toolbar-label">Showing ' +
+            rows.length +
+            ' of ' +
+            total +
+            '</span>' +
+            moreButtons(col, tab, total - rows.length)
+          : '') +
         '</div>' +
         ceilingNote(col, tab);
     }
@@ -466,14 +505,20 @@
         esc(r.label) +
         '</td>' +
         '<td class="cell-value' +
-        (r.revertible ? ' cell-edited' : '') +
+        (r.revertible || r.revertsAdd ? ' cell-edited' : '') +
         '" title="' +
         esc(r.value) +
         '">' +
-        (r.revertible
+        (r.revertible || r.revertsAdd
           ? '<button class="revert-btn" data-revert="' +
             i +
-            '" title="Restore the original value">&#8634;</button> '
+            '" title="' +
+            (r.revertible
+              ? 'Restore the original value'
+              : tab === 'entries'
+                ? 'Remove the key you added'
+                : 'Remove the element you added') +
+            '">&#8634;</button> '
           : '') +
         esc(r.value) +
         '</td>' +
@@ -482,16 +527,150 @@
         '</td>' +
         '</tr>';
     }
-    if (total > rows.length) {
+    if (partial) {
       html +=
         '<tr class="load-more-row" data-more="page"><td colspan="3">Load ' +
         Math.min(PAGE_SIZE, total - rows.length) +
         ' more&#8230;</td></tr>';
     }
+    if (rows.length === 0 && !col.adding) {
+      html += '<tr class="empty-row"><td colspan="3">Empty.</td></tr>';
+    }
+    if (col.adding && addable) html += addEditorRow(tab);
     html += '</tbody></table></div>';
     if (col.editError) html += '<div class="edit-error">' + esc(col.editError) + '</div>';
     pane.innerHTML = html;
+    if (col.adding && addable) wireAddEditor(col, pane);
     restoreRowView(col, pane);
+  }
+
+  /**
+   * Take a re-read header: the print in the label's hover, the count in the
+   * title, the tab bar. Answers whether the tab on screen is still one of the
+   * column's tabs.
+   */
+  function applyHeader(col, header) {
+    col.header = header;
+    col.title = titleFor(col);
+    col.el.objLabel.title = header.printString;
+    var tabs = tabsFor(header);
+    col.el.tabBar.innerHTML = tabs
+      .map(function (t) {
+        return (
+          '<div class="tab' +
+          (t.id === col.activeTab ? ' active' : '') +
+          '" data-tab="' +
+          t.id +
+          '">' +
+          esc(t.label) +
+          '</div>'
+        );
+      })
+      .join('');
+    Columns.focus(col, true);
+    return tabs.some(function (t) {
+      return t.id === col.activeTab;
+    });
+  }
+
+  // ── Adding ────────────────────────────────
+
+  /**
+   * The editor for a new element, or for a new key and its value: a row at
+   * the foot of the table. Both are expressions the stone evaluates with the
+   * collection as `self`, so the value is a textarea — Shift+Enter starts a new
+   * line, and a statement list with temporaries is as welcome as a literal.
+   */
+  function addEditorRow(tab) {
+    return (
+      '<tr class="add-row"><td colspan="3">' +
+      (tab === 'entries'
+        ? '<input class="row-editor add-key" type="text" placeholder="Key expression">'
+        : '') +
+      '<textarea class="row-editor add-value" rows="2" spellcheck="false" placeholder="' +
+      (tab === 'entries' ? 'Value expression' : 'Expression to add') +
+      '"></textarea>' +
+      '<div class="eval-hint">Enter adds &#183; Shift+Enter starts a new line &#183; ' +
+      'Escape cancels &#183; <code>self</code> is the collection</div>' +
+      '</td></tr>'
+    );
+  }
+
+  function wireAddEditor(col, pane) {
+    var key = pane.querySelector('.add-key');
+    var value = pane.querySelector('.add-value');
+    var adding = col.adding;
+    if (key) key.value = adding.key;
+    value.value = adding.value;
+    [key, value].forEach(function (box) {
+      if (!box) return;
+      box.addEventListener('input', function () {
+        adding.key = key ? key.value : '';
+        adding.value = value.value;
+      });
+      box.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' && !ev.shiftKey) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          adding.key = key ? key.value : '';
+          adding.value = value.value;
+          commitAdd(col);
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          col.adding = null;
+          col.editError = null;
+          renderTab(col);
+        }
+      });
+    });
+    (key && !adding.key ? key : value).focus();
+  }
+
+  function beginAdd(col) {
+    if (!col.adding) col.adding = { key: '', value: '' };
+    col.editError = null;
+    renderTab(col);
+  }
+
+  /** Send the typed expressions. The editor stays open, text and all, until the stone answers. */
+  function commitAdd(col) {
+    var adding = col.adding;
+    if (!adding || !adding.value.trim()) return;
+    col.editError = null;
+    if (col.activeTab === 'entries') {
+      if (!adding.key.trim()) return;
+      post({
+        command: 'addEntry',
+        columnId: col.id,
+        oop: col.oop,
+        keyExpression: adding.key,
+        valueExpression: adding.value,
+      });
+    } else {
+      post({ command: 'addElement', columnId: col.id, oop: col.oop, expression: adding.value });
+    }
+  }
+
+  /**
+   * A change to the object landed — an edit, a revert, an add, a removal. Its
+   * print is new, and after an add or a removal so are its count and maybe its
+   * tab set, so the header the host re-read replaces the old one. Every tab's
+   * contents are stale, the Print tab's included; the one on screen is read
+   * again to the length it had.
+   */
+  function applyChange(col, header) {
+    col.adding = null;
+    col.editError = null;
+    if (header && !applyHeader(col, header)) {
+      col.tabData = Object.create(null);
+      activateTab(col, tabsFor(header)[0].id);
+      return;
+    }
+    for (var tab in col.tabData) {
+      if (tab !== col.activeTab) delete col.tabData[tab];
+    }
+    refetchActiveTab(col);
   }
 
   /**
@@ -1131,8 +1310,32 @@
       kind: kind,
       index: row.index,
       keyOop: row.keyOop,
-      editable: !!kind && (kind === 'entry' ? !!row.keyOop : !!row.index),
+      editable: canChange(col) && !!kind && (kind === 'entry' ? !!row.keyOop : !!row.index),
+      removeBy: removeByFor(col, row),
     };
+  }
+
+  /** How Remove would take this row out — `index`, `element` or `key` — or null when it can't. */
+  function removeByFor(col, row) {
+    if (!canChange(col)) return null;
+    var by = col.header.removeKind;
+    var tab = col.activeTab;
+    if (by === 'index') return tab === 'items' && row.index > 0 ? by : null;
+    if (by === 'element') return tab === 'items' ? by : null;
+    if (by === 'key') return tab === 'entries' && row.keyOop ? by : null;
+    return null;
+  }
+
+  /** A printString short enough to name a row in a confirmation. */
+  function briefly(text) {
+    var s = String(text);
+    return s.length > 60 ? s.slice(0, 60) + '\u2026' : s;
+  }
+
+  function removeDescription(t) {
+    if (t.removeBy === 'index') return 'element ' + t.index + ' (' + briefly(t.value) + ')';
+    if (t.removeBy === 'key') return 'key ' + briefly(t.label);
+    return briefly(t.value);
   }
 
   /**
@@ -1149,6 +1352,8 @@
     ctxTarget = target;
     var edit = ctxMenu.querySelector('[data-action="edit"]');
     if (edit) edit.style.display = target.editable ? '' : 'none';
+    var remove = ctxMenu.querySelector('[data-action="remove"]');
+    if (remove) remove.style.display = target.removeBy ? '' : 'none';
     ctxMenu.style.display = 'block';
     var w = ctxMenu.offsetWidth || 80;
     var h = ctxMenu.offsetHeight || 30;
@@ -1257,6 +1462,21 @@
       if (col) dive(col, t.oop, t.label);
     } else if (action === 'edit') {
       if (col) beginEdit(col, t.rowIndex);
+    } else if (action === 'remove') {
+      if (!col || !t.removeBy) return;
+      rememberRowView(col, t.rowIndex);
+      post({
+        command: 'removeRow',
+        columnId: col.id,
+        oop: col.oop,
+        by: t.removeBy,
+        index: t.index,
+        rowOop: t.oop,
+        keyOop: t.keyOop,
+        description: removeDescription(t),
+        from: col.className,
+        committed: col.header.committed,
+      });
     } else if (action === 'copyValue') {
       post({ command: 'copyText', text: t.value, what: 'printString' });
     } else if (action === 'copyOop') {
@@ -1297,8 +1517,11 @@
       if (revert) {
         var rows = col.tabData[col.activeTab];
         var row = rows && rows[Number(revert.dataset.revert)];
-        if (row) {
-          rememberRowView(col, Number(revert.dataset.revert));
+        if (!row) return;
+        rememberRowView(col, Number(revert.dataset.revert));
+        // An added row that was then edited reverts the edit first; its add is
+        // still offered afterwards.
+        if (row.revertible) {
           post({
             command: 'revertSlot',
             columnId: col.id,
@@ -1307,7 +1530,17 @@
             index: row.index,
             keyOop: row.keyOop,
           });
+        } else if (row.revertsAdd) {
+          post(
+            col.activeTab === 'entries'
+              ? { command: 'revertAdd', columnId: col.id, oop: col.oop, keyOop: row.keyOop }
+              : { command: 'revertAdd', columnId: col.id, oop: col.oop, rowOop: row.oop },
+          );
         }
+        return;
+      }
+      if (ev.target.closest('[data-add]')) {
+        beginAdd(col);
         return;
       }
       var setting = ev.target.closest('[data-setting]');
@@ -1561,12 +1794,46 @@
       case 'setSlotResult':
         col = Columns.get(msg.columnId);
         if (!col) return;
-        col.editError = msg.ok ? null : msg.error;
-        // A write leaves every printString and OOP on the tab stale, so refetch.
         // A failure changed nothing on the stone — just redraw, which closes the
         // inline editor and surfaces the error.
-        if (msg.ok) refetchActiveTab(col);
-        else renderTab(col);
+        if (msg.ok) applyChange(col, msg.header);
+        else {
+          col.editError = msg.error;
+          renderTab(col);
+        }
+        return;
+      case 'rereadAll':
+        // The transaction view was replaced (an abort, say): every column may be
+        // stale. The host reads each one again, header and open tab.
+        post({
+          command: 'rereadColumns',
+          columns: Columns.columns.map(function (c) {
+            return {
+              columnId: c.id,
+              oop: c.oop,
+              tab: c.activeTab,
+              through: c.loadedRows[c.activeTab] || 0,
+            };
+          }),
+        });
+        return;
+      case 'columnReread':
+        col = Columns.get(msg.columnId);
+        if (!col || col.oop !== msg.oop) return;
+        // The host follows this with the open tab's rows, so nothing is asked
+        // for here; every other tab is read again when it is next opened.
+        if (msg.header) applyHeader(col, msg.header);
+        col.tabData = Object.create(null);
+        col.loadedRows = Object.create(null);
+        return;
+      case 'structureResult':
+        col = Columns.get(msg.columnId);
+        if (!col) return;
+        if (msg.ok) applyChange(col, msg.header);
+        else {
+          col.editError = msg.error;
+          renderTab(col);
+        }
         return;
       case 'methodSource':
         col = Columns.get(msg.columnId);
@@ -1669,6 +1936,8 @@
           restoreSelectedRow: null,
           editing: null,
           editError: null,
+          // The Add editor's text while it is open: { key, value }.
+          adding: null,
         };
       },
     });

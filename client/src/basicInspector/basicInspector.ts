@@ -9,9 +9,10 @@
  * (`webview/millerColumns.js`), so which one a session routes to
  * (see `inspectRouter.ts`) is not something a user has to think about.
  *
- * Every query is in `queries/basicInspectorQueries.ts`, which documents the
- * no-server-support constraints the doits are written under. Writes and
- * evaluation go through the kernel sends in `debugQueries.ts`.
+ * Every read is in `queries/basicInspectorQueries.ts`, which documents the
+ * no-server-support constraints the doits are written under. Every change to
+ * an object is in `queries/inspectorEditQueries.ts`, one non-blocking call
+ * each. The evaluation pane goes through the kernel sends in `debugQueries.ts`.
  */
 import * as vscode from 'vscode';
 import { SessionPanelTitle } from '../activeSessionDisplay';
@@ -21,7 +22,12 @@ import { ActiveSession } from '../sessionManager';
 import * as debug from '../debugger/debugQueries';
 import * as pins from '../exportSetPins';
 import { autoCommitAfterWrite } from '../autoCommit/autoCommitRunner';
-import { executeFetchString } from '../browserQueries';
+import { getAutoCommitStatus } from '../autoCommit/autoCommitState';
+import {
+  executeFetchString,
+  nbQueryExecutorUsing,
+  queuedNbQueryExecutorUsing,
+} from '../browserQueries';
 import { logError } from '../gciLog';
 import { SESSION_BUSY_MESSAGE } from '../gciLibraryError';
 import { QueryExecutor } from '../queries/types';
@@ -31,6 +37,7 @@ import {
   ObjectHeader,
   InspectorRow,
   fetchObjectHeader,
+  fetchObjectHeaderAsync,
   fetchSlots,
   fetchItems,
   fetchEntries,
@@ -39,6 +46,8 @@ import {
   fetchMethodSource,
   fetchBrowseLocation,
 } from './queries/basicInspectorQueries';
+import * as edits from './queries/inspectorEditQueries';
+import { EditResult, SlotKind, SlotRef } from './queries/inspectorEditQueries';
 
 // All three webview scripts are read at runtime and injected as <script> tags —
 // they are NOT compiled into the bundle (see webviewAssets.ts, and the `!` lines
@@ -88,8 +97,8 @@ function loadAllPageLimit(): number {
 /** Which tab's data is being asked for. */
 type TabName = 'slots' | 'items' | 'entries' | 'bytes' | 'meta' | 'print';
 
-/** How a row's value is written back. Entries are keyed; the rest are indexed. */
-type SlotKind = 'instvar' | 'indexed' | 'entry';
+/** A SessionTemps key unique to each panel, for what it keeps alive on the stone. */
+let nextHoldId = 1;
 
 type BasicInspectorMessage =
   | { command: 'ready' }
@@ -146,6 +155,34 @@ type BasicInspectorMessage =
       index: number;
       keyOop?: string;
     }
+  | { command: 'addElement'; columnId: number; oop: string; expression: string }
+  | {
+      command: 'addEntry';
+      columnId: number;
+      oop: string;
+      keyExpression: string;
+      valueExpression: string;
+    }
+  | {
+      command: 'removeRow';
+      columnId: number;
+      oop: string;
+      by: 'index' | 'element' | 'key';
+      index: number;
+      rowOop?: string;
+      keyOop?: string;
+      /** What the confirmation calls the row: `element 2 (42)`, a value, `key #a`. */
+      description: string;
+      /** The collection's class name, for the confirmation. */
+      from: string;
+      /** The collection has been committed, so an abort would put it back. */
+      committed?: boolean;
+    }
+  | {
+      command: 'rereadColumns';
+      columns: { columnId: number; oop: string; tab: string; through: number }[];
+    }
+  | { command: 'revertAdd'; columnId: number; oop: string; rowOop?: string; keyOop?: string }
   | {
       command: 'fetchMethodSource';
       columnId: number;
@@ -173,6 +210,9 @@ export class BasicInspector {
   /** Monotonic id handed to each miller column; the root column is 0. */
   private nextColumnId = 1;
 
+  /** Writes still holding the session; see {@link dispose}. */
+  private writesInFlight = 0;
+
   /**
    * Slots the user has edited, keyed by {@link slotKey}: the OOP the slot held
    * before its FIRST edit, so revert always restores the original rather than
@@ -182,15 +222,25 @@ export class BasicInspector {
   /** Slots still holding an edited value — drives the revert affordance. */
   private undoDirty = new Set<string>();
   /**
-   * Non-immediate originals pinned into the session's export set so they can't
-   * be scavenged (and their OOP numbers reused for something else) while we hold
-   * them for a revert. Released en masse on dispose, through
-   * `exportSetPins.ts`: the export set itself isn't ref-counted, and the
-   * debugger's own revert bookkeeping can be holding the very same object on
-   * this session, so the claims are counted and the stone is only asked to
-   * release what nobody else still wants.
+   * What each collection has had added, by the collection's OOP: the elements,
+   * and a dictionary's new keys. Each offers a revert on its row until it is
+   * taken back or removed.
    */
-  private undoPinned: bigint[] = [];
+  private added = new Map<string, { elements: bigint[]; keys: bigint[] }>();
+  /**
+   * The SessionTemps slot where the stone keeps alive every original and every
+   * added object a revert needs, and every object a column was opened on, so
+   * none can be collected and its OOP reused for a different object. Dropped
+   * when the panel closes.
+   */
+  private readonly holdIn = `JasperInspectorHeld${nextHoldId++}`;
+  /** Something has been put in {@link holdIn}. */
+  private holding = false;
+  /**
+   * This panel holds a claim on its root object in the session's export set,
+   * where Inspect It's answer arrives; see {@link claimRoot}.
+   */
+  private rootClaimed = false;
 
   static create(session: ActiveSession, oop: bigint, label: string): BasicInspector {
     const panel = vscode.window.createWebviewPanel(
@@ -200,6 +250,7 @@ export class BasicInspector {
       { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [] },
     );
     const inspector = new BasicInspector(panel, session, oop, label);
+    inspector.claimRoot();
     if (!BasicInspector.panels.has(session.id)) {
       BasicInspector.panels.set(session.id, new Set());
     }
@@ -241,6 +292,21 @@ export class BasicInspector {
     return false;
   }
 
+  /**
+   * Bring every Inspector on a session in line with a transaction view that was
+   * just replaced: an abort, a transaction-mode switch, a begin. An abort puts
+   * committed objects back, so the reverts recorded on them no longer describe
+   * them; and any column may now show stale contents, so every column is read
+   * again whether or not anything was edited.
+   */
+  static async refreshForSession(sessionId: number): Promise<void> {
+    await Promise.all(
+      [...(BasicInspector.panels.get(sessionId) ?? [])].map((inspector) =>
+        inspector.afterViewReplaced(),
+      ),
+    );
+  }
+
   static disposeForSession(sessionId: number): void {
     const set = BasicInspector.panels.get(sessionId);
     if (set) {
@@ -270,9 +336,9 @@ export class BasicInspector {
 
   private dispose(): void {
     this.disposed = true;
-    // A print still running holds the session, which would refuse the unpin;
-    // the last one to finish releases the pins instead.
-    if (this.printsInFlight === 0) this.releasePins();
+    // A print or write still running holds the session, which would refuse the
+    // release; the last one to finish releases instead.
+    this.releaseWhenIdle();
     BasicInspector.panels.get(this.sessionId)?.delete(this);
     for (const d of this.disposables) d.dispose();
     this.disposables = [];
@@ -280,6 +346,11 @@ export class BasicInspector {
 
   private makeExecutor(): QueryExecutor {
     return (code: string) => executeFetchString(this.session, code);
+  }
+
+  /** Runs a change to an object without blocking, showing progress past a couple of seconds. */
+  private editExecutor() {
+    return nbQueryExecutorUsing(this.session, 'GemStone: Changing the object…');
   }
 
   // ── Message dispatch ─────────────────────────────────
@@ -324,10 +395,25 @@ export class BasicInspector {
           this.evaluate(msg.columnId, BigInt(msg.oop), msg.expression, msg.mode);
           return;
         case 'setSlot':
-          this.setSlot(msg);
+          void this.whileWriting(() => this.setSlot(msg));
           return;
         case 'revertSlot':
-          this.revertSlot(msg);
+          void this.whileWriting(() => this.revertSlot(msg));
+          return;
+        case 'addElement':
+          void this.whileWriting(() => this.addElement(msg));
+          return;
+        case 'addEntry':
+          void this.whileWriting(() => this.addEntry(msg));
+          return;
+        case 'removeRow':
+          void this.removeRow(msg);
+          return;
+        case 'rereadColumns':
+          void this.rereadColumns(msg.columns);
+          return;
+        case 'revertAdd':
+          void this.whileWriting(() => this.revertAdd(msg));
           return;
         case 'fetchMethodSource':
           this.panel.webview.postMessage({
@@ -391,7 +477,11 @@ export class BasicInspector {
     label: string,
     extra: Record<string, unknown> = {},
   ): void {
-    const header = fetchObjectHeader(this.makeExecutor(), oop);
+    // Held for as long as the panel is open: an object reached from a row is
+    // otherwise alive only through its parent, and a removal or edit there
+    // could let it be collected while its column still shows it.
+    const header = fetchObjectHeader(this.makeExecutor(), oop, this.holdIn);
+    this.holding = true;
     this.panel.webview.postMessage({
       command: kind,
       columnId,
@@ -487,7 +577,7 @@ export class BasicInspector {
       full = await debug.fetchFullPrintString(this.session, oop);
     } finally {
       this.printsInFlight--;
-      if (this.disposed && this.printsInFlight === 0) this.releasePins();
+      this.releaseWhenIdle();
     }
     if (this.disposed) return;
     if ('error' in full) {
@@ -594,14 +684,28 @@ export class BasicInspector {
     return `${oop}:${kind}:${kind === 'entry' ? keyOop : index}`;
   }
 
-  /** Mark the rows the user has edited so the webview can offer a revert. */
+  /**
+   * Mark the rows that offer a revert: a slot the user has edited, and an
+   * element or key the user added.
+   */
   private stampRevertible(oop: bigint, rows: InspectorRow[], kind: SlotKind): InspectorRow[] {
-    if (this.undoDirty.size === 0) return rows;
-    return rows.map((row) =>
-      this.undoDirty.has(this.slotKey(oop, kind, row.index, row.keyOop))
-        ? { ...row, revertible: true }
-        : row,
-    );
+    const added = this.added.get(String(oop));
+    if (this.undoDirty.size === 0 && !added) return rows;
+    const addedElements = new Set((added?.elements ?? []).map(String));
+    const addedKeys = new Set((added?.keys ?? []).map(String));
+    return rows.map((row) => {
+      const revertible = this.undoDirty.has(this.slotKey(oop, kind, row.index, row.keyOop));
+      const revertsAdd =
+        kind === 'entry'
+          ? row.keyOop !== undefined && addedKeys.has(row.keyOop)
+          : kind === 'indexed' && addedElements.has(row.oop);
+      if (!revertible && !revertsAdd) return row;
+      return {
+        ...row,
+        ...(revertible ? { revertible: true } : {}),
+        ...(revertsAdd ? { revertsAdd: true } : {}),
+      };
+    });
   }
 
   /**
@@ -613,133 +717,419 @@ export class BasicInspector {
     return this.session.isBusy() ? SESSION_BUSY_MESSAGE : null;
   }
 
-  private setSlot(msg: {
+  /** Run a write, counted so a panel closing meanwhile releases only once it ends. */
+  private async whileWriting(write: () => Promise<void>): Promise<void> {
+    this.writesInFlight++;
+    try {
+      await write();
+    } catch (e: unknown) {
+      logError(this.sessionId, e instanceof Error ? e.message : String(e));
+    } finally {
+      this.writesInFlight--;
+      this.releaseWhenIdle();
+    }
+  }
+
+  private slotRef(kind: SlotKind, index: number, keyOop?: string): SlotRef {
+    return { kind, index, keyOop: keyOop === undefined ? undefined : BigInt(keyOop) };
+  }
+
+  /**
+   * Evaluate the typed expression and write the slot, in one call. The value
+   * the slot held is kept on the first edit only, so a revert goes back to the
+   * original rather than to the previous edit.
+   */
+  private async setSlot(msg: {
     columnId: number;
     oop: string;
     kind: SlotKind;
     index: number;
     keyOop?: string;
     expression: string;
-  }): void {
-    const busy = this.busyError();
-    if (busy) {
-      this.postSlotResult(msg.columnId, false, busy);
-      return;
-    }
+  }): Promise<void> {
     const oop = BigInt(msg.oop);
-    try {
-      // Evaluate BEFORE capturing the original: a bad expression must leave the
-      // slot — and the undo bookkeeping — completely untouched.
-      const valueOop = debug.evaluateWithReceiverToOop(this.session, oop, msg.expression);
-      this.captureOriginal(oop, msg.kind, msg.index, msg.keyOop);
-      this.writeSlot(oop, msg.kind, msg.index, msg.keyOop, valueOop);
-      this.undoDirty.add(this.slotKey(oop, msg.kind, msg.index, msg.keyOop));
-      this.postSlotResult(msg.columnId, true);
-    } catch (e: unknown) {
-      const message = e instanceof Error ? e.message : String(e);
-      logError(this.sessionId, message);
-      this.postSlotResult(msg.columnId, false, message);
+    const key = this.slotKey(oop, msg.kind, msg.index, msg.keyOop);
+    const first = !this.undoOriginals.has(key);
+    const result = await edits.writeSlot(
+      this.editExecutor(),
+      oop,
+      this.slotRef(msg.kind, msg.index, msg.keyOop),
+      msg.expression,
+      first ? this.holdIn : null,
+    );
+    if (result.ok) {
+      if (first) {
+        this.holding = true;
+        this.undoOriginals.set(key, result.previousOop);
+      }
+      this.undoDirty.add(key);
+      autoCommitAfterWrite(this.session, 'Inspector value edit');
     }
+    await this.postSlotResult(msg.columnId, oop, result);
   }
 
-  private revertSlot(msg: {
+  private async revertSlot(msg: {
     columnId: number;
     oop: string;
     kind: SlotKind;
     index: number;
     keyOop?: string;
-  }): void {
+  }): Promise<void> {
     const oop = BigInt(msg.oop);
     const key = this.slotKey(oop, msg.kind, msg.index, msg.keyOop);
     const original = this.undoOriginals.get(key);
     if (original === undefined) {
-      this.postSlotResult(msg.columnId, false, 'No original value recorded for this slot.');
+      await this.postSlotResult(msg.columnId, oop, {
+        ok: false,
+        error: 'No original value recorded for this slot.',
+      });
       return;
     }
-    const busy = this.busyError();
-    if (busy) {
-      this.postSlotResult(msg.columnId, false, busy);
-      return;
-    }
-    try {
-      // Write the original OOP straight back — never re-evaluate. Pins stay:
-      // the user can edit and revert the same slot repeatedly.
-      this.writeSlot(oop, msg.kind, msg.index, msg.keyOop, original);
+    // The original object itself goes back — nothing is re-evaluated. It stays
+    // held: the user can edit and revert the same slot again.
+    const result = await edits.restoreSlot(
+      this.editExecutor(),
+      oop,
+      this.slotRef(msg.kind, msg.index, msg.keyOop),
+      original,
+    );
+    if (result.ok) {
       this.undoDirty.delete(key);
-      this.postSlotResult(msg.columnId, true);
-    } catch (e: unknown) {
-      const message = e instanceof Error ? e.message : String(e);
-      logError(this.sessionId, message);
-      this.postSlotResult(msg.columnId, false, message);
+      autoCommitAfterWrite(this.session, 'Inspector value revert');
     }
-  }
-
-  /**
-   * Remember what a slot held before its first edit, pinning the value against
-   * garbage collection unless it's an immediate. Without the pin the object
-   * could be scavenged and its OOP number reused, so a later revert would
-   * restore a different object entirely.
-   */
-  private captureOriginal(oop: bigint, kind: SlotKind, index: number, keyOop?: string): void {
-    const key = this.slotKey(oop, kind, index, keyOop);
-    if (this.undoOriginals.has(key)) return; // keep the FIRST original
-    let original: bigint;
-    try {
-      original =
-        kind === 'instvar'
-          ? debug.getInstVarOop(this.session, oop, index)
-          : kind === 'indexed'
-            ? debug.getIndexedVarOop(this.session, oop, index)
-            : debug.getDictionaryValueOop(this.session, oop, BigInt(keyOop!));
-    } catch {
-      return; // unreadable slot — offer no revert rather than a wrong one
-    }
-    this.undoOriginals.set(key, original);
-    if (!debug.isSpecialOop(this.session, original)) {
-      try {
-        pins.pinObject(this.session, original);
-        this.undoPinned.push(original);
-      } catch (e: unknown) {
-        // Couldn't pin it: drop the record rather than offer a revert that might
-        // restore whatever reused the OOP.
-        this.undoOriginals.delete(key);
-        logError(this.sessionId, e instanceof Error ? e.message : String(e));
-      }
-    }
-  }
-
-  private writeSlot(
-    oop: bigint,
-    kind: SlotKind,
-    index: number,
-    keyOop: string | undefined,
-    valueOop: bigint,
-  ): void {
-    if (kind === 'instvar') debug.setInstVar(this.session, oop, index, valueOop);
-    else if (kind === 'indexed') debug.setIndexedVar(this.session, oop, index, valueOop);
-    else debug.setDictionaryValue(this.session, oop, BigInt(keyOop!), valueOop);
-    autoCommitAfterWrite(this.session, 'Inspector value edit');
+    await this.postSlotResult(msg.columnId, oop, result);
   }
 
   /**
    * A successful write leaves every printString and OOP on the tab stale — the
-   * slot now points at a different object — so the webview re-fetches rather
+   * slot now points at a different object — and the object's own print with
+   * them, so it carries the header, re-read, and the webview re-fetches rather
    * than patching the one row.
    */
-  private postSlotResult(columnId: number, ok: boolean, error?: string): void {
-    this.panel.webview.postMessage({ command: 'setSlotResult', columnId, ok, error });
+  private async postSlotResult(columnId: number, oop: bigint, result: EditResult): Promise<void> {
+    const header = result.ok ? await fetchObjectHeaderAsync(this.editExecutor(), oop) : null;
+    if (this.disposed) return;
+    this.panel.webview.postMessage({
+      command: 'setSlotResult',
+      columnId,
+      ok: result.ok,
+      error: result.ok ? undefined : result.error,
+      header: header ?? undefined,
+    });
   }
 
-  private releasePins(): void {
-    if (this.undoPinned.length === 0) return;
-    try {
-      pins.unpinObjects(this.session, this.undoPinned);
-    } catch {
-      // Best effort — the session may already be gone.
+  private addedTo(oop: bigint): { elements: bigint[]; keys: bigint[] } {
+    let added = this.added.get(String(oop));
+    if (!added) {
+      added = { elements: [], keys: [] };
+      this.added.set(String(oop), added);
     }
-    this.undoPinned = [];
+    return added;
+  }
+
+  /**
+   * Stop offering a revert on every position from `from` on: an insert or a
+   * removal there moved each of them, so a recorded original would go back
+   * into the wrong slot.
+   */
+  private forgetPositionsFrom(oop: bigint, from: number): void {
+    const prefix = `${oop}:indexed:`;
+    for (const key of [...this.undoOriginals.keys()]) {
+      if (key.startsWith(prefix) && Number(key.slice(prefix.length)) >= from) {
+        this.undoOriginals.delete(key);
+        this.undoDirty.delete(key);
+      }
+    }
+  }
+
+  /** Stop offering any revert on a key that is gone. */
+  private forgetKey(oop: bigint, keyOop: bigint): void {
+    const key = this.slotKey(oop, 'entry', 0, String(keyOop));
+    this.undoOriginals.delete(key);
+    this.undoDirty.delete(key);
+    const added = this.added.get(String(oop));
+    if (added) added.keys = added.keys.filter((k) => k !== keyOop);
+  }
+
+  /** Stop offering to take back one add of `element`. */
+  private forgetAddedElement(oop: bigint, element: bigint): void {
+    const added = this.added.get(String(oop));
+    if (!added) return;
+    const at = added.elements.lastIndexOf(element);
+    if (at >= 0) added.elements.splice(at, 1);
+  }
+
+  private async addElement(msg: { columnId: number; oop: string; expression: string }) {
+    const oop = BigInt(msg.oop);
+    const result = await edits.addElement(this.editExecutor(), oop, msg.expression, this.holdIn);
+    if (result.ok) {
+      this.holding = true;
+      // An append moves nothing; an insert (a SortedCollection) moves every row after it.
+      if (result.position > 0) this.forgetPositionsFrom(oop, result.position);
+      this.addedTo(oop).elements.push(result.addedOop);
+    }
+    await this.postStructureResult(msg.columnId, oop, result, 'Inspector add');
+  }
+
+  private async addEntry(msg: {
+    columnId: number;
+    oop: string;
+    keyExpression: string;
+    valueExpression: string;
+  }) {
+    const oop = BigInt(msg.oop);
+    const result = await edits.addEntry(
+      this.editExecutor(),
+      oop,
+      msg.keyExpression,
+      msg.valueExpression,
+      this.holdIn,
+    );
+    if (result.ok) {
+      this.holding = true;
+      this.addedTo(oop).keys.push(result.keyOop);
+    }
+    await this.postStructureResult(msg.columnId, oop, result, 'Inspector add');
+  }
+
+  /**
+   * Remove one element or key, once the user has confirmed it. A removal
+   * offers no revert, so the confirmation says what undoes it instead: nothing,
+   * once auto-commit has committed it; Abort, otherwise.
+   */
+  private async removeRow(msg: {
+    columnId: number;
+    oop: string;
+    by: 'index' | 'element' | 'key';
+    index: number;
+    rowOop?: string;
+    keyOop?: string;
+    description: string;
+    from: string;
+    committed?: boolean;
+  }): Promise<void> {
+    const detail =
+      msg.committed === false
+        ? "Nothing can undo this: the Inspector can't put back what you remove, and Abort leaves alone a collection that has never been committed."
+        : getAutoCommitStatus(this.sessionId) === 'on'
+          ? "Auto-commit is on, so the removal is committed at once and can't be undone."
+          : "The Inspector can't put back what you remove. Abort undoes the removal, but it also undoes every other change you haven't committed.";
+    const choice = await vscode.window.showWarningMessage(
+      `Remove ${msg.description} from this ${msg.from}?`,
+      { modal: true, detail },
+      'Remove',
+    );
+    if (choice !== 'Remove' || this.disposed) return;
+    await this.whileWriting(() => this.remove(msg));
+  }
+
+  private async remove(msg: {
+    columnId: number;
+    oop: string;
+    by: 'index' | 'element' | 'key';
+    index: number;
+    rowOop?: string;
+    keyOop?: string;
+  }): Promise<void> {
+    const oop = BigInt(msg.oop);
+    const exec = this.editExecutor();
+    const result =
+      msg.by === 'key'
+        ? await edits.removeEntry(exec, oop, BigInt(msg.keyOop!))
+        : await edits.removeElement(
+            exec,
+            oop,
+            msg.by === 'index' ? { index: msg.index } : { elementOop: BigInt(msg.rowOop!) },
+          );
+    if (result.ok) {
+      if (msg.by === 'key') this.forgetKey(oop, BigInt(msg.keyOop!));
+      else {
+        if (msg.by === 'index') this.forgetPositionsFrom(oop, msg.index);
+        if (msg.rowOop !== undefined) this.forgetAddedElement(oop, BigInt(msg.rowOop));
+      }
+    }
+    await this.postStructureResult(msg.columnId, oop, result, 'Inspector remove');
+  }
+
+  /** Take back an add: the very object added, or the key. */
+  private async revertAdd(msg: {
+    columnId: number;
+    oop: string;
+    rowOop?: string;
+    keyOop?: string;
+  }): Promise<void> {
+    const oop = BigInt(msg.oop);
+    const exec = this.editExecutor();
+    let result: EditResult;
+    if (msg.keyOop !== undefined) {
+      const keyOop = BigInt(msg.keyOop);
+      result = await edits.revertAddedEntry(exec, oop, keyOop);
+      if (result.ok) this.forgetKey(oop, keyOop);
+    } else {
+      const element = BigInt(msg.rowOop!);
+      const reverted = await edits.revertAddedElement(exec, oop, element);
+      // Taken back, or no longer there to take back: either way, offer it no more.
+      this.forgetAddedElement(oop, element);
+      if (reverted.ok && reverted.position > 0) this.forgetPositionsFrom(oop, reverted.position);
+      result = reverted;
+    }
+    await this.postStructureResult(msg.columnId, oop, result, 'Inspector add revert');
+  }
+
+  /**
+   * Answer a change to what a collection holds. Its print and count have
+   * changed, and so may the tabs it gets, so a success carries the object's
+   * header, re-read.
+   */
+  private async postStructureResult(
+    columnId: number,
+    oop: bigint,
+    result: EditResult,
+    what: string,
+  ): Promise<void> {
+    if (!result.ok) {
+      if (!this.disposed) {
+        this.panel.webview.postMessage({
+          command: 'structureResult',
+          columnId,
+          ok: false,
+          error: result.error,
+        });
+      }
+      return;
+    }
+    autoCommitAfterWrite(this.session, what);
+    const header = await fetchObjectHeaderAsync(this.editExecutor(), oop);
+    if (this.disposed) return;
+    this.panel.webview.postMessage({
+      command: 'structureResult',
+      columnId,
+      ok: true,
+      header: header ?? undefined,
+    });
+  }
+
+  /**
+   * Let go of what the stone holds for this panel's reverts, once the panel is
+   * closed and nothing it started still holds the session, which would refuse
+   * the release. Best effort: the session may already be gone, and its
+   * SessionTemps go with it.
+   */
+  private releaseWhenIdle(): void {
+    if (!this.disposed || this.printsInFlight > 0 || this.writesInFlight > 0) return;
+    // Asking a busy session would only be refused, with a notice about a run the
+    // user did not start here; what is held then lives until the session ends.
+    if (this.session.isBusy()) return;
+    if (this.rootClaimed) {
+      this.rootClaimed = false;
+      try {
+        pins.unpinObjects(this.session, [this.rootOop]);
+      } catch {
+        // Best effort, as above.
+      }
+    }
+    if (!this.holding) return;
+    this.holding = false;
     this.undoOriginals.clear();
     this.undoDirty.clear();
+    this.added.clear();
+    edits.releaseHeld(this.editExecutor(), this.holdIn).catch(() => {});
+  }
+
+  /**
+   * Claim the root object in the session's export set. Inspect It's answer
+   * arrives there and nothing else ever took it out, so every Inspect It kept
+   * its object alive until logout. The claim is counted (`exportSetPins.ts`), so
+   * closing the panel releases the object only when no other holder — another
+   * Inspector on the same object, a debugger's revert — still claims it. An
+   * immediate is never in the export set; if the claim can't be made, the panel
+   * simply doesn't release.
+   */
+  private claimRoot(): void {
+    try {
+      if (debug.isSpecialOop(this.session, this.rootOop)) return;
+      pins.pinObject(this.session, this.rootOop);
+      this.rootClaimed = true;
+    } catch (e: unknown) {
+      logError(this.sessionId, e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  // ── After an abort ───────────────────────────────────
+
+  /**
+   * See {@link refreshForSession}. Reverts on objects that are committed are
+   * dropped first, so the rows read again no longer offer them; if the stone
+   * can't say which those are, every revert is kept rather than guessed at.
+   */
+  private async afterViewReplaced(): Promise<void> {
+    const recordedOn = new Set<bigint>();
+    for (const key of this.undoOriginals.keys()) recordedOn.add(BigInt(key.split(':')[0]));
+    for (const oop of this.added.keys()) recordedOn.add(BigInt(oop));
+    if (recordedOn.size > 0) {
+      try {
+        const committed = await edits.committedAmong(this.readExecutor(), [...recordedOn]);
+        for (const oop of committed) this.forgetEverythingOn(oop);
+      } catch (e: unknown) {
+        logError(this.sessionId, e instanceof Error ? e.message : String(e));
+      }
+    }
+    if (!this.disposed) this.panel.webview.postMessage({ command: 'rereadAll' });
+  }
+
+  /** Stop offering any revert on `oop`. */
+  private forgetEverythingOn(oop: bigint): void {
+    const prefix = `${oop}:`;
+    for (const key of [...this.undoOriginals.keys()]) {
+      if (key.startsWith(prefix)) {
+        this.undoOriginals.delete(key);
+        this.undoDirty.delete(key);
+      }
+    }
+    this.added.delete(String(oop));
+  }
+
+  /**
+   * Read each column the webview listed again: its header, which may have a new
+   * count and print, then the tab it shows, to the rows it had. The header read
+   * queues behind the rest of the abort's refresh rather than being refused by
+   * it; the tab read follows straight on, while the session is free.
+   */
+  private async rereadColumns(
+    columns: { columnId: number; oop: string; tab: string; through: number }[],
+  ): Promise<void> {
+    for (const column of columns) {
+      const oop = BigInt(column.oop);
+      const header = await fetchObjectHeaderAsync(this.readExecutor(), oop);
+      if (this.disposed) return;
+      this.panel.webview.postMessage({
+        command: 'columnReread',
+        columnId: column.columnId,
+        oop: column.oop,
+        header: header ?? undefined,
+      });
+      this.rereadTab(column.columnId, oop, column.tab, column.through);
+    }
+  }
+
+  private rereadTab(columnId: number, oop: bigint, tab: string, through: number): void {
+    if (tab === 'print') {
+      void this.postPrintTab(columnId, oop);
+      return;
+    }
+    if (!['slots', 'items', 'entries', 'bytes', 'meta'].includes(tab)) return;
+    try {
+      this.postTabData(columnId, oop, tab as TabName, 1, false, through);
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : String(e);
+      logError(this.sessionId, message);
+      this.postTabFailed(columnId, oop, tab as TabName, message);
+    }
+  }
+
+  /** Reads that wait their turn behind other queued queries rather than being refused. */
+  private readExecutor() {
+    return queuedNbQueryExecutorUsing(this.session, 'GemStone: Reading the object…');
   }
 
   // ── Evaluation pane ──────────────────────────────────
@@ -976,6 +1366,10 @@ export class BasicInspector {
       border: 1px solid var(--vscode-focusBorder); padding: 1px 3px;
     }
     .edit-error { color: var(--vscode-errorForeground); font-size: 0.85em; padding: 3px 8px; }
+    .add-row td { white-space: normal; max-width: none; padding: 4px 6px; }
+    .add-row .row-editor { display: block; margin-bottom: 3px; }
+    textarea.row-editor { resize: vertical; }
+    .empty-row td { color: var(--vscode-descriptionForeground); font-style: italic; }
     /* ── Bytes ───────────────────────────────── */
     /* The dump is column-aligned by spaces, so they have to survive. */
     .bytes {
@@ -1155,6 +1549,7 @@ export class BasicInspector {
     <div class="ctx-item" data-action="dive">Dive Here</div>
     <div class="ctx-sep"></div>
     <div class="ctx-item" data-action="edit">Edit Value…</div>
+    <div class="ctx-item" data-action="remove">Remove…</div>
     <div class="ctx-sep"></div>
     <div class="ctx-item" data-action="copyValue">Copy printString</div>
     <div class="ctx-item" data-action="copyOop">Copy OOP</div>
@@ -1209,5 +1604,9 @@ function unreadableHeader(): ObjectHeader {
     isDictionary: false,
     printString: '<could not read this object>',
     sizeUnit: '',
+    writable: false,
+    addKind: '',
+    removeKind: '',
+    committed: false,
   };
 }

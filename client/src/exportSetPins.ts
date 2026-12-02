@@ -3,19 +3,22 @@
  *
  * `GciTsSaveObjs` / `GciTsReleaseObjs` work on a set that is **not**
  * ref-counted: saving the same OOP twice adds one entry, and the first release
- * drops it. That is fine for a lone holder and wrong the moment there are two,
- * which on one session is the normal case — the debugger's variable-revert
- * bookkeeping and a basic Inspector's slot-revert bookkeeping coexist whenever
- * "Inspect" on a frame variable opens an inspector on the debugger's own
- * session, and both store the OOP a slot held before its first edit. Nothing
- * stops the two from storing the SAME object: an aliased receiver, a shared
+ * drops it. That is fine for a lone holder and wrong the moment there are two:
+ * one session can have a debugger panel open on each of several halted
+ * processes, each storing the OOP a variable held before its first edit, and
+ * several Inspectors, each claiming the object it was opened on. Nothing stops
+ * two of them from holding the SAME object: an aliased receiver, a shared
  * collection, the same global reached two ways.
  *
  * Left on raw GCI calls, whichever holder let go first would unpin the object
- * the other still depended on — a step or resume clears the debugger's undo
+ * the other still depended on — a step or resume clears a debugger's undo
  * state and releases its originals — and once that OOP was scavenged and its
- * number reused, the inspector's revert would write the stored number into
+ * number reused, the other's revert would write the stored number into
  * whatever unrelated object now answered to it.
+ *
+ * The tabbed Inspector claims only its root object here, so closing it can
+ * release Inspect It's answer; what it keeps for its reverts it holds in
+ * SessionTemps instead (`basicInspector/queries/inspectorEditQueries.ts`).
  *
  * So both hold their pins through here: the stone is asked to save an OOP when
  * the FIRST holder claims it and to release it when the LAST one lets go. The
