@@ -52,7 +52,7 @@ type OmniInbound =
   | { command: 'query'; value: string }
   | { command: 'setScope'; scopeId: OmniConfig['enabledCategories'][number] | null }
   | { command: 'toggleCase' }
-  | { command: 'toggleRegex' }
+  | { command: 'toggleRegex'; scopeId?: OmniConfig['enabledCategories'][number] | null }
   | { command: 'submit'; value: string }
   | { command: 'togglePin' }
   | { command: 'loadMore' }
