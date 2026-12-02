@@ -142,4 +142,33 @@ describe('Methods pane filter button', () => {
     // gets reported (see beginFilter).
     expect(src).toContain('registerCommand(`${viewId}.filter`, () => ctl.beginFilter(viewId))');
   });
+
+  describe('closing it for a GemStone Search jump', () => {
+    const withMethodsPane = (visible: boolean) => {
+      const ctl = makeController();
+      const view = () => ({ reveal: vi.fn(), selection: [], description: '', visible: true });
+      ctl.setViews({
+        dict: view(),
+        category: view(),
+        klass: view(),
+        hierarchy: view(),
+        method: { ...view(), visible },
+      } as never);
+      return ctl;
+    };
+
+    it('focuses the Methods pane before closing the box, so the box that closes is its own', async () => {
+      await withMethodsPane(true).closeMethodsFindBox();
+
+      const run = commandsRun();
+      expect(run.slice(-2)).toEqual([`${METHODS}.focus`, 'list.closeFind']);
+    });
+
+    it('leaves a collapsed Methods pane collapsed, touching nothing', async () => {
+      await withMethodsPane(false).closeMethodsFindBox();
+
+      expect(commandsRun()).not.toContain(`${METHODS}.focus`);
+      expect(commandsRun()).not.toContain('list.closeFind');
+    });
+  });
 });

@@ -34,6 +34,8 @@ import * as queries from './browserQueries';
 import { unboundHierarchyMarker, unboundHierarchyTooltip } from './hierarchyBinding';
 import { isRunning, NbCancelledError, RUN_IN_PROGRESS_MESSAGE, stoppedRunHolds } from './nbRunner';
 import { SESSION_BUSY_MESSAGE } from './gciLibraryError';
+import { RetryWhenFree } from './retryWhenFree';
+import { messageOf } from './messageOf';
 import { ALL_METHODS_CATEGORY, SESSION_METHODS_CATEGORY } from './systemBrowser';
 import {
   escapeSelectorSlashes,
@@ -200,6 +202,7 @@ import {
 import type { ReverseRenameKind } from './refactoring/queries/previewUndoRefactoring';
 import { explorerRowUri } from './activeEditorDecoration';
 import { compareNames } from './methodOrder';
+import { classScopeSeed } from './methodReference';
 
 const VIEW_DICTS = 'gemstoneExplorerDicts';
 const VIEW_CATEGORIES = 'gemstoneExplorerCategories';
@@ -207,6 +210,14 @@ const VIEW_CLASSES = 'gemstoneExplorerClasses';
 const VIEW_METHODS = 'gemstoneExplorerMethods';
 // Panes that support the live filter (the Hierarchy pane doesn't).
 const EXPLORER_VIEWS = [VIEW_DICTS, VIEW_CATEGORIES, VIEW_CLASSES, VIEW_METHODS];
+
+/** Shown in the Dictionaries pane while a run refuses to let it be read. */
+export const RUN_HOLDS_DICTIONARIES_MESSAGE =
+  'A run is using this session. The dictionaries are read once it ends. ' +
+  'To stop the run, use its progress notification or the debugger.';
+
+/** A read a run refused, read again once the session is free. */
+type RefusedRead = 'dictionaries' | 'defaultDictionary' | 'rowDetails' | 'hierarchy' | 'refresh';
 
 // Button on a rename-failure notification; reveals the channel holding the full list.
 
@@ -1208,6 +1219,21 @@ const noClassRowMetadata = (): ClassRowMetadata => ({
   classVersions: new Map(),
 });
 
+// `read`'s answer. When a run refuses it, what `kept` answers (what is already shown for the same
+// target, if anything) or else `empty`, with `refused` set. Any other failure answers `empty`.
+function readOrKeep<T>(
+  read: () => T,
+  kept: () => T | undefined,
+  empty: () => T,
+): { value: T; refused: boolean } {
+  try {
+    return { value: read(), refused: false };
+  } catch (e) {
+    const refused = queries.isBusyRefusal(e);
+    return { value: (refused ? kept() : undefined) ?? empty(), refused };
+  }
+}
+
 // `read`'s answer, or an empty map when it fails for any reason but a busy session. A
 // busy refusal says nothing about the answer, so it is thrown for the caller to keep what
 // it has.
@@ -1306,6 +1332,19 @@ export class ExplorerController {
     map: Map<string, queries.MethodInstVarAccess>;
   };
   private views?: ExplorerViews;
+  // Per session, the reads a run refused that nothing has read since. Read again once the
+  // session is free; a click or a refresh that reads one in the meantime takes it off.
+  private readonly refusedReads = new Map<number, Set<RefusedRead>>();
+  private readonly retryWhenFree: RetryWhenFree;
+  // The names the Dictionaries pane last showed, kept on screen while a run refuses a redraw.
+  private shownDictionaries?: { sessionId: number; names: string[] };
+  // The dictionary the class rows' details were read for, and the class and dictionary the
+  // Hierarchy pane's rows were read for: a read a run refuses keeps them only for the same target.
+  private rowDetailsDictIndex: number | undefined;
+  private hierarchyFor: { className: string | undefined; dictIndex: number | undefined } = {
+    className: undefined,
+    dictIndex: undefined,
+  };
   // Classes whose own Hierarchy row the user collapsed (see revealHierarchySelf), by dictionary and
   // name: the row's id also carries its chain position, which changes with the class selected.
   // Cleared by reset(): a dictionary position means nothing in another session.
@@ -1537,7 +1576,12 @@ export class ExplorerController {
      *  the one they cannot see — a class or method created by executing code in a
      *  workspace, which the stone announces to nobody. */
     private readonly onImageReread?: () => void,
-  ) {}
+  ) {
+    this.retryWhenFree = new RetryWhenFree(sessionManager, {
+      retry: (id) => this.readAgain(id),
+      gone: (id) => this.refusedReads.delete(id),
+    });
+  }
 
   /**
    * True when SUnit would run this selector of the class the Methods pane is
@@ -1811,6 +1855,15 @@ export class ExplorerController {
     this.setFilterState(viewId, undefined);
   }
 
+  // A jump the user asked for (GemStone Search, Reveal in GemStone Explorer) must land on a row
+  // they can see. A switch to another class clears the filter anyway; this covers the class already
+  // shown. A plain tab switch keeps the filter: the user didn't ask to leave it.
+  private clearMethodsFilterHiding(isMeta: boolean, selector: string): void {
+    const filter = this.filters.get(VIEW_METHODS);
+    if (filter !== undefined && !this.methodMatchesFilter(isMeta, selector, filter))
+      this.clearFilter(VIEW_METHODS);
+  }
+
   private clearFilters(...viewIds: string[]): void {
     for (const id of viewIds) this.setFilterState(id, undefined);
   }
@@ -1834,6 +1887,17 @@ export class ExplorerController {
     this.commitFilterInput();
     await vscode.commands.executeCommand(`${viewId}.focus`);
     await vscode.commands.executeCommand('list.find');
+  }
+
+  // The Methods pane's find box (see openPaneFindWidget) can hide the row a GemStone Search jump
+  // is about to reveal. Nothing tells us whether it is open, so a jump closes it regardless;
+  // `list.closeFind` on a list with no box open does nothing. Skipped when the Methods pane is
+  // collapsed: focusing it would expand it.
+  async closeMethodsFindBox(): Promise<void> {
+    await this.showExplorerAndWait();
+    if (!this.views?.method.visible) return;
+    await vscode.commands.executeCommand(`${VIEW_METHODS}.focus`);
+    await vscode.commands.executeCommand('list.closeFind');
   }
 
   // Open a live filter input for a pane: prefix match, '*' wildcard. Typing
@@ -1927,13 +1991,9 @@ export class ExplorerController {
     this.state.selectedIsMeta = undefined;
     this.state.selectedMethodCategory = undefined;
     this.classCategoryEntries = [];
-    this.definedIvarCounts = new Map();
-    this.classVersions = new Map();
-    this.forgetClassRows();
-    this.definedClassVarCounts = new Map();
+    this.commitClassRowMetadata(noClassRowMetadata(), undefined);
     this.envLines = [];
-    this.hierChain = [];
-    this.hierSubs = [];
+    this.commitHierarchy(noHierarchy(), undefined, undefined);
     this.hierarchyCollapsedByUser.clear();
     this.newClassCategories.clear();
     this.newMethodCategories.instance.clear();
@@ -1960,20 +2020,24 @@ export class ExplorerController {
   // current selection (the manual Refresh button uses refreshRetainingSelection,
   // which does NOT call this). Lets a freshly-connected session land on a populated
   // dictionary instead of empty class/category panes. No-op without a session or
-  // dictionaries.
+  // dictionaries. A run refusing it selects one once the run ends, unless the user has.
   private autoSelectDefaultDict(): void {
     const session = this.session();
     if (session === undefined) return;
     let names: string[];
     try {
       names = queries.getDictionaryNames(session);
-    } catch {
+    } catch (e) {
+      if (queries.isBusyRefusal(e)) this.readAgainOnceFree('defaultDictionary');
       return;
     }
     const i = defaultDictionaryIndex(names);
     if (i < 0) return;
     const item = new DictItem(names[i], i + 1);
-    this.selectDict(item);
+    if (!this.unlessBusy(() => this.selectDict(item))) {
+      this.readAgainOnceFree('defaultDictionary');
+      return;
+    }
     // A cascade: selecting the dictionary above is what populates the panes, and
     // the reveal only scrolls the row into sight -- worth nothing to someone not
     // looking at it, and worth less than the sidebar being yanked away from what
@@ -2033,6 +2097,10 @@ export class ExplorerController {
       }
       currentDictIndex = pos;
       this.state.dictIndex = currentDictIndex;
+      // The same dictionary at a new position: what was read for it still describes it.
+      if (this.rowDetailsDictIndex === dictIndex) this.rowDetailsDictIndex = pos;
+      if (this.hierarchyFor.dictIndex === dictIndex)
+        this.hierarchyFor = { ...this.hierarchyFor, dictIndex: pos };
     } catch {
       /* keep the retained index if the dictionary list can't be read */
     }
@@ -2043,19 +2111,17 @@ export class ExplorerController {
     let listingRead = true;
     try {
       this.classCategoryEntries = queries.getClassesWithCategory(session, currentDictIndex);
-    } catch {
+      this.readSinceRefused('refresh');
+    } catch (e) {
       listingRead = false; /* keep stale on failure */
+      if (queries.isBusyRefusal(e)) this.readAgainOnceFree('refresh');
     }
     // Expanded class rows are read again when next expanded, whatever the reads below find:
     // what they remembered is exactly what a refresh distrusts.
     this.forgetClassRows();
     if (listingRead) {
       // The rows' details describe the listing, so they are re-read only with it.
-      try {
-        this.commitClassRowMetadata(this.fetchClassRowMetadata(currentDictIndex));
-      } catch {
-        /* a busy session refused it: keep stale */
-      }
+      this.loadClassRowMetadata();
       // Only against a listing that was actually re-read: a failed fetch leaves the stale
       // one, which says nothing about what is bound now.
       this.dropVanishedSelection();
@@ -2072,11 +2138,7 @@ export class ExplorerController {
       } catch {
         /* keep stale on failure */
       }
-      try {
-        this.commitHierarchy(this.fetchHierarchy(stillSelected));
-      } catch {
-        /* a busy session refused it: keep stale */
-      }
+      this.loadHierarchy();
     }
 
     this.dictProvider.refresh();
@@ -2186,15 +2248,15 @@ export class ExplorerController {
     this.state.selectedIsMeta = undefined;
     this.state.selectedMethodCategory = undefined;
     this.envLines = [];
-    this.hierChain = [];
-    this.hierSubs = [];
+    this.readSinceRefused('defaultDictionary');
+    this.commitHierarchy(noHierarchy(), undefined, item.dictIndex);
     this.newClassCategories.clear();
     this.newMethodCategories.instance.clear();
     this.newMethodCategories.meta.clear();
     this.pendingNewMethod = undefined;
     this.clearFilters(VIEW_CATEGORIES, VIEW_CLASSES, VIEW_METHODS);
     this.classCategoryEntries = entries;
-    this.commitClassRowMetadata(metadata);
+    this.commitClassRowMetadata(metadata, item.dictIndex);
     this.categoryProvider.refresh();
     this.classProvider.refresh();
     this.hierarchyProvider.refresh();
@@ -2471,7 +2533,7 @@ export class ExplorerController {
     this.pendingNewMethod = undefined;
     this.clearFilters(VIEW_METHODS);
     this.envLines = envLines;
-    this.commitHierarchy(hierarchy);
+    this.commitHierarchy(hierarchy, item.className, this.state.dictIndex);
     this.methodProvider.refresh();
     this.hierarchyProvider.refresh();
     if (revealHierarchy) void this.revealHierarchySelf();
@@ -3006,18 +3068,34 @@ export class ExplorerController {
 
   // Fetch the selected class's superclass chain + immediate subclasses.
   private loadHierarchy(): void {
-    let hierarchy: ClassHierarchy;
-    try {
-      hierarchy = this.fetchHierarchy(this.state.className);
-    } catch {
-      hierarchy = noHierarchy();
-    }
-    this.commitHierarchy(hierarchy);
+    const { className, dictIndex } = this.state;
+    const lineage = this.readHierarchy(className, dictIndex);
+    this.commitHierarchy(lineage.value, className, dictIndex);
+    if (lineage.refused) this.readAgainOnceFree('hierarchy');
   }
 
-  private commitHierarchy(hierarchy: ClassHierarchy): void {
+  // The Hierarchy pane's rows for `className` in dictionary `dictIndex`; see readOrKeep.
+  private readHierarchy(className: string | undefined, dictIndex: number | undefined) {
+    const shown = this.hierarchyFor;
+    return readOrKeep(
+      () => this.fetchHierarchy(className, dictIndex),
+      () =>
+        shown.className === className && shown.dictIndex === dictIndex
+          ? { chain: this.hierChain, subs: this.hierSubs }
+          : undefined,
+      noHierarchy,
+    );
+  }
+
+  private commitHierarchy(
+    hierarchy: ClassHierarchy,
+    className: string | undefined,
+    dictIndex: number | undefined,
+  ): void {
     this.hierChain = hierarchy.chain;
     this.hierSubs = hierarchy.subs;
+    this.hierarchyFor = { className, dictIndex };
+    this.readSinceRefused('hierarchy');
   }
 
   // The Hierarchy pane's rows for `className` in the selected dictionary. A read a busy
@@ -3309,13 +3387,26 @@ export class ExplorerController {
   // A failed probe leaves the maps empty rather than breaking navigation — classes
   // just render flat and untagged.
   private loadClassRowMetadata(): void {
-    let metadata: ClassRowMetadata;
-    try {
-      metadata = this.fetchClassRowMetadata(this.state.dictIndex);
-    } catch {
-      metadata = noClassRowMetadata();
-    }
-    this.commitClassRowMetadata(metadata);
+    const { dictIndex } = this.state;
+    const rowDetails = this.readClassRowMetadata(dictIndex);
+    this.commitClassRowMetadata(rowDetails.value, dictIndex);
+    if (rowDetails.refused) this.readAgainOnceFree('rowDetails');
+  }
+
+  // Dictionary `dictIndex`'s row metadata; see readOrKeep.
+  private readClassRowMetadata(dictIndex: number | undefined) {
+    return readOrKeep(
+      () => this.fetchClassRowMetadata(dictIndex),
+      () =>
+        this.rowDetailsDictIndex === dictIndex
+          ? {
+              definedIvarCounts: this.definedIvarCounts,
+              definedClassVarCounts: this.definedClassVarCounts,
+              classVersions: this.classVersions,
+            }
+          : undefined,
+      noClassRowMetadata,
+    );
   }
 
   // The row metadata of dictionary `dictIndex`. A read a busy session refused is thrown;
@@ -3333,7 +3424,9 @@ export class ExplorerController {
     };
   }
 
-  private commitClassRowMetadata(metadata: ClassRowMetadata): void {
+  private commitClassRowMetadata(metadata: ClassRowMetadata, dictIndex: number | undefined): void {
+    this.rowDetailsDictIndex = dictIndex;
+    this.readSinceRefused('rowDetails');
     this.forgetClassRows();
     this.definedIvarCounts = metadata.definedIvarCounts;
     this.definedClassVarCounts = metadata.definedClassVarCounts;
@@ -3443,6 +3536,80 @@ export class ExplorerController {
     } finally {
       settled();
     }
+  }
+
+  /**
+   * The Dictionaries pane's names. VS Code redraws the pane by itself, so a run refusing
+   * the read says so in the pane rather than in a notice, keeps the names it showed for
+   * this session, and reads them again once the run ends. Undefined with no session.
+   */
+  dictionaryNamesToShow(): string[] | undefined {
+    const session = this.session();
+    let names: string[] | undefined;
+    let message: string | undefined;
+    if (session) {
+      names = [];
+      try {
+        names = queries.quietly(() => queries.getDictionaryNames(session));
+        this.shownDictionaries = { sessionId: session.id, names };
+        this.readSinceRefused('dictionaries');
+      } catch (e) {
+        if (!queries.isBusyRefusal(e)) throw e;
+        if (this.shownDictionaries?.sessionId === session.id) names = this.shownDictionaries.names;
+        message = RUN_HOLDS_DICTIONARIES_MESSAGE;
+        this.readAgainOnceFree('dictionaries');
+      }
+    }
+    if (this.views) this.views.dict.message = message;
+    return names;
+  }
+
+  dispose(): void {
+    this.retryWhenFree.dispose();
+  }
+
+  // The selected session refused `read` because a run holds it: read it again once it is free.
+  private readAgainOnceFree(read: RefusedRead): void {
+    const session = this.session();
+    if (!session) return;
+    let reads = this.refusedReads.get(session.id);
+    if (!reads) this.refusedReads.set(session.id, (reads = new Set()));
+    reads.add(read);
+    this.retryWhenFree.refused(session.id);
+  }
+
+  private readSinceRefused(read: RefusedRead): void {
+    const session = this.session();
+    if (session) this.refusedReads.get(session.id)?.delete(read);
+  }
+
+  // Reads again what session `id` refused, quietly: a refusal now waits for the next end of
+  // a run. Queued behind a click's reads, so it reads for the selection that click leaves,
+  // and skips what the click has read since.
+  private readAgain(id: number): void {
+    void this.inReadOrder(async () => {
+      const reads = this.refusedReads.get(id);
+      this.refusedReads.delete(id);
+      if (!reads || this.session()?.id !== id) return;
+      // A Refresh reads everything below again, and the dictionaries with it.
+      if (reads.has('refresh')) {
+        await queries.quietly(() => this.refreshRetainingSelection({ reveal: false }));
+        return;
+      }
+      queries.quietly(() => {
+        if (reads.has('defaultDictionary') && this.state.dictName === undefined)
+          this.autoSelectDefaultDict();
+        if (reads.has('rowDetails')) {
+          this.loadClassRowMetadata();
+          this.classProvider.refresh();
+        }
+        if (reads.has('hierarchy')) {
+          this.loadHierarchy();
+          this.hierarchyProvider.refresh();
+        }
+      });
+      if (reads.has('dictionaries')) this.dictProvider.refresh();
+    }).catch((e: unknown) => logWarning(`Explorer read after a run failed: ${messageOf(e)}`));
   }
 
   // Rename this instance variable across its defining class and every subclass,
@@ -6984,23 +7151,17 @@ export class ExplorerController {
       );
       return;
     }
-    let metadata: ClassRowMetadata;
-    try {
-      metadata = this.fetchClassRowMetadata(dictIndex);
-    } catch {
-      metadata = noClassRowMetadata();
-    }
-    let hierarchy: ClassHierarchy;
-    try {
-      hierarchy = this.fetchHierarchy(className, dictIndex);
-    } catch {
-      hierarchy = noHierarchy();
-    }
-    await this.commitReveal(
+    const rowDetails = this.readClassRowMetadata(dictIndex);
+    const lineage = this.readHierarchy(className, dictIndex);
+    const committed = this.commitReveal(
       { dictName, dictIndex, className },
-      { entries, metadata, envLines, hierarchy },
+      { entries, metadata: rowDetails.value, envLines, hierarchy: lineage.value },
       opts,
     );
+    // After the commit, which takes off what it reads; it commits before its first await.
+    if (rowDetails.refused) this.readAgainOnceFree('rowDetails');
+    if (lineage.refused) this.readAgainOnceFree('hierarchy');
+    await committed;
   }
 
   // Puts the panes on a class whose reads are done, and highlights it across them.
@@ -7019,7 +7180,7 @@ export class ExplorerController {
     this.state.dictName = dictName;
     this.state.dictIndex = dictIndex;
     this.classCategoryEntries = entries;
-    this.commitClassRowMetadata(metadata);
+    this.commitClassRowMetadata(metadata, dictIndex);
     const catEntry = this.classCategoryEntries.find((e) => e.className === className);
     // Do NOT pin the pane to the revealed class's OWN category. That filters the Classes pane down
     // to that category -- often a single class -- so the rest of the dictionary looks like it
@@ -7048,7 +7209,7 @@ export class ExplorerController {
     this.newMethodCategories.meta.clear();
     this.pendingNewMethod = undefined;
     this.envLines = envLines;
-    this.commitHierarchy(hierarchy);
+    this.commitHierarchy(hierarchy, className, dictIndex);
     this.clearFilters(VIEW_CATEGORIES, VIEW_CLASSES, VIEW_METHODS);
     this.categoryProvider.refresh();
     this.classProvider.refresh();
@@ -7184,6 +7345,7 @@ export class ExplorerController {
           (i) => i.selector === revealMethod.selector,
         );
         if (info) {
+          if (attributed) this.clearMethodsFilterHiding(revealMethod.isMeta, info.selector);
           await this.revealMethodRow(revealMethod.isMeta, info, {
             keepTreeFocus: opts.keepTreeFocus,
           });
@@ -8615,6 +8777,20 @@ export class ExplorerController {
     await this.createNewMethod(true, this.categoryForNewMethod(true));
   }
 
+  // VS Code gives extensions no access to the pane's own find box, so the class-scoped search
+  // happens in GemStone Search, seeded with the class and the side the pane is showing.
+  async searchClassMethods(): Promise<void> {
+    const className = this.state.className ?? this.selectedClassInTree()?.className;
+    if (className === undefined) {
+      void vscode.window.showWarningMessage('Select a class first.');
+      return;
+    }
+    await vscode.commands.executeCommand(
+      'gemstone.search',
+      classScopeSeed(className, this.showClassMethods),
+    );
+  }
+
   // Open a blank method template for the given side + category. The method only
   // exists once the user saves (compile), so remember what to select and let the
   // post-compile refresh reveal it (see maybeRevealNewMethod).
@@ -9323,10 +9499,9 @@ class DictProvider extends RefreshableProvider<DictItem | FilterChipItem> {
   }
   getChildren(element?: DictItem | FilterChipItem): (DictItem | FilterChipItem)[] {
     if (element) return [];
-    const session = this.ctl.session();
-    if (!session) return [];
-    const rows = queries
-      .getDictionaryNames(session)
+    const names = this.ctl.dictionaryNamesToShow();
+    if (!names) return [];
+    const rows = names
       .map((name, i) => new DictItem(name, i + 1))
       .filter((d) => filterMatches(d.dictName, this.ctl.getFilter(VIEW_DICTS)));
     return withFilterChip(VIEW_DICTS, this.ctl, rows);
@@ -9718,6 +9893,8 @@ export function registerGemStoneExplorer(
   // A run starting or finishing changes what these rows should say, so repaint the
   // three panes that carry test affordances. Cheap — the providers rebuild rows from
   // state already fetched, with no trip to the stone.
+  context.subscriptions.push(ctl);
+
   if (sunit) {
     context.subscriptions.push(
       sunit.onDidChangeResults(() => {
@@ -10565,6 +10742,12 @@ export function registerGemStoneExplorer(
       ctl.newInstanceMethod(),
     ),
     vscode.commands.registerCommand('gemstone.explorer.newClassMethod', () => ctl.newClassMethod()),
+    vscode.commands.registerCommand('gemstone.explorer.searchClassMethods', () =>
+      ctl.searchClassMethods(),
+    ),
+    vscode.commands.registerCommand('gemstone.explorer.closeMethodsFindBox', () =>
+      ctl.closeMethodsFindBox(),
+    ),
     // Indicator / method actions: browse implementors, senders, and the
     // superclass (▲) / subclass (▼) implementations behind the override arrows.
     // Each accepts either the tree item (inline button / right-click) or a

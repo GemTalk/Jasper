@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
-import { parseMethodReference } from '../methodReference';
+import { classScopeSeed, parseClassScope, parseMethodReference } from '../methodReference';
 import { formatFrameForClipboard } from '../debugger/debuggerPanel';
 
 // The GsNMethod strings below were printed by a 3.7.5 stone (`aMethod printString`), and the frame
@@ -169,5 +169,57 @@ describe('parseMethodReference', () => {
     for (const term of ['Foo Bar>>x', '123>>balance']) {
       expect(parseMethodReference(term), term).toBeNull();
     }
+  });
+});
+
+describe('reading a search inside one class (`Object>>add`)', () => {
+  it('reads a class and the start of a selector', () => {
+    expect(parseClassScope('Object>>add')).toEqual({
+      className: 'Object',
+      isMeta: false,
+      selectorPart: 'add',
+    });
+  });
+
+  it('reads the class side', () => {
+    expect(parseClassScope('Object class>>new')).toEqual({
+      className: 'Object',
+      isMeta: true,
+      selectorPart: 'new',
+    });
+  });
+
+  it('accepts nothing after >>, which means every method of the class', () => {
+    expect(parseClassScope(' Object>> ')).toEqual({
+      className: 'Object',
+      isMeta: false,
+      selectorPart: '',
+    });
+  });
+
+  it('ignores a # before the selector part', () => {
+    expect(parseClassScope('Object>>#add')?.selectorPart).toBe('add');
+  });
+
+  it('declines text that is not a class name followed by >>', () => {
+    expect(parseClassScope('add')).toBeNull();
+    expect(parseClassScope('Object')).toBeNull();
+    expect(parseClassScope('GsNMethod Object>>add')).toBeNull();
+    expect(parseClassScope('[] in Object>>add')).toBeNull();
+  });
+});
+
+describe("the search text that opens one side of a class's methods", () => {
+  it('writes the text that lists every method on one side of a class', () => {
+    expect(classScopeSeed('Object', false)).toBe('Object>>');
+    expect(classScopeSeed('Object', true)).toBe('Object class>>');
+  });
+
+  it('reads back as the same class and side, with nothing after >>', () => {
+    expect(parseClassScope(classScopeSeed('Object', true))).toEqual({
+      className: 'Object',
+      isMeta: true,
+      selectorPart: '',
+    });
   });
 });

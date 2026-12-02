@@ -14,6 +14,31 @@ const QUALIFIED = new RegExp(
   String.raw`^(?:${NAME}\s*\(\s*(${NAME})\s*\)|(${NAME}))\s*>>\s*#?\s*([^#].*)$`,
 );
 
+const CLASS_SCOPE = new RegExp(String.raw`^(${NAME})\s*>>\s*#?\s*(.*)$`);
+
+/** A search inside one class: `Object>>add`, `Object class>>`. The selector part may be partial or empty. */
+export interface ClassScope {
+  className: string;
+  isMeta: boolean;
+  selectorPart: string;
+}
+
+export function parseClassScope(raw: string): ClassScope | null {
+  const m = CLASS_SCOPE.exec(raw.trim());
+  if (!m) return null;
+  const isMeta = /\s+class$/.test(m[1]);
+  return {
+    className: isMeta ? m[1].replace(/\s+class$/, '') : m[1],
+    isMeta,
+    selectorPart: m[2].trim(),
+  };
+}
+
+/** The search text that lists every method of a class on one side, as `parseClassScope` reads it. */
+export function classScopeSeed(className: string, isMeta: boolean): string {
+  return `${className}${isMeta ? ' class' : ''}>>`;
+}
+
 // What the debugger's Copy Stack and Copy Frame add around a frame label: `[3] ` before it, and the
 // step point and line after it (`  @2 line 12`).
 const COPIED_FRAME_NUMBER = /^\[\d+\]\s+/;

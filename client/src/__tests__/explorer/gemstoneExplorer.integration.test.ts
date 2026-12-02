@@ -101,7 +101,12 @@ describe("the Classes pane's lookups (integration)", () => {
   }
 
   function controllerOn(on: ActiveSession): ExplorerController {
-    const sessionManager = { getSelectedSession: () => on } as unknown as SessionManager;
+    const sessionManager = {
+      getSelectedSession: () => on,
+      getSession: () => on,
+      // A read a run refuses is read again once the session is free; these tests stop at the refusal.
+      onDidFreeSession: () => ({ dispose: () => {} }),
+    } as unknown as SessionManager;
     const ctl = new ExplorerController(sessionManager);
     ctl.state.dictName = 'UserGlobals';
     ctl.state.dictIndex = queries.getDictionaryNames(on).indexOf('UserGlobals') + 1;

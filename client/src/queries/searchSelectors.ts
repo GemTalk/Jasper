@@ -4,8 +4,7 @@ import { escapeString } from './util';
 /**
  * Find compiled methods whose SELECTOR matches a substring, across every class in the user's
  * symbol list (instance and class side). This is the backend for GemStone Search's "Methods" category
- * (issue #378) and is intended to be reused, scoped, by the Explorer method-signature search
- * (issue #377).
+ * (issue #378). A search inside one class (`Object>>add`) uses `classSelectors` instead.
  *
  * Result rows are tab-separated `dictName<TAB>className<TAB>isMeta(0|1)<TAB>selector<TAB>category`,
  * matching the shape `methodSearch.ts` already uses, so the client parse is identical.
