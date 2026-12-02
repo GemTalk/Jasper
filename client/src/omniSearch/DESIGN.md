@@ -293,15 +293,14 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
 
 The **Settings** scope finds Jasper's own settings, for the user who knows what a setting does but not
 what it is called. It reads `contributes.configuration` from Jasper's manifest, so it never lists
-another extension's settings or VS Code's, and needs no stone.
+another extension's settings or VS Code's, and needs no stone. The manifest is read once and cached
+(`jasperSettings` in `omniSearchCommand.ts`), since it cannot change while Jasper runs.
 
-- **Matching**: a setting matches when the term is in its key or Settings-page title; or every word of
-  the term is somewhere in the description, the choice descriptions, the key or the title (every
-  setting also answers to "gemstone" and "jasper", so either word lists them all); or, under Fuzzy
-  only, the term's letters appear in order in the key. Prefix applies to the start of a key segment or
-  a word, not the start of the whole key (every key begins `gemstone.`). Matches list strictly A–Z by
-  key, however well each matched, not by the engine's usual best-match-then-shortest order
-  (`compareSettingRows`).
+- **Matching**: an empty box lists every setting (the engine's empty-term rule makes an exception for
+  this scope). Otherwise every word of the term must appear, as a plain substring, somewhere in the
+  key, the Settings-page title, the description or the choice descriptions. The Match Mode setting is
+  ignored here, so typing more can only narrow the list. Matches list strictly A–Z by key, however
+  well each matched, not by the engine's usual best-match-then-shortest order (`compareSettingRows`).
 - **Preview pane**: the Settings-page title and key, the value and where it is set (Default / User /
   Workspace / Folder, from `inspect()`), the default when the value differs, the description with the
   searched words marked, every fixed choice with the current one marked, and any deprecation. It travels
@@ -310,14 +309,16 @@ another extension's settings or VS Code's, and needs no stone.
   exactly that setting. Right-click offers **Copy Setting ID** and **Open in settings.json**, via the
   row's `data-vscode-context` and `webview/context` menu entries; every other row still suppresses the
   webview's Cut/Copy/Paste menu.
-- **Before login**: the docked panel has no `when` clause, so it exists before any session. With no
-  session it builds a settings-only engine (`buildLoggedOutContext`, session id `LOGGED_OUT_SESSION_ID`)
+- **Before login**: the docked panel's `when` clause is `gemstone.hasActiveSession ||
+  gemstone.settingsSearchShown`, and only the Databases gear sets the second key, so the panel never
+  appears on its own before a login (a window reload clears the key again). With no session it builds a settings-only engine (`buildLoggedOutContext`, session id `LOGGED_OUT_SESSION_ID`)
   and tells the webview `settingsOnly`, which hides All, the code-only buttons and their key hints. A
   login rebuilds it as an ordinary session engine through the same `onSessionSelectionChanged` path as a
   session switch.
 - **The Databases view's gear** (`gemstone.search.settings`) opens the docked panel on the Settings tab,
-  logged in or not, already searching `gemstone`, the prefix most setting names share. Picking the
-  Settings tab (click or Tab) with an empty box searches the same (`scopeTo` in `omniSearchView.js`). It always uses the docked panel, since the Spotter needs a session to open.
+  logged in or not, with the box cleared so it lists every setting. Picking the Settings tab (click or
+  Tab) with an empty box lists them too. It always uses the docked panel, since the Spotter needs a
+  session to open.
 
 ## Module map (`client/src/omniSearch/`)
 

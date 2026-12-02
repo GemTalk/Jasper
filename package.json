@@ -593,7 +593,8 @@
           "id": "gemstoneOmniSearchView",
           "name": "GemStone Search",
           "contextualTitle": "GemStone Search",
-          "type": "webview"
+          "type": "webview",
+          "when": "gemstone.hasActiveSession || gemstone.settingsSearchShown"
         }
       ],
       "gemstoneExplorer": [

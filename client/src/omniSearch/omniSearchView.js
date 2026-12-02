@@ -272,20 +272,10 @@
       scopeTo(ids[next]);
     }
 
-    // What an empty box searches when the Settings tab is picked, as the Databases view's gear does:
-    // the prefix most Jasper setting names share, and a word every setting answers to.
-    var SETTINGS_SEED = 'gemstone';
-
     function scopeTo(id) {
       scrollResetPending = true;
       post('setScope', { scopeId: id });
       inputEl.focus();
-      if (id !== 'settings' || inputEl.value.trim()) return;
-      inputEl.value = SETTINGS_SEED;
-      inputEl.select();
-      updateClearVisibility();
-      cancelPendingQuery();
-      sendQuery(SETTINGS_SEED);
     }
 
     function renderTabs(categories, scopeId) {
@@ -829,7 +819,8 @@
           }
           break;
         case 'focusInput':
-          if (msg.seed) {
+          // An empty seed clears the box: the Databases gear opens on every setting.
+          if (typeof msg.seed === 'string') {
             inputEl.value = msg.seed;
             inputEl.dispatchEvent(new Event('input')); // search it as if typed
           }

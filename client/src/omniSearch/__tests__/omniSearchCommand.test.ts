@@ -5,15 +5,21 @@ vi.mock('../../gciLog', async () => {
   return { ...actual, logWarning: vi.fn() };
 });
 
+import * as fs from 'fs';
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { __resetConfig, __setConfig } from '../../__mocks__/vscode';
 import { logWarning } from '../../gciLog';
 import {
+  buildLoggedOutContext,
   buildOmniHandlers,
+  jasperSettings,
+  lookupSettingDetails,
   editorSelectionSeed,
   openWithEditorSelection,
   registerOmniSearch,
   SEED_MAX_LENGTH,
+  SETTINGS_SEARCH_SHOWN_KEY,
   revealPanelAfterLogin,
 } from '../omniSearchCommand';
 import { OMNI_VIEW_ID, OmniSearchViewProvider } from '../omniSearchViewProvider';
@@ -127,6 +133,26 @@ describe('buildOmniHandlers', () => {
 
 describe('revealPanelAfterLogin', () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it('sets the hasActiveSession context key before revealing, so the view is allowed to exist', async () => {
+    // The context key the view's `when` clause reads must already be set when the reveal runs —
+    // asserting it from inside focus() pins the ordering without restubbing executeCommand.
+    let contextWasSetFirst = false;
+    const provider = {
+      focus: vi.fn<() => Promise<boolean>>(() => {
+        contextWasSetFirst = vi
+          .mocked(vscode.commands.executeCommand)
+          .mock.calls.some(
+            (c) => c[0] === 'setContext' && c[1] === 'gemstone.hasActiveSession' && c[2] === true,
+          );
+        return Promise.resolve(true);
+      }),
+    };
+
+    await expect(revealPanelAfterLogin(provider)).resolves.toBe(true);
+
+    expect(contextWasSetFirst).toBe(true);
+  });
 
   it('reveals once and says nothing when the panel comes forward', async () => {
     const provider = { focus: vi.fn<() => Promise<boolean>>(() => Promise.resolve(true)) };
@@ -461,6 +487,45 @@ describe('finding and opening Jasper settings', () => {
     return call[1] as (...args: unknown[]) => unknown;
   };
 
+  it("searches every one of Jasper's real settings before anyone logs in", async () => {
+    const declared = (
+      JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../../package.json'), 'utf8')) as {
+        contributes: { configuration: Array<{ properties: object }> };
+      }
+    ).contributes.configuration.flatMap((s) => Object.keys(s.properties));
+    const { deps } = buildLoggedOutContext();
+    const rows = (await deps.providers[0].search(
+      '',
+      { ...deps.config, maxResultsPerCategory: 1000 },
+      { isCancelled: false },
+    )) as Array<{ label: string }>;
+    expect(declared.length).toBeGreaterThan(0);
+    expect(rows.map((r) => r.label).sort()).toEqual([...declared].sort());
+  });
+
+  it("reads Jasper's manifest once, however many settings are previewed", () => {
+    jasperSettings();
+    vi.mocked(vscode.extensions.getExtension).mockClear();
+    lookupSettingDetails('gemstone.omniSearch.matchMode');
+    lookupSettingDetails('gemstone.omniSearch.previewPane');
+    expect(vscode.extensions.getExtension).not.toHaveBeenCalled();
+  });
+
+  it("previews a setting's live value and where it is set", () => {
+    const inspect = vi.fn(() => ({ globalValue: 'prefix' }));
+    const spy = vi
+      .spyOn(vscode.workspace, 'getConfiguration')
+      .mockReturnValue({ inspect } as never);
+    const d = lookupSettingDetails('gemstone.omniSearch.matchMode');
+    spy.mockRestore();
+    expect(inspect).toHaveBeenCalledWith('gemstone.omniSearch.matchMode');
+    expect(d).toMatchObject({ value: '"prefix"', source: 'User', modified: true });
+  });
+
+  it('previews nothing for a key that is not one of Jasper’s settings', () => {
+    expect(lookupSettingDetails('editor.fontSize')).toBeUndefined();
+  });
+
   it('opens the Settings page narrowed to exactly the chosen setting', () => {
     void buildOmniHandlers().openSetting({ kind: 'openSetting', key: 'gemstone.loginTimeout' });
     expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
@@ -469,11 +534,48 @@ describe('finding and opening Jasper settings', () => {
     );
   });
 
-  it('opens the docked panel on its Settings tab from the Databases view, already searching gemstone', async () => {
+  it('opens the docked panel on its Settings tab from the Databases view, with the box cleared', async () => {
     const focus = vi.spyOn(OmniSearchViewProvider.prototype, 'focus').mockResolvedValue(true);
-    await commandFor('gemstone.search.settings')();
-    expect(focus).toHaveBeenCalledWith('gemstone', 'settings');
-    focus.mockRestore();
+    try {
+      await commandFor('gemstone.search.settings')();
+      expect(focus).toHaveBeenCalledWith('', 'settings');
+    } finally {
+      focus.mockRestore();
+    }
+  });
+
+  it('lets the panel exist before a login only once the gear asks for it, before revealing it', async () => {
+    let shownFirst = false;
+    const focus = vi.spyOn(OmniSearchViewProvider.prototype, 'focus').mockImplementation(() => {
+      shownFirst = vi
+        .mocked(vscode.commands.executeCommand)
+        .mock.calls.some(
+          (c) => c[0] === 'setContext' && c[1] === SETTINGS_SEARCH_SHOWN_KEY && c[2] === true,
+        );
+      return Promise.resolve(true);
+    });
+    try {
+      const run = commandFor('gemstone.search.settings');
+      expect(vscode.commands.executeCommand).not.toHaveBeenCalledWith(
+        'setContext',
+        SETTINGS_SEARCH_SHOWN_KEY,
+        true,
+      );
+      await run();
+      expect(shownFirst).toBe(true);
+    } finally {
+      focus.mockRestore();
+    }
+  });
+
+  it('keeps the panel out of sight until a login or the gear, as the manifest declares', () => {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, '../../../../package.json'), 'utf8'),
+    ) as { contributes: { views: Record<string, Array<{ id: string; when?: string }>> } };
+    const view = Object.values(pkg.contributes.views)
+      .flat()
+      .find((v) => v.id === OMNI_VIEW_ID);
+    expect(view?.when).toBe(`gemstone.hasActiveSession || ${SETTINGS_SEARCH_SHOWN_KEY}`);
   });
 
   it("copies a right-clicked setting row's ID", async () => {

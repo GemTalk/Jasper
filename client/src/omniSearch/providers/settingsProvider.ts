@@ -6,15 +6,12 @@
  * never lists another extension's settings or VS Code's own. It is the one provider a logged-out panel
  * runs. Activating a row opens VS Code's Settings page on that one setting.
  *
- * A setting matches when any of these holds, and the matches list strictly A–Z by key:
- *   1. the term appears in the key or the Settings-page title (as a prefix of a key segment or title
- *      word under the Prefix algorithm, anywhere otherwise);
- *   2. every word of the term appears in the description, the choice descriptions, the key or the
- *      title (at the start of a word under Prefix) — the "I don't know what it's called" search.
- *      Every setting also answers to "gemstone" and "jasper" here, so either word lists them all;
- *   3. (Fuzzy only) the term's letters appear in order in the key.
+ * An empty search lists every setting. Otherwise a setting matches when every word of the search
+ * appears somewhere in its key, Settings-page title, description or choice descriptions, as a plain
+ * substring whatever the Match Mode setting says, so typing more can only narrow the list. Matches
+ * list strictly A–Z by key.
  */
-import { match, MatchResult } from '../omniMatch';
+import { MatchResult } from '../omniMatch';
 import { CATEGORY_BY_ID, OmniConfig, OmniProvider, OmniResult } from '../omniTypes';
 
 /** One contributed setting, flattened from the manifest. */
@@ -103,15 +100,20 @@ export function settingTitle(key: string): string {
 /** Markdown reduced to the words a reader sees: code spans, emphasis, links (including VS Code's
  *  `#setting.key#` links) and line breaks collapse to plain text. */
 export function plainText(markdown: string): string {
-  return markdown
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/`#([^`#]+)#`/g, '$1')
-    .replace(/#([A-Za-z][\w.]*\.[\w.]+)#/g, '$1')
-    .replace(/`([^`]*)`/g, '$1')
-    .replace(/(\*\*|__)(.*?)\1/g, '$2')
-    .replace(/(\*|_)(\S.*?)\1/g, '$2')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return (
+    markdown
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/`#([^`#]+)#`/g, '$1')
+      .replace(/#([A-Za-z][\w.]*\.[\w.]+)#/g, '$1')
+      .replace(/`([^`]*)`/g, '$1')
+      .replace(/\*\*(.*?)\*\*/g, '$1')
+      .replace(/\*(\S.*?)\*/g, '$1')
+      // Underscore emphasis only at word edges, as in markdown, so `claude_desktop_config` survives.
+      .replace(/(^|\W)__(\S.*?)__(?!\w)/g, '$1$2')
+      .replace(/(^|\W)_(\S.*?)_(?!\w)/g, '$1$2')
+      .replace(/\s+/g, ' ')
+      .trim()
+  );
 }
 
 /** Flatten a manifest's `contributes.configuration` (one section or a list) into setting entries,
@@ -146,68 +148,38 @@ export function settingsFromManifest(manifest: unknown): SettingEntry[] {
   return out;
 }
 
-/** The term found in the key itself, with its ranges for highlighting. Under Prefix it must start a
- *  dotted segment (every key starts with `gemstone.`, so prefix-of-the-whole-key says nothing). */
-function keyMatch(term: string, key: string, cfg: OmniConfig): MatchResult | null {
-  if (cfg.matchMode !== 'prefix')
-    return match(term, key, { mode: 'substring', caseSensitive: cfg.caseSensitive });
-  let offset = 0;
-  for (const segment of key.split('.')) {
-    const m = match(term, segment, { mode: 'prefix', caseSensitive: cfg.caseSensitive });
-    if (m) return { score: m.score, ranges: m.ranges.map(([a, b]) => [a + offset, b + offset]) };
-    offset += segment.length + 1;
-  }
-  return null;
-}
-
-function titleMatches(term: string, title: string, cfg: OmniConfig): boolean {
-  const fold = (s: string): string => (cfg.caseSensitive ? s : s.toLowerCase());
-  if (cfg.matchMode !== 'prefix') return fold(title).includes(fold(term));
-  return title.split(/[\s:›]+/).some((w) => fold(w).startsWith(fold(term)));
-}
-
-/** Words every setting answers to, whatever its key or description says, so "gemstone" or "jasper"
- *  lists all of them (`jasper.mcp.*` keys don't say gemstone, and some descriptions don't either). */
-const ALWAYS_MATCHES = 'GemStone gemstone Jasper jasper';
-
-/** Every word of the term in the setting's text — anywhere in it, or at the start of one of its words
- *  under Prefix. */
-function everyWordIn(term: string, entry: SettingEntry, cfg: OmniConfig): boolean {
-  const fold = (s: string): string => (cfg.caseSensitive ? s : s.toLowerCase());
-  const text = fold(
-    [
-      entry.key,
-      entry.title,
-      entry.description,
-      ...(entry.enumDescriptions ?? []),
-      ALWAYS_MATCHES,
-    ].join(' '),
-  );
-  const textWords = cfg.matchMode === 'prefix' ? text.split(/[^\p{L}\p{N}]+/u) : [];
-  const found = (w: string): boolean =>
-    cfg.matchMode === 'prefix' ? textWords.some((t) => t.startsWith(w)) : text.includes(w);
-  return fold(term)
-    .split(/\s+/)
-    .filter((w) => w.length > 0)
-    .every(found);
-}
-
-/** How well `term` matches `entry`, or null when it does not. Ranges point into the key (the row's
- *  label); a description-only match has none. */
+/** The searched words, each found as a substring somewhere in the setting's text; an empty search
+ *  matches every setting. Ranges mark where words fall in the key (the row's label). */
 export function matchSetting(
   term: string,
   entry: SettingEntry,
   cfg: OmniConfig,
 ): MatchResult | null {
-  const inKey = keyMatch(term, entry.key, cfg);
-  if (inKey) return { score: 0, ranges: inKey.ranges };
-  if (titleMatches(term, entry.title, cfg) || everyWordIn(term, entry, cfg))
-    return { score: 0, ranges: [] };
-  if (cfg.matchMode === 'fuzzy') {
-    const m = match(term, entry.key, { mode: 'fuzzy', caseSensitive: cfg.caseSensitive });
-    if (m) return { score: 0, ranges: m.ranges };
+  const fold = (s: string): string => (cfg.caseSensitive ? s : s.toLowerCase());
+  const key = fold(entry.key);
+  const text = fold(
+    [entry.key, entry.title, entry.description, ...(entry.enumDescriptions ?? [])].join(' '),
+  );
+  const ranges: Array<[number, number]> = [];
+  for (const word of fold(term)
+    .split(/\s+/)
+    .filter((w) => w.length > 0)) {
+    if (!text.includes(word)) return null;
+    const at = key.indexOf(word);
+    if (at >= 0) ranges.push([at, at + word.length]);
   }
-  return null;
+  return { score: 0, ranges: mergeRanges(ranges) };
+}
+
+/** Sorted, with overlapping or touching ranges joined, as the row highlighter expects. */
+function mergeRanges(ranges: Array<[number, number]>): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  for (const [a, b] of [...ranges].sort((x, y) => x[0] - y[0])) {
+    const last = out[out.length - 1];
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+    else out.push([a, b]);
+  }
+  return out;
 }
 
 /** Settings rows in order: A–Z by key, however well each matched. */
@@ -215,10 +187,16 @@ export function compareSettingRows(a: OmniResult, b: OmniResult): number {
   return a.label.localeCompare(b.label);
 }
 
+/** Abbreviations whose period does not end a sentence. */
+const ABBREVIATION = /\b(e\.g|i\.e|vs)\.$/i;
+
 /** First sentence of a description, for the one-line row. */
-function firstSentence(text: string): string {
-  const end = text.search(/[.!?](\s|$)/);
-  return end >= 0 ? text.slice(0, end + 1) : text;
+export function firstSentence(text: string): string {
+  for (const m of text.matchAll(/[.!?](?=\s|$)/g)) {
+    const sentence = text.slice(0, m.index + 1);
+    if (!ABBREVIATION.test(sentence)) return sentence;
+  }
+  return text;
 }
 
 const json = (v: unknown): string => (v === undefined ? 'undefined' : JSON.stringify(v));

@@ -877,6 +877,33 @@ describe('GemStone Search docked panel — before anyone logs in', () => {
     expect(posted(view).some((m) => m.message === NO_SESSION_MESSAGE)).toBe(false);
   });
 
+  it('shows every setting as soon as it opens, before anything is typed', async () => {
+    const build = vi.mocked(createOmniEngine).getMockImplementation()!;
+    const settingsView = {
+      rows: [{ id: 0, label: 'gemstone.a', categoryId: 'settings', ranges: [] }],
+      shownCount: 1,
+      hasMore: false,
+      exact: true,
+      truncations: [],
+      pivot: false,
+    };
+    vi.mocked(createOmniEngine).mockImplementationOnce((deps) => ({
+      ...build(deps),
+      setScope: vi.fn(async () => settingsView as never),
+    }));
+    const provider = new OmniSearchViewProvider(
+      vi.fn(async () => null),
+      () => fakeContext(LOGGED_OUT_SESSION_ID),
+    );
+    const { view, on } = fakeView(true);
+    provider.resolveWebviewView(view as never);
+    await on.message({ command: 'ready' });
+    await settle();
+
+    const commands = posted(view).map((m) => m.command);
+    expect(commands.indexOf('results')).toBeGreaterThan(commands.indexOf('config'));
+  });
+
   it('still asks for a login when it has no settings search to offer', async () => {
     const provider = new OmniSearchViewProvider(vi.fn(async () => null));
     const { view, on } = fakeView(true);
@@ -942,6 +969,52 @@ describe('GemStone Search docked panel — before anyone logs in', () => {
 
     expect(createOmniEngine).toHaveBeenCalledTimes(1);
     expect(posted(view)).not.toContainEqual({ command: 'reset' });
+  });
+
+  async function openLoggedOut() {
+    const provider = new OmniSearchViewProvider(
+      vi.fn(async () => null),
+      () => fakeContext(LOGGED_OUT_SESSION_ID),
+    );
+    const { view, on } = fakeView(true);
+    provider.resolveWebviewView(view as never);
+    await on.message({ command: 'ready' });
+    await settle();
+    view.webview.postMessage.mockClear();
+    const engines = vi.mocked(createOmniEngine).mock.results;
+    return { provider, view, on, engine: engines[engines.length - 1].value };
+  }
+
+  it('stays a settings search after a GemStone Search setting changes', async () => {
+    const { provider, view } = await openLoggedOut();
+
+    provider.onConfigChanged();
+
+    await vi.waitFor(() => expect(createOmniEngine).toHaveBeenCalledTimes(2));
+    await settle();
+    expect(vi.mocked(createOmniEngine).mock.results[1].value.setScope).toHaveBeenCalledWith(
+      'settings',
+    );
+    expect(posted(view).find((m) => m.command === 'config')?.settingsOnly).toBe(true);
+    expect(posted(view).some((m) => m.message === NO_SESSION_MESSAGE)).toBe(false);
+  });
+
+  it('reloads the settings on Refresh rather than asking for a login', async () => {
+    const { provider, view, engine } = await openLoggedOut();
+
+    await provider.refresh();
+
+    expect(engine.refresh).toHaveBeenCalled();
+    expect(posted(view).some((m) => m.message === NO_SESSION_MESSAGE)).toBe(false);
+  });
+
+  it('takes no notice of a commit, since it searches no session', async () => {
+    const { provider, engine } = await openLoggedOut();
+
+    await provider.onSessionSynced(1);
+
+    expect(engine.resync).not.toHaveBeenCalled();
+    expect(engine.refresh).not.toHaveBeenCalled();
   });
 });
 

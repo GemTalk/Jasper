@@ -10,6 +10,7 @@
 import * as vscode from 'vscode';
 import { SessionManager, ActiveSession } from '../sessionManager';
 import { logWarning } from '../gciLog';
+import { JASPER_EXTENSION_ID } from '../extensionId';
 import {
   defaultQueryExecutorUsing,
   sendersOf,
@@ -92,11 +93,14 @@ async function openResultDocument(
   await vscode.commands.executeCommand('gemstone.openDocument', uri, openOptions);
 }
 
-const JASPER_EXTENSION_ID = 'gemtalksystems.gemstone-ide';
+let cachedSettings: SettingEntry[] | undefined;
 
-/** Jasper's contributed settings, read from its own manifest. */
-function jasperSettings(): SettingEntry[] {
-  return settingsFromManifest(vscode.extensions.getExtension(JASPER_EXTENSION_ID)?.packageJSON);
+/** Jasper's contributed settings, read once from its own manifest, which cannot change while it runs. */
+export function jasperSettings(): SettingEntry[] {
+  cachedSettings ??= settingsFromManifest(
+    vscode.extensions.getExtension(JASPER_EXTENSION_ID)?.packageJSON,
+  );
+  return cachedSettings;
 }
 
 /** A setting's details for the preview pane, with its live value and where that value is set. */
@@ -104,6 +108,19 @@ export function lookupSettingDetails(key: string): SettingDetails | undefined {
   const entry = jasperSettings().find((e) => e.key === key);
   return entry && settingDetails(entry, vscode.workspace.getConfiguration().inspect(key));
 }
+
+function showOmniError(message: string): void {
+  void vscode.window.showErrorMessage(`GemStone Search: ${message}`);
+}
+
+/** The docked panel opens results in the editor area above it (no beside/close). Normally that takes
+ *  focus (you want to land in what you opened); opening from the sticky references list passes
+ *  preserveFocus so the keyboard stays in the list. */
+const activateFromDock: OmniViewContext['deps']['activate'] = (result, opts) =>
+  runOmniAction(
+    result.action,
+    buildOmniHandlers(opts?.preserveFocus ? { preserveFocus: true, preview: false } : undefined),
+  );
 
 /** The vscode/SystemBrowser side of activating a result. `openOptions` is threaded to the document
  *  open so the Spotter can open beside itself; omitted → the classic active-group open. */
@@ -384,19 +401,10 @@ export function buildViewContextResolver(
         // Read live and re-checked on each commit or abort, so an install during the session turns .* on.
         regexAvailable: () => session.regexSupportAvailable === true,
         refreshRegexAvailable: () => refreshRegexSupportAvailable(session),
-        // The docked panel opens results in the editor area above it (no beside/close). Normally that
-        // takes focus (you want to land in what you opened); when opening from the sticky references
-        // list we pass preserveFocus so the keyboard stays in the list — honor it here.
-        activate: (result, opts) =>
-          runOmniAction(
-            result.action,
-            buildOmniHandlers(
-              opts?.preserveFocus ? { preserveFocus: true, preview: false } : undefined,
-            ),
-          ),
+        activate: activateFromDock,
         previewSource: buildPreviewSource(session),
         settingDetails: lookupSettingDetails,
-        onError: (message) => void vscode.window.showErrorMessage(`GemStone Search: ${message}`),
+        onError: showOmniError,
         dropClassIndex: () => dropCachedClassOrganizer(session),
       },
     };
@@ -418,10 +426,10 @@ export function buildLoggedOutContext(): OmniViewContext {
       sessionId: LOGGED_OUT_SESSION_ID,
       providers: [createSettingsProvider(jasperSettings)],
       config,
-      activate: (result) => runOmniAction(result.action, buildOmniHandlers()),
+      activate: activateFromDock,
       previewSource: () => '',
       settingDetails: lookupSettingDetails,
-      onError: (message) => void vscode.window.showErrorMessage(`GemStone Search: ${message}`),
+      onError: showOmniError,
     },
   };
 }
@@ -457,7 +465,7 @@ export function buildSpotterDeps(session: ActiveSession): OmniPanelDeps {
       ),
     previewSource: buildPreviewSource(session),
     settingDetails: lookupSettingDetails,
-    onError: (message) => void vscode.window.showErrorMessage(`GemStone Search: ${message}`),
+    onError: showOmniError,
     dropClassIndex: () => dropCachedClassOrganizer(session),
   };
 }
@@ -530,14 +538,28 @@ const SEARCHABLE_SELECTION_KEY = 'gemstone.hasSearchableSelection';
 const SEARCH_TIP_SHOWN_KEY = 'gemstone.gemstoneSearchTipShown';
 
 /**
- * Reveal the search panel after a login. The workbench can instantiate the view later than the reveal
- * returns, so `focus()` waits on the view's own resolve event and reports whether THIS reveal landed;
- * one that never lands is logged rather than swallowed. The shortcut and status-bar button still work,
- * so it is a warning, not an error.
+ * Two things must have happened before the panel can appear, and each has a signal to wait on:
+ *
+ * 1. `gemstone.hasActiveSession` — which the view's `when` clause needs, unless the Databases gear has
+ *    already shown it — must be true. `SessionManager.selectSession` fires `onDidChangeSelection` BEFORE
+ *    it sets that key, so a reveal driven straight off the event finds no view to show. Asserting the key
+ *    here is a stopgap for a race that belongs to the session manager: it should start the write before
+ *    it fires the event and hand listeners something to await, which would fix every consumer of the key
+ *    rather than this one. Deferred to a follow-up — it changes ordering for code well outside the search
+ *    feature. The write is idempotent, so asserting it costs nothing beyond awaiting the value we already
+ *    expect.
+ * 2. The workbench must have instantiated the view, which can lag the reveal even when the `when` clause
+ *    was true throughout. `focus()` waits on the view's own resolve event and reports whether THIS reveal
+ *    landed, so a reveal that never lands is logged rather than swallowed. The shortcut and status-bar
+ *    button still work, so it is a warning, not an error.
+ *
+ * The previous version slept a flat 400 ms and hoped, then briefly polled `focus()`; both were guesses
+ * about a duration that has an event behind it.
  */
 export async function revealPanelAfterLogin(
   viewProvider: Pick<OmniSearchViewProvider, 'focus'>,
 ): Promise<boolean> {
+  await vscode.commands.executeCommand('setContext', 'gemstone.hasActiveSession', true);
   if (await viewProvider.focus()) return true;
   logWarning(
     'GemStone Search: the search panel did not appear after login — the view never resolved. ' +
@@ -545,6 +567,10 @@ export async function revealPanelAfterLogin(
   );
   return false;
 }
+
+/** Lets the docked panel exist with no session. Its `when` clause otherwise wants a login, so it never
+ *  appears on its own before one; only the Databases gear sets this, and a window reload clears it. */
+export const SETTINGS_SEARCH_SHOWN_KEY = 'gemstone.settingsSearchShown';
 
 /** What a Settings row's right-click hands its menu commands. */
 interface SettingRowContext {
@@ -626,6 +652,10 @@ export function registerOmniSearch(
       const ui = vscode.workspace
         .getConfiguration('gemstone.omniSearch')
         .get<string>('ui', 'panel');
+      // `selectSession` fires THIS event BEFORE it sets the `gemstone.hasActiveSession` context that
+      // gates the view's `when` clause, so revealing right here finds no view. `revealPanelAfterLogin`
+      // waits on the context key and on the view resolving, rather than on a timer, and reports a
+      // reveal that never lands.
       if (ui === 'panel') void revealPanelAfterLogin(viewProvider);
     }
     hadSession = nowActive;
@@ -668,10 +698,11 @@ export function registerOmniSearch(
       openWithEditorSelection(sessionManager),
     ),
     // The Databases view's gear: always the docked panel, since it must work before any login and the
-    // Spotter needs a session to open at all. Seeded with the prefix most setting names share.
-    vscode.commands.registerCommand('gemstone.search.settings', () =>
-      viewProvider.focus('gemstone', 'settings'),
-    ),
+    // Spotter needs a session to open at all. The empty seed clears the box, so it opens on every setting.
+    vscode.commands.registerCommand('gemstone.search.settings', async () => {
+      await vscode.commands.executeCommand('setContext', SETTINGS_SEARCH_SHOWN_KEY, true);
+      return await viewProvider.focus('', 'settings');
+    }),
     // Right-click on a Settings row; the row's `data-vscode-context` carries `settingKey`.
     vscode.commands.registerCommand('gemstone.search.copySettingId', (ctx?: SettingRowContext) => {
       if (ctx?.settingKey) void vscode.env.clipboard.writeText(ctx.settingKey);

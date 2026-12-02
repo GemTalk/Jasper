@@ -135,6 +135,21 @@ describe('a selected setting', () => {
     expect(marks).toEqual(['term', 'name']);
   });
 
+  it('warns when the setting is deprecated, and says so only then', () => {
+    const { view, pane } = showDetails();
+    expect(pane.querySelector('.setting-deprecated')).toBeNull();
+    view.onMessage({
+      data: {
+        command: 'settingPreview',
+        id: 4,
+        setting: { ...DETAILS, deprecationMessage: 'Use gemstone.omniSearch.mode.' },
+      },
+    });
+    expect(pane.querySelector('.setting-deprecated')?.textContent).toBe(
+      'Deprecated: Use gemstone.omniSearch.mode.',
+    );
+  });
+
   it('ignores details for a row that is no longer selected', () => {
     const { view, pane } = showDetails();
     view.renderResults(results([CLASS_ROW, SETTING_ROW]));
@@ -157,14 +172,11 @@ describe('picking the Settings tab', () => {
       (t) => t.textContent === 'Settings',
     ) as HTMLElement;
 
-  it('searches gemstone when the box is empty, as the Databases gear does', () => {
+  it('switches to Settings and leaves the box as it is, empty or not', () => {
     const { posted } = mountOmniView({ categories: [CLASSES_TAB, SETTINGS_TAB], scopeId: null });
     settingsTab().click();
-    expect((document.getElementById('query') as HTMLInputElement).value).toBe('gemstone');
-    expect(posted).toEqual([
-      { command: 'setScope', scopeId: 'settings' },
-      { command: 'query', value: 'gemstone' },
-    ]);
+    expect((document.getElementById('query') as HTMLInputElement).value).toBe('');
+    expect(posted).toEqual([{ command: 'setScope', scopeId: 'settings' }]);
   });
 
   it('keeps what is already typed', () => {
@@ -175,20 +187,29 @@ describe('picking the Settings tab', () => {
     expect(posted).toEqual([{ command: 'setScope', scopeId: 'settings' }]);
   });
 
-  it('does the same when Tab reaches the Settings tab', () => {
-    const { posted } = mountOmniView({
-      categories: [CLASSES_TAB, SETTINGS_TAB],
-      scopeId: 'classes',
-    });
-    const input = document.getElementById('query') as HTMLInputElement;
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
-    expect(posted).toContainEqual({ command: 'query', value: 'gemstone' });
-  });
-
   it('leaves an empty box empty for every other tab', () => {
     const { posted } = mountOmniView({ categories: [CLASSES_TAB, SETTINGS_TAB], scopeId: null });
     (Array.from(document.querySelectorAll('#tabs .tab'))[1] as HTMLElement).click();
     expect(posted).toEqual([{ command: 'setScope', scopeId: 'classes' }]);
+  });
+});
+
+describe('opening on every setting from the Databases gear', () => {
+  it('clears whatever was in the box and searches the empty box', () => {
+    const { view, posted } = mountOmniView({ categories: [SETTINGS_TAB], scopeId: 'settings' });
+    const input = document.getElementById('query') as HTMLInputElement;
+    input.value = 'Object';
+    view.onMessage({ data: { command: 'focusInput', seed: '' } });
+    expect(input.value).toBe('');
+    expect(posted).toContainEqual({ command: 'query', value: '' });
+  });
+
+  it('leaves the box alone when opened with no seed at all', () => {
+    const { view } = mountOmniView({ categories: [SETTINGS_TAB], scopeId: 'settings' });
+    const input = document.getElementById('query') as HTMLInputElement;
+    input.value = 'Object';
+    view.onMessage({ data: { command: 'focusInput' } });
+    expect(input.value).toBe('Object');
   });
 });
 

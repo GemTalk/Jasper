@@ -375,10 +375,12 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
     this.carryOver = undefined;
     this.builtForSession = ctx.sessionId;
     this.syncPending = false; // a brand-new engine primes below, so there is no stale corpus to catch up
-    // Settings is the only scope a logged-out engine has, and an engine starts on All.
-    if (this.settingsOnly) await this.engine.setScope('settings');
+    // Settings is the only scope a logged-out engine has, and an engine starts on All. Its view lists
+    // every setting while the box is empty.
+    const settingsView = this.settingsOnly ? await this.engine.setScope('settings') : null;
     this.post({ command: 'error', message: '' }); // clear any prior "log in" notice
     this.post(configMessage(ctx.deps.config, false, this.engine.state(), this.settingsOnly));
+    if (settingsView) this.postView(settingsView);
     this.webviewNeedsConfig = false; // just pushed it
     const engine = this.engine;
     await engine.prime(ctx.deps.onError);

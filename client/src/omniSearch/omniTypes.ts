@@ -78,8 +78,8 @@ export const OMNI_CATEGORIES: readonly OmniCategory[] = [
     explicitOnly: true,
     cheap: true,
     searchHint:
-      "Type words from a Jasper setting's name or description, e.g. login timeout. " +
-      'Most names start with gemstone. (type it to list them).',
+      "Type words from a Jasper setting's name or description to narrow the list, e.g. auto " +
+      'commit. Most names start with gemstone.',
   },
 ];
 

@@ -6,6 +6,7 @@ import { createOmniEngine, providersInScope } from '../omniEngine';
 import { OmniConfig } from '../omniTypes';
 import {
   createSettingsProvider,
+  firstSentence,
   plainText,
   settingDetails,
   SettingEntry,
@@ -96,16 +97,21 @@ describe('reading settings from the manifest', () => {
     expect(settingsFromManifest(pkg).map((e) => e.key)).toEqual(declared);
   });
 
-  it('lists every one of Jasper’s real settings for a search on gemstone or jasper', () => {
+  it('lists every one of Jasper’s real settings while the box is empty', () => {
     const pkg = JSON.parse(
       fs.readFileSync(path.resolve(__dirname, '../../../../package.json'), 'utf8'),
     ) as unknown;
     const all = settingsFromManifest(pkg);
-    const everything = { maxResultsPerCategory: 1000 };
-    expect(searchIn(all, 'gemstone', everything)).toHaveLength(all.length);
-    expect(searchIn(all, 'jasper', everything)).toHaveLength(all.length);
-    expect(searchIn(all, 'GemStone', { ...everything, caseSensitive: true })).toHaveLength(
-      all.length,
+    expect(searchIn(all, '', { maxResultsPerCategory: 1000 })).toHaveLength(all.length);
+    expect(searchIn(all, '   ', { maxResultsPerCategory: 1000 })).toHaveLength(all.length);
+  });
+
+  it('keeps underscores inside a name, removing only underscores that mark emphasis', () => {
+    expect(plainText('Edit `claude_desktop_config.json` or _this_ or __that__.')).toBe(
+      'Edit claude_desktop_config.json or this or that.',
+    );
+    expect(plainText('Edit claude_desktop_config.json, not *that*.')).toBe(
+      'Edit claude_desktop_config.json, not that.',
     );
   });
 
@@ -125,6 +131,43 @@ describe('searching settings', () => {
     expect(search('seconds')).toEqual(['gemstone.loginTimeout']);
   });
 
+  it('finds a setting by a name with underscores its description mentions', () => {
+    const list = [setting('jasper.mcp.config', plainText('Writes `claude_desktop_config.json`.'))];
+    expect(searchIn(list, 'claude_desktop_config')).toEqual(['jasper.mcp.config']);
+  });
+
+  it('lists only the settings that really say gemstone or jasper, with no word that matches them all', () => {
+    const list = [
+      setting('mcp.port', 'Port Jasper listens on.'),
+      setting('agent.depth', 'How deep.'),
+    ];
+    expect(searchIn(list, 'jasper')).toEqual(['mcp.port']);
+    expect(searchIn(list, 'jas')).toEqual(['mcp.port']);
+    expect(searchIn(list, 'gemstone')).toEqual([]);
+  });
+
+  it('never lists more settings as more of a word is typed', () => {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, '../../../../package.json'), 'utf8'),
+    ) as unknown;
+    const all = settingsFromManifest(pkg);
+    const everything = { maxResultsPerCategory: 1000 };
+    for (const word of ['jasper', 'gemstone', 'session', 'timeout', 'stone']) {
+      const counts = [...word].map(
+        (_, n) => searchIn(all, word.slice(0, n + 1), everything).length,
+      );
+      expect(counts, word).toEqual([...counts].sort((a, b) => b - a));
+    }
+  });
+
+  it('lets a piece of gemstone or jasper still narrow a several-word search', () => {
+    const list = [
+      setting('gemstone.a', 'One stone per session.'),
+      setting('gemstone.b', 'Shared by every session.'),
+    ];
+    expect(searchIn(list, 'per session')).toEqual(['gemstone.a']);
+  });
+
   it('needs every word of a several-word search, in any order', () => {
     expect(search('stone wait')).toEqual(['gemstone.loginTimeout']);
     expect(search('seconds preview')).toEqual([]);
@@ -134,24 +177,16 @@ describe('searching settings', () => {
     expect(search('Library Path')).toEqual(['gemstone.gciLibraryPath']);
   });
 
-  it('finds a setting whose letters are scattered through its name, under Fuzzy only', () => {
+  it('matches plain substrings whatever the Match Mode, never scattered letters', () => {
     const list = [setting('gemstone.tabIndexMemo')];
-    expect(searchIn(list, 'timeo')).toEqual(['gemstone.tabIndexMemo']);
-    expect(searchIn(list, 'timeo', { matchMode: 'substring' })).toEqual([]);
+    for (const matchMode of ['fuzzy', 'substring', 'prefix'] as const) {
+      expect(searchIn(list, 'timeo', { matchMode })).toEqual([]);
+      expect(searchIn(list, 'dexme', { matchMode })).toEqual(['gemstone.tabIndexMemo']);
+    }
   });
 
   it('matches the choices a setting offers', () => {
     expect(search('contiguous')).toEqual(['gemstone.omniSearch.matchMode']);
-  });
-
-  it('under Prefix, matches the start of any part of the key, not only the whole key', () => {
-    expect(search('match', { matchMode: 'prefix' })).toEqual(['gemstone.omniSearch.matchMode']);
-    expect(search('ode', { matchMode: 'prefix' })).toEqual([]);
-  });
-
-  it('under Prefix, matches the start of a description word, not its middle', () => {
-    expect(search('wai', { matchMode: 'prefix' })).toEqual(['gemstone.loginTimeout']);
-    expect(search('ait', { matchMode: 'prefix' })).toEqual([]);
   });
 
   it('respects case-sensitive matching', () => {
@@ -159,6 +194,13 @@ describe('searching settings', () => {
     expect(search('seconds', { caseSensitive: false, matchMode: 'substring' })).toEqual([
       'gemstone.loginTimeout',
     ]);
+  });
+
+  it('highlights every searched word found in the key, joining words that touch', () => {
+    const [row] = createSettingsProvider(() => entries).search('login time', cfg(), {
+      isCancelled: false,
+    }) as { ranges: Array<[number, number]> }[];
+    expect(row.ranges).toEqual([[9, 18]]);
   });
 
   it('highlights where a name match sits in the key', () => {
@@ -189,6 +231,17 @@ describe('searching settings', () => {
     ]);
   });
 
+  it('lists every setting for an empty box on its tab, while other tabs still show nothing', async () => {
+    const list = [setting('gemstone.b'), setting('gemstone.a')];
+    const engine = createOmniEngine({
+      providers: [createSettingsProvider(() => list)],
+      config: cfg(),
+    });
+    expect((await engine.search(''))?.rows).toEqual([]);
+    const view = await engine.setScope('settings');
+    expect(view?.rows.map((r) => r.label)).toEqual(['gemstone.a', 'gemstone.b']);
+  });
+
   it('never runs in a plain All search, only from its own tab', () => {
     const provider = createSettingsProvider(() => entries);
     expect(providersInScope([provider], null)).toEqual([]);
@@ -200,6 +253,35 @@ describe('searching settings', () => {
       isCancelled: false,
     }) as { action: unknown }[];
     expect(row.action).toEqual({ kind: 'openSetting', key: 'gemstone.loginTimeout' });
+  });
+});
+
+describe('the one-line description on a setting row', () => {
+  it('stops at the end of the first sentence', () => {
+    expect(firstSentence('Seconds to wait. Zero waits forever.')).toBe('Seconds to wait.');
+  });
+
+  it('reads past e.g. and i.e. rather than stopping inside them', () => {
+    expect(firstSentence('Paths to GCI libraries (e.g. 3.7.1). Keyed by version.')).toBe(
+      'Paths to GCI libraries (e.g. 3.7.1).',
+    );
+    expect(firstSentence('The stone, i.e. the database. More.')).toBe(
+      'The stone, i.e. the database.',
+    );
+  });
+
+  it('keeps a description with no sentence end whole', () => {
+    expect(firstSentence('No full stop here')).toBe('No full stop here');
+  });
+
+  it('never cuts any of Jasper’s real settings off inside an e.g. or i.e.', () => {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, '../../../../package.json'), 'utf8'),
+    ) as unknown;
+    const cut = settingsFromManifest(pkg)
+      .map((e) => firstSentence(e.description))
+      .filter((line) => /\b(e\.g|i\.e)\.$/i.test(line));
+    expect(cut).toEqual([]);
   });
 });
 
@@ -232,6 +314,38 @@ describe('what the preview pane shows for a setting', () => {
       { value: 'substring', description: 'One contiguous run.', current: true },
       { value: 'prefix', description: 'The start only.', current: false },
     ]);
+  });
+
+  it('takes a folder value over every other place, as VS Code does', () => {
+    const d = settingDetails(matchMode, {
+      defaultValue: 'fuzzy',
+      globalValue: 'substring',
+      workspaceValue: 'prefix',
+      workspaceFolderValue: 'substring',
+    });
+    expect([d.value, d.source, d.modified]).toEqual(['"substring"', 'Folder', true]);
+  });
+
+  it('does not call a value modified when the user set it to the default', () => {
+    const d = settingDetails(matchMode, { defaultValue: 'fuzzy', globalValue: 'fuzzy' });
+    expect([d.value, d.source, d.modified]).toEqual(['"fuzzy"', 'User', false]);
+  });
+
+  it('carries a deprecation notice as plain text, whichever form the manifest used', () => {
+    const [plain, markdown] = settingsFromManifest({
+      contributes: {
+        configuration: {
+          properties: {
+            'gemstone.old': { deprecationMessage: 'Use gemstone.new.' },
+            'gemstone.older': { markdownDeprecationMessage: 'Use `#gemstone.new#` **instead**.' },
+          },
+        },
+      },
+    });
+    expect(settingDetails(plain, undefined).deprecationMessage).toBe('Use gemstone.new.');
+    expect(settingDetails(markdown, undefined).deprecationMessage).toBe(
+      'Use gemstone.new instead.',
+    );
   });
 
   it('falls back to the manifest default when VS Code reports nothing', () => {

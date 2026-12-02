@@ -324,6 +324,7 @@ import {
 } from './wslFs';
 import type { OutputChannel } from 'vscode';
 import { initializeExtensionFolder } from './extensionPath';
+import { JASPER_EXTENSION_ID } from './extensionId';
 import { initializeBundledGci } from './bundledGci';
 
 let client: LanguageClient;
@@ -647,7 +648,7 @@ export async function handleClassDefinitionCompiled(event: ClassDefinitionCompil
 // been shown. Clear it via the `gemstone.resetGettingStarted` command to make it
 // auto-open again on the next startup.
 const GETTING_STARTED_SEEN_KEY = 'gemstone.hasSeenGettingStarted';
-const GETTING_STARTED_WALKTHROUGH_ID = 'gemtalksystems.gemstone-ide#gemstoneGettingStarted';
+const GETTING_STARTED_WALKTHROUGH_ID = `${JASPER_EXTENSION_ID}#gemstoneGettingStarted`;
 
 // Open the Getting Started walkthrough on the first activation after install.
 // Keyed off activation (the extension declares onStartupFinished) rather than a

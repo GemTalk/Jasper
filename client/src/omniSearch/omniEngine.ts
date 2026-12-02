@@ -770,8 +770,9 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
     if (term !== lastRawValue.trim()) scopeLimit = config.maxResultsPerCategory;
     lastRawValue = rawValue;
     // Empty term shows nothing rather than dumping the whole image (recents is a follow-up). Bump the
-    // generation so a slow in-flight query dispatched just before the clear can't repopulate.
-    if (term.length === 0) {
+    // generation so a slow in-flight query dispatched just before the clear can't repopulate. The
+    // Settings tab is the exception: its few dozen rows are the place to start browsing.
+    if (term.length === 0 && scopeId !== CATEGORY_BY_ID.settings.id) {
       ++generation;
       current = [];
       return buildView([], { hasMore: false, exact: false, truncations: [], pivot: false }, () => ({
