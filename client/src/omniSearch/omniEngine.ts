@@ -401,8 +401,10 @@ export interface OmniEngine {
   /** Toggle case-sensitive matching; re-runs the current term. */
   toggleCase(): Promise<OmniViewData | null>;
   /** Turn regex search on (moving to the Source scope, the only one it searches) or off (back to the
-   *  scope the user was on). Turning it on searches nothing until Enter; see `submit`. */
-  toggleRegex(): Promise<OmniViewData | null>;
+   *  scope the user was on, or to `landOn` when given). Turning it on searches nothing until Enter;
+   *  see `submit`. `landOn` exists because a separate `setScope` sent alongside would be dropped
+   *  while turning off waits for a running regex search to stop. */
+  toggleRegex(landOn?: OmniCategoryId | null): Promise<OmniViewData | null>;
   /** Enter in the search field while regex is on: run the regex search for `rawValue`. Answers the
    *  current view, unchanged, when regex is off. */
   submit(rawValue: string): Promise<OmniViewData | null>;
@@ -926,7 +928,7 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
       caseSensitive = !caseSensitive;
       return await runSearch(lastRawValue, { runRegex: searched });
     },
-    async toggleRegex() {
+    async toggleRegex(landOn) {
       // Turning it off is always allowed: the support may have been uninstalled while it was on.
       if (!regex && !regexAvailable()) return await runSearch(lastRawValue);
       pivot = null;
@@ -944,7 +946,7 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
         // An Enter pressed while this waits starts another search: stop that one too.
         while (regexInFlight) await stopRegexSearch();
         regex = false;
-        scopeId = scopeBeforeRegex;
+        scopeId = landOn === undefined ? scopeBeforeRegex : landOn;
         scopeBeforeRegex = null;
       }
       regexAnswer = null;

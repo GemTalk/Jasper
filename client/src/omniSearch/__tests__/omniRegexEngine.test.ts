@@ -558,6 +558,27 @@ describe('searching with regex on', () => {
     expect(engine.state().regex).toBe(false);
   });
 
+  it('lands on the asked-for tab when turned off, even while a running search is still stopping', async () => {
+    let letGo!: () => void;
+    const { engine } = engineWith({
+      regexSearch: () => ({
+        outcome: new Promise<RegexSearchOutcome>(() => {}),
+        cancel: () => new Promise<void>((resolve) => (letGo = resolve)),
+      }),
+    });
+    await engine.setScope('classes');
+    await engine.toggleRegex();
+    await engine.search('Arr');
+    void engine.submit('Arr');
+
+    const off = engine.toggleRegex('methods');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    letGo();
+    await off;
+
+    expect(engine.state()).toMatchObject({ regex: false, scopeId: 'methods' });
+  });
+
   it('stops a running search when regex is turned off', async () => {
     const { engine, runs } = engineWith();
     await engine.toggleRegex();

@@ -30,6 +30,7 @@ import { getAllClassCategories } from '../queries/getAllClassCategories';
 import { getDictionaryNames } from '../queries/getDictionaryNames';
 import { searchSelectors } from '../queries/searchSelectors';
 import { lookupMethod } from './queries/lookupMethod';
+import { classSelectors } from './queries/classSelectors';
 import {
   searchMethodSource,
   literalSymbolReferences,
@@ -78,8 +79,22 @@ export type OmniOpenOptions = OpenDocumentOptions;
 async function openResultDocument(
   uri: vscode.Uri,
   openOptions: OmniOpenOptions | undefined,
+  { closeMethodsFindBox = false } = {},
 ): Promise<void> {
-  if (!openOptions?.preserveFocus) await focusGemStoneExplorer();
+  if (!openOptions?.preserveFocus) {
+    await focusGemStoneExplorer();
+    // VS Code's find box in the Methods pane would hide the method's row. Best-effort: a failure
+    // here must not cost the user the open they asked for.
+    if (closeMethodsFindBox) {
+      try {
+        await vscode.commands.executeCommand('gemstone.explorer.closeMethodsFindBox');
+      } catch (e: unknown) {
+        logWarning(
+          `Could not close the Methods pane's find box: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
+    }
+  }
   await vscode.commands.executeCommand('gemstone.openDocument', uri, openOptions);
 }
 
@@ -118,6 +133,7 @@ export function buildOmniHandlers(openOptions?: OmniOpenOptions): OmniActionHand
       void openResultDocument(
         uri,
         a.matches ? { ...openOptions, matches: a.matches } : openOptions,
+        { closeMethodsFindBox: true },
       );
     },
     revealDictionary(a) {
@@ -289,6 +305,7 @@ export function buildProviders(session: ActiveSession, enabled: readonly string[
       session.id,
       (term, limit, ignoreCase) => searchSelectors(exec, term, { limit, ignoreCase }),
       (className, isMeta, selector) => lookupMethod(exec, className, isMeta, selector),
+      (className, isMeta) => classSelectors(exec, className, isMeta),
     ),
     createDictionariesProvider(session.id, () => getDictionaryNames(exec)),
     createGlobalsProvider(session.id, () => getAllGlobalNames(exec)),
