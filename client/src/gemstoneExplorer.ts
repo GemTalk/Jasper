@@ -212,10 +212,10 @@ const EXPLORER_VIEWS = [VIEW_DICTS, VIEW_CATEGORIES, VIEW_CLASSES, VIEW_METHODS]
 /** Shown in the Dictionaries pane while a run refuses to let it be read. */
 export const RUN_HOLDS_DICTIONARIES_MESSAGE =
   'A run is using this session. The dictionaries are read once it ends. ' +
-  'To stop the run, press Cancel on its progress notification.';
+  'To stop the run, use its progress notification or the debugger.';
 
 /** A read a run refused, read again once the session is free. */
-type RefusedRead = 'dictionaries' | 'defaultDictionary' | 'rowDetails' | 'hierarchy';
+type RefusedRead = 'dictionaries' | 'defaultDictionary' | 'rowDetails' | 'hierarchy' | 'refresh';
 
 // Button on a rename-failure notification; reveals the channel holding the full list.
 
@@ -2151,8 +2151,10 @@ export class ExplorerController {
     let listingRead = true;
     try {
       this.classCategoryEntries = queries.getClassesWithCategory(session, currentDictIndex);
-    } catch {
+      this.readSinceRefused('refresh');
+    } catch (e) {
       listingRead = false; /* keep stale on failure */
+      if (queries.isBusyRefusal(e)) this.readAgainOnceFree('refresh');
     }
     // Expanded class rows are read again when next expanded, whatever the reads below find:
     // what they remembered is exactly what a refresh distrusts.
@@ -3602,6 +3604,10 @@ export class ExplorerController {
     return names;
   }
 
+  dispose(): void {
+    this.retryWhenFree.dispose();
+  }
+
   // The selected session refused `read` because a run holds it: read it again once it is free.
   private readAgainOnceFree(read: RefusedRead): void {
     const session = this.session();
@@ -3625,6 +3631,11 @@ export class ExplorerController {
       const reads = this.refusedReads.get(id);
       this.refusedReads.delete(id);
       if (!reads || this.session()?.id !== id) return;
+      // A Refresh reads everything below again, and the dictionaries with it.
+      if (reads.has('refresh')) {
+        await queries.quietly(() => this.refreshRetainingSelection({ reveal: false }));
+        return;
+      }
       queries.quietly(() => {
         if (reads.has('defaultDictionary') && this.state.dictName === undefined)
           this.autoSelectDefaultDict();
@@ -9907,6 +9918,8 @@ export function registerGemStoneExplorer(
   // A run starting or finishing changes what these rows should say, so repaint the
   // three panes that carry test affordances. Cheap — the providers rebuild rows from
   // state already fetched, with no trip to the stone.
+  context.subscriptions.push(ctl);
+
   if (sunit) {
     context.subscriptions.push(
       sunit.onDidChangeResults(() => {

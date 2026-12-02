@@ -56,15 +56,15 @@ The hand-off's "Remaining work" list, by its own numbers. Items not listed have 
 
 From the hand-off's "Open issues from this work" list.
 
-| Issue | Fix                                                                                                                                             | PR    |
-| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
-| #933  | Closing a debugger while another run holds the session clears its process once that run ends                                                    | #956  |
-| #930  | A test refused in a debug run, because an Execute It started between two tests, is skipped rather than reported as an error                     | #969  |
-| #931  | Notebook Run All stops at the first cell the session refuses: busy, logged out, stopped, disconnected, or GemStone aborted it automatically     | #965  |
-| #910  | Senders and implementors CodeLens counts stay filled in with two editors open, and a busy session is not asked again and again for them         | #1006 |
-| #911  | Senders and implementors counts show no number, rather than a false 0, when a lookup fails, and are counted again after methods change          | #1001 |
-| #905  | A class or dictionary click refused while the session is busy is read once, and its highlight moves back once                                   | #1007 |
-| #907  | A Hierarchy-pane click made while a class or dictionary click loads waits for it instead of being refused; a method click already did           | #1007 |
-| #812  | The Explorer's Dictionaries pane read during a run says why it is empty, keeps what it showed, and fills in once the run ends                   | #1018 |
-| #863  | Class rows' arrows and version tags, and the Hierarchy pane, stay as they were when a run refuses their reload, and are read again once it ends | #1018 |
-| #841  | GemStone Search loads its classes, globals and dictionaries again once a run that refused them ends, in the bottom panel and the editor tab     | #1018 |
+| Issue | Fix                                                                                                                                                                                             | PR    |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
+| #933  | Closing a debugger while another run holds the session clears its process once that run ends                                                                                                    | #956  |
+| #930  | A test refused in a debug run, because an Execute It started between two tests, is skipped rather than reported as an error                                                                     | #969  |
+| #931  | Notebook Run All stops at the first cell the session refuses: busy, logged out, stopped, disconnected, or GemStone aborted it automatically                                                     | #965  |
+| #910  | Senders and implementors CodeLens counts stay filled in with two editors open, and a busy session is not asked again and again for them                                                         | #1006 |
+| #911  | Senders and implementors counts show no number, rather than a false 0, when a lookup fails, and are counted again after methods change                                                          | #1001 |
+| #905  | A class or dictionary click refused while the session is busy is read once, and its highlight moves back once                                                                                   | #1007 |
+| #907  | A Hierarchy-pane click made while a class or dictionary click loads waits for it instead of being refused; a method click already did                                                           | #1007 |
+| #812  | The Explorer's Dictionaries pane read during a run says why it is empty, keeps what it showed, and fills in once the run ends                                                                   | #1018 |
+| #863  | Class rows' arrows and version tags, and the Hierarchy pane, stay as they were when a run refuses their reload, and are read again once it ends; a Refresh pressed during a run runs again then | #1018 |
+| #841  | GemStone Search loads its classes, globals and dictionaries again once a run that refused them ends, in the bottom panel and the editor tab                                                     | #1018 |
