@@ -7,7 +7,7 @@ vi.mock('../browserQueries', () => ({
 }));
 
 import * as queries from '../browserQueries';
-import { McpUiHooks, registerMcpTools } from '../mcpTools';
+import { McpUiHooks, registerMcpTools, timesItself } from '../mcpTools';
 import { fakeActiveSession } from './fakeActiveSession';
 
 type Handler = (
@@ -236,6 +236,34 @@ describe("the assistant's tools that show answers in Jasper", () => {
     ]);
   });
 
+  it('steer code that times itself toward a profile', async () => {
+    stoneAnswers([[/millisecondsToRun/, '52']]);
+
+    const result = await tools.get('execute_code')!({
+      code: 'System millisecondsToRun: [Object sendersOf: #printOn:]',
+    });
+
+    expect(result.content[0].text).toMatch(/^52\n.*profile_in_jasper/s);
+  });
+
+  it('leave code that times itself but fails as it answered', async () => {
+    stoneAnswers([[/millisecondsToRun/, 'Error: a MessageNotUnderstood']]);
+
+    const result = await tools.get('execute_code')!({
+      code: 'System millisecondsToRun: [nil foo]',
+    });
+
+    expect(result.content[0].text).toBe('Error: a MessageNotUnderstood');
+  });
+
+  it('leave other code run by hand as it answered', async () => {
+    stoneAnswers([[/3 \+ 4/, '7']]);
+
+    const result = await tools.get('execute_code')!({ code: '3 + 4' });
+
+    expect(result.content[0].text).toBe('7');
+  });
+
   it('say so, and show nothing, when the code ran too quickly to sample', async () => {
     stoneAnswers([[/ProfMonitorTree/, 'PROFILE\t0\t0\t\n']]);
 
@@ -243,5 +271,66 @@ describe("the assistant's tools that show answers in Jasper", () => {
 
     expect(result.content[0].text).toContain('took no samples');
     expect(ui.showProfile).not.toHaveBeenCalled();
+  });
+});
+
+describe('code that times itself', () => {
+  it.each([
+    'System millisecondsToRun: [100 factorial]',
+    'Time millisecondsToRun: [x]',
+    't := Time millisecondClockValue. x. Time millisecondClockValue - t',
+    'Time millisecondsElapsedTime: t',
+    'Time microsecondClock',
+    'start := DateAndTime now. x. DateAndTime now - start',
+    'start := Time now. x. (Time now subtractTime: start)',
+    'Benchmark run: [x]',
+    'self runBenchmark',
+  ])('is recognised in any stopwatch idiom: %s', (code) => {
+    expect(timesItself(code)).toBe(true);
+  });
+
+  it.each([
+    '3 + 4',
+    'order placedAt: DateAndTime now',
+    'Time now hours',
+    'Object sendersOf: #now',
+    'Workbench new open',
+  ])('is not code that only reads the clock or does other work: %s', (code) => {
+    expect(timesItself(code)).toBe(false);
+  });
+});
+
+describe('running code by hand, in a window without the profiler', () => {
+  it('leaves code that times itself as it answered', async () => {
+    stoneAnswers([[/millisecondsToRun/, '52']]);
+
+    const result = await register(undefined).get('execute_code')!({
+      code: 'System millisecondsToRun: [x]',
+    });
+
+    expect(result.content[0].text).toBe('52');
+  });
+
+  it('does not point at the profiler, which that window lacks', () => {
+    const descriptions = new Map<string, string>();
+    const server = {
+      tool: (name: string, description: string) => descriptions.set(name, description),
+    };
+    const describeTools = (ui: McpUiHooks | undefined) => {
+      descriptions.clear();
+      registerMcpTools(
+        server as unknown as Parameters<typeof registerMcpTools>[0],
+        () => undefined,
+        () => {},
+        ui,
+      );
+      return descriptions.get('execute_code');
+    };
+
+    const without = describeTools(undefined);
+    const withProfiler = describeTools(fakeUi());
+
+    expect(without).not.toContain('profile_in_jasper');
+    expect(withProfiler).toContain('profile_in_jasper');
   });
 });

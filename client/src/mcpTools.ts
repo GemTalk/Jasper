@@ -467,13 +467,21 @@ export function registerMcpTools(
       })(args),
   );
 
+  const PROFILE_INSTEAD =
+    '(That timed the code by hand. To show the user where the time goes, profile it with ' +
+    'profile_in_jasper, which reports the time too; or offer to.)';
+
   server.tool(
     'execute_code',
     "Execute GemStone Smalltalk code in the user's active session and return the result as a string (via printString). " +
       'Accepts both single expressions ("3 + 4") and multi-statement bodies with temp ' +
       'declarations ("| x | x := 42. x + 1") — the body is evaluated as a block, so any ' +
       'sequence of statements is fine. The value of the last statement is returned. ' +
-      'Changes are not committed unless the session has auto-commit on.',
+      'Changes are not committed unless the session has auto-commit on.' +
+      (ui
+        ? ' Not for timing: for how long anything takes, how fast it is or which way is faster, ' +
+          'use profile_in_jasper, which reports the time and shows where it goes.'
+        : ''),
     { code: z.string().describe('Smalltalk expression or statement sequence to execute') },
     async (args) =>
       wrapMoving<typeof args>((session, a) => {
@@ -485,7 +493,7 @@ export function registerMcpTools(
           // Code that raised answers its error inline, so only a clean answer commits.
           if (!executeCodeRaised(answer)) {
             autoCommitAfterWrite(session, 'MCP execute_code');
-            return answer;
+            return ui && timesItself(a.code) ? `${answer}\n${PROFILE_INSTEAD}` : answer;
           }
           return isAutoCommitArmed(session.id)
             ? `${answer}\n(Not committed: the code raised. Anything it changed before that is ` +
@@ -1132,9 +1140,11 @@ export function registerMcpTools(
       'profile_in_jasper',
       "Run Smalltalk under GemStone's sampling profiler and show where its time went as a flame " +
         'graph in an editor tab of its own: each method as wide as its share of the samples, ' +
-        'stacked under what called it; the user can zoom into a method and open it. Use it when ' +
-        'the user asks why something is slow, where the time goes, or what an operation really ' +
-        'runs. `code` is Smalltalk run on the stone as the body of a block, as for ' +
+        'stacked under what called it; the user can zoom into a method and open it. Use it, ' +
+        'without waiting to be asked for a profile, for any question about time or speed: how ' +
+        'long something takes, how fast it is, timing or benchmarking it, why it is slow, which ' +
+        'way is faster, where the time goes, or what an operation really runs; to compare ways, ' +
+        'profile them in one run. `code` is Smalltalk run on the stone as the body of a block, as for ' +
         'show_classes_in_search; it runs once, so make it do enough work to take at least a few ' +
         'hundred milliseconds (loop it if needed), and keep it under 30 seconds, since the ' +
         'session is busy until it ends. It must not commit or change data the user cares about. ' +
@@ -1444,4 +1454,14 @@ function formatTestResults(results: TestRunResult[]): string {
 
 function executeString(session: ActiveSession, code: string): string {
   return queries.executeFetchString(session, code);
+}
+
+/** Whether `code` times itself: a stopwatch where a profile would say more. Reading the clock
+ *  once is a timestamp, so `Time now` and `DateAndTime now` count only when read twice. */
+export function timesItself(code: string): boolean {
+  const stopwatch =
+    /(milli|micro|nano)?seconds?(ToRun|ElapsedTime)|(milli|micro)secondClock|timeToRun/i;
+  // `Bench` starts a word in camel case too, as in `runBenchmark`; `workbench` is not a stopwatch.
+  if (stopwatch.test(code) || /\bbench|Bench/.test(code)) return true;
+  return (code.match(/\b(DateAndTime|Time)\s+now\b/g) ?? []).length >= 2;
 }

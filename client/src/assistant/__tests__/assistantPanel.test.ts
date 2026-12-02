@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
 import * as vscode from 'vscode';
-import { AssistantPanel, AssistantPanelDeps } from '../assistantPanel';
+import { AssistantPanel, AssistantPanelDeps, SYSTEM_PROMPT } from '../assistantPanel';
 import { AnswerData, AnswerStore } from '../answerFormats';
 import { HeldDisplay } from '../heldDisplay';
 
@@ -129,5 +129,23 @@ describe('Show Answer As, in the chat panel', () => {
     await opened.send({ command: 'revealResults', title: 'Lending' });
 
     expect(opened.deps.selectAnswerTab).toHaveBeenCalledWith('Lending');
+  });
+});
+
+describe("the assistant's instructions about speed", () => {
+  it('send a question about how long something takes to the profiler, unasked', () => {
+    const line = SYSTEM_PROMPT.split('\n').find((l) => l.includes('profile_in_jasper'));
+
+    expect(line).toMatch(/any question about time or speed/);
+    expect(line).toMatch(/timing or benchmarking it/);
+    expect(line).toMatch(/need not ask for a profile/);
+  });
+
+  it('profile a question about time that also asks what something finds', () => {
+    expect(SYSTEM_PROMPT).toMatch(/both about time and what something finds, profile it/);
+  });
+
+  it('offer a profile after timing code some other way', () => {
+    expect(SYSTEM_PROMPT).toMatch(/timed code some other way, offer to profile it/);
   });
 });
