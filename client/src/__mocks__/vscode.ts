@@ -405,7 +405,9 @@ export const window = {
   registerFileDecorationProvider: vi.fn(() => ({ dispose: () => {} })),
   createOutputChannel: vi.fn(() => ({
     append: vi.fn(),
-    appendLine: vi.fn(),
+    appendLine: vi.fn((line: string) => {
+      if (process.env.PROBE_GCI_LOG) process.stderr.write(`PROBE ${line}\n`);
+    }),
     show: vi.fn(),
     dispose: vi.fn(),
   })),

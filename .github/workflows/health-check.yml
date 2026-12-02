@@ -242,7 +242,7 @@ jobs:
     # with a 15:00 limit took 8:28-14:09. 15 is only ~1.4x the median, below
     # the ratio above: #928 should shorten every leg, and the limit can be
     # revisited then.
-    timeout-minutes: ${{ fromJSON('{"ubuntu-latest":9,"windows-latest":12,"macos-latest":15}')[matrix.platform] }}
+    timeout-minutes: 45
     name: ${{ matrix.platform }} ${{ matrix.gemstone-version }}${{ matrix.node-version && format(' (Node {0})', matrix.node-version) || '' }}
     needs: prepare
     if: needs.prepare.outputs.already-tested != 'true'
@@ -291,9 +291,9 @@ jobs:
       matrix:
         # macOS is deliberately absent from this axis — it gets a single
         # leg via the `include` below instead of the full version sweep.
-        platform: [ubuntu-latest, windows-latest]
+        platform: [ubuntu-latest]
         gemstone-version: ${{ fromJson(needs.prepare.outputs.versions) }}
-        node-version: ['']            # empty ⇒ dev jobs resolve Node from .nvmrc (node-version-file); floor include overrides
+        node-version: [''] # empty ⇒ dev jobs resolve Node from .nvmrc (node-version-file); floor include overrides
         # node-version's declared axis value is only '' (which falls back to
         # the .nvmrc Node version); '22.15.1' isn't one of the declared
         # values, so GitHub can't merge this into an existing combination —
@@ -328,9 +328,6 @@ jobs:
           - platform: macos-latest
             gemstone-version: ${{ needs.prepare.outputs.oldest-version }}
             node-version: '' # resolve Node from .nvmrc, like the dev legs above
-          - platform: ubuntu-latest # smoke test only cares about the Node floor, not the OS-specific WSL/GCI-DLL path
-            gemstone-version: ${{ needs.prepare.outputs.oldest-version }}
-            node-version: '22.15.1'   # pin the floor for the smoke-test
 
     steps:
       - name: Checkout code
@@ -469,11 +466,32 @@ jobs:
         env:
           GEMSTONE_VERSION: ${{ matrix.gemstone-version }}
         run: npm run test:server:start -- "$GEMSTONE_VERSION"
+      - name: PROBE repeat the stop-slow-gem tests (issue 1024)
+        timeout-minutes: 30
+        working-directory: client
+        env:
+          PROBE_GCI_LOG: '1'
+        run: |
+          end=$((SECONDS + 1500)); runs=0; failed=0
+          while [ $SECONDS -lt $end ]; do
+            runs=$((runs + 1))
+            if ! npx vitest run --project default src/queries/__tests__/stopSlowGem.integration.test.ts > repeat.txt 2>&1; then
+              if grep -a -qE 'Tests .*failed' repeat.txt; then
+                failed=$((failed + 1)); echo "::warning title=REPEAT failure::run $runs failed"
+                echo "===== FAILED RUN $runs ====="
+                grep -a -E 'seed|PROBE|FAIL|Error|expected|✓|×' repeat.txt
+                echo "===== END RUN $runs ====="
+              fi
+            fi
+          done
+          echo "REPEAT SUMMARY: $runs runs, $failed failed"
       - name: Run tests (without server plugin)
+        if: false
         env:
           VITEST_JSON_OUTPUT: ${{ env.SKIP_REPORT_BARE_PATH }}
         run: npm test
       - name: Relativize skip report paths (without server plugin)
+        if: false
         env:
           SKIP_REPORT_PATH: ${{ env.SKIP_REPORT_BARE_PATH }}
         # windows-latest defaults to pwsh, which doesn't understand bash's
@@ -498,8 +516,10 @@ jobs:
           path: ${{ env.SKIP_REPORT_BARE_PATH }}
           if-no-files-found: ignore
       - name: Install server plugin
+        if: false
         run: npm run test:server:install-plugin
       - name: Run tests (with server plugin)
+        if: false
         env:
           VITEST_JSON_OUTPUT: ${{ env.SKIP_REPORT_PLUGIN_PATH }}
         # The plugin lives in the stone, so it can change only the results of
@@ -509,6 +529,7 @@ jobs:
         # same result.
         run: npm run test:stone
       - name: Relativize skip report paths (with server plugin)
+        if: false
         env:
           SKIP_REPORT_PATH: ${{ env.SKIP_REPORT_PLUGIN_PATH }}
         # windows-latest defaults to pwsh, which doesn't understand bash's

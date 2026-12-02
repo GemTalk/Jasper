@@ -15,6 +15,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, type TestContext } fro
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
 import * as os from 'node:os';
+import { execSync } from 'node:child_process';
 import * as vscode from 'vscode';
 import { useIntegrationTest } from '../../__tests__/useIntegrationTest';
 import { GciLibrary } from '../../gciLibrary';
@@ -70,12 +71,43 @@ describe('stopping a run while the gem is slow to answer (integration)', () => {
     handle = t.session;
   });
 
+  let probeTimer: ReturnType<typeof setInterval> | undefined;
   // One session object for the whole file, as the extension has.
   let theSession: ActiveSession;
   const session = (): ActiveSession => (theSession ??= testActiveSession(gci, handle));
   const exec = (code: string): string => q.executeFetchString(session(), code);
 
-  beforeEach(() => {
+  // PROBE (issue 1024, not for merging): while a test runs past 8s, print the
+  // gem's state every 3s without touching the session.
+  let probeGemPid: number | undefined;
+  const probeSay = (s: string) => process.stderr.write(`PROBE ${new Date().toISOString()} ${s}\n`);
+  const probeGemState = (): string => {
+    if (probeGemPid === undefined) return 'no pid';
+    const sh = (c: string) => {
+      try {
+        return execSync(c, { timeout: 2000 }).toString().trim();
+      } catch {
+        return `(${c.split(' ')[0]} failed)`;
+      }
+    };
+    const ps = sh(`ps -o stat=,pcpu=,time= -p ${probeGemPid}`);
+    const net =
+      process.platform === 'linux'
+        ? sh(`ss -tnpi | grep -A1 "pid=${probeGemPid},"`)
+        : sh(`lsof -a -n -P -p ${probeGemPid} -i TCP`);
+    return `gem ${probeGemPid} ps[${ps}]\n${net}`;
+  };
+
+  beforeEach((ctx) => {
+    probeGemPid ??= Number(
+      exec('((System descriptionOfSession: System session) at: 2) printString'),
+    );
+    const t0 = Date.now();
+    probeSay(`TEST START ${ctx.task.name} gem ${probeGemPid}`);
+    probeTimer = setInterval(() => {
+      if (Date.now() - t0 > 8000)
+        probeSay(`HELD? ${Date.now() - t0}ms into test; ${probeGemState()}`);
+    }, 3000);
     installSunitProbeFixture(exec);
     exec(
       `(UserGlobals at: #'${SUNIT_PROBE_TEST_CLASS}')
@@ -88,10 +120,14 @@ describe('stopping a run while the gem is slow to answer (integration)', () => {
   // A test that fails half-way would leave the session refusing the harness's own
   // teardown, burying the one real failure under a cascade. Wait it out instead.
   afterEach(async () => {
-    await vi.waitFor(() => expect(exec("'free'")).toBe('free'), {
-      timeout: FREED_WITHIN_MS,
-      interval: 250,
-    });
+    try {
+      await vi.waitFor(() => expect(exec("'free'")).toBe('free'), {
+        timeout: FREED_WITHIN_MS,
+        interval: 250,
+      });
+    } finally {
+      clearInterval(probeTimer);
+    }
   }, FREED_WITHIN_MS + 5000);
 
   /**
