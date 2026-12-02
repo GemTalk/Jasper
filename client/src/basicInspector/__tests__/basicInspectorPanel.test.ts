@@ -1017,6 +1017,7 @@ describe('adding to a collection', () => {
   });
 
   it('follows an added element up when rows before it are removed', async () => {
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValueOnce('Remove' as never);
     send(ADD);
     await settle();
     send({
