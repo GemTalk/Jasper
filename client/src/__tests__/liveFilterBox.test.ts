@@ -48,3 +48,26 @@ describe('what the filter box says', () => {
     expect(lastInputBox().title).toBe('Filter Loaded Rows');
   });
 });
+
+describe('typing in the filter box', () => {
+  it('ignores spaces around what is typed, and treats only spaces as no filter', () => {
+    const apply = vi.fn();
+    open({ apply });
+
+    lastInputBox().__type('  smith ');
+    lastInputBox().__type('   ');
+
+    expect(apply.mock.calls).toEqual([['smith'], [undefined]]);
+  });
+
+  it('says when it has closed, whether the filter was kept or cancelled', async () => {
+    const onClosed = vi.fn();
+    open({ onClosed });
+    await lastInputBox().__accept();
+
+    open({ onClosed });
+    lastInputBox().__hide();
+
+    expect(onClosed).toHaveBeenCalledTimes(2);
+  });
+});

@@ -288,6 +288,7 @@
     col.editError = null;
     col.adding = null;
     col.filters = Object.create(null);
+    col.anchorRow = null;
     col.stoppedAtLimit = Object.create(null);
     col.loadAllRows = Object.create(null);
     col.restoreScrollTop = 0;
@@ -737,7 +738,8 @@
   /**
    * Note where the reader is, on the way into a write. Whichever way the write
    * lands the table is rebuilt — re-read on success, redrawn with the error on
-   * failure — and {@link restoreRowView} puts these back.
+   * failure — and {@link restoreRowView} puts these back. A null row keeps the
+   * scroll position and selects nothing.
    */
   function rememberRowView(col, rowIndex) {
     var scroller = col.el.contentPane.querySelector('.table-wrap');
@@ -1371,6 +1373,7 @@
       kind: kind,
       index: row.index,
       keyOop: row.keyOop,
+      className: row.className,
       editable: canChange(col) && !!kind && (kind === 'entry' ? !!row.keyOop : !!row.index),
       removeBy: removeByFor(col, row),
     };
@@ -1411,10 +1414,23 @@
    */
   function showCtxMenu(x, y, target) {
     ctxTarget = target;
-    var edit = ctxMenu.querySelector('[data-action="edit"]');
-    if (edit) edit.style.display = target.editable ? '' : 'none';
-    var remove = ctxMenu.querySelector('[data-action="remove"]');
-    if (remove) remove.style.display = target.removeBy ? '' : 'none';
+    var rows = target.selection;
+    var one = rows.length === 1;
+    showCtxItem('inspect', one);
+    showCtxItem('dive', one);
+    showCtxItem('edit', one && target.editable);
+    showCtxItem(
+      'remove',
+      rows.every(function (t) {
+        return t.removeBy && t.removeBy === target.removeBy;
+      }),
+    );
+    showCtxItem(
+      'browse',
+      rows.every(function (t) {
+        return t.className === target.className;
+      }),
+    );
     ctxMenu.style.display = 'block';
     var w = ctxMenu.offsetWidth || 80;
     var h = ctxMenu.offsetHeight || 30;
@@ -1422,9 +1438,71 @@
     ctxMenu.style.top = Math.max(0, Math.min(y, window.innerHeight - h - 4)) + 'px';
   }
 
+  function showCtxItem(action, shown) {
+    var item = ctxMenu.querySelector('[data-action="' + action + '"]');
+    if (item) item.style.display = shown ? '' : 'none';
+  }
+
   function hideCtxMenu() {
     ctxMenu.style.display = 'none';
     ctxTarget = null;
+  }
+
+  /**
+   * The rows a right-click acts on: every selected row when the row clicked is
+   * one of them, otherwise that row alone. In the order the table shows them.
+   */
+  function selectionFor(col, tr, clicked) {
+    if (!tr.classList.contains('selected')) return [clicked];
+    var picked = [];
+    col.el.contentPane.querySelectorAll('tr.selected[data-row]').forEach(function (r) {
+      var t = rowContext(col, Number(r.dataset.row));
+      if (t) picked.push(t);
+    });
+    return picked.length ? picked : [clicked];
+  }
+
+  /**
+   * Select a row as a list does: a click selects it alone, Ctrl (Cmd on macOS)
+   * adds or takes it out, Shift selects the run from the last row clicked,
+   * among the rows shown. A right-click on a selected row keeps the selection,
+   * so the menu can act on all of it.
+   */
+  function selectRow(col, tr, ev) {
+    var shown = Array.prototype.filter.call(tr.parentElement.children, function (r) {
+      return r.hasAttribute('data-row');
+    });
+    var row = Number(tr.dataset.row);
+    if (ev.button !== 0) {
+      if (tr.classList.contains('selected')) return;
+    } else if (ev.shiftKey && col.anchorRow !== null) {
+      var from = shown.findIndex(function (r) {
+        return Number(r.dataset.row) === col.anchorRow;
+      });
+      if (from >= 0) {
+        // Shift+click would otherwise also select the text between the two clicks.
+        ev.preventDefault();
+        var to = shown.indexOf(tr);
+        if (!(ev.ctrlKey || ev.metaKey)) clearSelection(shown);
+        for (var i = Math.min(from, to); i <= Math.max(from, to); i++) {
+          shown[i].classList.add('selected');
+        }
+        return;
+      }
+    } else if (ev.ctrlKey || ev.metaKey) {
+      tr.classList.toggle('selected');
+      col.anchorRow = row;
+      return;
+    }
+    clearSelection(shown);
+    tr.classList.add('selected');
+    col.anchorRow = row;
+  }
+
+  function clearSelection(rows) {
+    rows.forEach(function (r) {
+      r.classList.remove('selected');
+    });
   }
 
   /**
@@ -1525,26 +1603,44 @@
       if (col) beginEdit(col, t.rowIndex);
     } else if (action === 'remove') {
       if (!col || !t.removeBy) return;
-      rememberRowView(col, t.rowIndex);
+      // The rows go, so whatever lands in their place was never picked: nothing stays selected.
+      rememberRowView(col, null);
       post({
         command: 'removeRow',
         columnId: col.id,
         oop: col.oop,
         by: t.removeBy,
-        index: t.index,
-        rowOop: t.oop,
-        keyOop: t.keyOop,
-        description: removeDescription(t),
+        rows: t.selection.map(function (r) {
+          return {
+            index: r.index,
+            rowOop: r.oop,
+            keyOop: r.keyOop,
+            description: removeDescription(r),
+          };
+        }),
         from: col.className,
         committed: col.header.committed,
       });
     } else if (action === 'copyValue') {
-      post({ command: 'copyText', text: t.value, what: 'printString' });
+      copyEach(t.selection, 'value', 'printString', 'printStrings');
     } else if (action === 'copyOop') {
-      post({ command: 'copyText', text: String(t.oop), what: 'OOP' });
+      copyEach(t.selection, 'oop', 'OOP', 'OOPs');
     } else if (action === 'browse') {
       post({ command: 'browseClass', oop: t.oop });
     }
+  }
+
+  /** Copy one field of each row, one per line. */
+  function copyEach(rows, field, one, many) {
+    post({
+      command: 'copyText',
+      text: rows
+        .map(function (r) {
+          return String(r[field]);
+        })
+        .join('\n'),
+      what: rows.length === 1 ? one : rows.length + ' ' + many,
+    });
   }
 
   // ── Event wiring ──────────────────────────
@@ -1579,7 +1675,8 @@
         var rows = col.tabData[col.activeTab];
         var row = rows && rows[Number(revert.dataset.revert)];
         if (!row) return;
-        rememberRowView(col, Number(revert.dataset.revert));
+        // Reverting an add removes the row, so as with Remove nothing stays selected.
+        rememberRowView(col, row.revertible ? Number(revert.dataset.revert) : null);
         // An added row that was then edited reverts the edit first; its add is
         // still offered afterwards.
         if (row.revertible) {
@@ -1740,6 +1837,7 @@
       if (!tr) return;
       var target = rowContext(col, Number(tr.dataset.row));
       if (!target) return;
+      target.selection = selectionFor(col, tr, target);
       ev.preventDefault();
       Columns.focus(col);
       hideMethodCtxMenu();
@@ -1794,15 +1892,11 @@
       if (target) dive(col, target.oop, target.label);
     });
 
-    // Row selection, so Enter has something to act on.
+    // Row selection: what Enter dives into, and what the row menu acts on.
     strip.addEventListener('mousedown', function (ev) {
       var tr = ev.target.closest ? ev.target.closest('tr[data-row]') : null;
-      if (!tr) return;
-      var body = tr.parentElement;
-      for (var i = 0; i < body.children.length; i++) {
-        body.children[i].classList.remove('selected');
-      }
-      tr.classList.add('selected');
+      var col = tr && Columns.columnOf(tr);
+      if (col) selectRow(col, tr, ev);
     });
   }
 
@@ -1918,8 +2012,11 @@
       case 'structureResult':
         col = Columns.get(msg.columnId);
         if (!col) return;
-        if (msg.ok) applyChange(col, msg.header);
-        else {
+        if (msg.ok) {
+          applyChange(col, msg.header);
+          // A removal the stone stopped partway: the rows read again show what went, this says why.
+          if (msg.note) col.editError = msg.note;
+        } else {
           col.editError = msg.error;
           renderTab(col);
         }
@@ -2030,6 +2127,8 @@
           // Per tab, the filter in force: { filter, match }, where match is the RegExp the host
           // compiled from it.
           filters: Object.create(null),
+          // The row a Shift+click selects from: the last one clicked.
+          anchorRow: null,
         };
       },
     });

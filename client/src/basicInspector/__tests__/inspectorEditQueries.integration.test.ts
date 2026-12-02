@@ -12,8 +12,7 @@ import {
   addElement,
   addEntry,
   releaseHeld,
-  removeElement,
-  removeEntry,
+  removeRows,
   restoreSlot,
   revertAddedElement,
   revertAddedEntry,
@@ -166,9 +165,27 @@ describe('editing objects from the Inspector (integration)', () => {
     ])('removes the element at a position from an %s', async (_n, expr, after) => {
       const oop = make(expr);
 
-      const result = await removeElement(nb(), oop, { index: 2 });
+      const result = await removeRows(nb(), oop, { by: 'index', indexes: [2] });
 
       expect(result.ok).toBe(true);
+      expect(print(oop)).toBe(after);
+    });
+
+    it.each([
+      [
+        'OrderedCollection',
+        'OrderedCollection withAll: #(1 2 3 4 5)',
+        'anOrderedCollection( 1, 3, 5)',
+      ],
+      ['Array', 'Array withAll: #(1 2 3 4 5)', 'anArray( 1, 3, 5)'],
+      ['SortedCollection', 'SortedCollection withAll: #(1 2 3 4 5)', 'aSortedCollection( 1, 3, 5)'],
+      ['String', "String withAll: 'abcde'", "'ace'"],
+    ])('removes several positions from an %s, each the element meant', async (_n, expr, after) => {
+      const oop = make(expr);
+
+      const result = await removeRows(nb(), oop, { by: 'index', indexes: [2, 4] });
+
+      expect(result).toEqual({ ok: true, removed: 2 });
       expect(print(oop)).toBe(after);
     });
 
@@ -180,10 +197,24 @@ describe('editing objects from the Inspector (integration)', () => {
       const oop = make(expr);
       const two = BigInt(run('2 asOop printString'));
 
-      const result = await removeElement(nb(), oop, { elementOop: two });
+      const result = await removeRows(nb(), oop, { by: 'element', elementOops: [two] });
 
       expect(result.ok).toBe(true);
       expect(run(`((Object _objectForOop: ${oop}) includes: 2) printString`)).toBe('false');
+    });
+
+    it.each([
+      ['Set', 'Set withAll: #(1 2 3)'],
+      ['IdentitySet', 'IdentitySet withAll: #(1 2 3)'],
+      ['Bag', 'Bag withAll: #(1 2 3)'],
+    ])('removes several elements from a %s', async (_n, expr) => {
+      const oop = make(expr);
+      const oops = [1, 3].map((n) => BigInt(run(`${n} asOop printString`)));
+
+      const result = await removeRows(nb(), oop, { by: 'element', elementOops: oops });
+
+      expect(result).toEqual({ ok: true, removed: 2 });
+      expect(run(`(Object _objectForOop: ${oop}) size printString`)).toBe('1');
     });
 
     it.each([
@@ -195,12 +226,36 @@ describe('editing objects from the Inspector (integration)', () => {
       const oop = make(`${expr} at: #a put: 1; at: #b put: 2; yourself`);
       const key = BigInt(run('#a asOop printString'));
 
-      const result = await removeEntry(nb(), oop, key);
+      const result = await removeRows(nb(), oop, { by: 'key', keyOops: [key] });
 
       expect(result.ok).toBe(true);
       expect(run(`((Object _objectForOop: ${oop}) includesKey: #a) printString`)).toBe('false');
       expect(run(`((Object _objectForOop: ${oop}) includesKey: #b) printString`)).toBe('true');
     });
+  });
+
+  it('removes several keys from a Dictionary in one call', async () => {
+    const oop = make('Dictionary new at: #a put: 1; at: #b put: 2; at: #c put: 3; yourself');
+    const keys = ['#a', '#c'].map((k) => BigInt(run(`${k} asOop printString`)));
+
+    const result = await removeRows(nb(), oop, { by: 'key', keyOops: keys });
+
+    expect(result).toEqual({ ok: true, removed: 2 });
+    expect(run(`(Object _objectForOop: ${oop}) keys asSortedCollection asArray printString`)).toBe(
+      "anArray( #'b')",
+    );
+  });
+
+  it('says how many it removed before the stone refused the rest', async () => {
+    const oop = make('Dictionary new at: #a put: 1; at: #b put: 2; yourself');
+    const keys = ['#a', '#JasperEditTestAbsent', '#b'].map((k) =>
+      BigInt(run(`${k} asOop printString`)),
+    );
+
+    const result = await removeRows(nb(), oop, { by: 'key', keyOops: keys });
+
+    expect(result).toMatchObject({ ok: false, removed: 1 });
+    expect(!result.ok && result.error).toMatch(/^1 of the 3 were removed before GemStone refused/);
   });
 
   describe('undoing an add', () => {
@@ -329,7 +384,7 @@ describe('editing objects from the Inspector (integration)', () => {
     it('says an invariant object cannot be changed', async () => {
       const symbol = BigInt(run('#JasperEditTest asOop printString'));
 
-      const result = await removeElement(nb(), symbol, { index: 1 });
+      const result = await removeRows(nb(), symbol, { by: 'index', indexes: [1] });
 
       expect(!result.ok && result.error).toMatch(/^This object can't be changed/);
     });

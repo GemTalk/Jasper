@@ -51,8 +51,7 @@ vi.mock('../queries/inspectorEditQueries', () => ({
   restoreSlot: vi.fn(),
   addElement: vi.fn(),
   addEntry: vi.fn(),
-  removeElement: vi.fn(),
-  removeEntry: vi.fn(),
+  removeRows: vi.fn(),
   revertAddedElement: vi.fn(),
   revertAddedEntry: vi.fn(),
   releaseHeld: vi.fn(),
@@ -192,8 +191,7 @@ beforeEach(() => {
   vi.mocked(edits.restoreSlot).mockResolvedValue({ ok: true });
   vi.mocked(edits.addElement).mockResolvedValue({ ok: true, addedOop: 909n, position: 4 });
   vi.mocked(edits.addEntry).mockResolvedValue({ ok: true, keyOop: 4242n });
-  vi.mocked(edits.removeElement).mockResolvedValue({ ok: true });
-  vi.mocked(edits.removeEntry).mockResolvedValue({ ok: true });
+  vi.mocked(edits.removeRows).mockResolvedValue({ ok: true, removed: 1 });
   vi.mocked(edits.revertAddedElement).mockResolvedValue({ ok: true, position: 4 });
   vi.mocked(edits.revertAddedEntry).mockResolvedValue({ ok: true });
   vi.mocked(edits.releaseHeld).mockResolvedValue(undefined);
@@ -1055,12 +1053,16 @@ describe('removing from a collection', () => {
     columnId: 0,
     oop: '100',
     by: 'index',
-    index: 2,
-    rowOop: '902',
-    description: 'element 2 (42)',
+    rows: [{ index: 2, rowOop: '902', description: 'element 2 (42)' }],
     from: 'OrderedCollection',
     committed: true,
   };
+  /** A removal of one key, by its OOP. */
+  const removeKey = (keyOop: string) => ({
+    ...REMOVE,
+    by: 'key',
+    rows: [{ index: 0, keyOop, description: `key #k${keyOop}` }],
+  });
 
   beforeEach(() => {
     vi.mocked(queries.fetchObjectHeader).mockReturnValue(COLLECTION);
@@ -1084,7 +1086,7 @@ describe('removing from a collection', () => {
     send(REMOVE);
     await settle();
 
-    expect(edits.removeElement).not.toHaveBeenCalled();
+    expect(edits.removeRows).not.toHaveBeenCalled();
     expect(postsOf('structureResult')).toHaveLength(0);
   });
 
@@ -1140,25 +1142,31 @@ describe('removing from a collection', () => {
     send(REMOVE);
     await settle();
 
-    expect(vi.mocked(edits.removeElement).mock.calls[0].slice(1)).toEqual([100n, { index: 2 }]);
+    expect(vi.mocked(edits.removeRows).mock.calls[0].slice(1)).toEqual([
+      100n,
+      { by: 'index', indexes: [2] },
+    ]);
     expect(postsOf('structureResult').at(-1)).toMatchObject({ ok: true });
   });
 
   it('removes from an unordered collection the element itself', async () => {
-    send({ ...REMOVE, by: 'element', index: 0 });
+    send({ ...REMOVE, by: 'element', rows: [{ index: 0, rowOop: '902', description: '42' }] });
     await settle();
 
-    expect(vi.mocked(edits.removeElement).mock.calls[0].slice(1)).toEqual([
+    expect(vi.mocked(edits.removeRows).mock.calls[0].slice(1)).toEqual([
       100n,
-      { elementOop: 902n },
+      { by: 'element', elementOops: [902n] },
     ]);
   });
 
   it('removes a dictionary entry by its key', async () => {
-    send({ ...REMOVE, by: 'key', index: 0, keyOop: '4242' });
+    send(removeKey('4242'));
     await settle();
 
-    expect(vi.mocked(edits.removeEntry).mock.calls[0].slice(1)).toEqual([100n, 4242n]);
+    expect(vi.mocked(edits.removeRows).mock.calls[0].slice(1)).toEqual([
+      100n,
+      { by: 'key', keyOops: [4242n] },
+    ]);
   });
 
   it('auto-commits a removal', async () => {
@@ -1207,7 +1215,7 @@ describe('removing from a collection', () => {
       await settle();
     }
 
-    send({ ...REMOVE, by: 'key', index: 0, keyOop: '4242' });
+    send(removeKey('4242'));
     await settle();
     for (const keyOop of ['4242', '4343']) {
       send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'entry', index: 0, keyOop });
@@ -1257,7 +1265,7 @@ describe('removing from a collection', () => {
     });
     await settle();
 
-    send({ ...REMOVE, by: 'key', index: 0, keyOop: '4242' });
+    send(removeKey('4242'));
     await settle();
     send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'entries', from: 1 });
 
@@ -1276,7 +1284,7 @@ describe('removing from a collection', () => {
       expression: '0',
     });
     await settle();
-    vi.mocked(edits.removeElement).mockResolvedValueOnce({
+    vi.mocked(edits.removeRows).mockResolvedValueOnce({
       ok: false,
       error: "You don't have permission to change this object.",
     });
@@ -1288,6 +1296,191 @@ describe('removing from a collection', () => {
 
     expect(postsOf('structureResult').at(-1)).toMatchObject({ ok: false });
     expect(edits.restoreSlot).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('removing several rows at once', () => {
+  const COLLECTION = {
+    ...HEADER,
+    className: 'OrderedCollection',
+    namedSize: 0,
+    itemCount: 9,
+    addKind: 'element' as const,
+    removeKind: 'index' as const,
+  };
+  const row = (index: number) => ({
+    index,
+    rowOop: String(900 + index),
+    description: `element ${index} (${index * 10})`,
+  });
+  const REMOVE = {
+    command: 'removeRow',
+    columnId: 0,
+    oop: '100',
+    by: 'index',
+    rows: [row(2), row(5), row(7)],
+    from: 'OrderedCollection',
+    committed: true,
+  };
+  const confirmation = () => vi.mocked(vscode.window.showWarningMessage).mock.calls[0];
+
+  beforeEach(() => {
+    vi.mocked(queries.fetchObjectHeader).mockReturnValue(COLLECTION);
+    vi.mocked(queries.fetchObjectHeaderAsync).mockResolvedValue(COLLECTION);
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValue('Remove' as never);
+    open();
+    send({ command: 'ready' });
+  });
+
+  it('asks once, saying how many go and listing them', async () => {
+    send(REMOVE);
+    await settle();
+
+    expect(vscode.window.showWarningMessage).toHaveBeenCalledTimes(1);
+    expect(confirmation()[0]).toBe('Remove 3 elements from this OrderedCollection?');
+    const { detail } = confirmation()[1] as { detail: string };
+    expect(detail).toContain('element 2 (20)');
+    expect(detail).toContain('element 7 (70)');
+    expect(detail).toMatch(/can't put back what you remove/);
+  });
+
+  it('calls them keys when they are a dictionary’s keys', async () => {
+    send({
+      ...REMOVE,
+      by: 'key',
+      rows: [
+        { index: 0, keyOop: '1', description: 'key #a' },
+        { index: 0, keyOop: '2', description: 'key #b' },
+      ],
+      from: 'Dictionary',
+    });
+    await settle();
+
+    expect(confirmation()[0]).toBe('Remove 2 keys from this Dictionary?');
+  });
+
+  it('lists the first few and says how many more, rather than a confirmation the screen can’t hold', async () => {
+    send({ ...REMOVE, rows: Array.from({ length: 12 }, (_, i) => row(i + 1)) });
+    await settle();
+
+    const { detail } = confirmation()[1] as { detail: string };
+    expect(detail).toContain('element 5 (50)');
+    expect(detail).not.toContain('element 6 (60)');
+    expect(detail).toContain('and 7 more');
+  });
+
+  it("drops every removed key's revert, not just the first one's", async () => {
+    for (const keyOop of ['1', '2', '3']) {
+      send({
+        command: 'setSlot',
+        columnId: 0,
+        oop: '100',
+        kind: 'entry',
+        index: 0,
+        keyOop,
+        expression: '0',
+      });
+      await settle();
+    }
+    send({
+      ...REMOVE,
+      by: 'key',
+      rows: [
+        { index: 0, keyOop: '1', description: 'key #a' },
+        { index: 0, keyOop: '2', description: 'key #b' },
+      ],
+    });
+    await settle();
+    for (const keyOop of ['1', '2', '3']) {
+      send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'entry', index: 0, keyOop });
+      await settle();
+    }
+
+    expect(vi.mocked(edits.restoreSlot).mock.calls.map((c) => c[2])).toEqual([
+      { kind: 'entry', index: 0, keyOop: 3n },
+    ]);
+  });
+
+  it('asks nothing and removes nothing when no rows are named', async () => {
+    send({ ...REMOVE, rows: [] });
+    await settle();
+
+    expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
+    expect(edits.removeRows).not.toHaveBeenCalled();
+  });
+
+  it('removes them all in one call to the stone', async () => {
+    send(REMOVE);
+    await settle();
+
+    expect(edits.removeRows).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(edits.removeRows).mock.calls[0].slice(1)).toEqual([
+      100n,
+      { by: 'index', indexes: [2, 5, 7] },
+    ]);
+  });
+
+  it('drops the reverts from the first removed position on', async () => {
+    for (const index of [1, 3]) {
+      send({
+        command: 'setSlot',
+        columnId: 0,
+        oop: '100',
+        kind: 'indexed',
+        index,
+        expression: '0',
+      });
+      await settle();
+    }
+
+    send(REMOVE);
+    await settle();
+    for (const index of [1, 3]) {
+      send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'indexed', index });
+      await settle();
+    }
+
+    expect(vi.mocked(edits.restoreSlot).mock.calls.map((c) => c[2])).toEqual([
+      { kind: 'indexed', index: 1, keyOop: undefined },
+    ]);
+  });
+
+  it('reads the collection again after a removal the stone stopped partway, and says how many went', async () => {
+    vi.mocked(edits.removeRows).mockResolvedValueOnce({
+      ok: false,
+      removed: 1,
+      error: '1 of the 3 were removed before GemStone refused the rest: no.',
+    });
+
+    send(REMOVE);
+    await settle();
+
+    expect(postsOf('structureResult').at(-1)).toMatchObject({
+      ok: true,
+      header: { className: 'OrderedCollection' },
+      note: '1 of the 3 were removed before GemStone refused the rest: no.',
+    });
+    expect(autoCommitAfterWrite).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops every revert on a collection the stone stopped partway through', async () => {
+    send({
+      command: 'setSlot',
+      columnId: 0,
+      oop: '100',
+      kind: 'indexed',
+      index: 1,
+      expression: '0',
+    });
+    await settle();
+    vi.mocked(edits.removeRows).mockResolvedValueOnce({ ok: false, removed: 1, error: 'stopped' });
+
+    send(REMOVE);
+    await settle();
+    send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'indexed', index: 1 });
+    await settle();
+
+    expect(edits.restoreSlot).not.toHaveBeenCalled();
   });
 });
 
@@ -1324,6 +1517,17 @@ describe('keeping inspected objects alive, and letting them go', () => {
 
     expect(pins.pinCount(session.id, 100n)).toBe(0);
     expect(debug.releaseObjs).toHaveBeenCalledWith(session, [100n]);
+  });
+
+  it('leaves the object held when the session is busy as the panel closes, rather than be refused', async () => {
+    open(100n);
+    startNonBlockingCall(session);
+
+    panel.dispose();
+    await settle();
+
+    expect(debug.releaseObjs).not.toHaveBeenCalled();
+    expect(edits.releaseHeld).not.toHaveBeenCalled();
   });
 
   it('leaves an object in the export set while another holder still claims it', async () => {
@@ -1821,6 +2025,12 @@ describe('filtering a tab', () => {
     lastBox().apply(undefined);
 
     expect(postsOf('setFilter').at(-1)).toMatchObject({ tab: 'items', filter: undefined });
+  });
+
+  it('knows the filter in force as the box opens, before anything is typed', () => {
+    send({ ...OPEN, filter: 'smith' });
+
+    expect(lastBox().current()).toBe('smith');
   });
 
   it('knows the filter in force, so Escape can tell its own edit from a ✕ in the tab', () => {

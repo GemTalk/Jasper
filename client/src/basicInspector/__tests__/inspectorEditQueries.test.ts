@@ -3,8 +3,7 @@ import {
   addElement,
   addEntry,
   releaseHeld,
-  removeElement,
-  removeEntry,
+  removeRows,
   restoreSlot,
   revertAddedElement,
   revertAddedEntry,
@@ -79,24 +78,32 @@ describe('what a write sends to the stone', () => {
   });
 
   it('removes from an ordered collection by position', async () => {
-    const s = stone('ok');
-    await removeElement(s.exec, 100n, { index: 4 });
+    const s = stone('ok\t1');
+    await removeRows(s.exec, 100n, { by: 'index', indexes: [4] });
 
-    expect(s.code()).toContain('removeIndex: 4');
+    expect(s.code()).toContain('#(4) do: [:i | obj removeIndex: i.');
   });
 
-  it('removes from an unordered collection the element itself', async () => {
-    const s = stone('ok');
-    await removeElement(s.exec, 100n, { elementOop: 777n });
+  it('removes several positions from the last one back, so each still names the element meant', async () => {
+    const s = stone('ok\t3');
+    await removeRows(s.exec, 100n, { by: 'index', indexes: [2, 7, 4] });
 
-    expect(s.code()).toContain('remove: (Object _objectForOop: 777)');
+    expect(s.exec).toHaveBeenCalledTimes(1);
+    expect(s.code()).toContain('#(7 4 2) do:');
   });
 
-  it('removes a dictionary entry by its key', async () => {
-    const s = stone('ok');
-    await removeEntry(s.exec, 100n, 4242n);
+  it('removes from an unordered collection the elements themselves', async () => {
+    const s = stone('ok\t2');
+    await removeRows(s.exec, 100n, { by: 'element', elementOops: [777n, 778n] });
 
-    expect(s.code()).toContain('removeKey: (Object _objectForOop: 4242)');
+    expect(s.code()).toContain('#(777 778) do: [:o | obj remove: (Object _objectForOop: o).');
+  });
+
+  it('removes dictionary entries by their keys', async () => {
+    const s = stone('ok\t2');
+    await removeRows(s.exec, 100n, { by: 'key', keyOops: [4242n, 4243n] });
+
+    expect(s.code()).toContain('#(4242 4243) do: [:o | obj removeKey: (Object _objectForOop: o).');
   });
 
   it('undoes an add by finding the very object it added', async () => {
@@ -110,7 +117,7 @@ describe('what a write sends to the stone', () => {
     const s = stone('ok');
     await revertAddedEntry(s.exec, 100n, 4242n);
 
-    expect(s.code()).toContain('removeKey: (Object _objectForOop: 4242)');
+    expect(s.code()).toContain('#(4242) do: [:o | obj removeKey: (Object _objectForOop: o).');
   });
 
   it('evaluates a new key and its value with the dictionary as self', async () => {
@@ -173,7 +180,40 @@ describe('reading what the stone answered', () => {
   });
 });
 
+describe('removing several rows', () => {
+  it('answers how many it removed', async () => {
+    const result = await removeRows(stone('ok\t3').exec, 100n, { by: 'index', indexes: [1, 2, 3] });
+
+    expect(result).toEqual({ ok: true, removed: 3 });
+  });
+
+  it('says how many went before the stone refused the rest, so the tab is read again', async () => {
+    const reply = 'part\t2\t2010\tkey not found';
+    const result = await removeRows(stone(reply).exec, 100n, {
+      by: 'key',
+      keyOops: [1n, 2n, 3n],
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      removed: 2,
+      error: '2 of the 3 were removed before GemStone refused the rest: key not found',
+    });
+  });
+});
+
 describe('a write the stone refuses', () => {
+  it('reads a remove refused before anything went as an ordinary refusal', async () => {
+    const reply = 'part\t0\t2031\tAttempt to modify invariant object';
+    const result = await removeRows(stone(reply).exec, 100n, { by: 'index', indexes: [1, 2] });
+
+    expect(result).toMatchObject({ ok: false });
+    expect(!result.ok && result.error).toBe(
+      "This object can't be changed: it is invariant. Attempt to modify invariant object",
+    );
+    expect(!result.ok && result.removed).toBe(0);
+  });
+
   it('says the user lacks permission, when object security refuses the write', async () => {
     const reply =
       'err\t2116\tAn attempt was made to modify the object aSymbolDictionary in objectSecurityPolicyId 1 with insufficient authorization.';
@@ -186,7 +226,7 @@ describe('a write the stone refuses', () => {
 
   it('says the object cannot be changed at all, when it is invariant', async () => {
     const reply = 'err\t2031\tAttempt to modify invariant object';
-    const result = await removeElement(stone(reply).exec, 100n, { index: 1 });
+    const result = await removeRows(stone(reply).exec, 100n, { by: 'index', indexes: [1] });
 
     expect(!result.ok && result.error).toMatch(/^This object can't be changed/);
   });

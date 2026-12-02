@@ -39,7 +39,9 @@ export interface SlotRef {
   keyOop?: bigint;
 }
 
-export type EditResult<T = object> = ({ ok: true } & T) | { ok: false; error: string };
+/** A refusal; `removed` counts what a multi-row remove took out before it. */
+export type EditResult<T = object> =
+  ({ ok: true } & T) | { ok: false; error: string; removed?: number };
 
 /** GemStone's error for a write the user's object security policy forbids. */
 const NO_WRITE_AUTHORIZATION = 2116;
@@ -95,13 +97,14 @@ function explainRefusal(errorNumber: number, message: string): string {
 }
 
 /**
- * Run `code` and split its answer. `ok` answers its fields; `err` and anything
- * unreadable answer a failure, and so does a call the session refused.
+ * Run `code` and split its answer. `ok` answers its fields; `err`, `part` (a
+ * multi-row remove stopped partway) and anything unreadable answer a failure,
+ * and so does a call the session refused.
  */
 async function runEdit(
   execute: NbQueryExecutor,
   code: string,
-): Promise<{ ok: true; fields: string[] } | { ok: false; error: string }> {
+): Promise<{ ok: true; fields: string[] } | { ok: false; error: string; removed?: number }> {
   let answer: string;
   try {
     answer = await execute(code);
@@ -113,6 +116,14 @@ async function runEdit(
   if (fields[0] === 'err' && fields.length >= 3) {
     const message = unescapeDumpField(fields.slice(2).join('\t'));
     return { ok: false, error: explainRefusal(parseInt(fields[1], 10), message) };
+  }
+  if (fields[0] === 'part' && fields.length >= 4) {
+    const message = unescapeDumpField(fields.slice(3).join('\t'));
+    return {
+      ok: false,
+      error: explainRefusal(parseInt(fields[2], 10), message),
+      removed: parseInt(fields[1], 10),
+    };
   }
   if (fields[0] === 'exists') {
     return { ok: false, error: 'The dictionary already has that key. Edit its value instead.' };
@@ -229,28 +240,59 @@ export async function addEntry(
   return keyOop === null ? unreadable() : { ok: true, keyOop };
 }
 
-/**
- * Remove one element: by position from a SequenceableCollection, or the
- * element itself from a collection with no positions.
- */
-export async function removeElement(
-  execute: NbQueryExecutor,
-  oop: bigint,
-  at: { index: number } | { elementOop: bigint },
-): Promise<EditResult> {
-  const send = 'index' in at ? `obj removeIndex: ${at.index}` : `obj remove: ${obj(at.elementOop)}`;
-  const r = await runEdit(execute, doit(oop, '', `${send}.\n'ok'`));
-  return r.ok ? { ok: true } : r;
-}
+/** Which rows to remove, and how: by position, the elements themselves, or by key. */
+export type Removal =
+  | { by: 'index'; indexes: number[] }
+  | { by: 'element'; elementOops: bigint[] }
+  | { by: 'key'; keyOops: bigint[] };
 
-/** Remove a dictionary entry by its key. */
-export async function removeEntry(
+/**
+ * Remove rows in one call, answering how many went. Positions go from the
+ * last back, so removing one doesn't shift the ones still to go. If the stone
+ * refuses partway, the refusal says how many went first, and `removed` counts
+ * them, since the collection has changed all the same. Refused before any
+ * went, it is an ordinary refusal.
+ */
+export async function removeRows(
   execute: NbQueryExecutor,
   oop: bigint,
-  keyOop: bigint,
-): Promise<EditResult> {
-  const r = await runEdit(execute, doit(oop, '', `obj removeKey: ${obj(keyOop)}.\n'ok'`));
-  return r.ok ? { ok: true } : r;
+  removal: Removal,
+): Promise<EditResult<{ removed: number }>> {
+  let each: string;
+  let total: number;
+  if (removal.by === 'index') {
+    const indexes = [...removal.indexes].sort((a, b) => b - a);
+    total = indexes.length;
+    each = `#(${indexes.join(' ')}) do: [:i | obj removeIndex: i. done := done + 1]`;
+  } else {
+    const oops = removal.by === 'key' ? removal.keyOops : removal.elementOops;
+    const send = removal.by === 'key' ? 'removeKey:' : 'remove:';
+    total = oops.length;
+    each = `#(${oops.join(' ')}) do: [:o | obj ${send} (Object _objectForOop: o). done := done + 1]`;
+  }
+  const code = doit(
+    oop,
+    'done',
+    `done := 0.
+[${each}]
+  on: Error
+  do: [:e |
+    ^'part', tab, done printString, tab, e number printString, tab,
+      (esc value: (e messageText ifNil: [e description]) asString)].
+'ok', tab, done printString`,
+  );
+  const r = await runEdit(execute, code);
+  if (!r.ok) {
+    return r.removed
+      ? {
+          ok: false,
+          removed: r.removed,
+          error: `${r.removed} of the ${total} were removed before GemStone refused the rest: ${r.error}`,
+        }
+      : r;
+  }
+  const removed = parseInt(r.fields[0], 10);
+  return Number.isNaN(removed) ? unreadable() : { ok: true, removed };
 }
 
 /**
@@ -291,7 +333,7 @@ export async function revertAddedEntry(
   oop: bigint,
   keyOop: bigint,
 ): Promise<EditResult> {
-  return await removeEntry(execute, oop, keyOop);
+  return await removeRows(execute, oop, { by: 'key', keyOops: [keyOop] });
 }
 
 /** Let go of everything a panel kept on the stone for its reverts. */

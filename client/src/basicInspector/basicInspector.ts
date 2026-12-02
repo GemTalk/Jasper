@@ -98,6 +98,18 @@ type TabName = 'slots' | 'items' | 'entries' | 'bytes' | 'meta' | 'print';
 /** A SessionTemps key unique to each panel, for what it keeps alive on the stone. */
 let nextHoldId = 1;
 
+/** One row a Remove takes out. */
+interface RowToRemove {
+  index: number;
+  rowOop?: string;
+  keyOop?: string;
+  /** What the confirmation calls the row: `element 2 (42)`, a value, `key #a`. */
+  description: string;
+}
+
+/** How many rows a remove confirmation lists before saying how many more. */
+const REMOVE_LIST_LIMIT = 5;
+
 type BasicInspectorMessage =
   | { command: 'ready' }
   /** Open VS Code's filter box for a tab, starting from the filter it has in force. */
@@ -171,11 +183,8 @@ type BasicInspectorMessage =
       columnId: number;
       oop: string;
       by: 'index' | 'element' | 'key';
-      index: number;
-      rowOop?: string;
-      keyOop?: string;
-      /** What the confirmation calls the row: `element 2 (42)`, a value, `key #a`. */
-      description: string;
+      /** The rows selected, removed in one call. */
+      rows: RowToRemove[];
       /** The collection's class name, for the confirmation. */
       from: string;
       /** The collection has been committed, so an abort would put it back. */
@@ -922,21 +931,28 @@ export class BasicInspector {
     columnId: number;
     oop: string;
     by: 'index' | 'element' | 'key';
-    index: number;
-    rowOop?: string;
-    keyOop?: string;
-    description: string;
+    rows: RowToRemove[];
     from: string;
     committed?: boolean;
   }): Promise<void> {
-    const detail =
+    if (msg.rows.length === 0) return;
+    const undo =
       msg.committed === false
         ? "Nothing can undo this: the Inspector can't put back what you remove, and Abort leaves alone a collection that has never been committed."
         : getAutoCommitStatus(this.sessionId) === 'on'
           ? "Auto-commit is on, so the removal is committed at once and can't be undone."
           : "The Inspector can't put back what you remove. Abort undoes the removal, but it also undoes every other change you haven't committed.";
+    const many = msg.rows.length > 1;
+    const what = many
+      ? `${msg.rows.length} ${msg.by === 'key' ? 'keys' : 'elements'}`
+      : msg.rows[0].description;
+    const listed = msg.rows.slice(0, REMOVE_LIST_LIMIT).map((r) => r.description);
+    const more = msg.rows.length - listed.length;
+    const detail = many
+      ? `${listed.join('\n')}${more > 0 ? `\nand ${more} more` : ''}\n\n${undo}`
+      : undo;
     const choice = await vscode.window.showWarningMessage(
-      `Remove ${msg.description} from this ${msg.from}?`,
+      `Remove ${what} from this ${msg.from}?`,
       { modal: true, detail },
       'Remove',
     );
@@ -948,26 +964,25 @@ export class BasicInspector {
     columnId: number;
     oop: string;
     by: 'index' | 'element' | 'key';
-    index: number;
-    rowOop?: string;
-    keyOop?: string;
+    rows: RowToRemove[];
   }): Promise<void> {
     const oop = BigInt(msg.oop);
-    const exec = this.editExecutor();
-    const result =
+    const removal: edits.Removal =
       msg.by === 'key'
-        ? await edits.removeEntry(exec, oop, BigInt(msg.keyOop!))
-        : await edits.removeElement(
-            exec,
-            oop,
-            msg.by === 'index' ? { index: msg.index } : { elementOop: BigInt(msg.rowOop!) },
-          );
+        ? { by: 'key', keyOops: msg.rows.map((r) => BigInt(r.keyOop!)) }
+        : msg.by === 'index'
+          ? { by: 'index', indexes: msg.rows.map((r) => r.index) }
+          : { by: 'element', elementOops: msg.rows.map((r) => BigInt(r.rowOop!)) };
+    const result = await edits.removeRows(this.editExecutor(), oop, removal);
     if (result.ok) {
-      if (msg.by === 'key') this.forgetKey(oop, BigInt(msg.keyOop!));
-      else {
-        if (msg.by === 'index') this.forgetPositionsFrom(oop, msg.index);
-        if (msg.rowOop !== undefined) this.forgetAddedElement(oop, BigInt(msg.rowOop));
+      for (const r of msg.rows) {
+        if (msg.by === 'key') this.forgetKey(oop, BigInt(r.keyOop!));
+        else if (r.rowOop !== undefined) this.forgetAddedElement(oop, BigInt(r.rowOop));
       }
+      if (removal.by === 'index') this.forgetPositionsFrom(oop, Math.min(...removal.indexes));
+    } else if (result.removed) {
+      // Some went and some didn't, and only the stone knows which: no revert on it is safe.
+      this.forgetEverythingOn(oop);
     }
     await this.postStructureResult(msg.columnId, oop, result, 'Inspector remove');
   }
@@ -1008,7 +1023,8 @@ export class BasicInspector {
     result: EditResult,
     what: string,
   ): Promise<void> {
-    if (!result.ok) {
+    // A multi-row remove the stone stopped partway still changed the collection.
+    if (!result.ok && !result.removed) {
       if (!this.disposed) {
         this.panel.webview.postMessage({
           command: 'structureResult',
@@ -1027,6 +1043,7 @@ export class BasicInspector {
       columnId,
       ok: true,
       header: header ?? undefined,
+      ...(result.ok ? {} : { note: result.error }),
     });
   }
 
@@ -1401,7 +1418,20 @@ export class BasicInspector {
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 0;
     }
     table.rows tr:hover td { background: var(--vscode-list-hoverBackground); }
-    table.rows tr.selected td { background: var(--vscode-list-inactiveSelectionBackground); }
+    /* In several themes the hover and inactive-selection greys are near twins, so a row under the
+       pointer passed for selected. Webviews get no High Contrast selection outline from VS Code,
+       hence the focus-colour bar, as GemStone Search draws. The text colour is forced so grey and
+       yellow cell text stays readable on the selection background. */
+    table.rows tr.selected td {
+      background: var(--vscode-list-activeSelectionBackground, var(--vscode-list-inactiveSelectionBackground));
+      color: var(--vscode-list-activeSelectionForeground, inherit);
+    }
+    table.rows tr.selected td :not(input):not(textarea) { color: inherit; }
+    /* Only High Contrast themes define this colour, so only they get the dotted outline VS Code's own lists draw. */
+    table.rows tr.selected { outline: 1px dotted var(--vscode-contrastActiveBorder); outline-offset: -1px; }
+    table.rows tr.selected td:first-child {
+      box-shadow: inset 3px 0 0 0 var(--vscode-focusBorder, var(--vscode-list-focusOutline, #007acc));
+    }
     .cell-label { font-family: var(--vscode-editor-font-family); width: 30%; }
     th.sortable { cursor: pointer; user-select: none; }
     th.sortable:hover { color: var(--vscode-textLink-foreground); }

@@ -2565,9 +2565,7 @@ describe('changing what a collection holds', () => {
     expect(sent('removeRow').at(-1)).toMatchObject({
       oop: '100',
       by: 'index',
-      index: 2,
-      rowOop: '902',
-      description: 'element 2 (20)',
+      rows: [{ index: 2, rowOop: '902', description: 'element 2 (20)' }],
       from: 'OrderedCollection',
     });
   });
@@ -2591,8 +2589,7 @@ describe('changing what a collection holds', () => {
 
     expect(sent('removeRow').at(-1)).toMatchObject({
       by: 'element',
-      rowOop: '901',
-      description: '10',
+      rows: [{ rowOop: '901', description: '10' }],
     });
   });
 
@@ -2605,8 +2602,7 @@ describe('changing what a collection holds', () => {
 
     expect(sent('removeRow').at(-1)).toMatchObject({
       by: 'key',
-      keyOop: '4242',
-      description: 'key #rate',
+      rows: [{ keyOop: '4242', description: 'key #rate' }],
     });
   });
 
@@ -2639,6 +2635,23 @@ describe('changing what a collection holds', () => {
 
     expect(sent('revertAdd').at(-1)).toMatchObject({ columnId: 0, oop: '100', rowOop: '902' });
     expect(sent('revertSlot')).toHaveLength(0);
+  });
+
+  it('leaves nothing selected once an add is taken back', () => {
+    const third = row({ label: '[3]', value: '30', oop: '903', index: 3 });
+    const col = openRoot(COLLECTION);
+    sendRows(0, 'items', [items[0], { ...items[1], revertsAdd: true }, third]);
+
+    (col.el.contentPane.querySelector('[data-revert="1"]') as HTMLElement).click();
+    view.handleHostMessage({
+      command: 'structureResult',
+      columnId: 0,
+      ok: true,
+      header: header({ ...COLLECTION, itemCount: 2 }),
+    });
+    sendRows(0, 'items', [items[0], { ...third, label: '[2]', index: 2 }]);
+
+    expect(col.el.contentPane.querySelector('tr.selected')).toBeNull();
   });
 
   it('offers to take back a new key on the entry it added', () => {
@@ -2943,5 +2956,259 @@ describe('filtering a tab', () => {
         source: 'x',
       }),
     ).not.toThrow();
+  });
+});
+
+describe('selecting several rows', () => {
+  const COLLECTION: Partial<Header> = {
+    className: 'OrderedCollection',
+    itemCount: 5,
+    addKind: 'element',
+    removeKind: 'index',
+    writable: true,
+  };
+  const items = [1, 2, 3, 4, 5].map((i) =>
+    row({
+      label: `[${i}]`,
+      value: String(i * 10),
+      oop: String(900 + i),
+      index: i,
+      className: i === 5 ? 'String' : 'SmallInteger',
+    }),
+  );
+
+  beforeEach(() => {
+    document
+      .getElementById('ctx')!
+      .insertAdjacentHTML(
+        'beforeend',
+        ['dive', 'edit', 'remove', 'copyValue', 'copyOop', 'browse']
+          .map((a) => `<div class="ctx-item" data-action="${a}"></div>`)
+          .join(''),
+      );
+  });
+
+  const tr = (col: Column, i: number) =>
+    col.el.contentPane.querySelector<HTMLElement>(`tr[data-row="${i}"]`)!;
+  /** Press a mouse button on a row, as a click or the start of a right-click does. */
+  const press = (col: Column, i: number, opts: MouseEventInit = {}) =>
+    tr(col, i).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, ...opts }));
+  const rightClick = (col: Column, i: number) => {
+    press(col, i, { button: 2 });
+    tr(col, i).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+  };
+  const selected = (col: Column) =>
+    Array.from(col.el.contentPane.querySelectorAll('tr.selected[data-row]')).map((t) =>
+      Number((t as HTMLElement).dataset.row),
+    );
+  const menuItem = (action: string) =>
+    document.querySelector<HTMLElement>(`#ctx [data-action="${action}"]`)!;
+  const shown = (action: string) => menuItem(action).style.display !== 'none';
+
+  function openItems() {
+    const col = openRoot(COLLECTION);
+    sendRows(0, 'items', items);
+    return col;
+  }
+
+  it('selects only the row clicked', () => {
+    const col = openItems();
+
+    press(col, 0);
+    press(col, 2);
+
+    expect(selected(col)).toEqual([2]);
+  });
+
+  it('adds a row to the selection with Ctrl, and takes it out again', () => {
+    const col = openItems();
+
+    press(col, 0);
+    press(col, 2, { ctrlKey: true });
+    press(col, 3, { ctrlKey: true });
+    press(col, 2, { ctrlKey: true });
+
+    expect(selected(col)).toEqual([0, 3]);
+  });
+
+  it('treats Cmd as Ctrl, as macOS does', () => {
+    const col = openItems();
+
+    press(col, 0);
+    press(col, 2, { metaKey: true });
+
+    expect(selected(col)).toEqual([0, 2]);
+  });
+
+  it('selects the run of rows from the last one clicked with Shift', () => {
+    const col = openItems();
+
+    press(col, 1);
+    press(col, 3, { shiftKey: true });
+
+    expect(selected(col)).toEqual([1, 2, 3]);
+  });
+
+  it('runs a Shift selection from the row last Ctrl+clicked', () => {
+    const col = openItems();
+
+    press(col, 0);
+    press(col, 3, { ctrlKey: true });
+    press(col, 4, { shiftKey: true });
+
+    expect(selected(col)).toEqual([3, 4]);
+  });
+
+  it('selects only the rows a filter shows, with Shift', () => {
+    const col = openItems();
+    view.handleHostMessage({
+      command: 'setFilter',
+      columnId: 0,
+      tab: 'items',
+      filter: '0',
+      source: '^[135]0$',
+    });
+
+    press(col, 0);
+    press(col, 4, { shiftKey: true });
+
+    expect(selected(col)).toEqual([0, 2, 4]);
+  });
+
+  it('keeps the selection when a selected row is right-clicked', () => {
+    const col = openItems();
+    press(col, 0);
+    press(col, 2, { ctrlKey: true });
+
+    rightClick(col, 2);
+
+    expect(selected(col)).toEqual([0, 2]);
+  });
+
+  it('selects only the row right-clicked when it was not selected', () => {
+    const col = openItems();
+    press(col, 0);
+    press(col, 2, { ctrlKey: true });
+
+    rightClick(col, 3);
+
+    expect(selected(col)).toEqual([3]);
+  });
+
+  it('offers only what can act on several rows when several are selected', () => {
+    const col = openItems();
+    press(col, 0);
+    press(col, 1, { ctrlKey: true });
+
+    rightClick(col, 1);
+
+    expect(shown('inspect')).toBe(false);
+    expect(shown('dive')).toBe(false);
+    expect(shown('edit')).toBe(false);
+    expect(shown('remove')).toBe(true);
+    expect(shown('copyValue')).toBe(true);
+    expect(shown('copyOop')).toBe(true);
+  });
+
+  it('offers everything again on a single row', () => {
+    const col = openItems();
+    press(col, 0);
+    press(col, 1, { ctrlKey: true });
+    rightClick(col, 1);
+    menuItem('copyOop').click();
+
+    rightClick(col, 3);
+
+    expect(shown('inspect')).toBe(true);
+    expect(shown('dive')).toBe(true);
+    expect(shown('edit')).toBe(true);
+  });
+
+  it('removes every selected row, in one request, in row order', () => {
+    const col = openItems();
+    press(col, 3);
+    press(col, 0, { ctrlKey: true });
+
+    rightClick(col, 0);
+    menuItem('remove').click();
+
+    expect(sent('removeRow')).toHaveLength(1);
+    expect(sent('removeRow')[0]).toMatchObject({
+      by: 'index',
+      rows: [
+        { index: 1, rowOop: '901', description: 'element 1 (10)' },
+        { index: 4, rowOop: '904', description: 'element 4 (40)' },
+      ],
+    });
+  });
+
+  it('leaves nothing selected after a remove, though the rows below move up', () => {
+    const col = openItems();
+    press(col, 1);
+    press(col, 2, { shiftKey: true });
+    rightClick(col, 1);
+    menuItem('remove').click();
+
+    view.handleHostMessage({
+      command: 'structureResult',
+      columnId: 0,
+      ok: true,
+      header: header({ ...COLLECTION, itemCount: 3 }),
+    });
+    sendRows(0, 'items', [items[0], items[3], items[4]]);
+
+    expect(selected(col)).toEqual([]);
+  });
+
+  it('shows why a removal stopped partway, once the collection is read again', () => {
+    const col = openItems();
+
+    view.handleHostMessage({
+      command: 'structureResult',
+      columnId: 0,
+      ok: true,
+      header: header({ ...COLLECTION, itemCount: 4 }),
+      note: '1 of the 2 were removed before GemStone refused the rest: no.',
+    });
+    sendRows(0, 'items', items.slice(1));
+
+    expect(col.el.contentPane.querySelector('.edit-error')!.textContent).toBe(
+      '1 of the 2 were removed before GemStone refused the rest: no.',
+    );
+  });
+
+  it("copies every selected row's value, one per line", () => {
+    const col = openItems();
+    press(col, 0);
+    press(col, 2, { shiftKey: true });
+
+    rightClick(col, 1);
+    menuItem('copyValue').click();
+
+    expect(sent('copyText').at(-1)).toMatchObject({ text: '10\n20\n30', what: '3 printStrings' });
+  });
+
+  it("copies every selected row's OOP, one per line", () => {
+    const col = openItems();
+    press(col, 0);
+    press(col, 1, { ctrlKey: true });
+
+    rightClick(col, 1);
+    menuItem('copyOop').click();
+
+    expect(sent('copyText').at(-1)).toMatchObject({ text: '901\n902', what: '2 OOPs' });
+  });
+
+  it('offers Browse Class on several rows only when they share one class', () => {
+    const col = openItems();
+    press(col, 0);
+    press(col, 1, { ctrlKey: true });
+    rightClick(col, 1);
+    expect(shown('browse')).toBe(true);
+
+    press(col, 4, { ctrlKey: true });
+    rightClick(col, 4);
+
+    expect(shown('browse')).toBe(false);
   });
 });

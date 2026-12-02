@@ -52,7 +52,7 @@ import * as queries from '../queries/getEnhancedInspectorViewSpecs';
 import { SystemBrowser } from '../../systemBrowser';
 import { EnhancedInspector } from '../enhancedInspector';
 import { ActiveSession } from '../../sessionManager';
-import { fakeActiveSession } from '../../__tests__/fakeActiveSession';
+import { fakeActiveSession, startNonBlockingCall } from '../../__tests__/fakeActiveSession';
 import * as pins from '../../exportSetPins';
 
 // ── Mock panel factory ─────────────────────────────────────────────────────
@@ -104,7 +104,8 @@ function makeMockPanel() {
 function createMockSession(): ActiveSession {
   return fakeActiveSession({
     id: 1,
-    gci: {},
+    // Lets a test start a non-blocking call, so the session is busy.
+    gci: { GciTsNbExecute: () => ({ success: true, err: { number: 0 } }) },
     handle: {},
     login: { label: 'Test' },
     stoneVersion: '3.7.5',
@@ -590,6 +591,15 @@ describe('EnhancedInspector', () => {
       setup(34n).close();
 
       expect(debug.saveObjs).not.toHaveBeenCalled();
+      expect(debug.releaseObjs).not.toHaveBeenCalled();
+    });
+
+    it('leaves the object held when the session is busy as it closes, rather than be refused', () => {
+      const m = setup(1000n);
+      startNonBlockingCall(session);
+
+      m.close();
+
       expect(debug.releaseObjs).not.toHaveBeenCalled();
     });
 
