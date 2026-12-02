@@ -466,7 +466,7 @@ jobs:
         env:
           GEMSTONE_VERSION: ${{ matrix.gemstone-version }}
         run: npm run test:server:start -- "$GEMSTONE_VERSION"
-      - name: PROBE repeat the stop-slow-gem tests (issue 1024)
+      - name: PROBE repeat the stop tests with the Force Stop files (issue 1024)
         timeout-minutes: 30
         working-directory: client
         env:
@@ -475,7 +475,7 @@ jobs:
           end=$((SECONDS + 1500)); runs=0; failed=0
           while [ $SECONDS -lt $end ]; do
             runs=$((runs + 1))
-            if ! npx vitest run --project default src/queries/__tests__/stopSlowGem.integration.test.ts > repeat.txt 2>&1; then
+            if ! npx vitest run --project default src/__tests__/forceStop.integration.test.ts src/__tests__/forceStopSurfaces.integration.test.ts src/__tests__/forceStopLogout.integration.test.ts src/__tests__/activeSession.integration.test.ts src/__tests__/logoutDuringCall.integration.test.ts src/stoneSessions/__tests__/stoneSessions.integration.test.ts src/queries/__tests__/sunitRunNb.integration.test.ts src/queries/__tests__/stopSlowGem.integration.test.ts > repeat.txt 2>&1; then
               if grep -a -qE 'Tests .*failed' repeat.txt; then
                 failed=$((failed + 1)); echo "::warning title=REPEAT failure::run $runs failed"
                 echo "===== FAILED RUN $runs ====="
