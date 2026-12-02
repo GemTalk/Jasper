@@ -67,7 +67,12 @@ beforeEach(() => {
 
 function controllerOnAlpha(): ExplorerController {
   const session = { id: 1 } as ActiveSession;
-  const sessionManager = { getSelectedSession: () => session } as unknown as SessionManager;
+  const sessionManager = {
+    getSelectedSession: () => session,
+    getSession: () => session,
+    // A read a run refuses is read again once the session is free; these tests stop at the refusal.
+    onDidFreeSession: () => ({ dispose: () => {} }),
+  } as unknown as SessionManager;
   const ctl = new ExplorerController(sessionManager);
   ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 1 });
   ctl.selectClass(new ClassItem('Alpha'), false);

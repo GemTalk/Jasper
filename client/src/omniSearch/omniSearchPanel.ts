@@ -55,7 +55,7 @@ type OmniInbound =
   | { command: 'query'; value: string }
   | { command: 'setScope'; scopeId: OmniConfig['enabledCategories'][number] | null }
   | { command: 'toggleCase' }
-  | { command: 'toggleRegex' }
+  | { command: 'toggleRegex'; scopeId?: OmniConfig['enabledCategories'][number] | null }
   | { command: 'submit'; value: string }
   | { command: 'togglePin' }
   | { command: 'loadMore' }
@@ -133,7 +133,8 @@ export class OmniSearchPanel {
       .then((view) => view && panel.postView(view));
   }
 
-  /** Rebuild the open Spotter's cached corpora on a session sync (commit/abort), then redraw. */
+  /** Rebuild the open Spotter's cached corpora on a session sync (commit/abort), or once a session
+   *  that refused a load because a run held it frees up, then redraw. */
   static onSessionSynced(sessionId: number): void {
     const panel = OmniSearchPanel.current;
     if (!panel?.engine || panel.deps.sessionId !== sessionId) return;

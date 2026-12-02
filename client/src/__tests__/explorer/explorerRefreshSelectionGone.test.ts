@@ -13,6 +13,7 @@ vi.mock('../../browserQueries', () => ({
   getDefinedInstVarCounts: vi.fn(() => new Map()),
   getDefinedClassVarCounts: vi.fn(() => new Map()),
   getClassVersions: vi.fn(() => new Map()),
+  isBusyRefusal: vi.fn(() => false),
 }));
 
 import { window } from '../../__mocks__/vscode';

@@ -127,6 +127,13 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
      leads the list, and Methods runs for such a term even when it is held back from "All" (its
      provider's `runsWhenHeldBack` says so): the hold-back guards against a scan on every keystroke,
      and this is one cheap lookup.
+     A term scoped to ONE class — `Object>>add`, `Object class>>`, the text after `>>` partial or
+     empty (`parseClassScope`) — also skips the scan and the minimum length: `classSelectors` lists
+     the methods that class defines itself on that side (the Methods pane's rows), for every
+     dictionary binding a class of that name, and the client
+     matches the part after `>>` in the configured match mode. Inherited methods are left out. A
+     full selector's lookup row (above) still leads, and the same method is not listed twice
+     ([#377](https://github.com/GemTalk/Jasper/issues/377)).
    - **Explicit-only** categories (`OmniCategory.explicitOnly`) are **excluded from the all-scope
      fan-out** — they run only when the user scopes to them, so heavyweight work never fires on a plain
      search:
@@ -462,13 +469,18 @@ plugin, on a session without it. Availability is read from the session each time
 The rows are ordinary Source rows (`methodRowsToResults`), so opening, the references pivot and the
 preview behave as they do for a plain Source search.
 
-## Overlap with #377 / #387 (documented, not silently merged)
+## Searching one class's methods from the Explorer
 
-- **#377 (method-signature search in the Explorer):** its backend _is_ this feature's `methodsProvider`
-  \+ `omniMatch`, scoped to a class/subtree. Built here to be reusable; #377 is a **separate
-  worktree/branch** that calls the scoped backend + adds the Explorer title button.
-- **#387 items 1–5 (funnel=filter, magnifier=find, wording):** the "find" affordance #387 wants to
-  free up is the same entry point #377 adds. Kept out of this branch; noted for the #377/#387 work.
+The Explorer's Methods pane has a 🔍 title button (`gemstone.explorer.searchClassMethods`) that
+opens GemStone Search seeded with `Object>>` or `Object class>>`, for the class and side the pane
+shows ([#377](https://github.com/GemTalk/Jasper/issues/377)). There is no second search: the button
+is only a way in, and the class-scoped form of the Methods scope does the work (see _Methods_ above).
+The pane's own find box can't take its place, because VS Code gives extensions no access to it.
+
+That box can also hide the row a jump lands on, so opening a method result (without
+`preserveFocus`) first runs `gemstone.explorer.closeMethodsFindBox`. That command focuses the
+Methods pane and runs `list.closeFind`, which acts on the last-focused list. A `reads:` /
+`writes:` / `accesses:` filter that hides the method is cleared as the Explorer follows the open.
 
 ## Two different limits bound a result set
 
