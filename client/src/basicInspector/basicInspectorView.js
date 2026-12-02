@@ -287,6 +287,7 @@
     col.editing = null;
     col.editError = null;
     col.adding = null;
+    col.filters = Object.create(null);
     col.stoppedAtLimit = Object.create(null);
     col.loadAllRows = Object.create(null);
     col.restoreScrollTop = 0;
@@ -454,14 +455,22 @@
     if (tab === 'slots') sortSlots(rows);
     var partial = total > rows.length;
     var addable = canAddOn(col, tab);
+    var filter = col.filters[tab];
+    var shown = filter
+      ? rows.filter(function (r) {
+          return matchesFilter(filter, r);
+        })
+      : rows;
     if (!canChange(col)) {
       html +=
         '<div class="load-note read-only-note">You can\'t change this object: it is ' +
         "invariant, or your object security policy doesn't let you write it.</div>";
     }
-    if (partial || addable) {
+    if (partial || addable || rows.length > 0) {
       html +=
         '<div class="toolbar">' +
+        '<button class="btn" data-filter="1" title="Show only the loaded rows that match">' +
+        'Filter&#8230;</button>' +
         (addable
           ? '<button class="btn" data-add="1" title="Add ' +
             (tab === 'entries' ? 'a key and its value' : 'an element') +
@@ -478,6 +487,7 @@
         '</div>' +
         ceilingNote(col, tab);
     }
+    if (filter) html += filterNote(filter, shown.length, rows.length, partial);
     html += '<div class="table-wrap"><table class="rows"><thead><tr>';
     // On Slots the Name header is the sort control, the way a table's header
     // usually is — no separate row of buttons above the table to spend space on.
@@ -495,6 +505,7 @@
 
     for (var i = 0; i < rows.length; i++) {
       var r = rows[i];
+      if (filter && !matchesFilter(filter, r)) continue;
       html +=
         '<tr data-row="' +
         i +
@@ -535,6 +546,8 @@
     }
     if (rows.length === 0 && !col.adding) {
       html += '<tr class="empty-row"><td colspan="3">Empty.</td></tr>';
+    } else if (shown.length === 0 && !col.adding) {
+      html += '<tr class="empty-row"><td colspan="3">No loaded rows match.</td></tr>';
     }
     if (col.adding && addable) html += addEditorRow(tab);
     html += '</tbody></table></div>';
@@ -542,6 +555,31 @@
     pane.innerHTML = html;
     if (col.adding && addable) wireAddEditor(col, pane);
     restoreRowView(col, pane);
+  }
+
+  /** Whether a row's label or its value, as shown, matches the filter. */
+  function matchesFilter(filter, row) {
+    return filter.match.test(row.label) || filter.match.test(row.value);
+  }
+
+  /**
+   * The line under the toolbar while a filter is on. It searches only the rows
+   * already loaded, so on a partly loaded tab it says so: a row that isn't
+   * listed may just not be loaded yet.
+   */
+  function filterNote(filter, matched, loaded, partial) {
+    return (
+      '<div class="load-note filter-note">Filter: <code>' +
+      esc(filter.filter) +
+      '</code> &#8212; ' +
+      matched +
+      ' of ' +
+      loaded +
+      ' loaded rows match.' +
+      (partial ? ' Load more to search further.' : '') +
+      ' <button class="revert-btn" data-clear-filter="1" title="Clear the filter">' +
+      '&#10005;</button></div>'
+    );
   }
 
   /**
@@ -1543,6 +1581,26 @@
         beginAdd(col);
         return;
       }
+      if (ev.target.closest('[data-filter]')) {
+        var inForce = col.filters[col.activeTab];
+        post({
+          command: 'openFilter',
+          columnId: col.id,
+          tab: col.activeTab,
+          filter: inForce ? inForce.filter : undefined,
+        });
+        return;
+      }
+      if (ev.target.closest('[data-clear-filter]')) {
+        delete col.filters[col.activeTab];
+        post({ command: 'filterCleared', columnId: col.id, tab: col.activeTab });
+        renderTab(col);
+        return;
+      }
+      // Using a result is not cancelling the filter: the host keeps it and closes its box.
+      if (col.filters[col.activeTab] && ev.target.closest('tr[data-row]')) {
+        post({ command: 'keepFilter' });
+      }
       var setting = ev.target.closest('[data-setting]');
       if (setting) {
         // An anchor, so stop the browser following its own `#` and scrolling
@@ -1826,6 +1884,14 @@
         col.tabData = Object.create(null);
         col.loadedRows = Object.create(null);
         return;
+      case 'setFilter':
+        col = Columns.get(msg.columnId);
+        if (!col) return;
+        if (msg.filter)
+          col.filters[msg.tab] = { filter: msg.filter, match: new RegExp(msg.source, 'i') };
+        else delete col.filters[msg.tab];
+        if (col.activeTab === msg.tab && col.tabData[msg.tab]) renderTab(col);
+        return;
       case 'structureResult':
         col = Columns.get(msg.columnId);
         if (!col) return;
@@ -1938,6 +2004,9 @@
           editError: null,
           // The Add editor's text while it is open: { key, value }.
           adding: null,
+          // Per tab, the filter in force: { filter, match }, where match is the RegExp the host
+          // compiled from it.
+          filters: Object.create(null),
         };
       },
     });

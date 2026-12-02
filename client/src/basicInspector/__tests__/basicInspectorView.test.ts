@@ -419,7 +419,7 @@ describe('ordering the slots', () => {
     const col = openSlots();
 
     expect(col.el.contentPane.querySelector('th[data-slot-sort]')).not.toBeNull();
-    expect(col.el.contentPane.querySelector('.toolbar')).toBeNull();
+    expect(col.el.contentPane.querySelector('.toolbar [data-slot-sort]')).toBeNull();
   });
 });
 
@@ -2709,5 +2709,186 @@ describe('reading every column again after an abort', () => {
     });
 
     expect(col.tabData.items).toBeDefined();
+  });
+});
+
+describe('filtering a tab', () => {
+  const people = [
+    row({ label: '[1]', value: 'a Person (Smith)', oop: '901', index: 1 }),
+    row({ label: '[2]', value: 'a Person (Jones)', oop: '902', index: 2 }),
+    row({ label: '[3]', value: 'a Person (Smithers)', oop: '903', index: 3 }),
+  ];
+  const ITEMS: Partial<Header> = { className: 'Array', itemCount: 3 };
+
+  /** The host's answer to a keystroke in the filter box: the pattern, and the match it compiled. */
+  function setFilter(filter: string | undefined, tab = 'items', source = filter && filter) {
+    view.handleHostMessage({ command: 'setFilter', columnId: 0, tab, filter, source });
+  }
+
+  const shownLabels = (col: Column) =>
+    Array.from(col.el.contentPane.querySelectorAll('tr[data-row] .cell-label')).map(
+      (td) => td.textContent,
+    );
+  const note = (col: Column) => col.el.contentPane.querySelector('.filter-note')?.textContent;
+  const click = (col: Column, selector: string) =>
+    col.el.contentPane.querySelector<HTMLElement>(selector)!.click();
+
+  it('offers Filter on a tab with rows, which asks for the filter box for that tab', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+
+    click(col, '[data-filter]');
+
+    expect(sent('openFilter').at(-1)).toEqual({
+      command: 'openFilter',
+      columnId: 0,
+      tab: 'items',
+      filter: undefined,
+    });
+  });
+
+  it('shows only the rows whose shown value or label matches', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+
+    setFilter('smith');
+
+    expect(shownLabels(col)).toEqual(['[1]', '[3]']);
+  });
+
+  it('matches the label as well as the value', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+
+    setFilter('\\[2');
+
+    expect(shownLabels(col)).toEqual(['[2]']);
+  });
+
+  it('keeps each row pointing at its own element, so acting on a match acts on that element', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+    setFilter('jones');
+
+    col.el.contentPane
+      .querySelector('tr[data-row]')!
+      .dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+
+    expect(sent('inspectRow').at(-1)).toMatchObject({ oop: '902' });
+  });
+
+  it('says how many loaded rows match, and that only loaded rows were searched', () => {
+    const col = openRoot({ ...ITEMS, itemCount: 250 });
+    sendRows(0, 'items', people);
+
+    setFilter('smith');
+
+    expect(note(col)).toContain('smith');
+    expect(note(col)).toContain('2 of 3 loaded rows');
+    expect(note(col)).toMatch(/Load more to search further/);
+  });
+
+  it('says so when no loaded row matches', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+
+    setFilter('brown');
+
+    expect(shownLabels(col)).toEqual([]);
+    expect(col.el.contentPane.textContent).toContain('No loaded rows match.');
+  });
+
+  it('filters the rows a Load more brings in too', () => {
+    const col = openRoot({ ...ITEMS, itemCount: 4 });
+    sendRows(0, 'items', people);
+    setFilter('smith');
+
+    sendRows(
+      0,
+      'items',
+      [row({ label: '[4]', value: 'a Person (Smithson)', oop: '904', index: 4 })],
+      4,
+    );
+
+    expect(shownLabels(col)).toEqual(['[1]', '[3]', '[4]']);
+  });
+
+  it('clears the filter from its ✕, and tells the host so the box starts empty next time', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+    setFilter('smith');
+
+    click(col, '[data-clear-filter]');
+
+    expect(shownLabels(col)).toEqual(['[1]', '[2]', '[3]']);
+    expect(sent('filterCleared').at(-1)).toEqual({
+      command: 'filterCleared',
+      columnId: 0,
+      tab: 'items',
+    });
+  });
+
+  it('opens the box on the filter in force, to edit it', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+    setFilter('smith');
+
+    click(col, '[data-filter]');
+
+    expect(sent('openFilter').at(-1)).toMatchObject({ filter: 'smith' });
+  });
+
+  it('keeps a filter per tab', () => {
+    const col = openRoot({ ...ITEMS, namedSize: 1 });
+    sendRows(0, 'items', people);
+    setFilter('smith');
+
+    openTab(col, 'slots');
+    sendRows(0, 'slots', [row({ label: 'tally', value: '3' })]);
+
+    expect(shownLabels(col)).toEqual(['tally']);
+    expect(note(col)).toBeUndefined();
+  });
+
+  it('tells the host a row was clicked while filtered, so the open box keeps the filter', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+    setFilter('smith');
+
+    col.el.contentPane.querySelector<HTMLElement>('tr[data-row] .cell-value')!.click();
+
+    expect(sent('keepFilter')).toHaveLength(1);
+  });
+
+  it('drops the filter when the column dives to another object', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+    setFilter('smith');
+
+    view.handleHostMessage({
+      command: 'replaceColumn',
+      columnId: 0,
+      oop: '200',
+      label: 'other',
+      header: header(ITEMS),
+    });
+    sendRows(0, 'items', people);
+
+    expect(shownLabels(col)).toEqual(['[1]', '[2]', '[3]']);
+  });
+
+  it('ignores a filter for a column that has gone', () => {
+    openRoot(ITEMS);
+    sendRows(0, 'items', people);
+
+    expect(() =>
+      view.handleHostMessage({
+        command: 'setFilter',
+        columnId: 9,
+        tab: 'items',
+        filter: 'x',
+        source: 'x',
+      }),
+    ).not.toThrow();
   });
 });

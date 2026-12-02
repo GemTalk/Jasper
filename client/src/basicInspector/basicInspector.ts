@@ -44,6 +44,8 @@ import {
 } from './queries/basicInspectorQueries';
 import * as edits from './queries/inspectorEditQueries';
 import { EditResult, SlotKind, SlotRef } from './queries/inspectorEditQueries';
+import { openLiveFilterBox, LiveFilterBox } from '../liveFilterBox';
+import { filterRegExp } from '../explorerFilter';
 
 // All three webview scripts are read at runtime and injected as <script> tags —
 // they are NOT compiled into the bundle (see webviewAssets.ts, and the `!` lines
@@ -98,6 +100,11 @@ let nextHoldId = 1;
 
 type BasicInspectorMessage =
   | { command: 'ready' }
+  /** Open VS Code's filter box for a tab, starting from the filter it has in force. */
+  | { command: 'openFilter'; columnId: number; tab: TabName; filter?: string }
+  | { command: 'filterCleared'; columnId: number; tab: TabName }
+  /** A row was used while filtered: keep the filter, closing its box. */
+  | { command: 'keepFilter' }
   | {
       command: 'fetchTab';
       columnId: number;
@@ -208,6 +215,10 @@ export class BasicInspector {
 
   /** Writes still holding the session; see {@link dispose}. */
   private writesInFlight = 0;
+
+  /** The filter in force on each tab, keyed `${columnId}:${tab}`; the webview applies it. */
+  private readonly filters = new Map<string, string>();
+  private openFilterBox?: LiveFilterBox;
 
   /**
    * Slots the user has edited, keyed by {@link slotKey}: the OOP the slot held
@@ -332,6 +343,7 @@ export class BasicInspector {
 
   private dispose(): void {
     this.disposed = true;
+    this.openFilterBox?.commit();
     // A print or write still running holds the session, which would refuse the
     // release; the last one to finish releases instead.
     this.releaseWhenIdle();
@@ -411,6 +423,15 @@ export class BasicInspector {
           return;
         case 'rereadColumns':
           void this.rereadColumns(msg.columns);
+          return;
+        case 'openFilter':
+          this.openFilter(msg.columnId, msg.tab, msg.filter);
+          return;
+        case 'filterCleared':
+          this.filters.delete(`${msg.columnId}:${msg.tab}`);
+          return;
+        case 'keepFilter':
+          this.openFilterBox?.commit();
           return;
         case 'revertAdd':
           void this.whileWriting(() => this.revertAdd(msg));
@@ -1050,6 +1071,42 @@ export class BasicInspector {
     } catch (e: unknown) {
       logError(this.sessionId, e instanceof Error ? e.message : String(e));
     }
+  }
+
+  // ── Filtering a tab ──────────────────────────────────
+
+  /**
+   * Filter a tab's loaded rows as the user types: the text anywhere in a row's
+   * label or shown value, with `*` as a wildcard, the Explorer's match with a
+   * leading `*`. The webview applies it, with the RegExp compiled here.
+   */
+  private openFilter(columnId: number, tab: TabName, inForce: string | undefined): void {
+    // A box already open over another tab is put away as kept, as the Explorer's is.
+    this.openFilterBox?.commit();
+    const key = `${columnId}:${tab}`;
+    if (inForce) this.filters.set(key, inForce);
+    else this.filters.delete(key);
+    const box: LiveFilterBox = openLiveFilterBox({
+      initial: inForce,
+      placeholder: 'contains… (use * as a wildcard)',
+      apply: (filter) => {
+        if (this.disposed) return;
+        if (filter) this.filters.set(key, filter);
+        else this.filters.delete(key);
+        this.panel.webview.postMessage({
+          command: 'setFilter',
+          columnId,
+          tab,
+          filter,
+          source: filter ? (filterRegExp('*' + filter)?.source ?? '') : undefined,
+        });
+      },
+      current: () => this.filters.get(key),
+      onClosed: () => {
+        if (this.openFilterBox === box) this.openFilterBox = undefined;
+      },
+    });
+    this.openFilterBox = box;
   }
 
   // ── After an abort ───────────────────────────────────

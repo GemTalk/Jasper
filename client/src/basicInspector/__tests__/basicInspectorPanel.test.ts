@@ -42,6 +42,10 @@ vi.mock('../../autoCommit/autoCommitState', () => ({
   getAutoCommitStatus: () => autoCommit.status,
 }));
 
+vi.mock('../../liveFilterBox', () => ({
+  openLiveFilterBox: vi.fn(() => ({ commit: vi.fn() })),
+}));
+
 vi.mock('../queries/inspectorEditQueries', () => ({
   writeSlot: vi.fn(),
   restoreSlot: vi.fn(),
@@ -86,6 +90,7 @@ import * as edits from '../queries/inspectorEditQueries';
 import { autoCommitAfterWrite } from '../../autoCommit/autoCommitRunner';
 import * as pins from '../../exportSetPins';
 import * as browser from '../../browserQueries';
+import { openLiveFilterBox } from '../../liveFilterBox';
 import type { ActiveSession } from '../../sessionManager';
 import { fakeActiveSession, startNonBlockingCall } from '../../__tests__/fakeActiveSession';
 
@@ -1751,5 +1756,108 @@ describe('the panel title and lifetime', () => {
     inspector.close();
 
     expect(panel.dispose).toHaveBeenCalled();
+  });
+});
+
+describe('filtering a tab', () => {
+  const OPEN = { command: 'openFilter', columnId: 0, tab: 'items', filter: undefined };
+
+  beforeEach(() => {
+    open();
+    send({ command: 'ready' });
+  });
+
+  /** What the panel handed VS Code's filter box when it last opened one. */
+  const lastBox = () => vi.mocked(openLiveFilterBox).mock.calls.at(-1)![0];
+  const lastCommit = () => vi.mocked(openLiveFilterBox).mock.results.at(-1)!.value.commit as Mock;
+
+  it("opens VS Code's filter box on the filter the tab has in force", () => {
+    send({ ...OPEN, filter: 'smith' });
+
+    expect(lastBox().initial).toBe('smith');
+  });
+
+  it('sends each keystroke to the tab, with a match that finds the text anywhere', () => {
+    send(OPEN);
+
+    lastBox().apply('mit');
+
+    const posted = postsOf('setFilter').at(-1)!;
+    expect(posted).toMatchObject({ columnId: 0, tab: 'items', filter: 'mit' });
+    const match = new RegExp(posted.source as string, 'i');
+    expect(match.test('a Person (Smith)')).toBe(true);
+    expect(match.test('a Person (Jones)')).toBe(false);
+  });
+
+  it('keeps * as a wildcard, as the Explorer filters do', () => {
+    send(OPEN);
+
+    lastBox().apply('per*smi');
+
+    const match = new RegExp(postsOf('setFilter').at(-1)!.source as string, 'i');
+    expect(match.test('a Person (Smith)')).toBe(true);
+  });
+
+  it('matches special characters literally', () => {
+    send(OPEN);
+
+    lastBox().apply('(s');
+
+    const match = new RegExp(postsOf('setFilter').at(-1)!.source as string, 'i');
+    expect(match.test('a Person (Smith)')).toBe(true);
+    expect(match.test('a Person Smith')).toBe(false);
+  });
+
+  it('clears the tab filter when the box is emptied', () => {
+    send(OPEN);
+
+    lastBox().apply(undefined);
+
+    expect(postsOf('setFilter').at(-1)).toMatchObject({ tab: 'items', filter: undefined });
+  });
+
+  it('knows the filter in force, so Escape can tell its own edit from a ✕ in the tab', () => {
+    send(OPEN);
+    lastBox().apply('smith');
+    expect(lastBox().current()).toBe('smith');
+
+    send({ command: 'filterCleared', columnId: 0, tab: 'items' });
+
+    expect(lastBox().current()).toBeUndefined();
+  });
+
+  it('keeps the filter, closing the box, when a row is used', () => {
+    send(OPEN);
+
+    send({ command: 'keepFilter' });
+
+    expect(lastCommit()).toHaveBeenCalled();
+  });
+
+  it('puts away an open box before opening another, keeping what it had', () => {
+    send(OPEN);
+    const first = lastCommit();
+
+    send({ ...OPEN, tab: 'slots' });
+
+    expect(first).toHaveBeenCalled();
+  });
+
+  it('closes an open box, keeping its filter, when the panel closes', () => {
+    send(OPEN);
+
+    panel.dispose();
+
+    expect(lastCommit()).toHaveBeenCalled();
+  });
+
+  it('posts nothing once the panel has closed', () => {
+    send(OPEN);
+    panel.dispose();
+    panel.webview.postMessage.mockClear();
+
+    lastBox().apply('late');
+
+    expect(panel.webview.postMessage).not.toHaveBeenCalled();
   });
 });

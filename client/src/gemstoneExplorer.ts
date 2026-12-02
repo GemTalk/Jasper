@@ -50,6 +50,7 @@ import {
 import type { ParsedUri } from './gemstoneFileSystemProvider';
 import { gemstoneDocumentLanguage } from './languageIds';
 import { filterMatches } from './explorerFilter';
+import { openLiveFilterBox, LiveFilterBox } from './liveFilterBox';
 import {
   parseMethodFilter,
   methodMatchesFilter as matchesMethodFilter,
@@ -1316,7 +1317,7 @@ export class ExplorerController {
   private filteringView?: string;
   // The open filter input, if any, and the way to close it as ACCEPTED. Set by
   // beginFilter, used by commitFilterInput when a row click ends the filtering.
-  private openFilterBox?: { commit: () => void };
+  private openFilterBox?: LiveFilterBox;
   // Freshly-created (via the + button) class categories that have no class yet,
   // so they still appear in the Class Categories pane. Cleared on dict change.
   private readonly newClassCategories = new Set<string>();
@@ -1836,20 +1837,11 @@ export class ExplorerController {
   }
 
   // Open a live filter input for a pane: prefix match, '*' wildcard. Typing
-  // filters the pane immediately; an empty value clears the filter.
+  // filters the pane immediately; an empty value clears the filter. See
+  // openLiveFilterBox for how Escape, Enter and a click on a result end it.
   //
   // The Methods pane is the exception: its button opens VS Code's find box instead
   // (openPaneFindWidget). The other three panes are still to follow (#523).
-  //
-  // Because filtering is live, every keystroke has already changed the pane by the time the
-  // box closes — so cancelling has to be undone explicitly. VS Code fires onDidHide for BOTH
-  // Enter and Escape and onDidAccept only for Enter, so the accepted flag is what tells them
-  // apart. On cancel we restore the filter captured when the box opened, which is the
-  // previously accepted filter when the user was editing an existing one (the box is seeded
-  // from it) rather than simply clearing.
-  //
-  // A click away from the box is neither: `ignoreFocusOut` keeps the box open through it, and
-  // the click's own handler commits the box instead (commitFilterInput) — see the note there.
   //
   // Async only for the Methods pane's two commands: the returned promise goes back to VS Code
   // from the command handler, so a `${viewId}.focus` or `list.find` that fails (a command id
@@ -1866,80 +1858,27 @@ export class ExplorerController {
     // Code (which hides a displaced input box) keeps the order deterministic: the old box's
     // onDidHide has finished before this one records itself as the open box.
     this.commitFilterInput();
-    const box = vscode.window.createInputBox();
-    const filterBeforeEdit = this.filters.get(viewId);
-    // What this box last wrote, so the cancel path can tell its own edit from someone else's.
-    let lastAppliedByBox = filterBeforeEdit;
-    let accepted = false;
-    box.title = 'Filter';
-    // Keep the box open when focus leaves it. VS Code otherwise hides it on any click
-    // elsewhere, and hiding is the cancel path: the pre-edit filter goes back, the pane
-    // re-expands to the full list — under the pointer, before the click that dismissed the box
-    // resolves — and the click lands on whichever row has moved into that spot. Clicking a
-    // result is exactly what a filter is for, so the box must survive the click. With focus-out
-    // ignored, the box closes only on Escape (cancel), Enter (accept), or commitFilterInput
-    // (accept), so a dismissal is no longer ambiguous between the three.
-    box.ignoreFocusOut = true;
-    box.placeholder = 'starts with… (use * as a wildcard)';
-    // Set an explicit prompt. Left unset, VS Code fills the prompt line with its own
-    // "press Enter to confirm / Escape to cancel" hint, which tells the user nothing
-    // filters until Enter — but this box filters on every keystroke
-    // (onDidChangeValue -> setFilterState). The live behaviour is the one worth
-    // keeping, so correct the message instead. Escape still cancels and restores the
-    // previous filter, which is why it stays in the text. The box now also survives
-    // the click on a result and keeps the filter (see ignoreFocusOut above), so the
-    // prompt says so — deliberately without naming Enter, which would put back the
-    // very "nothing happens until you confirm" reading the explicit prompt exists to
-    // displace (there is a test on that; Enter does still accept and close the box).
-    box.prompt = 'Filters as you type — click a result to keep it, Escape to cancel';
-    box.value = filterBeforeEdit ?? '';
     this.filteringView = viewId;
     this.syncTitles();
-    box.onDidChangeValue((value) => {
-      lastAppliedByBox = value.trim() || undefined;
-      this.setFilterState(viewId, lastAppliedByBox);
+    const box: LiveFilterBox = openLiveFilterBox({
+      initial: this.filters.get(viewId),
+      placeholder: 'starts with… (use * as a wildcard)',
+      apply: (filter) => this.setFilterState(viewId, filter),
+      current: () => this.filters.get(viewId),
+      onClosed: () => {
+        this.filteringView = undefined;
+        // Deregister this box only, so a hide delivered late (after another box has opened)
+        // can't leave that newer box with no way to commit.
+        if (this.openFilterBox === box) this.openFilterBox = undefined;
+        this.syncTitles();
+      },
     });
-    const accept = () => {
-      accepted = true;
-      box.hide();
-    };
-    box.onDidAccept(accept);
-    const entry = { commit: accept };
-    this.openFilterBox = entry;
-    box.onDidHide(() => {
-      // Undo ONLY this box's own edit, and only when there is something to undo.
-      //
-      // Restoring unconditionally was wrong: plenty of things clear a pane's filter while the
-      // box is open — selecting a class clears the Methods filter (`selectClass` ->
-      // `clearFilters(VIEW_METHODS)`), as do the clear-filter command and a session change — and
-      // an unconditional restore would put the abandoned text back on top of whatever they left.
-      // If the live value is no longer what this box set, someone else owns it now; leave it
-      // alone. (A row click reaches here already accepted, via commitFilterInput, so it never
-      // restores; this guards the paths that don't go through a click.)
-      //
-      // The second guard keeps the common "open the box and press Escape without typing" case a
-      // no-op rather than a needless refresh() + syncTitles() + refreshIvarHighlights() round.
-      if (
-        !accepted &&
-        this.filters.get(viewId) === lastAppliedByBox &&
-        lastAppliedByBox !== filterBeforeEdit
-      ) {
-        this.setFilterState(viewId, filterBeforeEdit);
-      }
-      this.filteringView = undefined;
-      // Deregister this box only. beginFilter commits an open box before creating the next, so
-      // there is normally just one — but the check costs nothing and means a hide delivered
-      // late (after another box has opened) can't leave that newer box with no way to commit.
-      if (this.openFilterBox === entry) this.openFilterBox = undefined;
-      this.syncTitles();
-      box.dispose();
-    });
-    box.show();
+    this.openFilterBox = box;
   }
 
   // Close an open filter input, keeping what was typed. Clicking a row in a pane is a USE of
   // the filter, not a cancellation of it, so the pane's selection handlers call this: the box
-  // no longer closes itself on focus-out (see beginFilter), and left open it would hang over
+  // no longer closes itself on focus-out (see openLiveFilterBox), and left open it would hang over
   // the panes until Escape — which would then undo a filter the user had already acted on.
   // beginFilter calls it too, to put away a box left open over another pane. A no-op when no
   // box is open, which is every path but a click (or a second funnel) during filtering.
