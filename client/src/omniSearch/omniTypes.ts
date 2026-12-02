@@ -10,7 +10,14 @@
 import { MatchMode } from './omniMatch';
 
 export type OmniCategoryId =
-  'classes' | 'methods' | 'dictionaries' | 'globals' | 'source' | 'literals' | 'categories';
+  | 'classes'
+  | 'methods'
+  | 'dictionaries'
+  | 'globals'
+  | 'source'
+  | 'literals'
+  | 'categories'
+  | 'settings';
 
 export interface OmniCategory {
   id: OmniCategoryId;
@@ -25,6 +32,8 @@ export interface OmniCategory {
   /** Placeholder instruction shown while scoped here — teaches what to type (with an example) for
    *  the explicit-only searches, which start a search rather than filter existing results. */
   searchHint?: string;
+  /** An explicitOnly scope that costs nothing to run, so its tab drops the ⌛ marker the others wear. */
+  cheap?: boolean;
 }
 
 /** Categories in display order. The order also drives the grouped result layout. */
@@ -60,6 +69,18 @@ export const OMNI_CATEGORIES: readonly OmniCategory[] = [
     explicitOnly: true,
     searchHint: 'Type a class-category name, e.g. Kernel-Objects',
   },
+  // Jasper's own settings, read from the extension manifest: no stone, so it is also the one scope a
+  // logged-out panel offers. Cheap, but explicitOnly so settings never crowd a code search.
+  {
+    id: 'settings',
+    label: 'Settings',
+    icon: 'settings-gear',
+    explicitOnly: true,
+    cheap: true,
+    searchHint:
+      "Type words from a Jasper setting's name or description, e.g. login timeout. " +
+      'Most names start with gemstone. (type it to list them).',
+  },
 ];
 
 /** Category lookup by id (all ids are known at compile time, so this is total). */
@@ -93,7 +114,9 @@ export type OmniAction =
       dictName: string;
       dictIndex: number;
       category: string;
-    };
+    }
+  /** Opens VS Code's Settings page on one of Jasper's settings. Needs no session. */
+  | { kind: 'openSetting'; key: string };
 
 export interface OmniResult {
   categoryId: OmniCategoryId;
@@ -138,7 +161,7 @@ export interface OmniConfig {
   previewPane: boolean;
   /** Categories left OUT of the "All" fan-out while still reachable by their own tab.
    *
-   *  `explicitOnly` categories (Source/Literals/Categories) are already in that state permanently;
+   *  `explicitOnly` categories (Source/Literals/Categories/Settings) are already in that state permanently;
    *  this is what lets the user put an ORDINARY category there too — typically Methods, which queries
    *  the stone on every keystroke. Distinct from `enabledCategories`, which removes a category
    *  altogether (no provider, no tab). Starting value for the in-panel scope filter. */

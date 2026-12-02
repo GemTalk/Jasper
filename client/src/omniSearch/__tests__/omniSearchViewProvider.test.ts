@@ -11,6 +11,7 @@ vi.mock('../omniEngine', async (importOriginal) => ({
     resync: vi.fn(async () => null),
     refresh: vi.fn(async () => null),
     search: vi.fn(async () => null),
+    setScope: vi.fn(async () => null),
     state: () => ({ scopeId: null, caseSensitive: false }),
     submit: vi.fn(async () => null),
     lastRegexAnswer: vi.fn(() => null),
@@ -20,10 +21,12 @@ vi.mock('../omniEngine', async (importOriginal) => ({
 
 import { createOmniEngine } from '../omniEngine';
 import {
+  LOGGED_OUT_SESSION_ID,
   OmniSearchViewProvider,
   OmniViewContext,
   REVEAL_DEADLINE_MS,
 } from '../omniSearchViewProvider';
+import { NO_SESSION_MESSAGE } from '../omniSearchShared';
 
 function fakeContext(sessionId = 1): OmniViewContext {
   const config = {
@@ -849,5 +852,173 @@ describe('GemStone Search docked panel — opened with text to search for', () =
         seed: 'printOn:',
       }),
     );
+  });
+});
+
+describe('GemStone Search docked panel — before anyone logs in', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  const posted = (view: ReturnType<typeof fakeView>['view']) =>
+    view.webview.postMessage.mock.calls.map((c) => c[0] as Record<string, unknown>);
+
+  it('searches Jasper settings instead of only asking for a login', async () => {
+    const provider = new OmniSearchViewProvider(
+      vi.fn(async () => null),
+      () => fakeContext(LOGGED_OUT_SESSION_ID),
+    );
+    const { view, on } = fakeView(true);
+    provider.resolveWebviewView(view as never);
+    await on.message({ command: 'ready' });
+    await settle();
+
+    const engine = vi.mocked(createOmniEngine).mock.results[0].value;
+    expect(engine.setScope).toHaveBeenCalledWith('settings');
+    expect(posted(view).find((m) => m.command === 'config')?.settingsOnly).toBe(true);
+    expect(posted(view).some((m) => m.message === NO_SESSION_MESSAGE)).toBe(false);
+  });
+
+  it('still asks for a login when it has no settings search to offer', async () => {
+    const provider = new OmniSearchViewProvider(vi.fn(async () => null));
+    const { view, on } = fakeView(true);
+    provider.resolveWebviewView(view as never);
+    await on.message({ command: 'ready' });
+    await settle();
+
+    expect(createOmniEngine).not.toHaveBeenCalled();
+    expect(posted(view).some((m) => m.message === NO_SESSION_MESSAGE)).toBe(true);
+  });
+
+  it("clears the settings search and builds the session's when someone logs in", async () => {
+    let ctx: OmniViewContext | null = null;
+    const provider = new OmniSearchViewProvider(
+      vi.fn(async () => ctx),
+      () => fakeContext(LOGGED_OUT_SESSION_ID),
+    );
+    const { view, on } = fakeView(true);
+    provider.resolveWebviewView(view as never);
+    await on.message({ command: 'ready' });
+    await settle();
+    view.webview.postMessage.mockClear();
+
+    ctx = fakeContext(1);
+    await provider.onSessionSelectionChanged();
+
+    expect(createOmniEngine).toHaveBeenCalledTimes(2);
+    expect(posted(view)[0]).toEqual({ command: 'reset' });
+    expect(posted(view).find((m) => m.command === 'config')?.settingsOnly).toBe(false);
+  });
+
+  it('goes back to the settings search when the last session logs out', async () => {
+    let ctx: OmniViewContext | null = fakeContext(1);
+    const provider = new OmniSearchViewProvider(
+      vi.fn(async () => ctx),
+      () => fakeContext(LOGGED_OUT_SESSION_ID),
+    );
+    const { view, on } = fakeView(true);
+    provider.resolveWebviewView(view as never);
+    await on.message({ command: 'ready' });
+    await settle();
+    view.webview.postMessage.mockClear();
+
+    ctx = null;
+    await provider.onSessionSelectionChanged();
+
+    expect(createOmniEngine).toHaveBeenCalledTimes(2);
+    expect(posted(view).find((m) => m.command === 'config')?.settingsOnly).toBe(true);
+  });
+
+  it('leaves the settings search alone when a selection change still finds no session', async () => {
+    const provider = new OmniSearchViewProvider(
+      vi.fn(async () => null),
+      () => fakeContext(LOGGED_OUT_SESSION_ID),
+    );
+    const { view, on } = fakeView(true);
+    provider.resolveWebviewView(view as never);
+    await on.message({ command: 'ready' });
+    await settle();
+    view.webview.postMessage.mockClear();
+
+    await provider.onSessionSelectionChanged();
+
+    expect(createOmniEngine).toHaveBeenCalledTimes(1);
+    expect(posted(view)).not.toContainEqual({ command: 'reset' });
+  });
+});
+
+describe('GemStone Search docked panel — opening on the Settings tab', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('switches an open panel to the Settings tab', async () => {
+    const provider = new OmniSearchViewProvider(vi.fn(async () => fakeContext()));
+    const { view, on } = fakeView(true);
+    provider.resolveWebviewView(view as never);
+    await on.message({ command: 'ready' });
+    await settle();
+
+    await provider.focus(undefined, 'settings');
+
+    const engine = vi.mocked(createOmniEngine).mock.results[0].value;
+    expect(engine.setScope).toHaveBeenCalledWith('settings');
+  });
+
+  it('turns regex search off first, since regex holds the search on Source', async () => {
+    const provider = new OmniSearchViewProvider(vi.fn(async () => fakeContext()));
+    const { view, on } = fakeView(true);
+    provider.resolveWebviewView(view as never);
+    await on.message({ command: 'ready' });
+    await settle();
+    const engine = vi.mocked(createOmniEngine).mock.results[0].value;
+    const order: string[] = [];
+    engine.state = () => ({ scopeId: 'source', regex: true });
+    engine.toggleRegex = vi.fn(async () => void order.push('regex off'));
+    engine.setScope = vi.fn(async (id: string) => void order.push(`scope ${id}`));
+
+    await provider.focus(undefined, 'settings');
+
+    expect(order).toEqual(['regex off', 'scope settings']);
+  });
+
+  it('switches to the Settings tab once a panel that was still loading is ready', async () => {
+    const provider = new OmniSearchViewProvider(vi.fn(async () => fakeContext()));
+    const { view, on } = fakeView(true);
+    provider.resolveWebviewView(view as never);
+
+    await provider.focus(undefined, 'settings');
+    expect(createOmniEngine).not.toHaveBeenCalled();
+
+    await on.message({ command: 'ready' });
+    await settle();
+    const engine = vi.mocked(createOmniEngine).mock.results[0].value;
+    expect(engine.setScope).toHaveBeenCalledWith('settings');
+  });
+});
+
+describe('GemStone Search docked panel — previewing a setting', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("sends the setting's details rather than source", async () => {
+    const details = { key: 'gemstone.loginTimeout', value: '30', source: 'Default' };
+    const ctx = fakeContext();
+    const deps = ctx.deps as unknown as Record<string, unknown>;
+    deps.previewSource = vi.fn(() => 'never read');
+    deps.settingDetails = vi.fn(() => details);
+    const provider = new OmniSearchViewProvider(vi.fn(async () => ctx));
+    const { view, on } = fakeView(true);
+    provider.resolveWebviewView(view as never);
+    await on.message({ command: 'ready' });
+    vi.mocked(createOmniEngine).mock.results[0].value.resultFor = () => ({
+      label: 'gemstone.loginTimeout',
+      action: { kind: 'openSetting', key: 'gemstone.loginTimeout' },
+    });
+
+    await on.message({ command: 'preview', id: 3 });
+    await settle();
+
+    const msg = view.webview.postMessage.mock.calls
+      .map((c) => c[0] as Record<string, unknown>)
+      .find((m) => m.command === 'settingPreview');
+    expect(msg).toEqual({ command: 'settingPreview', id: 3, setting: details });
+    expect(deps.settingDetails).toHaveBeenCalledWith('gemstone.loginTimeout');
+    expect(deps.previewSource).not.toHaveBeenCalled();
   });
 });

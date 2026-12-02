@@ -13,15 +13,16 @@
  * is built by `omniSearchCommand.ts` and injected, so this file needs no stone session directly.
  */
 import * as vscode from 'vscode';
-import { codePointMatchesToUtf16 } from '../matchOffsets';
 import { SessionPanelTitle } from '../activeSessionDisplay';
 import { OmniConfig, OmniResult } from './omniTypes';
+import type { SettingDetails } from './providers/settingsProvider';
 import { createOmniEngine, OmniEngineDeps, OmniViewData } from './omniEngine';
 import { revealTestForResult } from './omniActions';
 import {
   configMessage,
   dispatchEngineMessage,
   NO_SESSION_MESSAGE,
+  previewMessageFor,
   renderOmniHtml,
   resultsMessage,
 } from './omniSearchShared';
@@ -39,6 +40,8 @@ export interface OmniPanelDeps extends OmniEngineDeps {
   ) => void | Promise<void>;
   /** Source text to preview for a result (method source / class definition); '' for none. */
   previewSource: (result: OmniResult) => string;
+  /** What the preview pane shows for a Settings row; undefined for a key Jasper doesn't contribute. */
+  settingDetails?: (key: string) => SettingDetails | undefined;
   onError?: (message: string) => void;
   /** Drop the session's cached ClassOrganizer. Run first by an explicit refresh: Source, Literals
    *  and the senders/references pivot search through it, so rebuilding only the corpora would leave
@@ -359,24 +362,7 @@ export class OmniSearchPanel {
         }
         case 'preview': {
           const result = engine.resultFor(m.id);
-          if (!result) return;
-          let source = '';
-          try {
-            source = this.deps.previewSource(result);
-          } catch {
-            source = ''; // a failed preview is non-fatal — just show nothing
-          }
-          this.panel.webview.postMessage({
-            command: 'preview',
-            id: m.id,
-            source,
-            title: result.label,
-            // Counted as the stone counts characters; the preview places them on a JS string.
-            matches:
-              result.action.kind === 'openMethod' && result.action.matches
-                ? codePointMatchesToUtf16(source, result.action.matches)
-                : undefined,
-          });
+          if (result) this.panel.webview.postMessage(previewMessageFor(result, m.id, this.deps));
           return;
         }
         case 'referencesInline': {

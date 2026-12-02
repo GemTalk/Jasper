@@ -1163,7 +1163,6 @@ export function activate(context: vscode.ExtensionContext) {
   // Sessions tree (treeProvider above); there is no separate Sessions view.
   exportManager = new ExportManager({
     defaultMirrorDir: path.join(context.globalStorageUri.fsPath, 'mirror'),
-    memento: context.globalState,
   });
   context.subscriptions.push(
     sessionManager.onDidRemoveSession((id) => exportManager.releaseSession(id)),

@@ -128,26 +128,6 @@ describe('buildOmniHandlers', () => {
 describe('revealPanelAfterLogin', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('sets the hasActiveSession context key before revealing, so the view is allowed to exist', async () => {
-    // The context key the view's `when` clause reads must already be set when the reveal runs —
-    // asserting it from inside focus() pins the ordering without restubbing executeCommand.
-    let contextWasSetFirst = false;
-    const provider = {
-      focus: vi.fn<() => Promise<boolean>>(() => {
-        contextWasSetFirst = vi
-          .mocked(vscode.commands.executeCommand)
-          .mock.calls.some(
-            (c) => c[0] === 'setContext' && c[1] === 'gemstone.hasActiveSession' && c[2] === true,
-          );
-        return Promise.resolve(true);
-      }),
-    };
-
-    await expect(revealPanelAfterLogin(provider)).resolves.toBe(true);
-
-    expect(contextWasSetFirst).toBe(true);
-  });
-
   it('reveals once and says nothing when the panel comes forward', async () => {
     const provider = { focus: vi.fn<() => Promise<boolean>>(() => Promise.resolve(true)) };
 
@@ -460,5 +440,62 @@ describe('Search in GemStone appears on the right-click menu only for text it ca
 
   it('hides it when nothing is selected', () => {
     expect(searchableAfterSelecting(() => select(0, 4, 0, 4))).toBe(false);
+  });
+});
+
+describe('finding and opening Jasper settings', () => {
+  beforeEach(() => vi.clearAllMocks());
+  afterEach(() => __resetConfig());
+
+  /** The callback the real registration gave `command`. */
+  const commandFor = (command: string): ((...args: unknown[]) => unknown) => {
+    registerOmniSearch({
+      getSessions: () => [],
+      getSelectedSession: () => undefined,
+      onDidChangeSelection: () => ({ dispose: () => {} }),
+    } as never);
+    const call = vi
+      .mocked(vscode.commands.registerCommand)
+      .mock.calls.find((c) => c[0] === command);
+    if (!call) throw new Error(`${command} is not registered`);
+    return call[1] as (...args: unknown[]) => unknown;
+  };
+
+  it('opens the Settings page narrowed to exactly the chosen setting', () => {
+    void buildOmniHandlers().openSetting({ kind: 'openSetting', key: 'gemstone.loginTimeout' });
+    expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
+      'workbench.action.openSettings',
+      '@id:gemstone.loginTimeout',
+    );
+  });
+
+  it('opens the docked panel on its Settings tab from the Databases view, already searching gemstone', async () => {
+    const focus = vi.spyOn(OmniSearchViewProvider.prototype, 'focus').mockResolvedValue(true);
+    await commandFor('gemstone.search.settings')();
+    expect(focus).toHaveBeenCalledWith('gemstone', 'settings');
+    focus.mockRestore();
+  });
+
+  it("copies a right-clicked setting row's ID", async () => {
+    await commandFor('gemstone.search.copySettingId')({ settingKey: 'gemstone.loginTimeout' });
+    expect(vscode.env.clipboard.writeText).toHaveBeenCalledWith('gemstone.loginTimeout');
+  });
+
+  it('opens settings.json at a right-clicked setting', async () => {
+    await commandFor('gemstone.search.openSettingJson')({ settingKey: 'gemstone.loginTimeout' });
+    expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
+      'workbench.action.openSettingsJson',
+      { revealSetting: { key: 'gemstone.loginTimeout' } },
+    );
+  });
+
+  it('does nothing from the row menu when no setting was right-clicked', async () => {
+    await commandFor('gemstone.search.copySettingId')(undefined);
+    await commandFor('gemstone.search.openSettingJson')({});
+    expect(vscode.env.clipboard.writeText).not.toHaveBeenCalled();
+    expect(vscode.commands.executeCommand).not.toHaveBeenCalledWith(
+      'workbench.action.openSettingsJson',
+      expect.anything(),
+    );
   });
 });

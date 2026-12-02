@@ -30,6 +30,7 @@ import {
 import { match, compareMatches, MatchMode } from './omniMatch';
 import { compareMethodRows } from './rank';
 import { referenceRequestFor } from './references';
+import { compareSettingRows } from './providers/settingsProvider';
 
 /** A provider's truncation report plus the human scope name, so the webview can say WHICH scope was
  *  capped and at what number without carrying a category table of its own. */
@@ -140,6 +141,7 @@ const CATEGORY_TAG: Record<OmniCategoryId, string> = {
   source: 'Source',
   literals: 'Literal',
   categories: 'Category',
+  settings: 'Setting',
 };
 
 /** A result the reference pivot loaded: its breadcrumb title + the reference rows. */
@@ -230,8 +232,8 @@ export const LOAD_ALL_LIMIT = 100_000;
  * The enabled providers in scope.
  *
  * Under the all-scope (`null`) two things are held back, for the same reason but by different
- * authority: `explicitOnly` categories (Source/Literals/Categories) are held back BY DESIGN so
- * heavyweight searches never fire on a plain keystroke, and `excludedFromAll` categories are held
+ * authority: `explicitOnly` categories (Source/Literals/Categories/Settings) are held back BY DESIGN
+ * so heavyweight searches never fire on a plain keystroke and settings never crowd a code search, and `excludedFromAll` categories are held
  * back BY THE USER, who decided a category's per-keystroke cost isn't worth it (Methods being the
  * usual one — it queries the stone on every keystroke).
  *
@@ -304,8 +306,11 @@ function isNameLike(categoryId: OmniCategoryId): boolean {
  * two kinds break ties differently: method-like rows by score, then class/side/selector
  * (`compareMethodRows`, shared with the Methods provider); name-like rows by the matcher's
  * shorter-then-alphabetical label order. `q` is the trimmed, lower-cased query.
+ *
+ * Settings rows only ever list alone (their scope is explicit-only), and keep their own order: A–Z.
  */
 function omniRank(a: OmniResult, b: OmniResult, q: string, upperFirst: boolean): number {
+  if (a.categoryId === 'settings' && b.categoryId === 'settings') return compareSettingRows(a, b);
   if (!a.exact !== !b.exact) return a.exact ? -1 : 1;
   const aPrefix = primaryName(a).toLowerCase().startsWith(q) ? 0 : 1;
   const bPrefix = primaryName(b).toLowerCase().startsWith(q) ? 0 : 1;

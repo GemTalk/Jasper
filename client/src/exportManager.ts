@@ -35,7 +35,6 @@ const STATE_VERSION = 1;
 const OWNER_FILE = '.jasper-owner.json';
 const MAX_MIRROR_SLOTS = 50;
 
-const EXPORT_PATH_NOTICE_SHOWN_KEY = 'gemstone.exportPathRetiredNoticeShown';
 const CHANGE_FOLDER = 'Change…';
 // Notifications render Markdown links, including command links.
 const MIRROR_SETTING_LINK =
@@ -60,8 +59,6 @@ interface OwnerRecord {
 export interface ExportManagerOptions {
   /** Where the mirror goes when `gemstone.mirrorFolder` is empty: Jasper's private storage. */
   defaultMirrorDir?: string;
-  /** Remembers which one-time notices were shown. */
-  memento?: Pick<vscode.Memento, 'get' | 'update'>;
 }
 
 type Waiter = Pick<PromiseWithResolvers<void>, 'resolve' | 'reject'>;
@@ -141,7 +138,6 @@ export class ExportManager {
   // Logged-out sessions, so a refresh queued just before logout can't claim a folder again.
   private releasedSessions = new Set<number>();
   private claimedUnder: string | undefined;
-  private exportPathNoticeChecked = false;
 
   constructor(private readonly options: ExportManagerOptions = {}) {}
 
@@ -303,31 +299,6 @@ export class ExportManager {
           });
       }
       return false;
-    }
-  }
-
-  /** Says once that the old exportPath setting is no longer used. */
-  private showExportPathRetiredNotice(): void {
-    if (this.exportPathNoticeChecked) return;
-    this.exportPathNoticeChecked = true;
-    const memento = this.options.memento;
-    const mirror = this.mirrorFolder();
-
-    const exportPath = vscode.workspace
-      .getConfiguration('gemstone')
-      .get<string>('exportPath', '')
-      .trim();
-    if (memento && exportPath && mirror && !memento.get<boolean>(EXPORT_PATH_NOTICE_SHOWN_KEY)) {
-      void memento.update(EXPORT_PATH_NOTICE_SHOWN_KEY, true);
-      void vscode.window
-        .showInformationMessage(
-          `The gemstone.exportPath setting is no longer used, so the class mirror is in ` +
-            `${mirror} instead. To choose a folder, set ${MIRROR_SETTING_LINK}.`,
-          CHANGE_FOLDER,
-        )
-        .then((choice) => {
-          if (choice === CHANGE_FOLDER) openMirrorFolderSetting();
-        });
     }
   }
 
@@ -662,9 +633,6 @@ export class ExportManager {
         }
       },
     );
-    // Not before: at login it would land among the connect, tip and progress
-    // messages and be pushed out of view.
-    this.showExportPathRetiredNotice();
     if (failed) return 'failed';
     return cancellation?.isCancellationRequested ? 'cancelled' : 'done';
   }

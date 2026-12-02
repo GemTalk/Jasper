@@ -111,6 +111,8 @@
     var regexOn = false;
     var regexAvailable = false;
     var regexPending = false;
+    // No session: Settings is the only scope, so All, the code-only buttons and their key hints hide.
+    var settingsOnly = false;
 
     function post(command, extra) {
       var msg = { command: command };
@@ -213,8 +215,8 @@
 
     // ── Tabs (labeled scope buttons — the Phase-2 upgrade over the icon-only title bar) ──
     // Two visually-separated groups: FILTERS (All + the always-on categories, which narrow the live
-    // results) and SEARCHES (the explicit-only categories — Source/Literals/Categories — which START
-    // a distinct heavyweight search). They behave differently, so a divider + a "Search:" label keeps
+    // results) and SEARCHES (the explicit-only categories — Source/Literals/Categories/Settings —
+    // which START a distinct search, most of them heavyweight). They behave differently, so a divider + a "Search:" label keeps
     // them from reading as one uniform row of filters (Eric's ask I).
     function makeTab(d, scopeId) {
       var b = doc.createElement('button');
@@ -223,6 +225,7 @@
       b.setAttribute('role', 'tab');
       if (d.explicitOnly) {
         b.classList.add('explicit');
+        if (d.cheap) b.classList.add('cheap');
         // The category's own search hint is the most useful tooltip ("Type text to find inside method
         // source", etc.); fall back to a generic line if none was provided.
         b.title = d.searchHint || 'Search ' + d.label.toLowerCase() + ' — type, then it runs';
@@ -241,9 +244,7 @@
       }
       (function (id) {
         b.addEventListener('click', function () {
-          scrollResetPending = true;
-          post('setScope', { scopeId: id });
-          inputEl.focus();
+          scopeTo(id);
         });
       })(d.id);
       return b;
@@ -253,7 +254,7 @@
     // exact left-to-right order the tabs render: All, then the filter scopes, then the explicit search
     // scopes. Posts setScope like a tab click does (the JetBrains Tab/Shift+Tab gesture).
     function orderedScopeIds() {
-      var ids = [null]; // "All"
+      var ids = settingsOnly ? [] : [null]; // "All"
       var searches = [];
       for (var i = 0; i < lastCategories.length; i++) {
         var c = lastCategories[i];
@@ -268,9 +269,23 @@
       var cur = ids.indexOf(lastScopeId);
       if (cur < 0) cur = 0;
       var next = (cur + dir + ids.length) % ids.length;
+      scopeTo(ids[next]);
+    }
+
+    // What an empty box searches when the Settings tab is picked, as the Databases view's gear does:
+    // the prefix most Jasper setting names share, and a word every setting answers to.
+    var SETTINGS_SEED = 'gemstone';
+
+    function scopeTo(id) {
       scrollResetPending = true;
-      post('setScope', { scopeId: ids[next] });
+      post('setScope', { scopeId: id });
       inputEl.focus();
+      if (id !== 'settings' || inputEl.value.trim()) return;
+      inputEl.value = SETTINGS_SEED;
+      inputEl.select();
+      updateClearVisibility();
+      cancelPendingQuery();
+      sendQuery(SETTINGS_SEED);
     }
 
     function renderTabs(categories, scopeId) {
@@ -278,20 +293,20 @@
       var cats = categories || [];
       lastCategories = cats;
       lastScopeId = scopeId || null;
-      var filters = [{ id: null, label: 'All' }];
+      var filters = settingsOnly ? [] : [{ id: null, label: 'All' }];
       var searches = [];
       for (var i = 0; i < cats.length; i++) {
         (cats[i].explicitOnly ? searches : filters).push(cats[i]);
       }
       for (var f = 0; f < filters.length; f++) tabsEl.appendChild(makeTab(filters[f], scopeId));
-      if (searches.length) {
+      if (searches.length && filters.length) {
         var sep = doc.createElement('span');
         sep.className = 'tabsep';
         sep.textContent = 'Search:';
         sep.setAttribute('aria-hidden', 'true');
         tabsEl.appendChild(sep);
-        for (var s = 0; s < searches.length; s++) tabsEl.appendChild(makeTab(searches[s], scopeId));
       }
+      for (var s = 0; s < searches.length; s++) tabsEl.appendChild(makeTab(searches[s], scopeId));
     }
 
     // ── Results ─────────────────────────────────────────────────────
@@ -416,6 +431,19 @@
         li.appendChild(ref);
       }
 
+      if (row.categoryId === 'settings') {
+        li.classList.add('setting-row');
+        // Feeds the row's right-click menu (Copy Setting ID / Open in settings.json) in package.json.
+        li.setAttribute(
+          'data-vscode-context',
+          JSON.stringify({
+            webviewSection: 'settingRow',
+            settingKey: row.label,
+            preventDefaultContextMenuItems: true,
+          }),
+        );
+      }
+
       var idx = rows.length;
       li.addEventListener('click', function () {
         setActive(idx);
@@ -535,7 +563,7 @@
     }
 
     // ── Scope filter: which scopes "All" runs (#41) ─────────────────
-    // Only the ordinary categories are offered: the explicit-only ones (Source/Literals/Categories)
+    // Only the ordinary categories are offered: the explicit-only ones (Source/Literals/Categories/Settings)
     // are already outside "All" permanently, so listing them would suggest a choice that isn't one.
     function excludableCategories() {
       var out = [];
@@ -708,6 +736,7 @@
       var msg = event.data || {};
       switch (msg.command) {
         case 'config':
+          setSettingsOnly(msg.settingsOnly);
           if (typeof msg.referencesInPreview === 'boolean')
             referencesInPreview = msg.referencesInPreview;
           if (typeof msg.keyHint === 'string') referencesKeyHint = msg.keyHint;
@@ -726,10 +755,12 @@
           setCase(msg.caseSensitive);
           setPin(msg.pinned);
           updateClearVisibility();
+          updateScopeHint();
           if (typeof msg.placeholder === 'string') inputEl.placeholder = msg.placeholder;
           break;
         case 'results':
           setError('');
+          setSettingsOnly(msg.settingsOnly);
           if (Array.isArray(msg.excludedFromAll)) excludedFromAll = msg.excludedFromAll.slice();
           setRegex(msg.regex, msg.regexAvailable);
           // An answer for a pattern the box has since moved on from leaves Enter searching.
@@ -772,6 +803,9 @@
           // pane is showing a sticky references list (referencesInPreview mode).
           if (previewMode === 'source' && msg.id === activeRowId())
             showPreview(msg.source, msg.title, msg.matches);
+          break;
+        case 'settingPreview':
+          if (previewMode === 'source' && msg.id === activeRowId()) showSettingPreview(msg.setting);
           break;
         case 'refPreview':
           // Fill the preview pane with the row's references/senders — but only if that row is still
@@ -1373,6 +1407,109 @@
       else previewEl.scrollTop = 0;
     }
 
+    // Each word of the search marked in `text`, so a description match shows why the row matched.
+    function highlightWords(container, text) {
+      var hay = caseSensitive ? text : text.toLowerCase();
+      var words = previewTerm().split(/\s+/);
+      var ranges = [];
+      for (var w = 0; w < words.length; w++) {
+        var needle = caseSensitive ? words[w] : words[w].toLowerCase();
+        if (!needle) continue;
+        for (var at = hay.indexOf(needle); at >= 0; at = hay.indexOf(needle, at + needle.length))
+          ranges.push({ start: at, end: at + needle.length });
+      }
+      ranges.sort(function (a, b) {
+        return a.start - b.start || b.end - a.end;
+      });
+      highlightRanges(container, text, markableRanges(ranges, text.length));
+    }
+
+    function settingLine(label, value) {
+      var line = doc.createElement('div');
+      line.className = 'setting-line';
+      var name = doc.createElement('span');
+      name.className = 'setting-label';
+      name.textContent = label;
+      var code = doc.createElement('code');
+      code.textContent = value;
+      line.appendChild(name);
+      line.appendChild(code);
+      return line;
+    }
+
+    /** A selected setting: its Settings-page title and key, its value and where that is set, the
+     *  default when it differs, the description, every fixed choice, and any deprecation. */
+    function showSettingPreview(setting) {
+      previewMode = 'source';
+      refreshRefIndicator();
+      previewEl.textContent = '';
+      if (!setting) {
+        clearPreview();
+        return;
+      }
+      var title = doc.createElement('div');
+      title.className = 'preview-title';
+      title.textContent = (setting.section ? setting.section + ' › ' : '') + setting.title;
+      previewEl.appendChild(title);
+      var key = doc.createElement('div');
+      key.className = 'setting-key';
+      highlightWords(key, setting.key);
+      previewEl.appendChild(key);
+      if (setting.deprecationMessage) {
+        var dep = doc.createElement('div');
+        dep.className = 'setting-deprecated';
+        dep.textContent = 'Deprecated: ' + setting.deprecationMessage;
+        previewEl.appendChild(dep);
+      }
+      var value = settingLine('Value', setting.value);
+      var source = doc.createElement('span');
+      source.className = 'setting-source';
+      source.textContent = setting.source + (setting.modified ? ' · Modified' : '');
+      value.appendChild(source);
+      previewEl.appendChild(value);
+      if (setting.modified) previewEl.appendChild(settingLine('Default', setting.defaultValue));
+      if (setting.description) {
+        var desc = doc.createElement('p');
+        desc.className = 'setting-desc';
+        highlightWords(desc, setting.description);
+        previewEl.appendChild(desc);
+      }
+      if (setting.options && setting.options.length) {
+        var list = doc.createElement('ul');
+        list.className = 'setting-options';
+        for (var o = 0; o < setting.options.length; o++) {
+          var opt = setting.options[o];
+          var li = doc.createElement('li');
+          if (opt.current) li.className = 'current';
+          var v = doc.createElement('code');
+          v.textContent = opt.value;
+          li.appendChild(v);
+          if (opt.current) li.appendChild(doc.createTextNode(' (current)'));
+          if (opt.description) {
+            li.appendChild(doc.createTextNode(' — '));
+            var d = doc.createElement('span');
+            highlightWords(d, opt.description);
+            li.appendChild(d);
+          }
+          list.appendChild(li);
+        }
+        previewEl.appendChild(list);
+      }
+      var hint = doc.createElement('div');
+      hint.className = 'preview-empty';
+      hint.textContent = 'Enter or double-click opens it on the Settings page.';
+      previewEl.appendChild(hint);
+      previewEl.classList.add('has-content');
+      previewEl.scrollTop = 0;
+    }
+
+    function setSettingsOnly(on) {
+      if (typeof on !== 'boolean') return;
+      settingsOnly = on;
+      if (on) doc.body.classList.add('settings-only');
+      else doc.body.classList.remove('settings-only');
+    }
+
     // Re-apply the search-term highlight to the source preview ALREADY on screen, against the current
     // query + case setting, without waiting for a fresh host round-trip. Changing the term (or the
     // case toggle) changes only what should be highlighted, not the shown source — so the blue match
@@ -1450,10 +1587,10 @@
     }
 
     /**
-     * "Not searched here: Source · Literals · Class Categories — click one to search it", under the field
-     * while the All scope is active and something is typed.
+     * "Not searched here: Source · Literals · Class Categories · Settings — click one to search it", under
+     * the field while the All scope is active and something is typed.
      *
-     * Those three scopes are `explicitOnly`, so `providersInScope` drops them under All — the search
+     * Those scopes are `explicitOnly`, so `providersInScope` drops them under All — the search
      * genuinely never runs them. Nothing said so, which makes an All-scope "no results" identical to
      * "not in the image": search `no such element` under All and you get nothing, click Source and you
      * get four hits. The scope names are buttons, so the fix names the problem AND is the
@@ -1478,6 +1615,12 @@
      */
     function updateScopeHint() {
       if (!scopeHintEl) return;
+      if (settingsOnly) {
+        scopeHintEl.textContent =
+          "Not logged in: only Jasper's settings can be searched. Log in to search your code.";
+        scopeHintEl.style.display = 'block';
+        return;
+      }
       var heavy = [];
       for (var i = 0; i < lastCategories.length; i++) {
         if (lastCategories[i].explicitOnly) heavy.push(lastCategories[i]);
@@ -1508,9 +1651,7 @@
       b.textContent = cat.label;
       b.title = cat.searchHint || 'Search ' + cat.label.toLowerCase();
       b.addEventListener('click', function () {
-        scrollResetPending = true;
-        post('setScope', { scopeId: cat.id });
-        inputEl.focus();
+        scopeTo(cat.id);
       });
       return b;
     }
@@ -1837,7 +1978,10 @@
     // is source you may well want to copy out, and the box is a text field. Same
     // split the Inspector draws between its Meta tab and its Definition/Comment
     // sub-tabs, and the same one-liner the Actions & Navigation pane uses.
+    // A Settings row is the exception: it has a menu of its own (its data-vscode-context).
     resultsEl.addEventListener('contextmenu', function (ev) {
+      var target = ev.target;
+      if (target && target.closest && target.closest('[data-vscode-context]')) return;
       ev.preventDefault();
     });
 
@@ -1873,6 +2017,9 @@
       },
       matchMode: function () {
         return matchMode;
+      },
+      settingsOnly: function () {
+        return settingsOnly;
       },
     };
   }
