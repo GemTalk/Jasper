@@ -16,6 +16,8 @@ vi.mock('../../refactoring/refactoringAppliedToast', () => ({
   armRefactoringUndo: vi.fn(),
 }));
 vi.mock('../../browserQueries', () => ({
+  quietly: <T>(query: () => T): T => query(),
+  isBusyRefusal: () => false,
   isKernelClass: vi.fn(() => false),
   classDefiningDictionaryName: vi.fn(() => 'Shared'),
   dictionariesContainingClass: vi.fn(() => []),

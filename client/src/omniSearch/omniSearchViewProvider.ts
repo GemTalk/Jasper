@@ -240,7 +240,9 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
    *  `getAllGlobalNames`), i.e. a UI-thread stall on a big image. Commit and abort are run constantly,
    *  and this panel is the default UI that stays alive once shown — so when it is HIDDEN we only mark
    *  the corpora stale and let the next visible use rebuild them, mirroring the `visible` gate in
-   *  `onConfigChanged`. A VISIBLE panel still refreshes live. */
+   *  `onConfigChanged`. A VISIBLE panel still refreshes live.
+   *
+   *  Also called once a session that refused a load, because a run held it, frees up. */
   async onSessionSynced(sessionId: number): Promise<void> {
     if (!this.engine || this.builtForSession !== sessionId) return;
     this.syncPending = true;

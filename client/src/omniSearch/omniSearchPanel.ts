@@ -130,7 +130,8 @@ export class OmniSearchPanel {
       .then((view) => view && panel.postView(view));
   }
 
-  /** Rebuild the open Spotter's cached corpora on a session sync (commit/abort), then redraw. */
+  /** Rebuild the open Spotter's cached corpora on a session sync (commit/abort), or once a session
+   *  that refused a load because a run held it frees up, then redraw. */
   static onSessionSynced(sessionId: number): void {
     const panel = OmniSearchPanel.current;
     if (!panel?.engine || panel.deps.sessionId !== sessionId) return;

@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 // The controller pulls in browserQueries (→ native GCI). Stub it; these tests
 // only exercise revealHierarchySelf, which never reaches a query.
-vi.mock('../../browserQueries', () => ({}));
+vi.mock('../../browserQueries', () => ({ isBusyRefusal: () => false }));
 
 import { ExplorerController, HierarchyItem } from '../../gemstoneExplorer';
 import type { ClassHierarchyEntry } from '../../queries/getClassHierarchy';
