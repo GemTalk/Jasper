@@ -23,11 +23,7 @@ import * as debug from '../debugger/debugQueries';
 import * as pins from '../exportSetPins';
 import { autoCommitAfterWrite } from '../autoCommit/autoCommitRunner';
 import { getAutoCommitStatus } from '../autoCommit/autoCommitState';
-import {
-  executeFetchString,
-  nbQueryExecutorUsing,
-  queuedNbQueryExecutorUsing,
-} from '../browserQueries';
+import { executeFetchString, queuedNbQueryExecutorUsing } from '../browserQueries';
 import { logError } from '../gciLog';
 import { SESSION_BUSY_MESSAGE } from '../gciLibraryError';
 import { QueryExecutor } from '../queries/types';
@@ -348,9 +344,13 @@ export class BasicInspector {
     return (code: string) => executeFetchString(this.session, code);
   }
 
-  /** Runs a change to an object without blocking, showing progress past a couple of seconds. */
+  /**
+   * Runs a change to an object without blocking, showing progress past a couple of seconds. It
+   * waits its turn behind other queued queries, the Inspector's reads among them, but is still
+   * refused while something else, such as an Execute It, holds the session.
+   */
   private editExecutor() {
-    return nbQueryExecutorUsing(this.session, 'GemStone: Changing the object…');
+    return queuedNbQueryExecutorUsing(this.session, 'GemStone: Changing the object…');
   }
 
   // ── Message dispatch ─────────────────────────────────
@@ -1041,15 +1041,12 @@ export class BasicInspector {
    * arrives there and nothing else ever took it out, so every Inspect It kept
    * its object alive until logout. The claim is counted (`exportSetPins.ts`), so
    * closing the panel releases the object only when no other holder — another
-   * Inspector on the same object, a debugger's revert — still claims it. An
-   * immediate is never in the export set; if the claim can't be made, the panel
-   * simply doesn't release.
+   * Inspector on the same object, a debugger's revert — still claims it. If the
+   * claim can't be made, the panel simply doesn't release.
    */
   private claimRoot(): void {
     try {
-      if (debug.isSpecialOop(this.session, this.rootOop)) return;
-      pins.pinObject(this.session, this.rootOop);
-      this.rootClaimed = true;
+      this.rootClaimed = pins.pinUnlessImmediate(this.session, this.rootOop);
     } catch (e: unknown) {
       logError(this.sessionId, e instanceof Error ? e.message : String(e));
     }

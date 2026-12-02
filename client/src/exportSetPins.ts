@@ -16,16 +16,17 @@
  * number reused, the other's revert would write the stored number into
  * whatever unrelated object now answered to it.
  *
- * The tabbed Inspector claims only its root object here, so closing it can
- * release Inspect It's answer; what it keeps for its reverts it holds in
- * SessionTemps instead (`basicInspector/queries/inspectorEditQueries.ts`).
+ * Both Inspectors claim their root object here, so closing one can release
+ * Inspect It's answer without pulling it out from under the other. What the
+ * tabbed Inspector keeps for its reverts it holds in SessionTemps instead
+ * (`basicInspector/queries/inspectorEditQueries.ts`).
  *
  * So both hold their pins through here: the stone is asked to save an OOP when
  * the FIRST holder claims it and to release it when the LAST one lets go. The
  * bookkeeping is per session, since an OOP means nothing across sessions.
  */
 import { ActiveSession } from './sessionManager';
-import { saveObjs, releaseObjs } from './debugger/debugQueries';
+import { saveObjs, releaseObjs, isSpecialOop } from './debugger/debugQueries';
 
 /** sessionId → (oop → how many holders are keeping it pinned). */
 const pinsBySession = new Map<number, Map<bigint, number>>();
@@ -45,6 +46,17 @@ export function pinObject(session: ActiveSession, oop: bigint): void {
   const held = pins.get(oop) ?? 0;
   if (held === 0) saveObjs(session, [oop]);
   pins.set(oop, held + 1);
+}
+
+/**
+ * Claim `oop` as {@link pinObject} does, unless it is an immediate, which is
+ * never in the export set. Answers whether it claimed, which is whether the
+ * holder has a claim to let go of later.
+ */
+export function pinUnlessImmediate(session: ActiveSession, oop: bigint): boolean {
+  if (isSpecialOop(session, oop)) return false;
+  pinObject(session, oop);
+  return true;
 }
 
 /**

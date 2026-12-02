@@ -31,7 +31,6 @@ vi.mock('vscode', () => ({
 
 vi.mock('../../browserQueries', () => ({
   executeFetchString: vi.fn(() => ''),
-  nbQueryExecutorUsing: vi.fn(() => vi.fn()),
   queuedNbQueryExecutorUsing: vi.fn(() => vi.fn()),
 }));
 vi.mock('../../gciLog', () => ({ logError: vi.fn() }));
@@ -86,6 +85,7 @@ import * as debug from '../../debugger/debugQueries';
 import * as edits from '../queries/inspectorEditQueries';
 import { autoCommitAfterWrite } from '../../autoCommit/autoCommitRunner';
 import * as pins from '../../exportSetPins';
+import * as browser from '../../browserQueries';
 import type { ActiveSession } from '../../sessionManager';
 import { fakeActiveSession, startNonBlockingCall } from '../../__tests__/fakeActiveSession';
 
@@ -656,6 +656,16 @@ describe('editing a slot', () => {
     answer({ ok: true, previousOop: 500n });
     await settle();
     expect(postsOf('setSlotResult').at(-1)).toMatchObject({ ok: true });
+  });
+
+  it('waits its turn behind queued queries rather than being refused while one runs', async () => {
+    const queued = vi.fn();
+    vi.mocked(browser.queuedNbQueryExecutorUsing).mockReturnValueOnce(queued);
+
+    send(EDIT);
+    await settle();
+
+    expect(vi.mocked(edits.writeSlot).mock.calls[0][0]).toBe(queued);
   });
 
   it('writes a dictionary entry at its key, not at a slot number', async () => {
