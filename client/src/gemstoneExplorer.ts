@@ -1838,21 +1838,22 @@ export class ExplorerController {
   // seeded from an instance-variable row's menu, and no built-in text search could run the
   // GemStone query behind them. The two compose: ours picks the rows, VS Code's box then
   // searches within them.
-  // The same box can hide the row a GemStone Search jump is about to reveal. Nothing tells us
-  // whether it is open, so a jump closes it regardless; `list.closeFind` on a list with no box
-  // open does nothing. Skipped when the Methods pane is collapsed: focusing it would expand it.
-  async closeMethodsFindBox(): Promise<void> {
-    await this.showExplorerAndWait();
-    if (!this.views?.method.visible) return;
-    await vscode.commands.executeCommand(`${VIEW_METHODS}.focus`);
-    await vscode.commands.executeCommand('list.closeFind');
-  }
-
   async openPaneFindWidget(viewId: string): Promise<void> {
     // A box left open over another pane would sit on top of the widget we are about to open.
     this.commitFilterInput();
     await vscode.commands.executeCommand(`${viewId}.focus`);
     await vscode.commands.executeCommand('list.find');
+  }
+
+  // The Methods pane's find box (see openPaneFindWidget) can hide the row a GemStone Search jump
+  // is about to reveal. Nothing tells us whether it is open, so a jump closes it regardless;
+  // `list.closeFind` on a list with no box open does nothing. Skipped when the Methods pane is
+  // collapsed: focusing it would expand it.
+  async closeMethodsFindBox(): Promise<void> {
+    await this.showExplorerAndWait();
+    if (!this.views?.method.visible) return;
+    await vscode.commands.executeCommand(`${VIEW_METHODS}.focus`);
+    await vscode.commands.executeCommand('list.closeFind');
   }
 
   // Open a live filter input for a pane: prefix match, '*' wildcard. Typing

@@ -2,9 +2,10 @@ import { describe, it, expect, vi } from 'vitest';
 import { buildClassSelectorsCode, classSelectors } from '../classSelectors';
 import { homeDictionaryNameExpr } from '../../../queries/util';
 
-describe('buildClassSelectorsCode', () => {
+describe("the query that lists one class's own methods", () => {
   it('looks the class up as an existing symbol, so a half-typed name never creates one', () => {
     const code = buildClassSelectorsCode('Object', false);
+
     expect(code).toContain("Symbol _existingWithAll: 'Object'");
     expect(code).not.toContain("#'");
   });
@@ -25,17 +26,24 @@ describe('buildClassSelectorsCode', () => {
   });
 });
 
-describe('classSelectors', () => {
+describe("listing one class's own methods", () => {
   it('asks the stone nothing for a name that is not a class', () => {
     const execute = vi.fn(() => '');
-    expect(classSelectors(execute, "Ob'ject", false)).toEqual([]);
-    expect(classSelectors(execute, 'Foo Bar', false)).toEqual([]);
+
+    const quoted = classSelectors(execute, "Ob'ject", false);
+    const twoWords = classSelectors(execute, 'Foo Bar', false);
+
+    expect(quoted).toEqual([]);
+    expect(twoWords).toEqual([]);
     expect(execute).not.toHaveBeenCalled();
   });
 
   it('reads one row per method', () => {
     const execute = vi.fn(() => 'Globals\tObject\t0\taddDependent:\tdependents\n');
-    expect(classSelectors(execute, 'Object', false)).toEqual([
+
+    const rows = classSelectors(execute, 'Object', false);
+
+    expect(rows).toEqual([
       {
         dictName: 'Globals',
         className: 'Object',

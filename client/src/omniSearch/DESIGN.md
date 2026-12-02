@@ -128,7 +128,8 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
      and this is one cheap lookup.
      A term scoped to ONE class — `Object>>add`, `Object class>>`, the text after `>>` partial or
      empty (`parseClassScope`) — also skips the scan and the minimum length: `classSelectors` lists
-     the methods that class defines itself on that side (the Methods pane's rows), and the client
+     the methods that class defines itself on that side (the Methods pane's rows), for every
+     dictionary binding a class of that name, and the client
      matches the part after `>>` in the configured match mode. Inherited methods are left out. A
      full selector's lookup row (above) still leads, and the same method is not listed twice
      ([#377](https://github.com/GemTalk/Jasper/issues/377)).

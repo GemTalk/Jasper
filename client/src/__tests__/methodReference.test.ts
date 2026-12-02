@@ -172,7 +172,7 @@ describe('parseMethodReference', () => {
   });
 });
 
-describe('parseClassScope', () => {
+describe('reading a search inside one class (`Object>>add`)', () => {
   it('reads a class and the start of a selector', () => {
     expect(parseClassScope('Object>>add')).toEqual({
       className: 'Object',
@@ -209,7 +209,7 @@ describe('parseClassScope', () => {
   });
 });
 
-describe('classScopeSeed', () => {
+describe("the search text that opens one side of a class's methods", () => {
   it('writes the text that lists every method on one side of a class', () => {
     expect(classScopeSeed('Object', false)).toBe('Object>>');
     expect(classScopeSeed('Object', true)).toBe('Object class>>');

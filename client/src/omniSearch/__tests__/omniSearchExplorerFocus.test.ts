@@ -19,7 +19,7 @@
  *
  * Covers https://github.com/GemTalk/Jasper/issues/629
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 vi.mock('../../gciLog', async () => {
@@ -170,6 +170,7 @@ describe("opening a Search result with the Methods pane's find box open", () => 
     await settled();
 
     expect(run()).toContain('gemstone.openDocument');
-    executeCommand.mockReset();
   });
+
+  afterEach(() => executeCommand.mockReset());
 });

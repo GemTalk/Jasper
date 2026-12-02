@@ -109,6 +109,8 @@
     // search runs on Enter, not on each keystroke. `regexPending` is true while the rows shown are not
     // for the pattern in the box, so Enter searches instead of opening a row.
     var regexOn = false;
+    // What the Methods pane's search button seeds: `Object>>` or `Object class>>`.
+    var CLASS_SCOPE_SEED = /^[A-Za-z_]\w*(?:\s+class)?\s*>>$/;
     var regexAvailable = false;
     var regexPending = false;
 
@@ -795,14 +797,24 @@
           }
           break;
         case 'focusInput':
+          // `Object>>` / `Object class>>` names a class to search inside. A Classes or Source tab
+          // would list none of its methods, and regex mode would search method source for the text.
+          var classSeed = !!msg.seed && CLASS_SCOPE_SEED.test(msg.seed);
+          if (classSeed) {
+            if (regexOn) {
+              post('toggleRegex');
+              setRegex(false, regexAvailable);
+            }
+            if (lastScopeId !== 'methods') post('setScope', { scopeId: 'methods' });
+          }
           if (msg.seed) {
             inputEl.value = msg.seed;
             inputEl.dispatchEvent(new Event('input')); // search it as if typed
           }
           inputEl.focus();
-          // A seed ending in `>>` names a class to search inside (`Object>>`): the user types the
-          // selector next, so the caret goes after it rather than selecting it for replacement.
-          if (msg.seed && msg.seed.endsWith('>>')) {
+          // The user types the selector next, so the caret goes after a class seed rather than
+          // selecting it for replacement.
+          if (classSeed) {
             inputEl.setSelectionRange(msg.seed.length, msg.seed.length);
           } else {
             inputEl.select();

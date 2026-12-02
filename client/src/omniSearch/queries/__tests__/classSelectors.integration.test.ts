@@ -9,7 +9,7 @@ import { defaultQueryExecutorUsing } from '../../../browserQueries';
 import { classSelectors } from '../classSelectors';
 import { testActiveSession } from '../../../__tests__/testActiveSession';
 
-describe('classSelectors (integration)', () => {
+describe("listing one class's own methods on a live stone", () => {
   let gci: GciLibrary;
   let handle: unknown;
   useIntegrationTest((testContext) => {
@@ -22,6 +22,7 @@ describe('classSelectors (integration)', () => {
 
   it('lists the methods a class defines itself, with their dictionary and category', () => {
     const rows = classSelectors(exec, 'Object', false);
+
     const printString = rows.find((r) => r.selector === 'printString');
     expect(printString).toMatchObject({ dictName: 'Globals', className: 'Object', isMeta: false });
     expect(printString?.category).not.toBe('');
@@ -30,12 +31,14 @@ describe('classSelectors (integration)', () => {
 
   it('leaves out inherited methods', () => {
     const rows = classSelectors(exec, 'OrderedCollection', false);
+
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.some((r) => r.selector === 'printString')).toBe(false);
   });
 
   it('lists the class side on its own', () => {
     const rows = classSelectors(exec, 'String', true);
+
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.every((r) => r.isMeta)).toBe(true);
   });

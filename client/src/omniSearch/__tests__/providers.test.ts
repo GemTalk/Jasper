@@ -725,7 +725,7 @@ describe('methodsProvider — a pasted method reference', () => {
   });
 });
 
-describe('methodsProvider — a search inside one class', () => {
+describe('a Methods search inside one class', () => {
   const row = (
     selector: string,
     over: Partial<SelectorSearchResult> = {},
@@ -748,11 +748,13 @@ describe('methodsProvider — a search inside one class', () => {
     const runSearch = vi.fn(() => []);
     const list = vi.fn(() => objectMethods);
     const p = createMethodsProvider(1, runSearch, () => [], list);
+
     const out = p.search(
       'Object>>add',
       cfg({ matchMode: 'prefix' }),
       NEVER_CANCELLED,
     ) as OmniResult[];
+
     expect(list).toHaveBeenCalledWith('Object', false);
     expect(runSearch).not.toHaveBeenCalled();
     expect(out.map((r) => r.label)).toEqual(['Object>>addDependent:']);
@@ -767,7 +769,10 @@ describe('methodsProvider — a search inside one class', () => {
       () => [],
       () => objectMethods,
     );
-    expect(p.search('Object>>', cfg(), NEVER_CANCELLED)).toHaveLength(objectMethods.length);
+
+    const out = p.search('Object>>', cfg(), NEVER_CANCELLED);
+
+    expect(out).toHaveLength(objectMethods.length);
   });
 
   it('searches the class side for `Class class>>`', () => {
@@ -778,7 +783,9 @@ describe('methodsProvider — a search inside one class', () => {
       () => [],
       list,
     );
+
     const [r] = p.search('Object class>>ne', cfg(), NEVER_CANCELLED) as OmniResult[];
+
     expect(list).toHaveBeenCalledWith('Object', true);
     expect(r.label).toBe('Object class>>new');
   });
@@ -791,22 +798,25 @@ describe('methodsProvider — a search inside one class', () => {
       () => [exact],
       () => objectMethods,
     );
+
     const out = p.search('Object>>printString', cfg(), NEVER_CANCELLED) as OmniResult[];
+
     expect(out.map((r) => r.label)).toEqual(['Object>>printString', 'Object>>printString:']);
     expect(out[0].exact).toBe(true);
   });
 
-  it('is not held back by methodMinQueryLength, and runs when Methods is held back from All', () => {
+  it('runs for a term below the minimum length, and when Methods is held back from All', () => {
     const p = createMethodsProvider(
       1,
       () => [],
       undefined,
       () => objectMethods,
     );
+
+    const out = p.search('Object>>a', cfg({ methodMinQueryLength: 10 }), NEVER_CANCELLED);
+
     expect(p.runsWhenHeldBack?.('Object>>')).toBe(true);
-    expect(p.search('Object>>a', cfg({ methodMinQueryLength: 10 }), NEVER_CANCELLED)).not.toEqual(
-      [],
-    );
+    expect(out).not.toEqual([]);
   });
 
   it('shows no more than the display cap, so Load more can widen it', () => {
@@ -816,8 +826,9 @@ describe('methodsProvider — a search inside one class', () => {
       () => [],
       () => objectMethods,
     );
-    expect(p.search('Object>>', cfg({ maxResultsPerCategory: 2 }), NEVER_CANCELLED)).toHaveLength(
-      2,
-    );
+
+    const out = p.search('Object>>', cfg({ maxResultsPerCategory: 2 }), NEVER_CANCELLED);
+
+    expect(out).toHaveLength(2);
   });
 });
