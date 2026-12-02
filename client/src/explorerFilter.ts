@@ -9,15 +9,16 @@ export function filterMatches(name: string, pattern: string | undefined): boolea
 
 /**
  * The match {@link filterMatches} makes, as a RegExp, for a filter applied
- * somewhere else, such as a webview. Prefix the pattern with '*' to match
- * anywhere. Undefined if it can't be compiled, which matches everything.
+ * somewhere else, such as a webview. Not anchored, it matches anywhere, and
+ * its match is the text the pattern found. Undefined if it can't be compiled,
+ * which matches everything.
  */
-export function filterRegExp(pattern: string): RegExp | undefined {
+export function filterRegExp(pattern: string, anchored = true): RegExp | undefined {
   const escaped = pattern
     .replace(/[.+?^${}()|[\]\\]/g, '\\$&') // escape regex specials (but not '*')
     .replace(/\*/g, '.*');
   try {
-    return new RegExp('^' + escaped, 'i');
+    return new RegExp((anchored ? '^' : '') + escaped, 'i');
   } catch {
     return undefined;
   }

@@ -9,6 +9,10 @@ export interface LiveFilterBoxOptions {
   /** The filter in force when the box opens; the box starts with it, and Escape puts it back. */
   initial: string | undefined;
   placeholder: string;
+  /** The box's title; 'Filter' when not given. */
+  title?: string;
+  /** What the filter searches, said ahead of how to use the box. */
+  scope?: string;
   /** Applies a filter; `undefined` clears it. Called on every keystroke. */
   apply(filter: string | undefined): void;
   /** The filter in force now, which something other than the box may have changed. */
@@ -38,12 +42,14 @@ export function openLiveFilterBox(options: LiveFilterBoxOptions): LiveFilterBox 
   // What this box last applied, so the cancel path can tell its own edit from someone else's.
   let lastApplied = options.initial;
   let accepted = false;
-  box.title = 'Filter';
+  box.title = options.title ?? 'Filter';
   box.ignoreFocusOut = true;
   box.placeholder = options.placeholder;
   // Left unset, VS Code's prompt says nothing happens until Enter, which is wrong for a box that
   // filters on every keystroke. It deliberately doesn't name Enter, for the same reason.
-  box.prompt = 'Filters as you type — click a result to keep it, Escape to cancel';
+  box.prompt =
+    (options.scope ? options.scope + ' ' : '') +
+    'Filters as you type — click a result to keep it, Escape to cancel';
   box.value = options.initial ?? '';
   box.onDidChangeValue((value) => {
     lastApplied = value.trim() || undefined;

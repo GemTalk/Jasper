@@ -2877,6 +2877,59 @@ describe('filtering a tab', () => {
     expect(shownLabels(col)).toEqual(['[1]', '[2]', '[3]']);
   });
 
+  const valueCell = (col: Column, index: number) =>
+    col.el.contentPane.querySelector(`tr[data-row="${index}"] .cell-value`)!;
+
+  it('shows the text around a match far into the value, so the row says why it matched', () => {
+    const long = 'anArray( ' + '1, '.repeat(60) + "'needle7')";
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', [row({ label: '[1]', value: long, oop: '901', index: 1 })]);
+
+    setFilter('needle7');
+
+    const cell = valueCell(col, 0);
+    expect(cell.textContent).toMatch(/^…/);
+    expect(cell.textContent).toContain("1, 1, 'needle7')");
+    expect(cell.querySelector('b')!.textContent).toBe('needle7');
+  });
+
+  it('shows a value from its start when the match is near the start, with the match in bold', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+
+    setFilter('person');
+
+    expect(valueCell(col, 0).textContent).toBe('a Person (Smith)');
+    expect(valueCell(col, 0).querySelector('b')!.textContent).toBe('Person');
+  });
+
+  it('bolds a match in the label', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+
+    setFilter('\\[2');
+
+    const label = col.el.contentPane.querySelector('tr[data-row="1"] .cell-label')!;
+    expect(label.querySelector('b')!.textContent).toBe('[2');
+  });
+
+  it('keeps the whole value in the hover while it shows a part of it', () => {
+    const long = 'x'.repeat(100) + 'needle';
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', [row({ label: '[1]', value: long, oop: '901', index: 1 })]);
+
+    setFilter('needle');
+
+    expect(valueCell(col, 0).getAttribute('title')).toBe(long);
+  });
+
+  it('marks nothing in bold with no filter on', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+
+    expect(col.el.contentPane.querySelector('tbody b')).toBeNull();
+  });
+
   it('ignores a filter for a column that has gone', () => {
     openRoot(ITEMS);
     sendRows(0, 'items', people);

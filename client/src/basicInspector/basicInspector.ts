@@ -1077,8 +1077,8 @@ export class BasicInspector {
 
   /**
    * Filter a tab's loaded rows as the user types: the text anywhere in a row's
-   * label or shown value, with `*` as a wildcard, the Explorer's match with a
-   * leading `*`. The webview applies it, with the RegExp compiled here.
+   * label or value, with `*` as a wildcard, the Explorer's match unanchored.
+   * The webview applies it, with the RegExp compiled here.
    */
   private openFilter(columnId: number, tab: TabName, inForce: string | undefined): void {
     // A box already open over another tab is put away as kept, as the Explorer's is.
@@ -1089,6 +1089,8 @@ export class BasicInspector {
     const box: LiveFilterBox = openLiveFilterBox({
       initial: inForce,
       placeholder: 'contains… (use * as a wildcard)',
+      title: 'Filter Loaded Rows',
+      scope: 'Searches only the rows loaded so far, not the whole object.',
       apply: (filter) => {
         if (this.disposed) return;
         if (filter) this.filters.set(key, filter);
@@ -1098,7 +1100,7 @@ export class BasicInspector {
           columnId,
           tab,
           filter,
-          source: filter ? (filterRegExp('*' + filter)?.source ?? '') : undefined,
+          source: filter ? (filterRegExp(filter, false)?.source ?? '') : undefined,
         });
       },
       current: () => this.filters.get(key),

@@ -83,7 +83,7 @@ export interface ObjectHeader {
   byteSize: number;
   /** Understands `keys` + `keysAndValuesDo:` — routed to Entries, not Items. */
   isDictionary: boolean;
-  /** printString, capped. The Print tab shows far more of it. */
+  /** The whole printString: nothing caps it, on the stone or here (#955). */
   printString: string;
   /**
    * What {@link itemCount} counts, for the two classes where the count is the
@@ -121,7 +121,7 @@ const IS_DICTIONARY = `(dictCls isNil
 
 /**
  * One round trip per column: class, superclass, slot counts, format flags, which
- * changes the user may make to it, and a capped printString.
+ * changes the user may make to it, and its printString.
  *
  * With a `holdIn` slot, the same round trip keeps the object alive in it, so a
  * column showing an object nothing else references cannot have it collected
@@ -242,7 +242,7 @@ function toCount(s: string): number {
 export interface InspectorRow {
   /** Slot name, `[index]`, or a dictionary key's printString. */
   label: string;
-  /** The value's printString, capped. */
+  /** The value's whole printString; only the column's width cuts it short on screen. */
   value: string;
   /** The value's OOP, as a decimal string (how OOPs cross the webview wire). */
   oop: string;

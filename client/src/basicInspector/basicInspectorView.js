@@ -261,12 +261,12 @@
     col.header = msg.header || null;
     col.label = msg.label || '';
     col.className = col.header ? col.header.className : '';
-    // The editor tab is named for the OBJECT, exactly as the Enhanced
-    // Inspector names it — its printString, capped. The label is whatever
-    // opened this column, and after an Inspect It in a workspace that is the
-    // whole expression you selected, which makes for a tab you cannot read and
-    // cannot tell apart from the next one. It still has a home: the column
-    // header, where "what produced this" is the useful thing to know.
+    // The editor tab is named for the OBJECT — its class, with a count for a
+    // String or ByteArray (titleFor). The label is whatever opened this column,
+    // and after an Inspect It in a workspace that is the whole expression you
+    // selected, which makes for a tab you cannot read and cannot tell apart from
+    // the next one. It still has a home: the column header, where "what
+    // produced this" is the useful thing to know.
     col.title = titleFor(col);
     col.activeTab = null;
     // Prototype-less: tabData, loadedRows, stoppedAtLimit and loadAllRows are
@@ -513,7 +513,7 @@
         '<td class="cell-label" title="' +
         esc(r.label) +
         '">' +
-        esc(r.label) +
+        (filter ? showMatch(r.label, filter) : esc(r.label)) +
         '</td>' +
         '<td class="cell-value' +
         (r.revertible || r.revertsAdd ? ' cell-edited' : '') +
@@ -531,7 +531,7 @@
                 : 'Remove the element you added') +
             '">&#8634;</button> '
           : '') +
-        esc(r.value) +
+        (filter ? showMatch(r.value, filter) : esc(r.value)) +
         '</td>' +
         '<td class="cell-class">' +
         esc(r.className) +
@@ -560,6 +560,29 @@
   /** Whether a row's label or its value, as shown, matches the filter. */
   function matchesFilter(filter, row) {
     return filter.match.test(row.label) || filter.match.test(row.value);
+  }
+
+  /** Characters kept before a match, so a match far into a value shows with a little context. */
+  var MATCH_LEAD = 20;
+
+  /**
+   * A row's text with the filter's match in bold. A match far into the text
+   * shows from just before it, behind an ellipsis: the column cuts a long value
+   * off at its right edge, and the match would otherwise be cut off with it,
+   * leaving every filtered row looking alike.
+   */
+  function showMatch(text, filter) {
+    var m = filter.match.exec(text);
+    if (!m || m[0].length === 0) return esc(text);
+    var start = m.index > MATCH_LEAD ? m.index - MATCH_LEAD : 0;
+    return (
+      (start > 0 ? '&#8230;' : '') +
+      esc(text.slice(start, m.index)) +
+      '<b>' +
+      esc(m[0]) +
+      '</b>' +
+      esc(text.slice(m.index + m[0].length))
+    );
   }
 
   /**

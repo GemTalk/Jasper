@@ -1777,6 +1777,13 @@ describe('filtering a tab', () => {
     expect(lastBox().initial).toBe('smith');
   });
 
+  it('says, in the box itself, that only the loaded rows are searched', () => {
+    send(OPEN);
+
+    expect(lastBox().title).toBe('Filter Loaded Rows');
+    expect(lastBox().scope).toMatch(/only .*loaded.* not the whole object/i);
+  });
+
   it('sends each keystroke to the tab, with a match that finds the text anywhere', () => {
     send(OPEN);
 
