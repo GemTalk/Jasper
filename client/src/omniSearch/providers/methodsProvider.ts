@@ -11,10 +11,19 @@
  * A term that names one method (`Object>>printString`, a pasted GsNMethod or debugger frame) skips
  * the scan and the minimum length: it is looked up directly, exact case, and answers that method —
  * on the class named, or on the ancestor it inherits it from.
+ *
+ * A term scoped to one class (`Object>>add`, `Object class>>`) also skips the scan: it lists the
+ * methods that class defines itself whose selector matches the part after `>>`, in the configured
+ * match mode. A full selector's lookup row still leads.
  */
 import { SelectorSearchResult } from '../../queries/searchSelectors';
 import { MethodLookupResult } from '../queries/lookupMethod';
-import { MethodReference, parseMethodReference } from '../../methodReference';
+import {
+  ClassScope,
+  MethodReference,
+  parseClassScope,
+  parseMethodReference,
+} from '../../methodReference';
 import {
   CATEGORY_BY_ID,
   OmniCancel,
@@ -39,6 +48,9 @@ export type MethodLookupRunner = (
   isMeta: boolean,
   selector: string,
 ) => MethodLookupResult[];
+
+/** Lists the methods one class defines itself, on one side. Injected so the provider is stone-free. */
+export type ClassSelectorsRunner = (className: string, isMeta: boolean) => SelectorSearchResult[];
 
 /** Over-fetch factor: request this many × the displayed cap from the server, so ranking has a
  *  wider pool to pick the best matches from — the tie-break by class name (below) can only be A→Z
@@ -86,16 +98,62 @@ function referenceResults(
   });
 }
 
+function sameMethod(a: OmniResult['action'], b: OmniResult['action']): boolean {
+  return (
+    a.kind === 'openMethod' &&
+    b.kind === 'openMethod' &&
+    a.dictName === b.dictName &&
+    a.className === b.className &&
+    a.isMeta === b.isMeta &&
+    a.selector === b.selector
+  );
+}
+
+function classScopeResults(
+  sessionId: number,
+  scope: ClassScope,
+  exact: OmniResult[],
+  listSelectors: ClassSelectorsRunner,
+  cfg: OmniConfig,
+): OmniResult[] {
+  const scored: OmniResult[] = [];
+  for (const r of listSelectors(scope.className, scope.isMeta)) {
+    const m = scope.selectorPart
+      ? match(scope.selectorPart, r.selector, {
+          mode: cfg.matchMode,
+          caseSensitive: cfg.caseSensitive,
+        })
+      : { score: 0, ranges: [] };
+    if (!m) continue;
+    const label = labelFor(r);
+    const shift = label.length - r.selector.length;
+    const row: OmniResult = {
+      categoryId: 'methods',
+      label,
+      description: r.dictName,
+      score: m.score,
+      ranges: m.ranges.map(([s, e]) => [s + shift, e + shift] as [number, number]),
+      action: openMethod(sessionId, r),
+    };
+    if (!exact.some((e) => sameMethod(e.action, row.action))) scored.push(row);
+  }
+  scored.sort(compareMethodRows);
+  return [...exact, ...scored].slice(0, cfg.maxResultsPerCategory);
+}
+
 export function createMethodsProvider(
   sessionId: number,
   runSearch: SelectorSearchRunner,
   lookup?: MethodLookupRunner,
+  listSelectors?: ClassSelectorsRunner,
 ): OmniProvider {
-  // A reference costs one lookup, not a scan, so it runs even with Methods held back from All.
+  // A reference or a class scope costs one query, not a scan, so it runs even with Methods held
+  // back from All.
   const referenceIn = (query: string) => (lookup ? parseMethodReference(query.trim()) : null);
+  const scopeIn = (query: string) => (listSelectors ? parseClassScope(query) : null);
   return {
     category: CATEGORY_BY_ID.methods,
-    runsWhenHeldBack: (query) => referenceIn(query) !== null,
+    runsWhenHeldBack: (query) => referenceIn(query) !== null || scopeIn(query) !== null,
     search(
       query: string,
       cfg: OmniConfig,
@@ -104,7 +162,11 @@ export function createMethodsProvider(
     ): OmniResult[] {
       const term = query.trim();
       const ref = referenceIn(term);
-      if (ref && lookup) return referenceResults(sessionId, ref, lookup);
+      const exact = ref && lookup ? referenceResults(sessionId, ref, lookup) : [];
+      const scope = scopeIn(term);
+      if (scope && listSelectors)
+        return classScopeResults(sessionId, scope, exact, listSelectors, cfg);
+      if (ref) return exact;
       if (term.length < cfg.methodMinQueryLength) return [];
 
       // Fetch a WIDER server slice than we display, then rank + cap client-side: the slice is what the

@@ -199,6 +199,7 @@ import {
 import type { ReverseRenameKind } from './refactoring/queries/previewUndoRefactoring';
 import { explorerRowUri } from './activeEditorDecoration';
 import { compareNames } from './methodOrder';
+import { classScopeSeed } from './methodReference';
 
 const VIEW_DICTS = 'gemstoneExplorerDicts';
 const VIEW_CATEGORIES = 'gemstoneExplorerCategories';
@@ -1810,6 +1811,15 @@ export class ExplorerController {
     this.setFilterState(viewId, undefined);
   }
 
+  // A jump the user asked for (GemStone Search, Reveal in GemStone Explorer) must land on a row
+  // they can see. A switch to another class clears the filter anyway; this covers the class already
+  // shown. A plain tab switch keeps the filter: the user didn't ask to leave it.
+  private clearMethodsFilterHiding(isMeta: boolean, selector: string): void {
+    const filter = this.filters.get(VIEW_METHODS);
+    if (filter !== undefined && !this.methodMatchesFilter(isMeta, selector, filter))
+      this.clearFilter(VIEW_METHODS);
+  }
+
   private clearFilters(...viewIds: string[]): void {
     for (const id of viewIds) this.setFilterState(id, undefined);
   }
@@ -1828,6 +1838,16 @@ export class ExplorerController {
   // seeded from an instance-variable row's menu, and no built-in text search could run the
   // GemStone query behind them. The two compose: ours picks the rows, VS Code's box then
   // searches within them.
+  // The same box can hide the row a GemStone Search jump is about to reveal. Nothing tells us
+  // whether it is open, so a jump closes it regardless; `list.closeFind` on a list with no box
+  // open does nothing. Skipped when the Methods pane is collapsed: focusing it would expand it.
+  async closeMethodsFindBox(): Promise<void> {
+    await this.showExplorerAndWait();
+    if (!this.views?.method.visible) return;
+    await vscode.commands.executeCommand(`${VIEW_METHODS}.focus`);
+    await vscode.commands.executeCommand('list.closeFind');
+  }
+
   async openPaneFindWidget(viewId: string): Promise<void> {
     // A box left open over another pane would sit on top of the widget we are about to open.
     this.commitFilterInput();
@@ -7245,6 +7265,7 @@ export class ExplorerController {
           (i) => i.selector === revealMethod.selector,
         );
         if (info) {
+          if (attributed) this.clearMethodsFilterHiding(revealMethod.isMeta, info.selector);
           await this.revealMethodRow(revealMethod.isMeta, info, {
             keepTreeFocus: opts.keepTreeFocus,
           });
@@ -8674,6 +8695,20 @@ export class ExplorerController {
 
   async newClassMethod(): Promise<void> {
     await this.createNewMethod(true, this.categoryForNewMethod(true));
+  }
+
+  // VS Code gives extensions no access to the pane's own find box, so the class-scoped search
+  // happens in GemStone Search, seeded with the class and the side the pane is showing.
+  async searchClassMethods(): Promise<void> {
+    const className = this.state.className ?? this.selectedClassInTree()?.className;
+    if (className === undefined) {
+      void vscode.window.showWarningMessage('Select a class first.');
+      return;
+    }
+    await vscode.commands.executeCommand(
+      'gemstone.search',
+      classScopeSeed(className, this.showClassMethods),
+    );
   }
 
   // Open a blank method template for the given side + category. The method only
@@ -10626,6 +10661,12 @@ export function registerGemStoneExplorer(
       ctl.newInstanceMethod(),
     ),
     vscode.commands.registerCommand('gemstone.explorer.newClassMethod', () => ctl.newClassMethod()),
+    vscode.commands.registerCommand('gemstone.explorer.searchClassMethods', () =>
+      ctl.searchClassMethods(),
+    ),
+    vscode.commands.registerCommand('gemstone.explorer.closeMethodsFindBox', () =>
+      ctl.closeMethodsFindBox(),
+    ),
     // Indicator / method actions: browse implementors, senders, and the
     // superclass (▲) / subclass (▼) implementations behind the override arrows.
     // Each accepts either the tree item (inline button / right-click) or a

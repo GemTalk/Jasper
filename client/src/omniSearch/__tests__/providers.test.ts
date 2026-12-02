@@ -724,3 +724,100 @@ describe('methodsProvider — a pasted method reference', () => {
     expect(runSearch).toHaveBeenCalled();
   });
 });
+
+describe('methodsProvider — a search inside one class', () => {
+  const row = (
+    selector: string,
+    over: Partial<SelectorSearchResult> = {},
+  ): SelectorSearchResult => ({
+    dictName: 'Globals',
+    className: 'Object',
+    isMeta: false,
+    selector,
+    category: 'misc',
+    ...over,
+  });
+  const objectMethods = [
+    row('_addNamedIvsToRcRead'),
+    row('addDependent:'),
+    row('printString'),
+    row('printString:'),
+  ];
+
+  it("lists the class's own methods that start with what was typed, and scans nothing", () => {
+    const runSearch = vi.fn(() => []);
+    const list = vi.fn(() => objectMethods);
+    const p = createMethodsProvider(1, runSearch, () => [], list);
+    const out = p.search(
+      'Object>>add',
+      cfg({ matchMode: 'prefix' }),
+      NEVER_CANCELLED,
+    ) as OmniResult[];
+    expect(list).toHaveBeenCalledWith('Object', false);
+    expect(runSearch).not.toHaveBeenCalled();
+    expect(out.map((r) => r.label)).toEqual(['Object>>addDependent:']);
+    expect(out[0].ranges).toEqual([['Object>>'.length, 'Object>>add'.length]]);
+    expect(out[0].action).toMatchObject({ kind: 'openMethod', className: 'Object' });
+  });
+
+  it('lists every method of the class when nothing follows >>', () => {
+    const p = createMethodsProvider(
+      1,
+      () => [],
+      () => [],
+      () => objectMethods,
+    );
+    expect(p.search('Object>>', cfg(), NEVER_CANCELLED)).toHaveLength(objectMethods.length);
+  });
+
+  it('searches the class side for `Class class>>`', () => {
+    const list = vi.fn(() => [row('new', { isMeta: true })]);
+    const p = createMethodsProvider(
+      1,
+      () => [],
+      () => [],
+      list,
+    );
+    const [r] = p.search('Object class>>ne', cfg(), NEVER_CANCELLED) as OmniResult[];
+    expect(list).toHaveBeenCalledWith('Object', true);
+    expect(r.label).toBe('Object class>>new');
+  });
+
+  it('puts a full selector first, once, ahead of the longer selectors it starts', () => {
+    const exact: MethodLookupResult = row('printString');
+    const p = createMethodsProvider(
+      1,
+      () => [],
+      () => [exact],
+      () => objectMethods,
+    );
+    const out = p.search('Object>>printString', cfg(), NEVER_CANCELLED) as OmniResult[];
+    expect(out.map((r) => r.label)).toEqual(['Object>>printString', 'Object>>printString:']);
+    expect(out[0].exact).toBe(true);
+  });
+
+  it('is not held back by methodMinQueryLength, and runs when Methods is held back from All', () => {
+    const p = createMethodsProvider(
+      1,
+      () => [],
+      undefined,
+      () => objectMethods,
+    );
+    expect(p.runsWhenHeldBack?.('Object>>')).toBe(true);
+    expect(p.search('Object>>a', cfg({ methodMinQueryLength: 10 }), NEVER_CANCELLED)).not.toEqual(
+      [],
+    );
+  });
+
+  it('shows no more than the display cap, so Load more can widen it', () => {
+    const p = createMethodsProvider(
+      1,
+      () => [],
+      () => [],
+      () => objectMethods,
+    );
+    expect(p.search('Object>>', cfg({ maxResultsPerCategory: 2 }), NEVER_CANCELLED)).toHaveLength(
+      2,
+    );
+  });
+});

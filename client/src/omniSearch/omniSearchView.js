@@ -800,7 +800,13 @@
             inputEl.dispatchEvent(new Event('input')); // search it as if typed
           }
           inputEl.focus();
-          inputEl.select();
+          // A seed ending in `>>` names a class to search inside (`Object>>`): the user types the
+          // selector next, so the caret goes after it rather than selecting it for replacement.
+          if (msg.seed && msg.seed.endsWith('>>')) {
+            inputEl.setSelectionRange(msg.seed.length, msg.seed.length);
+          } else {
+            inputEl.select();
+          }
           break;
       }
     }
