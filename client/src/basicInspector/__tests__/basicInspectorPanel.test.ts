@@ -56,6 +56,7 @@ vi.mock('../queries/inspectorEditQueries', () => ({
   revertAddedEntry: vi.fn(),
   releaseHeld: vi.fn(),
   committedAmong: vi.fn(),
+  ADDED_ELEMENT_GONE: 'The element you added is no longer in the collection.',
 }));
 
 vi.mock('../queries/basicInspectorQueries', () => ({
@@ -192,7 +193,7 @@ beforeEach(() => {
   vi.mocked(edits.addElement).mockResolvedValue({ ok: true, addedOop: 909n, position: 4 });
   vi.mocked(edits.addEntry).mockResolvedValue({ ok: true, keyOop: 4242n });
   vi.mocked(edits.removeRows).mockResolvedValue({ ok: true, removed: 1 });
-  vi.mocked(edits.revertAddedElement).mockResolvedValue({ ok: true, position: 4 });
+  vi.mocked(edits.revertAddedElement).mockResolvedValue({ ok: true });
   vi.mocked(edits.revertAddedEntry).mockResolvedValue({ ok: true });
   vi.mocked(edits.releaseHeld).mockResolvedValue(undefined);
   vi.mocked(edits.committedAmong).mockResolvedValue([]);
@@ -823,6 +824,36 @@ describe('editing a slot', () => {
     expect(edits.releaseHeld).toHaveBeenCalledTimes(1);
   });
 
+  it('reverts to the original even when two edits of one slot were in flight at once', async () => {
+    let first!: (v: { ok: true; previousOop: bigint }) => void;
+    let second!: (v: { ok: true; previousOop: bigint }) => void;
+    vi.mocked(edits.writeSlot)
+      .mockReturnValueOnce(new Promise((r) => (first = r)))
+      .mockReturnValueOnce(new Promise((r) => (second = r)));
+    send(EDIT);
+    send({ ...EDIT, expression: '7' });
+
+    first({ ok: true, previousOop: 500n });
+    await settle();
+    second({ ok: true, previousOop: 600n });
+    await settle();
+    send(REVERT);
+    await settle();
+
+    expect(vi.mocked(edits.restoreSlot).mock.calls[0][3]).toBe(500n);
+  });
+
+  it('says the session is busy, rather than show an empty tab, when a re-read finds it held', async () => {
+    vi.mocked(queries.fetchItems).mockReturnValue([]);
+    startNonBlockingCall(session);
+
+    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1 });
+
+    expect(postsOf('tabData')).toHaveLength(0);
+    expect(postsOf('tabFailed').at(-1)).toMatchObject({ tab: 'items' });
+    expect(queries.fetchItems).not.toHaveBeenCalled();
+  });
+
   it('posts nothing when the panel closed while the stone wrote', async () => {
     let answer!: (v: { ok: true; previousOop: bigint }) => void;
     vi.mocked(edits.writeSlot).mockReturnValueOnce(new Promise((r) => (answer = r)));
@@ -917,10 +948,10 @@ describe('adding to a collection', () => {
     send(ADD);
     await settle();
 
-    send({ command: 'revertAdd', columnId: 0, oop: '100', rowOop: '909' });
+    send({ command: 'revertAdd', columnId: 0, oop: '100', rowOop: '909', index: 4 });
     await settle();
 
-    expect(vi.mocked(edits.revertAddedElement).mock.calls[0].slice(1)).toEqual([100n, 909n]);
+    expect(vi.mocked(edits.revertAddedElement).mock.calls[0].slice(1)).toEqual([100n, 909n, 4]);
     expect(postsOf('structureResult').at(-1)).toMatchObject({ ok: true });
   });
 
@@ -929,13 +960,111 @@ describe('adding to a collection', () => {
     vi.mocked(queries.fetchItems).mockReturnValue([item(4, '909')]);
     send(ADD);
     await settle();
-    send({ command: 'revertAdd', columnId: 0, oop: '100', rowOop: '909' });
+    send({ command: 'revertAdd', columnId: 0, oop: '100', rowOop: '909', index: 4 });
     await settle();
 
     send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1 });
 
     const rows = postsOf('tabData').at(-1)!.rows as { revertsAdd?: boolean }[];
     expect(rows[0].revertsAdd).toBeUndefined();
+  });
+
+  it('offers the revert only on the copy it added when the collection already held that object', async () => {
+    vi.mocked(edits.addElement).mockResolvedValueOnce({ ok: true, addedOop: 909n, position: 4 });
+    vi.mocked(queries.fetchItems).mockReturnValue([item(1, '909'), item(4, '909')]);
+    send(ADD);
+    await settle();
+
+    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1 });
+
+    const rows = postsOf('tabData').at(-1)!.rows as { revertsAdd?: boolean }[];
+    expect(rows.map((r) => r.revertsAdd)).toEqual([undefined, true]);
+  });
+
+  it('keeps offering to undo an add the stone refused to undo, since it is still there', async () => {
+    vi.mocked(queries.fetchItems).mockReturnValue([item(4, '909')]);
+    vi.mocked(edits.revertAddedElement).mockResolvedValueOnce({
+      ok: false,
+      error: 'Session is busy',
+    });
+    send(ADD);
+    await settle();
+    send({ command: 'revertAdd', columnId: 0, oop: '100', rowOop: '909', index: 4 });
+    await settle();
+
+    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1 });
+
+    const rows = postsOf('tabData').at(-1)!.rows as { revertsAdd?: boolean }[];
+    expect(rows[0].revertsAdd).toBe(true);
+  });
+
+  it('stops offering to undo an add that is no longer there', async () => {
+    vi.mocked(queries.fetchItems).mockReturnValue([item(4, '909')]);
+    vi.mocked(edits.revertAddedElement).mockResolvedValueOnce({
+      ok: false,
+      error: edits.ADDED_ELEMENT_GONE,
+      gone: true,
+    });
+    send(ADD);
+    await settle();
+    send({ command: 'revertAdd', columnId: 0, oop: '100', rowOop: '909', index: 4 });
+    await settle();
+
+    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1 });
+
+    const rows = postsOf('tabData').at(-1)!.rows as { revertsAdd?: boolean }[];
+    expect(rows[0].revertsAdd).toBeUndefined();
+  });
+
+  it('follows an added element up when rows before it are removed', async () => {
+    send(ADD);
+    await settle();
+    send({
+      command: 'removeRow',
+      columnId: 0,
+      oop: '100',
+      by: 'index',
+      rows: [{ index: 1, rowOop: '901', description: 'element 1' }],
+      from: 'OrderedCollection',
+    });
+    await settle();
+    vi.mocked(queries.fetchItems).mockReturnValue([item(3, '909')]);
+
+    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1 });
+    send({ command: 'revertAdd', columnId: 0, oop: '100', rowOop: '909', index: 3 });
+    await settle();
+
+    expect((postsOf('tabData').at(-1)!.rows as { revertsAdd?: boolean }[])[0].revertsAdd).toBe(
+      true,
+    );
+    expect(vi.mocked(edits.revertAddedElement).mock.calls[0].slice(1)).toEqual([100n, 909n, 3]);
+  });
+
+  it('asks the stone nothing to undo an add it has no record of', async () => {
+    send({ command: 'revertAdd', columnId: 0, oop: '100', rowOop: '909', index: 4 });
+    await settle();
+
+    expect(edits.revertAddedElement).not.toHaveBeenCalled();
+    expect(postsOf('structureResult').at(-1)).toMatchObject({
+      ok: false,
+      error: edits.ADDED_ELEMENT_GONE,
+    });
+  });
+
+  it('follows an added element down when a later add is sorted in ahead of it', async () => {
+    vi.mocked(edits.addElement)
+      .mockResolvedValueOnce({ ok: true, addedOop: 909n, position: 4 })
+      .mockResolvedValueOnce({ ok: true, addedOop: 910n, position: 2 });
+    send(ADD);
+    await settle();
+    send(ADD);
+    await settle();
+    vi.mocked(queries.fetchItems).mockReturnValue([item(2, '910'), item(5, '909')]);
+
+    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1 });
+
+    const rows = postsOf('tabData').at(-1)!.rows as { revertsAdd?: boolean }[];
+    expect(rows.map((r) => r.revertsAdd)).toEqual([true, true]);
   });
 
   it('keeps the reverts on rows an append did not move', async () => {
@@ -959,8 +1088,7 @@ describe('adding to a collection', () => {
   });
 
   it('drops the reverts on rows that undoing an insert moved', async () => {
-    vi.mocked(edits.addElement).mockResolvedValueOnce({ ok: true, addedOop: 909n, position: 4 });
-    vi.mocked(edits.revertAddedElement).mockResolvedValueOnce({ ok: true, position: 2 });
+    vi.mocked(edits.addElement).mockResolvedValueOnce({ ok: true, addedOop: 909n, position: 2 });
     send(ADD);
     await settle();
     send({
@@ -973,7 +1101,7 @@ describe('adding to a collection', () => {
     });
     await settle();
 
-    send({ command: 'revertAdd', columnId: 0, oop: '100', rowOop: '909' });
+    send({ command: 'revertAdd', columnId: 0, oop: '100', rowOop: '909', index: 2 });
     await settle();
     send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'indexed', index: 3 });
     await settle();

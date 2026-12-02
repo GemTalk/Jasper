@@ -39,9 +39,14 @@ export interface SlotRef {
   keyOop?: bigint;
 }
 
-/** A refusal; `removed` counts what a multi-row remove took out before it. */
+/**
+ * A refusal; `removed` counts what a multi-row remove took out before it, and
+ * `gone` says an undo found nothing left to undo.
+ */
 export type EditResult<T = object> =
-  ({ ok: true } & T) | { ok: false; error: string; removed?: number };
+  ({ ok: true } & T) | { ok: false; error: string; removed?: number; gone?: boolean };
+
+export const ADDED_ELEMENT_GONE = 'The element you added is no longer in the collection.';
 
 /** GemStone's error for a write the user's object security policy forbids. */
 const NO_WRITE_AUTHORIZATION = 2116;
@@ -182,8 +187,10 @@ export async function restoreSlot(
 
 /**
  * Add what `expression` answers to a collection, answering the object added
- * and the position it landed at: 0 for a collection with no positions, which
- * is found by identity so a SortedCollection answers where it sorted it.
+ * and the position it landed at: 0 for a collection with no positions. The
+ * position is found by identity, from the end, so a SortedCollection answers
+ * where it sorted it, and adding an object the collection already holds (`1`,
+ * `nil`, a Symbol) answers the copy just added, not the first one.
  */
 export async function addElement(
   execute: NbQueryExecutor,
@@ -198,7 +205,7 @@ export async function addElement(
 obj add: val.
 ${hold(holdIn, 'val')}'ok', tab, val asOop printString, tab,
   ((obj isKindOf: SequenceableCollection)
-    ifTrue: [obj indexOfIdentical: val]
+    ifTrue: [(obj size to: 1 by: -1) detect: [:i | (obj at: i) == val] ifNone: [0]]
     ifFalse: [0]) printString`,
   );
   const r = await runEdit(execute, code);
@@ -296,35 +303,37 @@ export async function removeRows(
 }
 
 /**
- * Undo an add by removing the very object it added, wherever it now sits,
- * answering the position it was at (0 with no positions). Refused when that
- * object is no longer in the collection.
+ * Undo an add by removing the very object it added: at `position`, where the
+ * add put it, or anywhere in a collection with no positions (`position` 0).
+ * Looking at the position rather than searching matters when the collection
+ * holds the same object more than once, as it can a SmallInteger or `nil`:
+ * a search would take out another copy. Answers `gone` when that object is no
+ * longer there, which no retry will change.
  */
 export async function revertAddedElement(
   execute: NbQueryExecutor,
   oop: bigint,
   addedOop: bigint,
-): Promise<EditResult<{ position: number }>> {
+  position: number,
+): Promise<EditResult> {
   const code = doit(
     oop,
-    'added at',
+    'added',
     `added := ${obj(addedOop)}.
-(obj isKindOf: SequenceableCollection)
+${position} > 0
   ifTrue: [
-    at := obj indexOfIdentical: added.
-    at = 0 ifTrue: [^'err', tab, '0', tab, 'The element you added is no longer in the collection.'].
-    obj removeIndex: at]
+    (${position} <= obj size and: [(obj at: ${position}) == added])
+      ifFalse: [^'ok', tab, 'gone'].
+    obj removeIndex: ${position}]
   ifFalse: [
-    at := 0.
-    (obj includesIdentical: added)
-      ifFalse: [^'err', tab, '0', tab, 'The element you added is no longer in the collection.'].
+    (obj includesIdentical: added) ifFalse: [^'ok', tab, 'gone'].
     obj removeIdentical: added].
-'ok', tab, at printString`,
+'ok', tab, 'done'`,
   );
   const r = await runEdit(execute, code);
   if (!r.ok) return r;
-  const position = parseInt(r.fields[0], 10);
-  return Number.isNaN(position) ? unreadable() : { ok: true, position };
+  if (r.fields[0] === 'gone') return { ok: false, error: ADDED_ELEMENT_GONE, gone: true };
+  return r.fields[0] === 'done' ? { ok: true } : unreadable();
 }
 
 /** Undo a new key by removing it. */

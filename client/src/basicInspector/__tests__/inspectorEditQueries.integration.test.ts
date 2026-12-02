@@ -259,15 +259,28 @@ describe('editing objects from the Inspector (integration)', () => {
   });
 
   describe('undoing an add', () => {
-    it('removes the object it added, wherever it now sits', async () => {
+    it('removes the object it added from where a SortedCollection sorted it', async () => {
       const oop = make('SortedCollection withAll: #(10 30)');
       const added = await addElement(nb(), oop, "'twenty' size + 14", 'JasperEditTestHeld');
       if (!added.ok) throw new Error(added.error);
 
-      const result = await revertAddedElement(nb(), oop, added.addedOop);
+      const result = await revertAddedElement(nb(), oop, added.addedOop, added.position);
 
-      expect(result).toEqual({ ok: true, position: 2 });
+      expect(added.position).toBe(2);
+      expect(result).toEqual({ ok: true });
       expect(print(oop)).toBe('aSortedCollection( 10, 30)');
+    });
+
+    it('takes back an added duplicate, not the copy that was already there', async () => {
+      const oop = make('OrderedCollection withAll: #(1 2 3)');
+      const added = await addElement(nb(), oop, '1', 'JasperEditTestHeld');
+      if (!added.ok) throw new Error(added.error);
+
+      const result = await revertAddedElement(nb(), oop, added.addedOop, added.position);
+
+      expect(added.position).toBe(4);
+      expect(result).toEqual({ ok: true });
+      expect(print(oop)).toBe('anOrderedCollection( 1, 2, 3)');
     });
 
     it('removes the element it added from a Set', async () => {
@@ -275,9 +288,9 @@ describe('editing objects from the Inspector (integration)', () => {
       const added = await addElement(nb(), oop, '9', 'JasperEditTestHeld');
       if (!added.ok) throw new Error(added.error);
 
-      const result = await revertAddedElement(nb(), oop, added.addedOop);
+      const result = await revertAddedElement(nb(), oop, added.addedOop, added.position);
 
-      expect(result).toEqual({ ok: true, position: 0 });
+      expect(result).toEqual({ ok: true });
       expect(print(oop)).toBe('aSet( 1)');
     });
 
@@ -287,9 +300,9 @@ describe('editing objects from the Inspector (integration)', () => {
       if (!added.ok) throw new Error(added.error);
       run(`(Object _objectForOop: ${oop}) removeAll: (Object _objectForOop: ${oop}) copy. 'ok'`);
 
-      const result = await revertAddedElement(nb(), oop, added.addedOop);
+      const result = await revertAddedElement(nb(), oop, added.addedOop, added.position);
 
-      expect(result.ok).toBe(false);
+      expect(result).toMatchObject({ ok: false, gone: true });
     });
 
     it('removes a key it added', async () => {

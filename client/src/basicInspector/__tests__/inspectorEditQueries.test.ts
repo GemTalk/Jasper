@@ -6,6 +6,7 @@ import {
   removeRows,
   restoreSlot,
   revertAddedElement,
+  ADDED_ELEMENT_GONE,
   revertAddedEntry,
   writeSlot,
 } from '../queries/inspectorEditQueries';
@@ -106,11 +107,27 @@ describe('what a write sends to the stone', () => {
     expect(s.code()).toContain('#(4242 4243) do: [:o | obj removeKey: (Object _objectForOop: o).');
   });
 
-  it('undoes an add by finding the very object it added', async () => {
-    const s = stone('ok\t3');
-    await revertAddedElement(s.exec, 100n, 777n);
+  it('undoes an add at the position it was added at, not wherever an equal copy sits', async () => {
+    const s = stone('ok\tdone');
+    await revertAddedElement(s.exec, 100n, 777n, 4);
 
-    expect(s.code()).toContain('indexOfIdentical: added');
+    expect(s.code()).toContain('(obj at: 4) == added');
+    expect(s.code()).toContain('obj removeIndex: 4');
+    expect(s.code()).not.toContain('indexOfIdentical');
+  });
+
+  it('undoes an add in a collection with no positions by identity', async () => {
+    const s = stone('ok\tdone');
+    await revertAddedElement(s.exec, 100n, 777n, 0);
+
+    expect(s.code()).toContain('obj removeIdentical: added');
+  });
+
+  it('finds where an add landed from the end, so a duplicate answers the copy just added', async () => {
+    const s = stone('ok\t777\t4');
+    await addElement(s.exec, 100n, '1', null);
+
+    expect(s.code()).toContain('(obj size to: 1 by: -1) detect: [:i | (obj at: i) == val]');
   });
 
   it('undoes a new key by removing that key', async () => {
@@ -167,10 +184,22 @@ describe('reading what the stone answered', () => {
     expect(result).toEqual({ ok: true, keyOop: 4242n });
   });
 
-  it('answers where an undone add had been, so the reverts after it can be dropped', async () => {
-    const result = await revertAddedElement(stone('ok\t3').exec, 100n, 777n);
+  it('answers success once an add is undone', async () => {
+    const result = await revertAddedElement(stone('ok\tdone').exec, 100n, 777n, 3);
 
-    expect(result).toEqual({ ok: true, position: 3 });
+    expect(result).toEqual({ ok: true });
+  });
+
+  it('says an undone add is gone, apart from a refusal, when it is no longer there', async () => {
+    const result = await revertAddedElement(stone('ok\tgone').exec, 100n, 777n, 3);
+
+    expect(result).toEqual({ ok: false, error: ADDED_ELEMENT_GONE, gone: true });
+  });
+
+  it('treats an undo answer it cannot read as a failure', async () => {
+    const result = await revertAddedElement(stone('ok\t3').exec, 100n, 777n, 3);
+
+    expect(result.ok).toBe(false);
   });
 
   it('treats an answer it cannot read as a failure, never as success', async () => {

@@ -107,6 +107,12 @@ interface RowToRemove {
   description: string;
 }
 
+/** An element the user added, and the position it sits at now: 0 in a collection with no positions. */
+interface AddedElement {
+  oop: bigint;
+  position: number;
+}
+
 /** How many rows a remove confirmation lists before saying how many more. */
 const REMOVE_LIST_LIMIT = 5;
 
@@ -194,7 +200,14 @@ type BasicInspectorMessage =
       command: 'rereadColumns';
       columns: { columnId: number; oop: string; tab: string; through: number }[];
     }
-  | { command: 'revertAdd'; columnId: number; oop: string; rowOop?: string; keyOop?: string }
+  | {
+      command: 'revertAdd';
+      columnId: number;
+      oop: string;
+      rowOop?: string;
+      index?: number;
+      keyOop?: string;
+    }
   | {
       command: 'fetchMethodSource';
       columnId: number;
@@ -239,10 +252,12 @@ export class BasicInspector {
   private undoDirty = new Set<string>();
   /**
    * What each collection has had added, by the collection's OOP: the elements,
-   * and a dictionary's new keys. Each offers a revert on its row until it is
-   * taken back or removed.
+   * each with the position it sits at (0 where there are none), and a
+   * dictionary's new keys. Each offers a revert on its row until it is taken
+   * back or removed. The position is what tells an added `1` from a `1` that
+   * was already there.
    */
-  private added = new Map<string, { elements: bigint[]; keys: bigint[] }>();
+  private added = new Map<string, { elements: AddedElement[]; keys: bigint[] }>();
   /**
    * The SessionTemps slot where the stone keeps alive every original and every
    * added object a revert needs, and every object a column was opened on, so
@@ -535,6 +550,10 @@ export class BasicInspector {
     all = false,
     through = 0,
   ): void {
+    // Each read below turns a refusal into "no rows", which would show a full collection as
+    // empty. An edit's re-read, or an abort's, can find a queued query holding the session.
+    const busy = this.busyError();
+    if (busy) throw new Error(busy);
     const exec = this.makeExecutor();
     const payload: Record<string, unknown> = {
       command: 'tabData',
@@ -721,14 +740,17 @@ export class BasicInspector {
   private stampRevertible(oop: bigint, rows: InspectorRow[], kind: SlotKind): InspectorRow[] {
     const added = this.added.get(String(oop));
     if (this.undoDirty.size === 0 && !added) return rows;
-    const addedElements = new Set((added?.elements ?? []).map(String));
+    const addedElements = added?.elements ?? [];
     const addedKeys = new Set((added?.keys ?? []).map(String));
     return rows.map((row) => {
       const revertible = this.undoDirty.has(this.slotKey(oop, kind, row.index, row.keyOop));
       const revertsAdd =
         kind === 'entry'
           ? row.keyOop !== undefined && addedKeys.has(row.keyOop)
-          : kind === 'indexed' && addedElements.has(row.oop);
+          : kind === 'indexed' &&
+            addedElements.some(
+              (e) => String(e.oop) === row.oop && (e.position === 0 || e.position === row.index),
+            );
       if (!revertible && !revertsAdd) return row;
       return {
         ...row,
@@ -788,10 +810,10 @@ export class BasicInspector {
       first ? this.holdIn : null,
     );
     if (result.ok) {
-      if (first) {
-        this.holding = true;
-        this.undoOriginals.set(key, result.previousOop);
-      }
+      this.holding = true;
+      // Checked again: an edit of the same slot queued alongside this one may have landed first,
+      // and the original is what the earlier of the two found there.
+      if (!this.undoOriginals.has(key)) this.undoOriginals.set(key, result.previousOop);
       this.undoDirty.add(key);
       autoCommitAfterWrite(this.session, 'Inspector value edit');
     }
@@ -842,13 +864,14 @@ export class BasicInspector {
     this.panel.webview.postMessage({
       command: 'setSlotResult',
       columnId,
+      oop: String(oop),
       ok: result.ok,
       error: result.ok ? undefined : result.error,
       header: header ?? undefined,
     });
   }
 
-  private addedTo(oop: bigint): { elements: bigint[]; keys: bigint[] } {
+  private addedTo(oop: bigint): { elements: AddedElement[]; keys: bigint[] } {
     let added = this.added.get(String(oop));
     if (!added) {
       added = { elements: [], keys: [] };
@@ -881,12 +904,28 @@ export class BasicInspector {
     if (added) added.keys = added.keys.filter((k) => k !== keyOop);
   }
 
-  /** Stop offering to take back one add of `element`. */
-  private forgetAddedElement(oop: bigint, element: bigint): void {
+  /** Stop offering to take back the add of `element` at `position` (0: no positions). */
+  private forgetAddedElement(oop: bigint, element: bigint, position: number): void {
     const added = this.added.get(String(oop));
     if (!added) return;
-    const at = added.elements.lastIndexOf(element);
+    const at = added.elements.findIndex((e) => e.oop === element && e.position === position);
     if (at >= 0) added.elements.splice(at, 1);
+  }
+
+  /**
+   * Keep each added element's position true after rows were taken out at
+   * `removed`: an add at one of them is gone, and one after them moves up.
+   */
+  private removedPositions(oop: bigint, removed: number[]): void {
+    const added = this.added.get(String(oop));
+    if (!added) return;
+    added.elements = added.elements
+      .filter((e) => !removed.includes(e.position))
+      .map((e) =>
+        e.position === 0
+          ? e
+          : { ...e, position: e.position - removed.filter((r) => r < e.position).length },
+      );
   }
 
   private async addElement(msg: { columnId: number; oop: string; expression: string }) {
@@ -894,9 +933,15 @@ export class BasicInspector {
     const result = await edits.addElement(this.editExecutor(), oop, msg.expression, this.holdIn);
     if (result.ok) {
       this.holding = true;
+      const added = this.addedTo(oop);
       // An append moves nothing; an insert (a SortedCollection) moves every row after it.
-      if (result.position > 0) this.forgetPositionsFrom(oop, result.position);
-      this.addedTo(oop).elements.push(result.addedOop);
+      if (result.position > 0) {
+        this.forgetPositionsFrom(oop, result.position);
+        added.elements = added.elements.map((e) =>
+          e.position >= result.position ? { ...e, position: e.position + 1 } : e,
+        );
+      }
+      added.elements.push({ oop: result.addedOop, position: result.position });
     }
     await this.postStructureResult(msg.columnId, oop, result, 'Inspector add');
   }
@@ -977,9 +1022,13 @@ export class BasicInspector {
     if (result.ok) {
       for (const r of msg.rows) {
         if (msg.by === 'key') this.forgetKey(oop, BigInt(r.keyOop!));
-        else if (r.rowOop !== undefined) this.forgetAddedElement(oop, BigInt(r.rowOop));
+        else if (msg.by === 'element' && r.rowOop !== undefined)
+          this.forgetAddedElement(oop, BigInt(r.rowOop), 0);
       }
-      if (removal.by === 'index') this.forgetPositionsFrom(oop, Math.min(...removal.indexes));
+      if (removal.by === 'index') {
+        this.removedPositions(oop, removal.indexes);
+        this.forgetPositionsFrom(oop, Math.min(...removal.indexes));
+      }
     } else if (result.removed) {
       // Some went and some didn't, and only the stone knows which: no revert on it is safe.
       this.forgetEverythingOn(oop);
@@ -987,11 +1036,22 @@ export class BasicInspector {
     await this.postStructureResult(msg.columnId, oop, result, 'Inspector remove');
   }
 
+  /**
+   * Where the add of `element` on the row at `index` sits: that index, 0 in a
+   * collection with no positions, or undefined when no add is recorded there.
+   */
+  private addedPositionOf(oop: bigint, element: bigint, index: number): number | undefined {
+    const elements = this.added.get(String(oop))?.elements ?? [];
+    return elements.find((e) => e.oop === element && (e.position === 0 || e.position === index))
+      ?.position;
+  }
+
   /** Take back an add: the very object added, or the key. */
   private async revertAdd(msg: {
     columnId: number;
     oop: string;
     rowOop?: string;
+    index?: number;
     keyOop?: string;
   }): Promise<void> {
     const oop = BigInt(msg.oop);
@@ -1003,11 +1063,19 @@ export class BasicInspector {
       if (result.ok) this.forgetKey(oop, keyOop);
     } else {
       const element = BigInt(msg.rowOop!);
-      const reverted = await edits.revertAddedElement(exec, oop, element);
-      // Taken back, or no longer there to take back: either way, offer it no more.
-      this.forgetAddedElement(oop, element);
-      if (reverted.ok && reverted.position > 0) this.forgetPositionsFrom(oop, reverted.position);
-      result = reverted;
+      const position = this.addedPositionOf(oop, element, msg.index ?? 0);
+      result =
+        position === undefined
+          ? { ok: false, error: edits.ADDED_ELEMENT_GONE }
+          : await edits.revertAddedElement(exec, oop, element, position);
+      // Taken back, or no longer there to take back: either way, offer it no more. Any other
+      // refusal, a busy session say, leaves the add where it was, so its revert stays.
+      if (position !== undefined && (result.ok || result.gone))
+        this.forgetAddedElement(oop, element, position);
+      if (result.ok && position) {
+        this.removedPositions(oop, [position]);
+        this.forgetPositionsFrom(oop, position);
+      }
     }
     await this.postStructureResult(msg.columnId, oop, result, 'Inspector add revert');
   }
@@ -1029,6 +1097,7 @@ export class BasicInspector {
         this.panel.webview.postMessage({
           command: 'structureResult',
           columnId,
+          oop: String(oop),
           ok: false,
           error: result.error,
         });
@@ -1041,6 +1110,7 @@ export class BasicInspector {
     this.panel.webview.postMessage({
       command: 'structureResult',
       columnId,
+      oop: String(oop),
       ok: true,
       header: header ?? undefined,
       ...(result.ok ? {} : { note: result.error }),

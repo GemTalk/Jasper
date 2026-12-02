@@ -957,6 +957,7 @@ describe('editing a value', () => {
 
     view.handleHostMessage({
       command: 'setSlotResult',
+      oop: '100',
       columnId: 0,
       ok: true,
       header: header({ namedSize: 1, printString: 'an Account (84)' }),
@@ -976,7 +977,7 @@ describe('editing a value', () => {
       .dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
     openEditor(col)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
 
-    view.handleHostMessage({ command: 'setSlotResult', columnId: 0, ok: true });
+    view.handleHostMessage({ command: 'setSlotResult', oop: '100', columnId: 0, ok: true });
     sendRows(0, 'items', [
       row({ label: '[1]', value: '$b', className: 'Character', revertible: true }),
     ]);
@@ -999,7 +1000,7 @@ describe('editing a value', () => {
     input.value = '42';
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
 
-    view.handleHostMessage({ command: 'setSlotResult', columnId: 0, ok: true });
+    view.handleHostMessage({ command: 'setSlotResult', oop: '100', columnId: 0, ok: true });
     sendRows(0, 'items', rows);
 
     expect((col.el.contentPane.querySelector('.table-wrap') as HTMLElement).scrollTop).toBe(900);
@@ -1019,6 +1020,7 @@ describe('editing a value', () => {
 
     view.handleHostMessage({
       command: 'setSlotResult',
+      oop: '100',
       columnId: 0,
       ok: false,
       error: 'doesNotUnderstand',
@@ -1068,7 +1070,7 @@ describe('editing a value', () => {
     sendRows(0, 'slots', [row()]);
     const before = sent('fetchTab').length;
 
-    view.handleHostMessage({ command: 'setSlotResult', columnId: 0, ok: true });
+    view.handleHostMessage({ command: 'setSlotResult', oop: '100', columnId: 0, ok: true });
 
     expect(sent('fetchTab').length).toBe(before + 1);
   });
@@ -1090,7 +1092,7 @@ describe('editing a value', () => {
       2,
     );
 
-    view.handleHostMessage({ command: 'setSlotResult', columnId: 0, ok: true });
+    view.handleHostMessage({ command: 'setSlotResult', oop: '100', columnId: 0, ok: true });
 
     expect(sent('fetchTab').at(-1)).toMatchObject({ tab: 'items', from: 1, through: 300 });
   });
@@ -1099,7 +1101,7 @@ describe('editing a value', () => {
     openRoot({ itemCount: 500 });
     sendRows(0, 'items', [row({ label: '[1]' })]);
 
-    view.handleHostMessage({ command: 'setSlotResult', columnId: 0, ok: true });
+    view.handleHostMessage({ command: 'setSlotResult', oop: '100', columnId: 0, ok: true });
 
     expect(sent('fetchTab').at(-1)).toMatchObject({ tab: 'items', from: 1, through: 1 });
   });
@@ -1111,6 +1113,7 @@ describe('editing a value', () => {
 
     view.handleHostMessage({
       command: 'setSlotResult',
+      oop: '100',
       columnId: 0,
       ok: false,
       error: 'doesNotUnderstand',
@@ -2425,6 +2428,109 @@ describe('changing what a collection holds', () => {
     });
   });
 
+  it('adds once, however often Enter is pressed while the add waits its turn', () => {
+    const col = openRoot(COLLECTION);
+    sendRows(0, 'items', items);
+    clickAdd(col);
+    valueBox(col)!.value = '1';
+
+    press(valueBox(col)!, 'Enter');
+    press(valueBox(col)!, 'Enter');
+
+    expect(sent('addElement')).toHaveLength(1);
+  });
+
+  it('lets an add the stone refused be sent again', () => {
+    const col = openRoot(COLLECTION);
+    sendRows(0, 'items', items);
+    clickAdd(col);
+    valueBox(col)!.value = '1';
+    press(valueBox(col)!, 'Enter');
+    view.handleHostMessage({
+      command: 'structureResult',
+      oop: '100',
+      columnId: 0,
+      ok: false,
+      error: 'Session is busy',
+    });
+
+    press(valueBox(col)!, 'Enter');
+
+    expect(sent('addElement')).toHaveLength(2);
+  });
+
+  it('ignores a change that lands after the column moved on to another object', () => {
+    const col = openRoot(COLLECTION);
+    sendRows(0, 'items', items);
+    view.handleHostMessage({
+      command: 'replaceColumn',
+      columnId: 0,
+      oop: '200',
+      label: 'anAccount',
+      remember: true,
+      header: header(),
+    });
+
+    view.handleHostMessage({
+      command: 'structureResult',
+      oop: '100',
+      columnId: 0,
+      ok: true,
+      header: header({ ...COLLECTION, itemCount: 9 }),
+    });
+    view.handleHostMessage({
+      command: 'setSlotResult',
+      oop: '100',
+      columnId: 0,
+      ok: true,
+      header: header({ ...COLLECTION, itemCount: 9 }),
+    });
+
+    expect(col.oop).toBe('200');
+    expect((col as unknown as { header: Header }).header.className).toBe('Account');
+  });
+
+  it('stays at the same place in the table once a Remove lands', () => {
+    const col = openRoot({ ...COLLECTION, itemCount: 500 });
+    const rows = Array.from({ length: 200 }, (_, i) => row({ label: `[${i + 1}]`, index: i + 1 }));
+    sendRows(0, 'items', rows);
+    (col.el.contentPane.querySelector('.table-wrap') as HTMLElement).scrollTop = 900;
+    rightClickRow(col, 5);
+    menuItem('remove').click();
+
+    view.handleHostMessage({
+      command: 'structureResult',
+      oop: '100',
+      columnId: 0,
+      ok: true,
+      header: header({ ...COLLECTION, itemCount: 499 }),
+    });
+    sendRows(0, 'items', rows.slice(1));
+
+    expect((col.el.contentPane.querySelector('.table-wrap') as HTMLElement).scrollTop).toBe(900);
+    expect(col.el.contentPane.querySelector('tr.selected')).toBeNull();
+  });
+
+  it('starts a later tab switch at the top when a Remove was cancelled', () => {
+    const col = openRoot({ ...COLLECTION, namedSize: 2, itemCount: 500 });
+    sendRows(0, 'slots', [row()]);
+    openTab(col, 'items');
+    sendRows(
+      0,
+      'items',
+      Array.from({ length: 200 }, (_, i) => row({ label: `[${i + 1}]`, index: i + 1 })),
+    );
+    (col.el.contentPane.querySelector('.table-wrap') as HTMLElement).scrollTop = 900;
+    rightClickRow(col, 5);
+    menuItem('remove').click();
+
+    // The Slots rows are already read, so the switch draws them straight away.
+    openTab(col, 'slots');
+
+    expect(sent('removeRow')).toHaveLength(1);
+    expect((col.el.contentPane.querySelector('.table-wrap') as HTMLElement).scrollTop).toBe(0);
+  });
+
   it('starts a new line on Shift+Enter, so an expression can run over several lines', () => {
     const col = openRoot(COLLECTION);
     sendRows(0, 'items', items);
@@ -2447,6 +2553,7 @@ describe('changing what a collection holds', () => {
 
     view.handleHostMessage({
       command: 'structureResult',
+      oop: '100',
       columnId: 0,
       ok: false,
       error: 'expected an expression',
@@ -2495,6 +2602,7 @@ describe('changing what a collection holds', () => {
 
     view.handleHostMessage({
       command: 'structureResult',
+      oop: '100',
       columnId: 0,
       ok: true,
       header: header({ ...COLLECTION, itemCount: 3 }),
@@ -2512,6 +2620,7 @@ describe('changing what a collection holds', () => {
 
     view.handleHostMessage({
       command: 'structureResult',
+      oop: '100',
       columnId: 0,
       ok: true,
       header: header({
@@ -2533,6 +2642,7 @@ describe('changing what a collection holds', () => {
 
     view.handleHostMessage({
       command: 'structureResult',
+      oop: '100',
       columnId: 0,
       ok: true,
       header: header({ ...COLLECTION, className: 'String', sizeUnit: 'characters', itemCount: 2 }),
@@ -2547,6 +2657,7 @@ describe('changing what a collection holds', () => {
 
     view.handleHostMessage({
       command: 'structureResult',
+      oop: '100',
       columnId: 0,
       ok: true,
       header: header({ ...DICTIONARY, entryCount: 1 }),
@@ -2645,6 +2756,7 @@ describe('changing what a collection holds', () => {
     (col.el.contentPane.querySelector('[data-revert="1"]') as HTMLElement).click();
     view.handleHostMessage({
       command: 'structureResult',
+      oop: '100',
       columnId: 0,
       ok: true,
       header: header({ ...COLLECTION, itemCount: 2 }),
@@ -3151,6 +3263,7 @@ describe('selecting several rows', () => {
 
     view.handleHostMessage({
       command: 'structureResult',
+      oop: '100',
       columnId: 0,
       ok: true,
       header: header({ ...COLLECTION, itemCount: 3 }),
@@ -3165,6 +3278,7 @@ describe('selecting several rows', () => {
 
     view.handleHostMessage({
       command: 'structureResult',
+      oop: '100',
       columnId: 0,
       ok: true,
       header: header({ ...COLLECTION, itemCount: 4 }),

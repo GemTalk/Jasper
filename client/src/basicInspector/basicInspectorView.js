@@ -695,13 +695,18 @@
     renderTab(col);
   }
 
-  /** Send the typed expressions. The editor stays open, text and all, until the stone answers. */
+  /**
+   * Send the typed expressions. The editor stays open, text and all, until the
+   * stone answers, and a second Enter meanwhile is ignored: the add may be
+   * waiting its turn, and sending it again would add it twice.
+   */
   function commitAdd(col) {
     var adding = col.adding;
-    if (!adding || !adding.value.trim()) return;
+    if (!adding || adding.pending || !adding.value.trim()) return;
+    if (col.activeTab === 'entries' && !adding.key.trim()) return;
+    adding.pending = true;
     col.editError = null;
     if (col.activeTab === 'entries') {
-      if (!adding.key.trim()) return;
       post({
         command: 'addEntry',
         columnId: col.id,
@@ -736,10 +741,9 @@
   }
 
   /**
-   * Note where the reader is, on the way into a write. Whichever way the write
-   * lands the table is rebuilt — re-read on success, redrawn with the error on
-   * failure — and {@link restoreRowView} puts these back. A null row keeps the
-   * scroll position and selects nothing.
+   * Note where the reader is, before a write's answer rebuilds the table:
+   * re-read on success, redrawn with the error on failure. {@link restoreRowView}
+   * puts these back. A null row keeps the scroll position and selects nothing.
    */
   function rememberRowView(col, rowIndex) {
     var scroller = col.el.contentPane.querySelector('.table-wrap');
@@ -757,7 +761,7 @@
    * has nothing to act on. Both are put back: the offset the table was at, and
    * the row the edit was on.
    *
-   * Set only on the way into a write and cleared here, so an ordinary tab
+   * Set only around a write and cleared here, so an ordinary tab
    * switch still starts at the top, where it should.
    */
   function restoreRowView(col, pane) {
@@ -1603,8 +1607,6 @@
       if (col) beginEdit(col, t.rowIndex);
     } else if (action === 'remove') {
       if (!col || !t.removeBy) return;
-      // The rows go, so whatever lands in their place was never picked: nothing stays selected.
-      rememberRowView(col, null);
       post({
         command: 'removeRow',
         columnId: col.id,
@@ -1675,8 +1677,8 @@
         var rows = col.tabData[col.activeTab];
         var row = rows && rows[Number(revert.dataset.revert)];
         if (!row) return;
-        // Reverting an add removes the row, so as with Remove nothing stays selected.
-        rememberRowView(col, row.revertible ? Number(revert.dataset.revert) : null);
+        // Reverting an add removes the row; its structureResult keeps the place instead.
+        if (row.revertible) rememberRowView(col, Number(revert.dataset.revert));
         // An added row that was then edited reverts the edit first; its add is
         // still offered afterwards.
         if (row.revertible) {
@@ -1692,7 +1694,13 @@
           post(
             col.activeTab === 'entries'
               ? { command: 'revertAdd', columnId: col.id, oop: col.oop, keyOop: row.keyOop }
-              : { command: 'revertAdd', columnId: col.id, oop: col.oop, rowOop: row.oop },
+              : {
+                  command: 'revertAdd',
+                  columnId: col.id,
+                  oop: col.oop,
+                  rowOop: row.oop,
+                  index: row.index,
+                },
           );
         }
         return;
@@ -1968,7 +1976,7 @@
         return;
       case 'setSlotResult':
         col = Columns.get(msg.columnId);
-        if (!col) return;
+        if (!col || col.oop !== msg.oop) return;
         // A failure changed nothing on the stone — just redraw, which closes the
         // inline editor and surfaces the error.
         if (msg.ok) applyChange(col, msg.header);
@@ -2011,7 +2019,12 @@
         return;
       case 'structureResult':
         col = Columns.get(msg.columnId);
-        if (!col) return;
+        // Dropped once the column shows another object: its header is not this one's.
+        if (!col || col.oop !== msg.oop) return;
+        if (col.adding) col.adding.pending = false;
+        // Noted now, not when the change was asked for: a cancelled Remove sends nothing back.
+        // Rows came or went, so whatever sits where the selection was was never picked.
+        rememberRowView(col, null);
         if (msg.ok) {
           applyChange(col, msg.header);
           // A removal the stone stopped partway: the rows read again show what went, this says why.
