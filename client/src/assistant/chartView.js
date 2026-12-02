@@ -32,6 +32,9 @@
   var GAP = 2;
   // Upright columns fit about this many rows before their labels crowd; past it, bars lie flat.
   var MOST_COLUMNS = 30;
+  // A flame graph's colour is how much of a method's time is its own, light to dark: one hue's
+  // steps, from the same palette as the series colours.
+  var RAMP = ['#cde2fb', '#9ec5f4', '#6da7ec', '#3987e5', '#256abf', '#184f95', '#0d366b'];
   // Narrower than this, the legend goes under the chart rather than beside it.
   var NARROW = 640;
 
@@ -106,6 +109,51 @@
     var logScale = false;
     // Draw lines as steps: null until the user picks, when whole numbers over time are (stepped).
     var steps = null;
+    // The flame graph: the node zoomed into, which way it grows, and its tree, built on arrival.
+    var flameRoot = 0;
+    var flameDown = true;
+    // Whether a profile shows its graph or the profiler's own printed report.
+    var flameView = 'graph';
+    var reportEl = doc.getElementById('report');
+    var codeBox = doc.getElementById('codeBox');
+
+    /** Show the graph or the report, with the code profiled above either: only the graph has an
+     *  image to save and a direction. */
+    function showFlameView() {
+      var flame = !!chart && chart.type === 'flame';
+      var view = flame ? flameView : 'graph';
+      setPressed('data-view', view);
+      plotEl.hidden = view !== 'graph';
+      reportEl.hidden = view === 'graph';
+      reportEl.textContent =
+        view === 'report' ? chart.report || 'The profiler gave no report.' : '';
+      doc.getElementById('growTools').hidden = view !== 'graph';
+      doc.getElementById('savePng').hidden = view !== 'graph';
+      doc.getElementById('saveSvg').hidden = view !== 'graph';
+      codeBox.hidden = !(flame && chart.code);
+      doc.getElementById('codeText').textContent = flame && chart.code ? chart.code : '';
+      hideTip();
+    }
+    var flameKids = [];
+    var flameParent = [];
+
+    function buildFlameTree() {
+      flameKids = chart.nodes.map(function () {
+        return [];
+      });
+      flameParent = chart.nodes.map(function () {
+        return -1;
+      });
+      var stack = [];
+      chart.nodes.forEach(function (n, i) {
+        stack.length = n.depth;
+        if (n.depth > 0 && stack[n.depth - 1] !== undefined) {
+          flameParent[i] = stack[n.depth - 1];
+          flameKids[stack[n.depth - 1]].push(i);
+        }
+        stack[n.depth] = i;
+      });
+    }
 
     /** Whether the lines are drawn as steps: a count sampled over time jumps, it does not slide. */
     function stepped() {
@@ -262,6 +310,9 @@
       var font = cssColor('--vscode-font-family', 'system-ui, sans-serif');
 
       var width = Math.max(320, plotEl.clientWidth || 800);
+      if (chart.type === 'flame') {
+        return renderFlame({ ink: ink, muted: muted, surface: surface, font: font, width: width });
+      }
       var shown = shownSeries();
       var rows = order(shown);
       var many = chart.series.length > 1;
@@ -503,6 +554,206 @@
       svg.setAttribute('height', height);
       svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
       plotEl.appendChild(svg);
+    }
+
+    /** The flame graph: the profiled code as the full width, each method under (or, rising, over)
+     *  what called it, as wide as its share of the samples. A click zooms into a method; the path
+     *  back out is above the graph. */
+    function renderFlame(c) {
+      var nodes = chart.nodes;
+      var root = flameRoot < nodes.length ? flameRoot : 0;
+      var rowH = 20;
+      var barH = 18;
+      var svg = el('svg', {
+        xmlns: NS,
+        role: 'img',
+        'aria-label': chart.title,
+        'font-family': c.font,
+        'font-size': 12,
+      });
+      el('rect', { x: 0, y: 0, width: '100%', height: '100%', fill: c.surface }, svg);
+      text(svg, 0, 24, chart.title, {
+        'font-family': 'Georgia, "Times New Roman", serif',
+        'font-size': 19,
+        fill: c.ink,
+      });
+      var stats = fmt(chart.samples) + ' samples in ' + fmt(chart.ms) + ' ms';
+      text(svg, 0, 46, (chart.subtitle ? chart.subtitle + ' \u00b7 ' : '') + stats, {
+        fill: c.muted,
+        'font-size': 12.5,
+      });
+
+      // The path from the whole run to the method zoomed into, each step clickable.
+      var path = [];
+      for (var at = root; at >= 0; at = flameParent[at]) path.unshift(at);
+      var crumbs = el('g', { class: 'crumbs' }, svg);
+      var cx = 0;
+      path.forEach(function (i, k) {
+        var label = k === 0 ? 'Whole run' : clip(nodes[i].name, 40);
+        var t = text(crumbs, cx, 70, label, {
+          fill: i === root ? c.ink : c.muted,
+          class: i === root ? '' : 'crumb',
+          'data-node': i,
+        });
+        if (i !== root) {
+          t.addEventListener('click', function () {
+            flameRoot = i;
+            render();
+          });
+        }
+        cx += label.length * CHAR + 6;
+        if (k < path.length - 1) {
+          text(crumbs, cx, 70, '\u203a', { fill: c.muted });
+          cx += 14;
+        }
+      });
+
+      var plotTop = 84;
+      var rootNode = nodes[root];
+      var placed = [];
+      if (!rootNode) {
+        text(svg, 0, plotTop + 14, 'The profiler took no samples.', { fill: c.muted });
+        svg.setAttribute('width', c.width);
+        svg.setAttribute('height', plotTop + 40);
+        plotEl.appendChild(svg);
+        return;
+      }
+      var deepest = 0;
+      (function place(i, x, w, level) {
+        if (w < 1) return;
+        placed.push({ i: i, x: x, w: w, level: level });
+        if (level > deepest) deepest = level;
+        var kx = x;
+        flameKids[i].forEach(function (k) {
+          var kw = rootNode.total > 0 ? (w * nodes[k].total) / Math.max(1, nodes[i].total) : 0;
+          place(k, kx, kw, level + 1);
+          kx += kw;
+        });
+      })(root, 0, c.width, 0);
+      var rows = deepest + 1;
+      var yOf = function (level) {
+        return plotTop + (flameDown ? level : rows - 1 - level) * rowH;
+      };
+      var frames = el('g', {}, svg);
+      placed.forEach(function (p) {
+        var n = nodes[p.i];
+        var share = n.total > 0 ? n.self / n.total : 0;
+        var step = Math.min(RAMP.length - 1, Math.floor(share * RAMP.length));
+        var g = el('g', { class: 'frame', 'data-node': p.i }, frames);
+        var w = p.w > 3 ? p.w - GAP : p.w;
+        el('rect', { x: p.x, y: yOf(p.level), width: w, height: barH, rx: 2, fill: RAMP[step] }, g);
+        var room = Math.floor((w - 8) / CHAR);
+        if (room >= 3) {
+          // The share of the whole run follows the name only when both fit: the name is never cut
+          // to make room for it, and the hover still gives both shares.
+          var withShare = n.name + '  ' + runShare(n.total);
+          text(
+            g,
+            p.x + 4,
+            yOf(p.level) + 13,
+            withShare.length <= room ? withShare : clip(n.name, room),
+            {
+              fill: step >= 3 ? '#ffffff' : '#0b0b0b',
+              'font-size': 11.5,
+            },
+          );
+        }
+        g.addEventListener('mousemove', function (ev) {
+          showFlameTip(p.i, ev);
+        });
+        g.addEventListener('mouseleave', hideTip);
+        g.addEventListener('click', function () {
+          if (p.i === root) return;
+          flameRoot = p.i;
+          hideTip();
+          render();
+        });
+        g.addEventListener('dblclick', function () {
+          if (n.method) vscode.postMessage({ command: 'open', index: p.i });
+          else if (n.depth === 0 && chart.code) {
+            codeBox.open = true;
+            if (codeBox.scrollIntoView) codeBox.scrollIntoView({ block: 'nearest' });
+          }
+        });
+      });
+
+      var height = plotTop + rows * rowH + 14;
+      // What the colour means, since no legend of series names says it.
+      var key = el('g', { class: 'flame-key' }, svg);
+      text(key, 0, height + 10, 'Time in the method itself:', { fill: c.muted, 'font-size': 11 });
+      var kx0 = 26 * 6.2;
+      text(key, kx0, height + 10, 'little', { fill: c.muted, 'font-size': 11 });
+      RAMP.forEach(function (color, k) {
+        el(
+          'rect',
+          { x: kx0 + 34 + k * 16, y: height + 1, width: 14, height: 11, rx: 2, fill: color },
+          key,
+        );
+      });
+      text(key, kx0 + 34 + RAMP.length * 16 + 4, height + 10, 'most', {
+        fill: c.muted,
+        'font-size': 11,
+      });
+      height += 40;
+      text(svg, 0, height - 10, source ? 'Source: ' + source : '', {
+        fill: c.muted,
+        'font-size': 11,
+      });
+      text(svg, c.width, height - 10, 'Jasper Assistant' + (when ? ' \u00b7 ' + when : ''), {
+        'text-anchor': 'end',
+        fill: c.muted,
+        'font-size': 11,
+      });
+      svg.setAttribute('width', c.width);
+      svg.setAttribute('height', height);
+      svg.setAttribute('viewBox', '0 0 ' + c.width + ' ' + height);
+      plotEl.appendChild(svg);
+    }
+
+    /** Samples as a share of the whole run: one decimal under 10%, whole numbers above. */
+    function runShare(samples) {
+      var pct = (samples / Math.max(1, chart.samples)) * 100;
+      return (pct < 10 ? pct.toFixed(1) : String(Math.round(pct))) + '%';
+    }
+
+    function showFlameTip(i, ev) {
+      var n = chart.nodes[i];
+      var all = Math.max(1, chart.samples);
+      tipEl.textContent = '';
+      var head = doc.createElement('div');
+      head.className = 'tip-head';
+      head.textContent = n.name;
+      tipEl.appendChild(head);
+      var lines = [
+        ['With what it calls', fmt(n.total) + ' (' + fmt((n.total / all) * 100) + '%)'],
+        ['In the method itself', fmt(n.self) + ' (' + fmt((n.self / all) * 100) + '%)'],
+      ];
+      // A block's receiver is always a block class: worth nothing to name.
+      if (n.receiver && n.receiver.indexOf('ExecBlock') !== 0) lines.push(['Sent to', n.receiver]);
+      lines.forEach(function (l) {
+        var line = doc.createElement('div');
+        line.className = 'tip-line';
+        line.appendChild(doc.createElement('span'));
+        var name = doc.createElement('span');
+        name.textContent = l[0];
+        var value = doc.createElement('span');
+        value.className = 'tip-value';
+        value.textContent = l[1];
+        line.appendChild(name);
+        line.appendChild(value);
+        tipEl.appendChild(line);
+      });
+      var hint = doc.createElement('div');
+      hint.className = 'tip-hint';
+      hint.textContent =
+        'Click to zoom in' +
+        (n.method
+          ? ', double-click to open'
+          : n.depth === 0 && chart.code
+            ? ', double-click to show its code'
+            : '');
+      tipEl.appendChild(hint);
+      placeTip(ev);
     }
 
     /** The legend in stacking order: for upright columns the top segment first, as it is read. A
@@ -968,6 +1219,30 @@
         render();
       });
     });
+    doc.querySelectorAll('[data-view]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        flameView = b.getAttribute('data-view');
+        showFlameView();
+      });
+    });
+    // On the box's header, so a click must not also fold the box.
+    doc.getElementById('openCode').addEventListener('click', function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      vscode.postMessage({ command: 'openCode' });
+    });
+    doc.getElementById('copyCode').addEventListener('click', function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      vscode.postMessage({ command: 'copyCode' });
+    });
+    doc.querySelectorAll('[data-grow]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        flameDown = b.getAttribute('data-grow') === 'down';
+        setPressed('data-grow', b.getAttribute('data-grow'));
+        render();
+      });
+    });
     var stepsEl = doc.getElementById('steps');
     stepsEl.addEventListener('click', function () {
       steps = !stepped();
@@ -1027,6 +1302,21 @@
       chart = msg.chart;
       source = msg.source || '';
       when = msg.when || '';
+      var flame = chart.type === 'flame';
+      doc.getElementById('flameTools').hidden = !flame;
+      if (flame) {
+        doc.getElementById('barTools').hidden = true;
+        doc.getElementById('lineTools').hidden = true;
+        flameRoot = 0;
+        flameView = 'graph';
+        buildFlameTree();
+        showFlameView();
+        setPressed('data-grow', flameDown ? 'down' : 'up');
+        render();
+        return;
+      }
+      flameView = 'graph';
+      showFlameView();
       var line = chart.type === 'line';
       orientation =
         (!line && chart.orientation) ||
@@ -1074,6 +1364,9 @@
           hidden: Object.keys(hidden).map(Number),
           logScale: logScale,
           steps: chart && chart.type === 'line' ? stepped() : false,
+          flameRoot: flameRoot,
+          flameDown: flameDown,
+          flameView: flameView,
         };
       },
     };

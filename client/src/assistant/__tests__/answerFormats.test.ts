@@ -5,7 +5,10 @@ import {
   answerClasses,
   answerSteps,
   answerBars,
+  answerChart,
   answerLine,
+  answerMethods,
+  hotMethods,
   answerTable,
   CHART_SERIES_LIMIT,
   answerText,
@@ -53,12 +56,13 @@ describe('the formats an answer is offered in', () => {
 
     const counts = Object.values(menu).map((m) => m.suggested.length + m.more.length);
 
-    expect(new Set(counts)).toEqual(new Set([8]));
+    expect(new Set(counts)).toEqual(new Set([9]));
     expect(menu.methods.more.map((f) => f.label)).toEqual([
       'Steps',
       'Table',
       'Bar Chart',
       'Line Chart',
+      'Flame Graph',
     ]);
   });
 });
@@ -372,5 +376,86 @@ describe('a line chart', () => {
     expect(needsAssistant(timings, 'lineChart')).toBe(false);
     expect(needsAssistant(words, 'lineChart')).toBe(true);
     expect(needsAssistant(methods, 'lineChart')).toBe(true);
+  });
+});
+
+describe('a profile', () => {
+  const node = (
+    depth: number,
+    total: number,
+    self: number,
+    className: string,
+    selector: string,
+  ) => ({
+    depth,
+    total,
+    self,
+    className,
+    isMeta: false,
+    selector,
+    block: false,
+    receiver: '',
+    method: {
+      dictName: 'Globals',
+      className,
+      isMeta: false,
+      selector,
+      category: 'x',
+      environmentId: 0,
+    },
+  });
+  const profile: AnswerData = {
+    kind: 'profile',
+    title: 'Filling a Set',
+    samples: 100,
+    ms: 50,
+    nodes: [
+      { ...node(0, 100, 10, '', ''), method: undefined },
+      node(1, 60, 20, 'Set', 'add:'),
+      node(2, 40, 15, 'Set', 'rehash'),
+      node(3, 25, 25, 'Set', 'add:'),
+      node(1, 30, 30, 'SmallInteger', 'printString'),
+    ],
+  };
+
+  it('shows first as a flame graph, and only a profile can be one', () => {
+    expect(defaultFormat(profile)).toBe('flameGraph');
+    expect(needsAssistant(profile, 'flameGraph')).toBe(false);
+    expect(needsAssistant(methods, 'flameGraph')).toBe(true);
+  });
+
+  it('adds up each method’s own time on every path, counting a recursive call once in its total', () => {
+    const add = hotMethods(profile).find((h) => h.name === 'Set>>add:')!;
+
+    expect([add.self, add.total]).toEqual([45, 60]);
+    expect(hotMethods(profile)[0].name).toBe('Set>>add:');
+  });
+
+  it('lists its methods busiest first, each with its share of the time as a note', () => {
+    const { methods: found, notes } = answerMethods(profile);
+
+    expect(found.map((m) => m.selector)).toEqual(['add:', 'printString', 'rehash']);
+    expect(notes?.get('Set>>add:')?.text).toBe('45.0% self, 60.0% total');
+  });
+
+  it('is a table of methods with their shares, each opening its method', () => {
+    const { columns, rows } = answerTable(profile);
+
+    expect(columns).toEqual(['Method', 'Self %', 'Total %']);
+    expect(rows[0].cells).toEqual(['Set>>add:', '45.0', '60.0']);
+    expect(rows[0].opens).toMatchObject({ kind: 'method' });
+  });
+
+  it('draws its tree as a flame graph, naming each frame', () => {
+    const chart = answerChart(profile, 'flameGraph');
+
+    expect(chart?.type).toBe('flame');
+    expect(chart?.type === 'flame' && chart.nodes.map((n) => n.name)).toEqual([
+      'the profiled code',
+      'Set>>add:',
+      'Set>>rehash',
+      'Set>>add:',
+      'SmallInteger>>printString',
+    ]);
   });
 });

@@ -190,7 +190,7 @@ import {
   withGemstoneLanguage,
 } from './languageIds';
 import { provideDocumentFormattingEdits } from './formattingMiddleware';
-import { openExampleWorkspace, openWorkspace } from './workspace';
+import { openCodeWorkspace, openExampleWorkspace, openWorkspace } from './workspace';
 import { HeldDisplay } from './assistant/heldDisplay';
 import { AnswerData, AnswerStore, answerChart, answerClasses } from './assistant/answerFormats';
 import { ChartPanels } from './assistant/chartPanel';
@@ -3741,7 +3741,11 @@ export function activate(context: vscode.ExtensionContext) {
     );
     omniSearch.setQuestionSource(() => heldDisplay.question);
     const answers = new AnswerStore();
-    const charts = new ChartPanels({ openRow: (row) => omniSearch.openAnswerRow(row) });
+    const charts = new ChartPanels({
+      openRow: (row) => omniSearch.openAnswerRow(row),
+      openWorkspace: (name, code) =>
+        openCodeWorkspace(name, `"Profiled by the Jasper Assistant: ${name}"\n\n${code.trim()}\n`),
+    });
     const chartSource = () => {
       const session = sessionManager.getSelectedSession();
       return session ? loginLabel(session.login) : '';
@@ -3848,6 +3852,17 @@ export function activate(context: vscode.ExtensionContext) {
           if ('error' in outcome) throw new Error(outcome.error);
           return `Showing ${outcome.shownCount} rows ${as} ${where}.`;
         }, `Will show ${rows.length} rows ${as} ${where}, ${whenAnswered}.`);
+      },
+      showProfile: async (title, subtitle, profile, code) => {
+        const data: AnswerData = { kind: 'profile', title, subtitle, code, ...profile };
+        answers.remember(data);
+        const inTab = `in an editor tab titled "${title}"`;
+        const what = `a flame graph of ${profile.samples} samples (${profile.ms} ms)`;
+        return await heldDisplay.show(async () => {
+          const chart = answerChart(data, 'flameGraph');
+          if (chart) charts.show(chart, chartSource());
+          return `Showing ${what} ${inTab}.`;
+        }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
       },
       showClass: async (className, dictName) => {
         const where = `${className} in the GemStone Explorer, with its definition open`;

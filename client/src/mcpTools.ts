@@ -25,6 +25,12 @@ import { MethodNote, startingPointNotes, startingPoints } from './assistant/quer
 import { classesFromCode } from './assistant/queries/classesFromCode';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
 import { TABLE_ROW_LIMIT, tableFromCode } from './assistant/queries/tableFromCode';
+import { Profile, profileFromCode } from './assistant/queries/profileFromCode';
+import { hotMethods } from './assistant/answerFormats';
+
+function percentOf(part: number, whole: number): string {
+  return `${whole > 0 ? ((part / whole) * 100).toFixed(1) : '0'}%`;
+}
 import type { TableRow } from './assistant/answerFormats';
 import { checkExample } from './assistant/queries/checkExample';
 import { classMethodsCode } from './assistant/queries/classMethodsCode';
@@ -66,6 +72,13 @@ export interface McpUiHooks {
     rows: TableRow[],
     chart?: 'bar' | 'line',
     layout?: { subtitle?: string; orientation?: 'vertical' | 'horizontal' },
+  ): Promise<string>;
+  /** A profile's call tree as a flame graph, in a tab of its own. */
+  showProfile(
+    title: string,
+    subtitle: string | undefined,
+    profile: Profile,
+    code: string,
   ): Promise<string>;
   showClass(className: string, dictName?: string): Promise<string>;
   /** Open a new Workspace holding `code`, an example of using `className`. */
@@ -1113,6 +1126,57 @@ export function registerMcpTools(
           ),
       },
       async (args) => await showTableFromCode(args, 'line'),
+    );
+
+    server.tool(
+      'profile_in_jasper',
+      "Run Smalltalk under GemStone's sampling profiler and show where its time went as a flame " +
+        'graph in an editor tab of its own: each method as wide as its share of the samples, ' +
+        'stacked under what called it; the user can zoom into a method and open it. Use it when ' +
+        'the user asks why something is slow, where the time goes, or what an operation really ' +
+        'runs. `code` is Smalltalk run on the stone as the body of a block, as for ' +
+        'show_classes_in_search; it runs once, so make it do enough work to take at least a few ' +
+        'hundred milliseconds (loop it if needed), and keep it under 30 seconds, since the ' +
+        'session is busy until it ends. It must not commit or change data the user cares about. ' +
+        'Afterwards name the two or three methods where the most time goes, in a sentence or two.',
+      {
+        title: z
+          .string()
+          .min(1)
+          .describe('What was profiled, e.g. "Adding 100,000 strings to a Set"'),
+        code: z.string().min(1).describe('Smalltalk to profile'),
+        subtitle: z
+          .string()
+          .optional()
+          .describe('A few words on what the code does, shown under the title'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const profile = profileFromCode((code) => executeString(session, code), args.code);
+          if (profile.nodes.length === 0 || profile.samples === 0) {
+            return (
+              'The profiler took no samples, so nothing was shown: the code ran too quickly. ' +
+              'Repeat its work in a loop and profile it again.' +
+              (profile.error ? ` The code also signalled: ${profile.error}` : '')
+            );
+          }
+          const shown =
+            (await ui.showProfile(args.title, args.subtitle, profile, args.code)) +
+            ' Where the time went, as shares of all samples (itself / with what it calls): ' +
+            hotMethods(profile)
+              .slice(0, 8)
+              .map(
+                (h) =>
+                  `${h.name} ${percentOf(h.self, profile.samples)} / ${percentOf(h.total, profile.samples)}`,
+              )
+              .join('; ') +
+            '.';
+          return profile.error
+            ? `${shown} The code signalled an error part way, so this is only the run until then: ${profile.error}`
+            : shown;
+        })(),
     );
 
     server.tool(

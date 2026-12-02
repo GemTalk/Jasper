@@ -15,6 +15,9 @@ interface ChartApi {
     hidden: number[];
     logScale: boolean;
     steps: boolean;
+    flameRoot: number;
+    flameDown: boolean;
+    flameView: string;
   };
 }
 interface ChartGlobal {
@@ -301,5 +304,198 @@ describe('a count sampled over time', () => {
 
     expect(markers).toBe(0);
     expect(document.querySelectorAll('#plot .focus-dot')).toHaveLength(1);
+  });
+});
+
+describe('a flame graph', () => {
+  const frame = (depth: number, total: number, self: number, name: string, opens = true) => ({
+    depth,
+    total,
+    self,
+    receiver: '',
+    name,
+    ...(opens
+      ? {
+          method: {
+            dictName: 'Globals',
+            className: 'Set',
+            isMeta: false,
+            selector: 'add:',
+            category: 'x',
+            environmentId: 0,
+          },
+        }
+      : {}),
+  });
+  const profile: Chart = {
+    type: 'flame',
+    title: 'Filling a Set',
+    samples: 100,
+    ms: 50,
+    report: 'STATISTICAL SAMPLING RESULTS\n  60   60.00   Set >> add:',
+    code: '| s | s := Set new. 1 to: 100 do: [:i | s add: i]',
+    nodes: [
+      frame(0, 100, 10, 'the profiled code', false),
+      frame(1, 60, 20, 'Set>>add:'),
+      frame(2, 40, 40, 'Set>>rehash'),
+      frame(1, 30, 30, 'SmallInteger>>printString'),
+    ],
+  };
+  const frames = () => [...document.querySelectorAll<SVGGElement>('#plot .frame')];
+  const frameNamed = (name: string) =>
+    frames().find((f) => f.textContent?.startsWith(name.slice(0, 6)))!;
+  const y = (f: SVGGElement) => Number(f.querySelector('rect')!.getAttribute('y'));
+
+  beforeEach(() => mount(profile));
+
+  it('draws a frame per method, each as wide as its share of the samples', () => {
+    const widths = frames().map((f) => Number(f.querySelector('rect')!.getAttribute('width')));
+
+    expect(frames()).toHaveLength(4);
+    expect(widths[1] / (widths[0] + 2)).toBeCloseTo(0.6, 1);
+    expect(document.getElementById('flameTools')!.hidden).toBe(false);
+  });
+
+  it('hangs what a method calls under it, and stacks it on top from Bottom up', () => {
+    const down = y(frames()[1]) > y(frames()[0]);
+
+    button('[data-grow="up"]').click();
+
+    expect(down).toBe(true);
+    expect(y(frames()[1])).toBeLessThan(y(frames()[0]));
+  });
+
+  it('zooms into a method on a click, and back out from the path above the graph', () => {
+    frameNamed('Set>>add:').dispatchEvent(new MouseEvent('click'));
+    const zoomed = frames().length;
+
+    document.querySelector<SVGTextElement>('#plot .crumb')!.dispatchEvent(new MouseEvent('click'));
+
+    expect(zoomed).toBe(2);
+    expect(api.state().flameRoot).toBe(0);
+    expect(frames()).toHaveLength(4);
+  });
+
+  it('puts each frame’s share of the run after its name, when both fit', () => {
+    const label = (i: number) => frames()[i].querySelector('text')?.textContent;
+
+    expect(label(0)).toBe('the profiled code  100%');
+    expect(label(1)).toBe('Set>>add:  60%');
+  });
+
+  it('cuts the share before it cuts a name', () => {
+    Object.defineProperty(document.getElementById('plot')!, 'clientWidth', { value: 320 });
+
+    api.render();
+
+    const printString = frames().find((f) => f.textContent?.startsWith('SmallI'))!;
+    expect(printString.textContent).not.toContain('%');
+  });
+
+  it('opens a method on a double-click, and nothing for the profiled code', () => {
+    frames()[0].dispatchEvent(new MouseEvent('dblclick'));
+    frames()[1].dispatchEvent(new MouseEvent('dblclick'));
+
+    expect(posted.filter((m) => m.command === 'open')).toEqual([{ command: 'open', index: 1 }]);
+  });
+
+  it('gives a method’s share of the whole run, with what it calls and by itself', () => {
+    frames()[1].dispatchEvent(new MouseEvent('mousemove', { clientX: 5, clientY: 5 }));
+
+    const tip = document.getElementById('tip')!.textContent;
+    expect(tip).toContain('With what it calls60 (60%)');
+    expect(tip).toContain('In the method itself20 (20%)');
+  });
+});
+
+describe('the profiled code', () => {
+  const box = () => document.querySelector<HTMLDetailsElement>('#codeBox')!;
+  const profile: Chart = {
+    type: 'flame',
+    title: 'P',
+    samples: 10,
+    ms: 1,
+    code: 'Set new add: 3',
+    nodes: [{ depth: 0, total: 10, self: 10, receiver: '', name: 'the profiled code' }],
+  };
+
+  beforeEach(() => mount(profile));
+
+  it('shows above the graph, open, ready to open in a Workspace or copy', () => {
+    button('#openCode').click();
+    button('#copyCode').click();
+
+    expect([box().hidden, box().open]).toEqual([false, true]);
+    expect(document.getElementById('codeText')!.textContent).toBe('Set new add: 3');
+    expect(posted.map((m) => m.command)).toEqual(expect.arrayContaining(['openCode', 'copyCode']));
+  });
+
+  it('stays open when one of its buttons is pressed', () => {
+    button('#copyCode').click();
+
+    expect(box().open).toBe(true);
+  });
+
+  it('opens again on a double-click of the frame that stands for it', () => {
+    box().open = false;
+
+    document.querySelector('#plot .frame')!.dispatchEvent(new MouseEvent('dblclick'));
+
+    expect(box().open).toBe(true);
+  });
+
+  it('stays above the report too, and is not there for other charts', () => {
+    button('[data-view="report"]').click();
+    const beside = box().hidden;
+
+    mount(methods);
+
+    expect(beside).toBe(false);
+    expect(box().hidden).toBe(true);
+  });
+});
+
+describe('a profile’s report', () => {
+  const report = () => document.getElementById('report')!;
+
+  it('shows the profiler’s own report in place of the graph, and the graph again', () => {
+    mount({
+      type: 'flame',
+      title: 'P',
+      samples: 1,
+      ms: 1,
+      report: 'STATISTICAL SAMPLING RESULTS',
+      nodes: [{ depth: 0, total: 1, self: 1, receiver: '', name: 'the profiled code' }],
+    });
+
+    button('[data-view="report"]').click();
+    const shown = [report().hidden, document.getElementById('plot')!.hidden, report().textContent];
+    const saving = button('#savePng').hidden;
+    button('[data-view="graph"]').click();
+
+    expect(shown).toEqual([false, true, 'STATISTICAL SAMPLING RESULTS']);
+    expect(saving).toBe(true);
+    expect([report().hidden, document.getElementById('plot')!.hidden]).toEqual([true, false]);
+  });
+
+  it('starts every new chart on its graph', () => {
+    mount({
+      type: 'flame',
+      title: 'P',
+      samples: 1,
+      ms: 1,
+      nodes: [{ depth: 0, total: 1, self: 1, receiver: '', name: 'the profiled code' }],
+    });
+    button('[data-view="report"]').click();
+
+    api.onMessage({
+      data: {
+        command: 'chart',
+        chart: { type: 'flame', title: 'Q', samples: 1, ms: 1, nodes: [] },
+      },
+    });
+
+    expect(api.state().flameView).toBe('graph');
+    expect(report().hidden).toBe(true);
   });
 });

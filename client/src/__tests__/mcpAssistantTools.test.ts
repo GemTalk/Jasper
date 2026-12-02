@@ -37,6 +37,7 @@ function fakeUi(): McpUiHooks {
     showHierarchy: vi.fn(async () => 'hierarchy shown.'),
     showTrail: vi.fn(async () => 'trail shown.'),
     showTable: vi.fn(async () => 'table shown.'),
+    showProfile: vi.fn(async () => 'profile shown.'),
     showClass: vi.fn(async () => 'class shown'),
     showExample: vi.fn(async () => 'example shown'),
     maxMethods: () => 200,
@@ -58,6 +59,7 @@ const TABLE = /tableRows := \[/;
 const method = (cls: string, sel: string) => `UserGlobals\t${cls}\t0\t${sel}\taccessing\t0`;
 
 const UI_TOOLS = [
+  'profile_in_jasper',
   'show_bar_chart_in_jasper',
   'show_classes_in_search',
   'show_example_in_workspace',
@@ -211,5 +213,35 @@ describe("the assistant's tools that show answers in Jasper", () => {
 
     const [, columns, , chart] = vi.mocked(ui.showTable).mock.calls[0];
     expect([columns, chart]).toEqual([['Elements', 'Milliseconds'], 'line']);
+  });
+
+  it('show a profile of the code as a flame graph', async () => {
+    stoneAnswers([
+      [
+        /ProfMonitorTree/,
+        'PROFILE\t40\t12\t\n0\t40\t5\t\t\t0\t\t1\tExecBlock0\t\nREPORT\nSAMPLING RESULTS\n\n 40 100.00 Total',
+      ],
+    ]);
+
+    const result = await tools.get('profile_in_jasper')!({ title: 'Filling a Set', code: 'x' });
+
+    expect(result.content[0].text).toContain('the profiled code 12.5% / 100.0%');
+    const [title, , profile, code] = vi.mocked(ui.showProfile).mock.calls[0];
+    expect(code).toBe('x');
+    expect([title, profile.samples, profile.ms, profile.nodes.length]).toEqual([
+      'Filling a Set',
+      40,
+      12,
+      1,
+    ]);
+  });
+
+  it('say so, and show nothing, when the code ran too quickly to sample', async () => {
+    stoneAnswers([[/ProfMonitorTree/, 'PROFILE\t0\t0\t\n']]);
+
+    const result = await tools.get('profile_in_jasper')!({ title: 'Quick', code: 'x' });
+
+    expect(result.content[0].text).toContain('took no samples');
+    expect(ui.showProfile).not.toHaveBeenCalled();
   });
 });

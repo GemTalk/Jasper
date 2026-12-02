@@ -5,13 +5,17 @@ import { chartHtml } from './chartPage';
 export interface ChartPanelDeps {
   /** Open the class or method a bar stands for. */
   openRow(row: TableRow): Promise<void>;
+  /** Open `code` in a new Workspace named `name`. */
+  openWorkspace(name: string, code: string): Promise<void>;
 }
 
 type Inbound =
   | { command: 'ready' }
   | { command: 'open'; index: number }
   | { command: 'save'; format: 'svg' | 'png'; data: string }
-  | { command: 'saveFailed' };
+  | { command: 'saveFailed' }
+  | { command: 'openCode' }
+  | { command: 'copyCode' };
 
 interface OpenChart {
   panel: vscode.WebviewPanel;
@@ -76,12 +80,23 @@ export class ChartPanels {
         case 'ready':
           return this.post(entry);
         case 'open': {
-          const row = entry.chart.type === 'line' ? undefined : entry.chart.rows[m.index];
-          if (row?.opens) await this.deps.openRow({ cells: [row.label], opens: row.opens });
+          const opens = whatOpens(entry.chart, m.index);
+          if (opens) await this.deps.openRow({ cells: [], opens });
           return;
         }
         case 'save':
           return await save(entry.chart.title, m.format, m.data);
+        case 'openCode':
+          if (entry.chart.type === 'flame' && entry.chart.code) {
+            await this.deps.openWorkspace(entry.chart.title, entry.chart.code);
+          }
+          return;
+        case 'copyCode':
+          if (entry.chart.type === 'flame' && entry.chart.code) {
+            await vscode.env.clipboard.writeText(entry.chart.code);
+            void vscode.window.setStatusBarMessage('Copied the profiled code.', 3000);
+          }
+          return;
         case 'saveFailed':
           void vscode.window.showErrorMessage('Jasper could not draw the chart as a PNG image.');
           return;
@@ -102,4 +117,14 @@ async function save(title: string, format: 'svg' | 'png', data: string): Promise
   if (!uri) return;
   const bytes = format === 'svg' ? Buffer.from(data, 'utf8') : Buffer.from(data, 'base64');
   await vscode.workspace.fs.writeFile(uri, bytes);
+}
+
+/** What the bar or frame at `index` opens, if anything: a line chart's points open nothing. */
+function whatOpens(chart: Chart, index: number): TableRow['opens'] {
+  if (chart.type === 'line') return undefined;
+  if (chart.type === 'flame') {
+    const method = chart.nodes[index]?.method;
+    return method ? { kind: 'method', method } : undefined;
+  }
+  return chart.rows[index]?.opens;
 }

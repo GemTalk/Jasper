@@ -46,6 +46,7 @@ const GUI_TOOLS = [
   'mcp__jasper__show_table_in_jasper',
   'mcp__jasper__show_bar_chart_in_jasper',
   'mcp__jasper__show_line_chart_in_jasper',
+  'mcp__jasper__profile_in_jasper',
   'mcp__jasper__show_class_in_explorer',
   'mcp__jasper__show_example_in_workspace',
 ];
@@ -62,6 +63,7 @@ When one request creates several classes, show them instead with show_classes_in
 After creating classes and showing them, open one example with show_example_in_workspace, using the class the user would call first, and say the user can try it in that Workspace.
 When the user asks about a class hierarchy, superclasses or subclasses, show it with show_hierarchy_in_search rather than drawing it in chat.
 When the answer is rows of data to compare (counts, sizes, sessions, settings), show it with show_table_in_jasper rather than a table in chat; when the point is how big things are next to each other, use show_bar_chart_in_jasper, with the parts of a whole as separate columns; when it is how a number changes over time or with size, use show_line_chart_in_jasper.
+When the user asks why something is slow or where its time goes, profile it with profile_in_jasper rather than guessing.
 When the user asks how something works or where something happens, trace the real sends and show them with show_trail_in_search, titled for example "How an order is priced", one note per step.
 Keep answers short. When you show Smalltalk, use fenced code blocks.`;
 
@@ -235,7 +237,8 @@ export class AssistantPanel {
         await vscode.commands.executeCommand(`${OMNI_VIEW_ID}.focus`);
         return;
       case 'revealResults': {
-        const isChart = msg.format === 'barChart' || msg.format === 'lineChart';
+        const isChart =
+          msg.format === 'barChart' || msg.format === 'lineChart' || msg.format === 'flameGraph';
         if (msg.title && isChart && this.deps.revealChart(msg.title)) return;
         await vscode.commands.executeCommand(`${ASSISTANT_RESULTS_VIEW_ID}.focus`);
         if (msg.title) this.deps.selectAnswerTab(msg.title);

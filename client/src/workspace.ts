@@ -68,20 +68,25 @@ export async function openWorkspace(): Promise<void> {
 
 /** A new Workspace, `<Class> example`, holding an example the Jasper Assistant wrote. */
 export async function openExampleWorkspace(className: string, code: string): Promise<void> {
-  // Skip names a document still holds, not just open tabs, so the example never lands after
-  // the text of one that was closed or that hot exit restored.
-  const taken = [...openTabUris(), ...vscode.workspace.textDocuments.map((d) => d.uri.toString())];
-  const uri = nextUntitledUri(`${className} example`, '', taken);
-  const doc = await vscode.workspace.openTextDocument(uri);
-  if (doc.languageId !== SMALLTALK_LANGUAGE) {
-    await vscode.languages.setTextDocumentLanguage(doc, SMALLTALK_LANGUAGE);
-  }
   const header =
     `"Trying ${className}, an example from the Jasper Assistant. Put the cursor on an\n` +
     ` expression, then Display It (<${MOD_KEY}>+<K> then <D>) or Inspect It (<${MOD_KEY}>+<K> then <I>).\n` +
     ` Jasper has not run this example. Make sure you understand what ${className} does before\n you run it."\n\n`;
+  await openCodeWorkspace(`${className} example`, `${header}${code.trim()}\n`);
+}
+
+/** Open a new Workspace named `name` (or `name 2`, …) holding `text`. */
+export async function openCodeWorkspace(name: string, text: string): Promise<void> {
+  // Skip names a document still holds, not just open tabs, so the text never lands after
+  // the text of one that was closed or that hot exit restored.
+  const taken = [...openTabUris(), ...vscode.workspace.textDocuments.map((d) => d.uri.toString())];
+  const uri = nextUntitledUri(name, '', taken);
+  const doc = await vscode.workspace.openTextDocument(uri);
+  if (doc.languageId !== SMALLTALK_LANGUAGE) {
+    await vscode.languages.setTextDocumentLanguage(doc, SMALLTALK_LANGUAGE);
+  }
   const edit = new vscode.WorkspaceEdit();
-  edit.insert(uri, new vscode.Position(0, 0), `${header}${code.trim()}\n`);
+  edit.insert(uri, new vscode.Position(0, 0), text);
   await vscode.workspace.applyEdit(edit);
   await vscode.window.showTextDocument(doc, { preview: false });
 }

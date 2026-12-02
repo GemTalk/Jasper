@@ -15,8 +15,8 @@ export function chartHtml(): string {
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <style>
     body { margin: 0; padding: 16px 20px; background: var(--vscode-editor-background); color: var(--vscode-foreground); font-family: var(--vscode-font-family); font-size: 13px; }
-    #barTools, #lineTools { display: inline-flex; align-items: center; gap: 12px; }
-    #barTools[hidden], #lineTools[hidden] { display: none; }
+    #barTools, #lineTools, #flameTools { display: inline-flex; align-items: center; gap: 12px; }
+    #barTools[hidden], #lineTools[hidden], #flameTools[hidden] { display: none; }
     #toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px; }
     .seg { display: inline-flex; border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); border-radius: 4px; overflow: hidden; }
     .seg button, #toolbar > button { background: transparent; color: inherit; border: none; padding: 3px 10px; font: inherit; cursor: pointer; }
@@ -31,6 +31,16 @@ export function chartHtml(): string {
     #plot .opens { cursor: pointer; }
     #plot .legend-item { cursor: pointer; }
     #plot .crosshair { cursor: crosshair; }
+    #plot .frame, #plot .crumb { cursor: pointer; }
+    #report { margin: 0; padding: 10px 12px; overflow: auto; font-family: var(--vscode-editor-font-family, monospace); font-size: var(--vscode-editor-font-size, 12px); background: var(--vscode-textCodeBlock-background, transparent); border-radius: 4px; user-select: text; }
+    #growTools[hidden], #saveSvg[hidden], #savePng[hidden], #codeBox[hidden] { display: none; }
+    #codeBox { margin: 0 0 12px; border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); border-radius: 4px; }
+    #codeBox summary { display: flex; align-items: center; gap: 8px; padding: 4px 8px; cursor: pointer; color: var(--vscode-descriptionForeground); }
+    #codeBox .code-head { flex: 1; }
+    #codeBox summary button { background: transparent; color: var(--vscode-foreground); border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); border-radius: 4px; padding: 2px 10px; font: inherit; cursor: pointer; }
+    #codeBox summary button:hover { background: var(--vscode-toolbar-hoverBackground, #8882); }
+    #codeText { margin: 0; padding: 8px 12px; max-height: 12em; overflow: auto; border-top: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); font-family: var(--vscode-editor-font-family, monospace); font-size: var(--vscode-editor-font-size, 12px); user-select: text; }
+    #plot .crumb:hover { text-decoration: underline; }
     #tip { position: fixed; z-index: 10; min-width: 160px; max-width: 280px; padding: 8px 10px; border-radius: 4px; background: var(--vscode-editorHoverWidget-background, var(--vscode-editor-background)); color: var(--vscode-editorHoverWidget-foreground, inherit); border: 1px solid var(--vscode-editorHoverWidget-border, #8884); pointer-events: none; font-size: 12px; }
     .tip-head { font-weight: 600; margin-bottom: 4px; }
     .tip-line { display: grid; grid-template-columns: 12px 1fr auto; gap: 6px; align-items: center; }
@@ -58,11 +68,29 @@ export function chartHtml(): string {
       <span class="seg"><button type="button" id="steps" aria-pressed="false" title="Draw each change as a step, as a count sampled over time changes">Steps</button></span>
       <span class="seg"><button type="button" id="logScale" aria-pressed="false" title="Space the values by powers of ten, for numbers that grow fast">Log scale</button></span>
     </span>
+    <span id="flameTools" hidden>
+      <span class="seg" role="group" aria-label="Graph or the profiler's report">
+        <button type="button" data-view="graph" title="The flame graph">Graph</button>
+        <button type="button" data-view="report" title="The profiler's own printed report">Report</button>
+      </span>
+      <span class="seg" id="growTools" role="group" aria-label="Which way the graph grows">
+        <button type="button" data-grow="down" title="The run at the top, what it calls below it, read like a call stack">Top down</button>
+        <button type="button" data-grow="up" title="The run at the bottom, what it calls above it, as a classic flame graph">Bottom up</button>
+      </span>
+    </span>
     <span class="spacer"></span>
     <button type="button" id="savePng" title="Save the chart as a PNG image">Save PNG</button>
     <button type="button" id="saveSvg" title="Save the chart as an SVG image">Save SVG</button>
   </div>
+  <details id="codeBox" open hidden>
+    <summary><span class="code-head">Profiled code</span>
+      <button type="button" id="openCode" title="Open the profiled code in a new Workspace">Open in Workspace</button>
+      <button type="button" id="copyCode" title="Copy the profiled code, to change it or paste it into the chat">Copy</button>
+    </summary>
+    <pre id="codeText"></pre>
+  </details>
   <div id="plot"></div>
+  <pre id="report" hidden></pre>
   <div id="tip" role="tooltip" hidden></div>
   <script nonce="${nonce}">${chartViewJs}</script>
 </body>

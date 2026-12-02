@@ -3,6 +3,7 @@ import type { MethodSearchResult } from '../queries/methodSearch';
 import { MethodNote, methodNoteKey } from './queries/startingPoints';
 import type { FoundStep } from './queries/trail';
 import { ClassChain, hierarchyTree } from './queries/hierarchy';
+import { Profile, ProfileNode, profileNodeName } from './queries/profileFromCode';
 
 /** What one of the Jasper Assistant's list tools found, kept so it can be shown again another way. */
 export type AnswerData =
@@ -23,6 +24,7 @@ export type AnswerData =
       chains?: readonly ClassChain[];
     }
   | { kind: 'trail'; title: string; steps: readonly FoundStep[] }
+  | ({ kind: 'profile'; title: string; subtitle?: string; code?: string } & Profile)
   | {
       kind: 'table';
       title: string;
@@ -43,7 +45,15 @@ export interface TableRow {
 }
 
 export type AnswerFormat =
-  'list' | 'byClass' | 'hierarchy' | 'trail' | 'table' | 'barChart' | 'lineChart' | 'text';
+  | 'list'
+  | 'byClass'
+  | 'hierarchy'
+  | 'trail'
+  | 'table'
+  | 'barChart'
+  | 'lineChart'
+  | 'flameGraph'
+  | 'text';
 
 export const FORMAT_LABELS: Record<AnswerFormat, string> = {
   list: 'List',
@@ -53,6 +63,7 @@ export const FORMAT_LABELS: Record<AnswerFormat, string> = {
   table: 'Table',
   barChart: 'Bar Chart',
   lineChart: 'Line Chart',
+  flameGraph: 'Flame Graph',
   text: 'Text in Chat',
 };
 
@@ -67,7 +78,8 @@ export type AnswerKind =
   | 'trail'
   | 'table'
   | 'barChart'
-  | 'lineChart';
+  | 'lineChart'
+  | 'profile';
 
 export function answerKind(data: AnswerData): AnswerKind {
   if (data.kind === 'classes') {
@@ -89,6 +101,7 @@ export const SUGGESTED_FORMATS: Record<AnswerKind, AnswerFormat[]> = {
   table: ['table', 'barChart', 'text'],
   barChart: ['barChart', 'table', 'text'],
   lineChart: ['lineChart', 'table', 'barChart', 'text'],
+  profile: ['flameGraph', 'table', 'barChart', 'text'],
 };
 
 export function defaultFormat(data: AnswerData): AnswerFormat {
@@ -118,6 +131,7 @@ export function formatMenu(): Record<
 export function needsAssistant(data: AnswerData, format: AnswerFormat): boolean {
   if (format === 'barChart') return answerBars(data) === undefined;
   if (format === 'lineChart') return answerLine(data) === undefined;
+  if (format === 'flameGraph') return data.kind !== 'profile';
   const wantsMethods = format === 'trail' || format === 'byClass';
   if (data.kind === 'table') {
     if (format === 'table' || format === 'text') return false;
@@ -141,6 +155,9 @@ const HOW_TO_SHOW: Partial<Record<AnswerFormat, string>> = {
   lineChart:
     'as a line chart with show_line_chart_in_jasper: how a number about these changes, over ' +
     'time or as something grows, that helps answer the question it came from',
+  flameGraph:
+    'as a flame graph with profile_in_jasper: profile code that exercises these, the way the ' +
+    'question it came from is about',
 };
 
 /** What the assistant is told, in front of the user's request, to show `data` as `format`. */
@@ -168,6 +185,20 @@ export function answerMethods(data: AnswerData): {
     return {
       methods: data.rows.flatMap((r) => (r.opens?.kind === 'method' ? [r.opens.method] : [])),
     };
+  }
+  if (data.kind === 'profile') {
+    const notes = new Map<string, MethodNote>();
+    const methods: MethodSearchResult[] = [];
+    for (const hot of hotMethods(data)) {
+      const m = hot.method;
+      if (!m) continue;
+      const key = methodNoteKey(m.className, m.isMeta, m.selector);
+      if (notes.has(key)) continue;
+      const text = `${percent(hot.self, data.samples)} self, ${percent(hot.total, data.samples)} total`;
+      notes.set(key, { text, tip: text });
+      methods.push(m);
+    }
+    return { methods, notes };
   }
   if (data.kind === 'trail') {
     const notes = new Map<string, MethodNote>();
@@ -207,6 +238,15 @@ function classOf(m: MethodSearchResult): ClassNameEntry {
 /** The answer as a table: its own, or one made from its methods or classes, a row each. */
 export function answerTable(data: AnswerData): { columns: string[]; rows: TableRow[] } {
   if (data.kind === 'table') return { columns: [...data.columns], rows: [...data.rows] };
+  if (data.kind === 'profile') {
+    return {
+      columns: ['Method', 'Self %', 'Total %'],
+      rows: hotMethods(data).map((h) => ({
+        cells: [h.name, share(h.self, data.samples), share(h.total, data.samples)],
+        ...(h.method ? { opens: { kind: 'method' as const, method: h.method } } : {}),
+      })),
+    };
+  }
   if (data.kind === 'trail') {
     return {
       columns: ['Step', 'Method', 'Note'],
@@ -299,7 +339,54 @@ export interface LineChart {
   rows: { label: string; x?: number; values: (number | null)[] }[];
 }
 
-export type Chart = BarChart | LineChart;
+/** A flame graph: the call tree of a profile, each method as wide as its share of the samples. */
+export interface FlameChart {
+  type: 'flame';
+  title: string;
+  subtitle?: string;
+  samples: number;
+  ms: number;
+  /** The profiler's own printed report, shown in place of the graph from its toggle. */
+  report?: string;
+  /** The Smalltalk that was profiled. */
+  code?: string;
+  nodes: (Pick<ProfileNode, 'depth' | 'total' | 'self' | 'receiver'> & {
+    name: string;
+    method?: MethodSearchResult;
+  })[];
+}
+
+export type Chart = BarChart | LineChart | FlameChart;
+
+/** A profile's methods, the busiest first, its blocks apart from their methods. `self` adds up a
+ *  method's own samples on every path; `total` counts a sample once however deep it recursed. */
+export function hotMethods(
+  p: Profile,
+): { name: string; self: number; total: number; method?: MethodSearchResult }[] {
+  const byName = new Map<
+    string,
+    { name: string; self: number; total: number; method?: MethodSearchResult }
+  >();
+  const path: string[] = [];
+  for (const n of p.nodes) {
+    path.length = n.depth;
+    const name = profileNodeName(n);
+    const hot = byName.get(name) ?? { name, self: 0, total: 0, method: n.method };
+    hot.self += n.self;
+    if (!path.includes(name)) hot.total += n.total;
+    byName.set(name, hot);
+    path.push(name);
+  }
+  return [...byName.values()].sort((a, b) => b.self - a.self || b.total - a.total);
+}
+
+function share(part: number, whole: number): string {
+  return whole > 0 ? ((part / whole) * 100).toFixed(1) : '0';
+}
+
+function percent(part: number, whole: number): string {
+  return `${share(part, whole)}%`;
+}
 
 /** A cell as a time in milliseconds, or undefined. A stone prints a DateAndTime with microseconds,
  *  which Date.parse refuses, so the fraction is cut to milliseconds first. */
@@ -382,6 +469,16 @@ function isTotalColumn(
  *  each side. Undefined when there is nothing to count. */
 export function answerBars(data: AnswerData): BarChart | undefined {
   if (data.kind === 'table') return tableBars(data);
+  if (data.kind === 'profile') {
+    const { columns, rows } = answerTable(data);
+    return tableBars({
+      kind: 'table',
+      title: data.title,
+      subtitle: '% of samples in each method itself',
+      columns,
+      rows: rows.slice(0, 30),
+    });
+  }
   const { methods } = answerMethods(data);
   if (methods.length === 0) return undefined;
   const counts = new Map<string, [number, number]>();
@@ -451,6 +548,25 @@ function tableBars(data: Extract<AnswerData, { kind: 'table' }>): BarChart | und
 export function answerChart(data: AnswerData, format: AnswerFormat): Chart | undefined {
   if (format === 'barChart') return answerBars(data);
   if (format === 'lineChart') return answerLine(data);
+  if (format === 'flameGraph' && data.kind === 'profile') {
+    return {
+      type: 'flame',
+      title: data.title,
+      subtitle: data.subtitle,
+      samples: data.samples,
+      ms: data.ms,
+      ...(data.report ? { report: data.report } : {}),
+      ...(data.code ? { code: data.code } : {}),
+      nodes: data.nodes.map((n) => ({
+        depth: n.depth,
+        total: n.total,
+        self: n.self,
+        receiver: n.receiver,
+        name: profileNodeName(n),
+        ...(n.method ? { method: n.method } : {}),
+      })),
+    };
+  }
   return undefined;
 }
 
@@ -476,7 +592,17 @@ function withNote(text: string, note: string | undefined): string {
 /** The answer as Markdown for the chat, with each method written so the chat makes it a link. */
 export function answerText(data: AnswerData): string {
   const lines = [`**${data.title}**`, ''];
-  if (data.kind === 'table') {
+  if (data.kind === 'profile') {
+    const hot = hotMethods(data);
+    lines.push(`${data.samples} samples in ${data.ms} ms. Where the time goes, busiest first:`, '');
+    hot.slice(0, 15).forEach((h, i) => {
+      const name = h.method ? `\`${h.name}\`` : h.name;
+      lines.push(
+        `${i + 1}. ${name} — ${percent(h.self, data.samples)} itself, ${percent(h.total, data.samples)} with what it calls`,
+      );
+    });
+    if (hot.length > 15) lines.push('', `…and ${hot.length - 15} more methods.`);
+  } else if (data.kind === 'table') {
     lines.push(...markdownTable(data.columns, data.rows));
   } else if (data.kind === 'trail') {
     data.steps.forEach((s, i) => {

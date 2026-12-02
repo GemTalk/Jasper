@@ -30,11 +30,13 @@ function lastPanel() {
 describe('the chart tabs', () => {
   let openRow: ReturnType<typeof vi.fn<(row: TableRow) => Promise<void>>>;
   let charts: ChartPanels;
+  let openWorkspace: ReturnType<typeof vi.fn<(name: string, code: string) => Promise<void>>>;
 
   beforeEach(() => {
     vi.clearAllMocks();
     openRow = vi.fn(async () => {});
-    charts = new ChartPanels({ openRow });
+    openWorkspace = vi.fn(async () => {});
+    charts = new ChartPanels({ openRow, openWorkspace });
   });
 
   it('opens a chart in an editor tab named by its title, and sends it once the page is ready', async () => {
@@ -80,5 +82,55 @@ describe('the chart tabs', () => {
 
     expect(charts.reveal('Methods per class')).toBe(true);
     expect(charts.reveal('Something else')).toBe(false);
+  });
+
+  it('opens the method a double-clicked frame of a flame graph stands for', async () => {
+    const method = {
+      dictName: 'Globals',
+      className: 'Set',
+      isMeta: false,
+      selector: 'add:',
+      category: 'x',
+      environmentId: 0,
+    };
+    charts.show(
+      {
+        type: 'flame',
+        title: 'Profile',
+        samples: 10,
+        ms: 5,
+        nodes: [
+          { depth: 0, total: 10, self: 2, receiver: '', name: 'the profiled code' },
+          { depth: 1, total: 8, self: 8, receiver: '', name: 'Set>>add:', method },
+        ],
+      },
+      's',
+    );
+
+    await lastPanel().send({ command: 'open', index: 0 });
+    await lastPanel().send({ command: 'open', index: 1 });
+
+    expect(openRow).toHaveBeenCalledTimes(1);
+    expect(openRow.mock.calls[0][0]).toMatchObject({ opens: { kind: 'method', method } });
+  });
+
+  it('opens the profiled code in a Workspace, or copies it', async () => {
+    charts.show(
+      {
+        type: 'flame',
+        title: 'Filling a Set',
+        samples: 1,
+        ms: 1,
+        code: 'Set new add: 3',
+        nodes: [],
+      },
+      's',
+    );
+
+    await lastPanel().send({ command: 'openCode' });
+    await lastPanel().send({ command: 'copyCode' });
+
+    expect(openWorkspace).toHaveBeenCalledWith('Filling a Set', 'Set new add: 3');
+    expect(vscode.env.clipboard.writeText).toHaveBeenCalledWith('Set new add: 3');
   });
 });
