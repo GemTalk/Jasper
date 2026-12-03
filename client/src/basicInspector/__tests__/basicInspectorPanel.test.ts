@@ -69,6 +69,12 @@ import { autoCommitAfterWrite } from '../../autoCommit/autoCommitRunner';
 import { forgetSession as forgetSessionPins } from '../../exportSetPins';
 import type { ActiveSession } from '../../sessionManager';
 import { fakeActiveSession, startNonBlockingCall } from '../../__tests__/fakeActiveSession';
+import {
+  exchangeUntilQuiet,
+  hoverRulesFor,
+  loadServedPage,
+  type ServedPage,
+} from '../../__tests__/servedWebviewPage';
 
 /**
  * The panel host: what it asks the stone for, what it posts back, and the
@@ -1009,5 +1015,52 @@ describe('the panel title and lifetime', () => {
     inspector.close();
 
     expect(panel.dispose).toHaveBeenCalled();
+  });
+});
+
+describe('a row you can drill into', () => {
+  function servedPageShowingSlots(): ServedPage {
+    vi.mocked(queries.fetchSlots).mockReturnValue([
+      { label: 'balance', value: '42', oop: '900', className: 'SmallInteger', index: 1 },
+    ]);
+    open();
+    const page = loadServedPage(panel.webview.html);
+
+    exchangeUntilQuiet(page, send, panel.webview.postMessage);
+
+    return page;
+  }
+
+  function cellsOfFirstRow(page: ServedPage): HTMLTableCellElement[] {
+    return Array.from(page.document.querySelectorAll('table.rows tr[data-row="0"] td'));
+  }
+
+  it('shows a pointer over every cell, not a text caret', () => {
+    const page = servedPageShowingSlots();
+
+    const cells = cellsOfFirstRow(page);
+
+    expect(cells.length).toBeGreaterThan(0);
+    for (const td of cells) expect(page.window.getComputedStyle(td).cursor).toBe('pointer');
+  });
+
+  it('highlights under the mouse', () => {
+    const page = servedPageShowingSlots();
+
+    const [td] = cellsOfFirstRow(page);
+
+    expect(hoverRulesFor(page, td).some((r) => r.style.background !== '')).toBe(true);
+  });
+
+  it('keeps a text caret in the editor that opens over a value', () => {
+    const page = servedPageShowingSlots();
+    const [, value] = cellsOfFirstRow(page);
+    const doc = page.document;
+
+    value.dispatchEvent(new page.window.MouseEvent('contextmenu', { bubbles: true }));
+    (doc.querySelector('#rowCtxMenu [data-action="edit"]') as HTMLElement).click();
+
+    const input = value.querySelector('.row-editor')!;
+    expect(page.window.getComputedStyle(input).cursor).toBe('text');
   });
 });

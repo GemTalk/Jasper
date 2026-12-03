@@ -50,6 +50,12 @@ import { SystemBrowser } from '../../systemBrowser';
 import { EnhancedInspector } from '../enhancedInspector';
 import { ActiveSession } from '../../sessionManager';
 import { fakeActiveSession } from '../../__tests__/fakeActiveSession';
+import {
+  exchangeUntilQuiet,
+  hoverRulesFor,
+  loadServedPage,
+  type ServedPage,
+} from '../../__tests__/servedWebviewPage';
 
 // ── Mock panel factory ─────────────────────────────────────────────────────
 // Each panel is self-contained: its own postMessage, title, and sendMessage.
@@ -57,11 +63,17 @@ import { fakeActiveSession } from '../../__tests__/fakeActiveSession';
 function makeMockPanel() {
   const postMessage = vi.fn();
   let title = '';
+  let html = '';
   let messageHandler: ((msg: unknown) => void) | undefined;
 
   const panel = {
     webview: {
-      set html(_: string) {},
+      get html() {
+        return html;
+      },
+      set html(v: string) {
+        html = v;
+      },
       postMessage,
       onDidReceiveMessage(cb: (msg: unknown) => void) {
         messageHandler = cb;
@@ -85,6 +97,9 @@ function makeMockPanel() {
     },
     get title() {
       return title;
+    },
+    get html() {
+      return html;
     },
     sendMessage(msg: unknown) {
       messageHandler!(msg);
@@ -728,5 +743,58 @@ describe('EnhancedInspector', () => {
       expect(vscode.window.showWarningMessage).toHaveBeenCalled();
       expect(SystemBrowser.navigateBeside).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('a row you can drill into', () => {
+  const ROWS = JSON.stringify([
+    { nodeId: 1, nodeValue: { columnValues: [{ itemText: '1' }, { itemText: '42' }] } },
+  ]);
+
+  function servedPageShowingItems(): ServedPage {
+    vi.mocked(queries.getEnhancedInspectorViewSpecs).mockReturnValue([
+      {
+        methodSelector: 'gtItemsFor:',
+        title: 'Items',
+        viewName: 'GtPhlowColumnedListViewSpecification',
+        columnSpecifications: [{ title: 'Index' }, { title: 'Value' }],
+      },
+    ] as unknown as ReturnType<typeof queries.getEnhancedInspectorViewSpecs>);
+    vi.mocked(queries.fetchEnhancedInspectorListData).mockReturnValue(ROWS);
+    setup();
+    const page = loadServedPage(mock.html);
+
+    exchangeUntilQuiet(page, mock.sendMessage, mock.postMessage);
+
+    return page;
+  }
+
+  function cellsOfFirstRow(page: ServedPage): HTMLTableCellElement[] {
+    return Array.from(page.document.querySelectorAll('.ei-table tr[data-nodeid="1"] td'));
+  }
+
+  it('shows a pointer over every cell, not a text caret', () => {
+    const page = servedPageShowingItems();
+
+    const cells = cellsOfFirstRow(page);
+
+    expect(cells).toHaveLength(2);
+    for (const td of cells) expect(page.window.getComputedStyle(td).cursor).toBe('pointer');
+  });
+
+  it('highlights under the mouse', () => {
+    const page = servedPageShowingItems();
+
+    const [td] = cellsOfFirstRow(page);
+
+    expect(hoverRulesFor(page, td).some((r) => r.style.background !== '')).toBe(true);
+  });
+
+  it('leaves the column titles without a pointer', () => {
+    const page = servedPageShowingItems();
+
+    const [th] = Array.from(page.document.querySelectorAll('.ei-table th'));
+
+    expect(page.window.getComputedStyle(th).cursor).not.toBe('pointer');
   });
 });

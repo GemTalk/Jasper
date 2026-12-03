@@ -954,6 +954,8 @@ export class BasicInspector {
       padding: 2px 6px; border-bottom: 1px solid var(--vscode-list-hoverBackground);
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 0;
     }
+    /* Every row drills in on double-click; the pointer says so. */
+    table.rows tr[data-row] td { cursor: pointer; }
     table.rows tr:hover td { background: var(--vscode-list-hoverBackground); }
     table.rows tr.selected td { background: var(--vscode-list-inactiveSelectionBackground); }
     .cell-label { font-family: var(--vscode-editor-font-family); width: 30%; }
@@ -970,6 +972,8 @@ export class BasicInspector {
     .load-more-row td { padding: 4px 8px; color: var(--vscode-textLink-foreground); cursor: pointer; font-style: italic; }
     .load-more-row:hover td { text-decoration: underline; }
     .row-editor {
+      /* It would otherwise inherit the row's pointer. */
+      cursor: text;
       width: 100%; font-family: var(--vscode-editor-font-family);
       font-size: var(--vscode-editor-font-size);
       background: var(--vscode-input-background); color: var(--vscode-input-foreground);
