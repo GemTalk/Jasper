@@ -756,7 +756,8 @@ export function answerChart(data: AnswerData, format: AnswerFormat): Chart | und
 export const TEXT_TABLE_ROWS = 100;
 
 function markdownTable(columns: readonly string[], rows: readonly TableRow[]): string[] {
-  const cell = (text: string) => text.replace(/\|/g, '\\|');
+  // Backslashes first, so a cell's own `\|` cannot turn into an escaped bar or a cell break.
+  const cell = (text: string) => text.replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
   const line = (cells: readonly string[]) => `| ${cells.map(cell).join(' | ')} |`;
   const shown = rows.slice(0, TEXT_TABLE_ROWS);
   return [

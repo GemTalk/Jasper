@@ -2,6 +2,7 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
+import { answerText } from '../answerFormats';
 
 beforeAll(() => {
   new Function(fs.readFileSync(path.resolve(__dirname, '../assistantView.js'), 'utf8'))();
@@ -388,6 +389,31 @@ describe('a table in the chat', () => {
     const table = document.querySelector('#log table')!;
     expect([...table.querySelectorAll('th')].map((c) => c.textContent)).toEqual(['Scope', 'Value']);
     expect([...table.querySelectorAll('td')].map((c) => c.textContent)).toEqual(['Stone', 'a | b']);
+  });
+  it('shows every cell Jasper writes exactly, whatever backslashes and bars it holds', () => {
+    mount();
+    const cells = ['C:\\temp\\', 'a\\|b', 'x|y', '\\\\', 'plain'];
+
+    post({
+      command: 'shown',
+      text: answerText({
+        kind: 'table',
+        title: 'Awkward cells',
+        columns: ['Value'],
+        rows: cells.map((c) => ({ cells: [c] })),
+      }),
+    });
+
+    const shown = [...document.querySelectorAll('#log table td')].map((c) => c.textContent);
+    expect(shown).toEqual(cells);
+  });
+
+  it('keeps a backslash that escapes nothing, as Markdown does', () => {
+    mount();
+
+    post({ command: 'shown', text: '| Path |\n| --- |\n| a\\b |' });
+
+    expect(document.querySelector('#log table td')!.textContent).toBe('a\\b');
   });
 });
 

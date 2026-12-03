@@ -130,13 +130,25 @@
       .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   }
 
-  /** A markdown table's cells: split on the bars no backslash escapes. */
+  /** A markdown table row's cells. A backslash escapes the `|` or `\\` after it, as in Markdown;
+   *  before anything else it is an ordinary character. */
   function tableCells(line) {
-    return line
-      .replace(/^\|/, '')
-      .replace(/\|$/, '')
-      .split(/(?<!\\)\|/)
-      .map((c) => c.trim().replace(/\\\|/g, '|'));
+    const cells = [];
+    let cell = '';
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '\\' && (line[i + 1] === '|' || line[i + 1] === '\\')) {
+        cell += line[++i];
+      } else if (ch === '|') {
+        cells.push(cell);
+        cell = '';
+      } else {
+        cell += ch;
+      }
+    }
+    cells.push(cell);
+    // The row's own leading and trailing bars leave an empty cell at each end.
+    return cells.slice(1, -1).map((c) => c.trim());
   }
 
   function renderTable(lines) {
