@@ -582,4 +582,58 @@ describe('a timeline', () => {
     expect(document.getElementById('barTools')!.hidden).toBe(true);
     expect(document.getElementById('lineTools')!.hidden).toBe(true);
   });
+  it('gives every lane its full name on hover, however short its column', () => {
+    const titles = [...document.querySelectorAll('#plot svg > text > title')].map(
+      (t) => t.textContent,
+    );
+
+    expect(titles).toEqual(['Session 4', 'Session 7']);
+  });
+
+  it('widens the names column as its edge is dragged, and fits it to the names on double-click', () => {
+    const edge = () => document.querySelector<SVGRectElement>('#plot .lane-resize')!;
+    const at = () => Number(edge().getAttribute('x'));
+    const before = at();
+
+    edge().dispatchEvent(new MouseEvent('mousedown', { clientX: 100 }));
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 180 }));
+    document.dispatchEvent(new MouseEvent('mouseup'));
+    const dragged = at();
+    edge().dispatchEvent(new MouseEvent('dblclick'));
+
+    expect(dragged).toBe(before + 80);
+    expect(at()).toBe(before);
+  });
+
+  it('shows how long each step took when every event is the same kind', () => {
+    mount({
+      ...locks,
+      series: [],
+      lanes: ['1 build', '2 sort', '3 sum'],
+      events: [
+        { lane: 0, label: 'step', start: 0, end: 4000, series: 0, details: [] },
+        { lane: 1, label: 'step', start: 4000, end: 7500, series: 0, details: [] },
+        { lane: 2, label: 'step', start: 7500, end: 7502, series: 0, details: [] },
+      ],
+    });
+
+    const said = events().map((g) => g.querySelector('text')?.textContent);
+    expect(said).toEqual(['4 s', '3.5 s', '2 ms']);
+  });
+
+  it('heads the tip with the step it shows when every event is the same kind', () => {
+    mount({
+      ...locks,
+      series: [],
+      lanes: ['1 build', '2 sort'],
+      events: [
+        { lane: 0, label: 'step', start: 0, end: 4000, series: 0, details: [] },
+        { lane: 1, label: 'step', start: 4000, end: 7500, series: 0, details: [] },
+      ],
+    });
+
+    events()[1].dispatchEvent(new MouseEvent('mousemove'));
+
+    expect(document.querySelector('#tip .tip-head')!.textContent).toBe('2 sort');
+  });
 });

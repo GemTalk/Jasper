@@ -120,6 +120,8 @@
     var flameDown = true;
     // Whether a profile shows its graph or the profiler's own printed report.
     var flameView = 'graph';
+    // A timeline's lane-name column, once the user drags its edge: null sizes it to the names.
+    var laneWidth = null;
     var reportEl = doc.getElementById('report');
     var codeBox = doc.getElementById('codeBox');
 
@@ -761,7 +763,12 @@
         hi = Math.max(hi, e.end === undefined ? e.start : e.end);
       });
       if (!(hi > lo)) hi = lo + (chart.timeKind === 'time' ? 1000 : 1);
-      var laneW = Math.min(200, 16 + CHAR * longest(chart.lanes));
+      var widest = Math.max(120, c.width - legendW - 176);
+      var laneW =
+        laneWidth === null
+          ? Math.min(Math.max(200, Math.floor(c.width * 0.3)), 16 + CHAR * longest(chart.lanes))
+          : laneWidth;
+      laneW = Math.max(60, Math.min(widest, laneW));
       var plotX = laneW;
       var plotW = Math.max(120, c.width - legendW - plotX - 16);
       // A moment at either end keeps its whole diamond inside the plot.
@@ -774,6 +781,8 @@
       var rowH = 22;
       var barH = 16;
       var slot = [];
+      var ends = [];
+      var firsts = [];
       var laneRows = chart.lanes.map(function () {
         return [];
       });
@@ -785,8 +794,10 @@
         var k = 0;
         // Touching is not overlapping: a lock taken as the wait for it ends stays on one row.
         while (k < rows.length && rows[k] > x0 + 0.5) k++;
+        firsts[i] = rows[k] === undefined;
         rows[k] = x1;
         slot[i] = k;
+        ends[i] = x1;
       });
       var laneTop = [];
       var y = plotTop + 24;
@@ -842,9 +853,48 @@
             axis,
           );
         }
-        text(svg, 0, top + Math.min(h, rowH) / 2 + 4, clip(lane, Math.floor((laneW - 12) / CHAR)), {
-          fill: c.ink,
-        });
+        var name = text(
+          svg,
+          0,
+          top + Math.min(h, rowH) / 2 + 4,
+          clip(lane, Math.floor((laneW - 12) / CHAR)),
+          { fill: c.ink },
+        );
+        el('title', {}, name).textContent = lane;
+      });
+
+      // Dragging the column's edge widens it; a double-click sizes it to the names again.
+      var edge = el(
+        'rect',
+        {
+          class: 'lane-resize',
+          x: laneW - 8,
+          y: plotTop,
+          width: 8,
+          height: plotBottom - plotTop,
+          fill: 'transparent',
+          style: 'cursor: col-resize',
+        },
+        svg,
+      );
+      el('title', {}, edge).textContent = 'Drag to widen the names; double-click to fit them';
+      edge.addEventListener('mousedown', function (down) {
+        down.preventDefault();
+        var from = down.clientX;
+        var move = function (ev) {
+          laneWidth = Math.max(60, Math.min(widest, laneW + ev.clientX - from));
+          render();
+        };
+        var up = function () {
+          doc.removeEventListener('mousemove', move);
+          doc.removeEventListener('mouseup', up);
+        };
+        doc.addEventListener('mousemove', move);
+        doc.addEventListener('mouseup', up);
+      });
+      edge.addEventListener('dblclick', function () {
+        laneWidth = null;
+        render();
       });
 
       var marks = el('g', {}, svg);
@@ -893,9 +943,32 @@
             { x: x, y: top, width: w, height: barH, rx: Math.min(4, w / 2), fill: color },
             g,
           );
+          // With one kind of event its name says nothing; how long each took is what to compare.
+          var took = duration(e.end - e.start);
+          var said = chart.series.length > 1 ? e.label + ' \u00b7 ' + took : took;
           var room = Math.floor((w - 8) / CHAR);
-          if (room >= 3) {
-            text(g, x + 4, top + 12, clip(e.label, room), { fill: '#ffffff', 'font-size': 11.5 });
+          if (room >= said.length) {
+            text(g, x + 4, top + 12, said, { fill: '#ffffff', 'font-size': 11.5 });
+          } else {
+            // Too short to hold it: the time goes just past either end, where nothing else on its
+            // row is in the way.
+            var last = laneRows[e.lane][slot[i]] === ends[i];
+            var outside = Math.floor((plotX + plotW - (x + w) - 6) / CHAR);
+            var before = Math.floor((x - plotX - 6) / CHAR);
+            if (last && outside >= took.length) {
+              text(g, x + w + 4, top + 12, took, { fill: c.muted, 'font-size': 11.5 });
+            } else if (firsts[i] && before >= took.length) {
+              text(g, x - 4, top + 12, took, {
+                fill: c.muted,
+                'font-size': 11.5,
+                'text-anchor': 'end',
+              });
+            } else if (room >= 3) {
+              text(g, x + 4, top + 12, clip(chart.series.length > 1 ? e.label : took, room), {
+                fill: '#ffffff',
+                'font-size': 11.5,
+              });
+            }
           }
           if (w < 10) {
             el(
@@ -973,9 +1046,11 @@
       tipEl.textContent = '';
       var head = doc.createElement('div');
       head.className = 'tip-head';
-      head.textContent = e.label;
+      // With one kind of event, its lane is what names it.
+      var oneKind = chart.series.length < 2;
+      head.textContent = oneKind ? chart.lanes[e.lane] : e.label;
       tipEl.appendChild(head);
-      var lines = [[chart.laneColumn || 'Lane', chart.lanes[e.lane]]];
+      var lines = oneKind ? [] : [[chart.laneColumn || 'Lane', chart.lanes[e.lane]]];
       if (e.end === undefined) {
         lines.push(['At', at(e.start)]);
       } else {
@@ -1621,6 +1696,7 @@
         doc.getElementById('barTools').hidden = true;
         doc.getElementById('lineTools').hidden = true;
         hidden = {};
+        laneWidth = null;
         render();
         return;
       }
