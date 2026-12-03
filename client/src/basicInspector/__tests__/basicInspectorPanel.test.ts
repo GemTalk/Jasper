@@ -29,13 +29,40 @@ vi.mock('vscode', () => ({
   ViewColumn: { Beside: 2 },
 }));
 
-vi.mock('../../browserQueries', () => ({ executeFetchString: vi.fn(() => '') }));
+vi.mock('../../browserQueries', () => ({
+  executeFetchString: vi.fn(() => ''),
+  queuedNbQueryExecutorUsing: vi.fn(() => vi.fn()),
+}));
 vi.mock('../../gciLog', () => ({ logError: vi.fn() }));
 vi.mock('../../autoCommit/autoCommitRunner', () => ({ autoCommitAfterWrite: vi.fn() }));
+
+/** The session's auto-commit switch, as the remove confirmation reads it. */
+const autoCommit = vi.hoisted(() => ({ status: 'off' }));
+vi.mock('../../autoCommit/autoCommitState', () => ({
+  getAutoCommitStatus: () => autoCommit.status,
+}));
+
+vi.mock('../../liveFilterBox', () => ({
+  openLiveFilterBox: vi.fn(() => ({ commit: vi.fn() })),
+}));
+
+vi.mock('../queries/inspectorEditQueries', () => ({
+  writeSlot: vi.fn(),
+  restoreSlot: vi.fn(),
+  addElement: vi.fn(),
+  addEntry: vi.fn(),
+  removeRows: vi.fn(),
+  revertAddedElement: vi.fn(),
+  revertAddedEntry: vi.fn(),
+  releaseHeld: vi.fn(),
+  committedAmong: vi.fn(),
+  ADDED_ELEMENT_GONE: 'The element you added is no longer in the collection.',
+}));
 
 vi.mock('../queries/basicInspectorQueries', () => ({
   PAGE_SIZE: 100,
   fetchObjectHeader: vi.fn(),
+  fetchObjectHeaderAsync: vi.fn(),
   fetchSlots: vi.fn(() => []),
   fetchItems: vi.fn(() => []),
   fetchEntries: vi.fn(() => []),
@@ -51,12 +78,6 @@ vi.mock('../../debugger/debugQueries', () => ({
   getObjectPrintString: vi.fn(() => '84'),
   evaluateWithReceiverToOop: vi.fn(() => 777n),
   isSpecialOop: vi.fn(() => false),
-  getInstVarOop: vi.fn(() => 500n),
-  getIndexedVarOop: vi.fn(() => 501n),
-  getDictionaryValueOop: vi.fn(() => 502n),
-  setInstVar: vi.fn(),
-  setIndexedVar: vi.fn(),
-  setDictionaryValue: vi.fn(),
   saveObjs: vi.fn(),
   releaseObjs: vi.fn(),
 }));
@@ -65,8 +86,11 @@ import * as vscode from 'vscode';
 import { BasicInspector } from '../basicInspector';
 import * as queries from '../queries/basicInspectorQueries';
 import * as debug from '../../debugger/debugQueries';
+import * as edits from '../queries/inspectorEditQueries';
 import { autoCommitAfterWrite } from '../../autoCommit/autoCommitRunner';
-import { forgetSession as forgetSessionPins } from '../../exportSetPins';
+import * as pins from '../../exportSetPins';
+import * as browser from '../../browserQueries';
+import { openLiveFilterBox } from '../../liveFilterBox';
 import type { ActiveSession } from '../../sessionManager';
 import { fakeActiveSession, startNonBlockingCall } from '../../__tests__/fakeActiveSession';
 
@@ -139,6 +163,10 @@ const HEADER = {
   isDictionary: false,
   printString: 'an Account',
   sizeUnit: '',
+  writable: true,
+  addKind: '' as const,
+  removeKind: '' as const,
+  committed: true,
 };
 
 beforeEach(() => {
@@ -158,17 +186,24 @@ beforeEach(() => {
   vi.mocked(queries.fetchEntries).mockReturnValue([]);
   vi.mocked(queries.fetchBytes).mockReturnValue([]);
   vi.mocked(queries.fetchBrowseLocation).mockReturnValue(null);
+  vi.mocked(queries.fetchObjectHeaderAsync).mockResolvedValue(HEADER);
   vi.mocked(debug.evaluateWithReceiverToOop).mockReturnValue(777n);
-  vi.mocked(debug.getInstVarOop).mockReturnValue(500n);
+  vi.mocked(edits.writeSlot).mockResolvedValue({ ok: true, previousOop: 500n });
+  vi.mocked(edits.restoreSlot).mockResolvedValue({ ok: true });
+  vi.mocked(edits.addElement).mockResolvedValue({ ok: true, addedOop: 909n, position: 4 });
+  vi.mocked(edits.addEntry).mockResolvedValue({ ok: true, keyOop: 4242n });
+  vi.mocked(edits.removeRows).mockResolvedValue({ ok: true, removed: 1 });
+  vi.mocked(edits.revertAddedElement).mockResolvedValue({ ok: true });
+  vi.mocked(edits.revertAddedEntry).mockResolvedValue({ ok: true });
+  vi.mocked(edits.releaseHeld).mockResolvedValue(undefined);
+  vi.mocked(edits.committedAmong).mockResolvedValue([]);
   vi.mocked(debug.isSpecialOop).mockReturnValue(false);
-  vi.mocked(debug.saveObjs).mockImplementation(() => {});
+  // Claims are counted per session in module state; start each test with none.
+  pins.forgetSession(session.id);
+  autoCommit.status = 'off';
   // Panels stay in the static per-session registry until disposed; a leftover
   // from an earlier test would be closed by the next disposeForSession.
   (BasicInspector as unknown as { panels: Map<number, unknown> }).panels = new Map();
-  // Export-set pins are ref-counted per session in module state, so a test that
-  // pins without disposing would otherwise leave a claim standing and stop the
-  // next test's pin from reaching the stone.
-  forgetSessionPins(session.id);
 });
 
 describe('opening the panel', () => {
@@ -551,6 +586,9 @@ describe('drilling and diving', () => {
   });
 });
 
+/** Let the panel's pending writes, and what follows them, run to the end. */
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
 describe('editing a slot', () => {
   const EDIT = {
     command: 'setSlot',
@@ -560,126 +598,161 @@ describe('editing a slot', () => {
     index: 2,
     expression: 'self balance * 2',
   };
+  const REVERT = { command: 'revertSlot', columnId: 0, oop: '100', kind: 'instvar', index: 2 };
 
   beforeEach(() => {
     open();
     send({ command: 'ready' });
   });
 
-  it('evaluates the expression with the inspected object bound to self', () => {
+  it('evaluates the expression and writes the slot in one call to the stone', async () => {
     send(EDIT);
+    await settle();
 
-    expect(debug.evaluateWithReceiverToOop).toHaveBeenCalledWith(session, 100n, 'self balance * 2');
-  });
-
-  it('stores the evaluated result into the named slot', () => {
-    send(EDIT);
-
-    expect(debug.setInstVar).toHaveBeenCalledWith(session, 100n, 2, 777n);
+    expect(edits.writeSlot).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(edits.writeSlot).mock.calls[0].slice(1, 4)).toEqual([
+      100n,
+      { kind: 'instvar', index: 2, keyOop: undefined },
+      'self balance * 2',
+    ]);
     expect(postsOf('setSlotResult').at(-1)).toMatchObject({ ok: true });
   });
 
-  it('writes an indexed element with at:put:', () => {
-    send({ ...EDIT, kind: 'indexed', index: 3 });
-
-    expect(debug.setIndexedVar).toHaveBeenCalledWith(session, 100n, 3, 777n);
-  });
-
-  it('writes a dictionary entry at its key, not at a slot number', () => {
-    send({ ...EDIT, kind: 'entry', index: 0, keyOop: '800' });
-
-    expect(debug.setDictionaryValue).toHaveBeenCalledWith(session, 100n, 800n, 777n);
-  });
-
-  it('leaves the slot untouched when the expression will not evaluate', () => {
-    vi.mocked(debug.evaluateWithReceiverToOop).mockImplementationOnce(() => {
-      throw new Error('doesNotUnderstand');
+  it("sends the object's header, re-read, with an edit's result, since its print has changed", async () => {
+    vi.mocked(queries.fetchObjectHeaderAsync).mockResolvedValueOnce({
+      ...HEADER,
+      printString: 'an Account (84)',
     });
 
     send(EDIT);
+    await settle();
 
-    expect(debug.setInstVar).not.toHaveBeenCalled();
     expect(postsOf('setSlotResult').at(-1)).toMatchObject({
-      ok: false,
-      error: 'doesNotUnderstand',
+      ok: true,
+      header: { printString: 'an Account (84)' },
     });
   });
 
-  it('refuses to write while the session is mid-call', () => {
-    startNonBlockingCall(session);
-
+  it("sends the object's header, re-read, with a revert's result", async () => {
     send(EDIT);
+    await settle();
+    vi.mocked(queries.fetchObjectHeaderAsync).mockResolvedValueOnce({
+      ...HEADER,
+      printString: 'an Account (42)',
+    });
 
-    expect(debug.setInstVar).not.toHaveBeenCalled();
-    expect(String(postsOf('setSlotResult').at(-1)!.error)).toContain('busy');
+    send(REVERT);
+    await settle();
+
+    expect(postsOf('setSlotResult').at(-1)).toMatchObject({
+      ok: true,
+      header: { printString: 'an Account (42)' },
+    });
   });
 
-  it('pins the value a slot held so a revert cannot restore a recycled oop', () => {
-    send(EDIT);
+  it('runs the write without blocking, answering the webview once the stone has', async () => {
+    let answer!: (v: { ok: true; previousOop: bigint }) => void;
+    vi.mocked(edits.writeSlot).mockReturnValueOnce(new Promise((r) => (answer = r)));
 
-    expect(debug.saveObjs).toHaveBeenCalledWith(session, [500n]);
+    send(EDIT);
+    expect(postsOf('setSlotResult')).toHaveLength(0);
+
+    answer({ ok: true, previousOop: 500n });
+    await settle();
+    expect(postsOf('setSlotResult').at(-1)).toMatchObject({ ok: true });
   });
 
-  it('does not pin an immediate, which cannot be collected', () => {
-    vi.mocked(debug.isSpecialOop).mockReturnValue(true);
+  it('waits its turn behind queued queries rather than being refused while one runs', async () => {
+    const queued = vi.fn();
+    vi.mocked(browser.queuedNbQueryExecutorUsing).mockReturnValueOnce(queued);
 
     send(EDIT);
+    await settle();
 
-    expect(debug.saveObjs).not.toHaveBeenCalled();
+    expect(vi.mocked(edits.writeSlot).mock.calls[0][0]).toBe(queued);
   });
 
-  it('auto-commits the edit, and the revert', () => {
-    send(EDIT);
-    expect(autoCommitAfterWrite).toHaveBeenCalledTimes(1);
+  it('writes a dictionary entry at its key, not at a slot number', async () => {
+    send({ ...EDIT, kind: 'entry', index: 0, keyOop: '800' });
+    await settle();
 
-    send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'instvar', index: 2 });
+    expect(vi.mocked(edits.writeSlot).mock.calls[0][2]).toEqual({
+      kind: 'entry',
+      index: 0,
+      keyOop: 800n,
+    });
+  });
+
+  it('reports why a write was refused, and records nothing to revert', async () => {
+    vi.mocked(edits.writeSlot).mockResolvedValueOnce({ ok: false, error: 'Session is busy' });
+
+    send(EDIT);
+    await settle();
+    send(REVERT);
+    await settle();
+
+    expect(postsOf('setSlotResult').map((m) => m.ok)).toEqual([false, false]);
+    expect(postsOf('setSlotResult')[0].error).toBe('Session is busy');
+    expect(edits.restoreSlot).not.toHaveBeenCalled();
+  });
+
+  it('keeps the value from before the first edit only, so revert goes back to the original', async () => {
+    send(EDIT);
+    await settle();
+    vi.mocked(edits.writeSlot).mockResolvedValueOnce({ ok: true, previousOop: 999n });
+    send({ ...EDIT, expression: 'self balance * 3' });
+    await settle();
+
+    send(REVERT);
+    await settle();
+
+    expect(vi.mocked(edits.writeSlot).mock.calls[0][4]).not.toBeNull();
+    expect(vi.mocked(edits.writeSlot).mock.calls[1][4]).toBeNull();
+    expect(vi.mocked(edits.restoreSlot).mock.calls[0].slice(1)).toEqual([
+      100n,
+      { kind: 'instvar', index: 2, keyOop: undefined },
+      500n,
+    ]);
+  });
+
+  it('restores the original without evaluating anything', async () => {
+    send(EDIT);
+    await settle();
+
+    send(REVERT);
+    await settle();
+
+    expect(edits.writeSlot).toHaveBeenCalledTimes(1);
+    expect(postsOf('setSlotResult').at(-1)).toMatchObject({ ok: true });
+  });
+
+  it('auto-commits the edit and the revert, and not a write that failed', async () => {
+    send(EDIT);
+    await settle();
+    send(REVERT);
+    await settle();
+    vi.mocked(edits.writeSlot).mockResolvedValueOnce({ ok: false, error: 'nope' });
+    send(EDIT);
+    await settle();
+
     expect(autoCommitAfterWrite).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps the value from before the first edit, not from the previous one', () => {
-    send(EDIT);
-    vi.mocked(debug.getInstVarOop).mockReturnValue(999n);
-
-    send({ ...EDIT, expression: 'self balance * 3' });
-    send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'instvar', index: 2 });
-
-    expect(vi.mocked(debug.setInstVar).mock.calls.at(-1)).toEqual([session, 100n, 2, 500n]);
-  });
-
-  it('restores the original without re-evaluating anything', () => {
-    send(EDIT);
-    const evaluations = vi.mocked(debug.evaluateWithReceiverToOop).mock.calls.length;
-
-    send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'instvar', index: 2 });
-
-    expect(vi.mocked(debug.evaluateWithReceiverToOop).mock.calls).toHaveLength(evaluations);
-    expect(postsOf('setSlotResult').at(-1)).toMatchObject({ ok: true });
-  });
-
-  it('says so rather than guessing when a slot has no recorded original', () => {
-    send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'instvar', index: 2 });
+  it('says so rather than guessing when a slot has no recorded original', async () => {
+    send(REVERT);
+    await settle();
 
     expect(postsOf('setSlotResult').at(-1)).toMatchObject({ ok: false });
-    expect(debug.setInstVar).not.toHaveBeenCalled();
+    expect(edits.restoreSlot).not.toHaveBeenCalled();
   });
 
-  it('offers no revert on a slot whose original could not be pinned', () => {
-    vi.mocked(debug.saveObjs).mockImplementationOnce(() => {
-      throw new Error('export set full');
-    });
-
-    send(EDIT);
-    send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'instvar', index: 2 });
-
-    expect(postsOf('setSlotResult').at(-1)).toMatchObject({ ok: false });
-  });
-
-  it('marks an edited slot so its rows come back offering a revert', () => {
+  it('marks an edited slot so its rows come back offering a revert', async () => {
     vi.mocked(queries.fetchSlots).mockReturnValue([
       { label: 'owner', value: "'Fred'", oop: '901', className: 'String', index: 1 },
       { label: 'balance', value: '84', oop: '902', className: 'SmallInteger', index: 2 },
     ]);
     send(EDIT);
+    await settle();
 
     send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'slots', from: 1 });
 
@@ -687,28 +760,35 @@ describe('editing a slot', () => {
     expect(rows.map((r) => r.revertible)).toEqual([undefined, true]);
   });
 
-  it('stops marking a slot once its original has been put back', () => {
+  it('stops marking a slot once its original has been put back', async () => {
     vi.mocked(queries.fetchSlots).mockReturnValue([
       { label: 'balance', value: '42', oop: '902', className: 'SmallInteger', index: 2 },
     ]);
     send(EDIT);
+    await settle();
+    send(REVERT);
+    await settle();
 
-    send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'instvar', index: 2 });
     send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'slots', from: 1 });
 
     const rows = postsOf('tabData').at(-1)!.rows as { revertible?: boolean }[];
     expect(rows[0].revertible).toBeUndefined();
   });
 
-  it('releases every pinned value when the panel closes', () => {
+  it('lets go of every value it kept for a revert when the panel closes', async () => {
     send(EDIT);
+    await settle();
 
     panel.dispose();
+    await settle();
 
-    expect(debug.releaseObjs).toHaveBeenCalledWith(session, [500n]);
+    expect(edits.releaseHeld).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(edits.releaseHeld).mock.calls[0][1]).toBe(
+      vi.mocked(edits.writeSlot).mock.calls[0][4],
+    );
   });
 
-  it('waits for a print still holding the session before releasing the pins', async () => {
+  it('waits for a print still holding the session before letting go', async () => {
     let finish!: (v: { text: string; cutShortAt: number }) => void;
     vi.mocked(debug.fetchFullPrintString).mockReturnValueOnce(
       new Promise((resolve) => {
@@ -716,14 +796,1031 @@ describe('editing a slot', () => {
       }),
     );
     send(EDIT);
+    await settle();
     send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'print', from: 1 });
 
     panel.dispose();
-    expect(debug.releaseObjs).not.toHaveBeenCalled();
+    await settle();
+    expect(edits.releaseHeld).not.toHaveBeenCalled();
 
     finish({ text: 'late', cutShortAt: 0 });
-    await new Promise((r) => setTimeout(r, 0));
-    expect(debug.releaseObjs).toHaveBeenCalledWith(session, [500n]);
+    await settle();
+    expect(edits.releaseHeld).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for a write still holding the session before letting go', async () => {
+    send(EDIT);
+    await settle();
+    let answer!: (v: { ok: true; previousOop: bigint }) => void;
+    vi.mocked(edits.writeSlot).mockReturnValueOnce(new Promise((r) => (answer = r)));
+    send({ ...EDIT, index: 1 });
+
+    panel.dispose();
+    await settle();
+    expect(edits.releaseHeld).not.toHaveBeenCalled();
+
+    answer({ ok: true, previousOop: 501n });
+    await settle();
+    expect(edits.releaseHeld).toHaveBeenCalledTimes(1);
+  });
+
+  it('reverts to the original even when two edits of one slot were in flight at once', async () => {
+    let first!: (v: { ok: true; previousOop: bigint }) => void;
+    let second!: (v: { ok: true; previousOop: bigint }) => void;
+    vi.mocked(edits.writeSlot)
+      .mockReturnValueOnce(new Promise((r) => (first = r)))
+      .mockReturnValueOnce(new Promise((r) => (second = r)));
+    send(EDIT);
+    send({ ...EDIT, expression: '7' });
+
+    first({ ok: true, previousOop: 500n });
+    await settle();
+    second({ ok: true, previousOop: 600n });
+    await settle();
+    send(REVERT);
+    await settle();
+
+    expect(vi.mocked(edits.restoreSlot).mock.calls[0][3]).toBe(500n);
+  });
+
+  it('says the session is busy, rather than show an empty tab, when a re-read finds it held', async () => {
+    vi.mocked(queries.fetchItems).mockReturnValue([]);
+    startNonBlockingCall(session);
+
+    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1 });
+
+    expect(postsOf('tabData')).toHaveLength(0);
+    expect(postsOf('tabFailed').at(-1)).toMatchObject({ tab: 'items' });
+    expect(queries.fetchItems).not.toHaveBeenCalled();
+  });
+
+  it('posts nothing when the panel closed while the stone wrote', async () => {
+    let answer!: (v: { ok: true; previousOop: bigint }) => void;
+    vi.mocked(edits.writeSlot).mockReturnValueOnce(new Promise((r) => (answer = r)));
+    send(EDIT);
+
+    panel.dispose();
+    answer({ ok: true, previousOop: 500n });
+    await settle();
+
+    expect(postsOf('setSlotResult')).toHaveLength(0);
+  });
+});
+
+describe('adding to a collection', () => {
+  const COLLECTION = {
+    ...HEADER,
+    className: 'OrderedCollection',
+    namedSize: 0,
+    itemCount: 3,
+    addKind: 'element' as const,
+    removeKind: 'index' as const,
+  };
+  const ADD = { command: 'addElement', columnId: 0, oop: '100', expression: '4 + 5' };
+  const item = (index: number, oop: string) => ({
+    label: `[${index}]`,
+    value: oop,
+    oop,
+    className: 'SmallInteger',
+    index,
+  });
+
+  beforeEach(() => {
+    vi.mocked(queries.fetchObjectHeader).mockReturnValue(COLLECTION);
+    open();
+    send({ command: 'ready' });
+  });
+
+  it('adds what the expression answers, in one call to the stone', async () => {
+    send(ADD);
+    await settle();
+
+    expect(vi.mocked(edits.addElement).mock.calls[0].slice(1, 3)).toEqual([100n, '4 + 5']);
+  });
+
+  it("sends the column the collection's new header, so its count and tab are current", async () => {
+    vi.mocked(queries.fetchObjectHeaderAsync).mockResolvedValueOnce({
+      ...COLLECTION,
+      itemCount: 4,
+    });
+
+    send(ADD);
+    await settle();
+
+    expect(postsOf('structureResult').at(-1)).toMatchObject({
+      columnId: 0,
+      ok: true,
+      header: { itemCount: 4 },
+    });
+  });
+
+  it('keeps the typed expression and reports why when the add fails', async () => {
+    vi.mocked(edits.addElement).mockResolvedValueOnce({ ok: false, error: 'CompileError' });
+
+    send(ADD);
+    await settle();
+
+    expect(postsOf('structureResult').at(-1)).toMatchObject({ ok: false, error: 'CompileError' });
+    expect(autoCommitAfterWrite).not.toHaveBeenCalled();
+  });
+
+  it('auto-commits an add', async () => {
+    send(ADD);
+    await settle();
+
+    expect(autoCommitAfterWrite).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers a revert on the row it added, and nowhere else', async () => {
+    vi.mocked(edits.addElement).mockResolvedValueOnce({ ok: true, addedOop: 909n, position: 4 });
+    vi.mocked(queries.fetchItems).mockReturnValue([item(1, '901'), item(4, '909')]);
+    send(ADD);
+    await settle();
+
+    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1 });
+
+    const rows = postsOf('tabData').at(-1)!.rows as { revertsAdd?: boolean }[];
+    expect(rows.map((r) => r.revertsAdd)).toEqual([undefined, true]);
+  });
+
+  it('undoes an add by removing the very object it added', async () => {
+    vi.mocked(edits.addElement).mockResolvedValueOnce({ ok: true, addedOop: 909n, position: 4 });
+    send(ADD);
+    await settle();
+
+    send({ command: 'revertAdd', columnId: 0, oop: '100', rowOop: '909', index: 4 });
+    await settle();
+
+    expect(vi.mocked(edits.revertAddedElement).mock.calls[0].slice(1)).toEqual([100n, 909n, 4]);
+    expect(postsOf('structureResult').at(-1)).toMatchObject({ ok: true });
+  });
+
+  it('offers no second revert of an add once it has been undone', async () => {
+    vi.mocked(edits.addElement).mockResolvedValueOnce({ ok: true, addedOop: 909n, position: 4 });
+    vi.mocked(queries.fetchItems).mockReturnValue([item(4, '909')]);
+    send(ADD);
+    await settle();
+    send({ command: 'revertAdd', columnId: 0, oop: '100', rowOop: '909', index: 4 });
+    await settle();
+
+    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1 });
+
+    const rows = postsOf('tabData').at(-1)!.rows as { revertsAdd?: boolean }[];
+    expect(rows[0].revertsAdd).toBeUndefined();
+  });
+
+  it('offers the revert only on the copy it added when the collection already held that object', async () => {
+    vi.mocked(edits.addElement).mockResolvedValueOnce({ ok: true, addedOop: 909n, position: 4 });
+    vi.mocked(queries.fetchItems).mockReturnValue([item(1, '909'), item(4, '909')]);
+    send(ADD);
+    await settle();
+
+    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1 });
+
+    const rows = postsOf('tabData').at(-1)!.rows as { revertsAdd?: boolean }[];
+    expect(rows.map((r) => r.revertsAdd)).toEqual([undefined, true]);
+  });
+
+  it('keeps offering to undo an add the stone refused to undo, since it is still there', async () => {
+    vi.mocked(queries.fetchItems).mockReturnValue([item(4, '909')]);
+    vi.mocked(edits.revertAddedElement).mockResolvedValueOnce({
+      ok: false,
+      error: 'Session is busy',
+    });
+    send(ADD);
+    await settle();
+    send({ command: 'revertAdd', columnId: 0, oop: '100', rowOop: '909', index: 4 });
+    await settle();
+
+    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1 });
+
+    const rows = postsOf('tabData').at(-1)!.rows as { revertsAdd?: boolean }[];
+    expect(rows[0].revertsAdd).toBe(true);
+  });
+
+  it('stops offering to undo an add that is no longer there', async () => {
+    vi.mocked(queries.fetchItems).mockReturnValue([item(4, '909')]);
+    vi.mocked(edits.revertAddedElement).mockResolvedValueOnce({
+      ok: false,
+      error: edits.ADDED_ELEMENT_GONE,
+      gone: true,
+    });
+    send(ADD);
+    await settle();
+    send({ command: 'revertAdd', columnId: 0, oop: '100', rowOop: '909', index: 4 });
+    await settle();
+
+    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1 });
+
+    const rows = postsOf('tabData').at(-1)!.rows as { revertsAdd?: boolean }[];
+    expect(rows[0].revertsAdd).toBeUndefined();
+  });
+
+  it('follows an added element up when rows before it are removed', async () => {
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValueOnce('Remove' as never);
+    send(ADD);
+    await settle();
+    send({
+      command: 'removeRow',
+      columnId: 0,
+      oop: '100',
+      by: 'index',
+      rows: [{ index: 1, rowOop: '901', description: 'element 1' }],
+      from: 'OrderedCollection',
+    });
+    await settle();
+    vi.mocked(queries.fetchItems).mockReturnValue([item(3, '909')]);
+
+    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1 });
+    send({ command: 'revertAdd', columnId: 0, oop: '100', rowOop: '909', index: 3 });
+    await settle();
+
+    expect((postsOf('tabData').at(-1)!.rows as { revertsAdd?: boolean }[])[0].revertsAdd).toBe(
+      true,
+    );
+    expect(vi.mocked(edits.revertAddedElement).mock.calls[0].slice(1)).toEqual([100n, 909n, 3]);
+  });
+
+  it('asks the stone nothing to undo an add it has no record of', async () => {
+    send({ command: 'revertAdd', columnId: 0, oop: '100', rowOop: '909', index: 4 });
+    await settle();
+
+    expect(edits.revertAddedElement).not.toHaveBeenCalled();
+    expect(postsOf('structureResult').at(-1)).toMatchObject({
+      ok: false,
+      error: edits.ADDED_ELEMENT_GONE,
+    });
+  });
+
+  it('follows an added element down when a later add is sorted in ahead of it', async () => {
+    vi.mocked(edits.addElement)
+      .mockResolvedValueOnce({ ok: true, addedOop: 909n, position: 4 })
+      .mockResolvedValueOnce({ ok: true, addedOop: 910n, position: 2 });
+    send(ADD);
+    await settle();
+    send(ADD);
+    await settle();
+    vi.mocked(queries.fetchItems).mockReturnValue([item(2, '910'), item(5, '909')]);
+
+    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1 });
+
+    const rows = postsOf('tabData').at(-1)!.rows as { revertsAdd?: boolean }[];
+    expect(rows.map((r) => r.revertsAdd)).toEqual([true, true]);
+  });
+
+  it('keeps the reverts on rows an append did not move', async () => {
+    vi.mocked(edits.addElement).mockResolvedValueOnce({ ok: true, addedOop: 909n, position: 4 });
+    send({
+      command: 'setSlot',
+      columnId: 0,
+      oop: '100',
+      kind: 'indexed',
+      index: 2,
+      expression: '0',
+    });
+    await settle();
+
+    send(ADD);
+    await settle();
+    send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'indexed', index: 2 });
+    await settle();
+
+    expect(edits.restoreSlot).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops the reverts on rows that undoing an insert moved', async () => {
+    vi.mocked(edits.addElement).mockResolvedValueOnce({ ok: true, addedOop: 909n, position: 2 });
+    send(ADD);
+    await settle();
+    send({
+      command: 'setSlot',
+      columnId: 0,
+      oop: '100',
+      kind: 'indexed',
+      index: 3,
+      expression: '0',
+    });
+    await settle();
+
+    send({ command: 'revertAdd', columnId: 0, oop: '100', rowOop: '909', index: 2 });
+    await settle();
+    send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'indexed', index: 3 });
+    await settle();
+
+    expect(edits.restoreSlot).not.toHaveBeenCalled();
+  });
+
+  it('drops the reverts on rows an insert moved, rather than restore the wrong one', async () => {
+    vi.mocked(edits.addElement).mockResolvedValueOnce({ ok: true, addedOop: 909n, position: 2 });
+    send({
+      command: 'setSlot',
+      columnId: 0,
+      oop: '100',
+      kind: 'indexed',
+      index: 3,
+      expression: '0',
+    });
+    await settle();
+
+    send(ADD);
+    await settle();
+    send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'indexed', index: 3 });
+    await settle();
+
+    expect(edits.restoreSlot).not.toHaveBeenCalled();
+  });
+
+  it('adds a key and its value to a dictionary, both evaluated by the stone', async () => {
+    send({
+      command: 'addEntry',
+      columnId: 0,
+      oop: '100',
+      keyExpression: '#rate',
+      valueExpression: '0.5',
+    });
+    await settle();
+
+    expect(vi.mocked(edits.addEntry).mock.calls[0].slice(1, 4)).toEqual([100n, '#rate', '0.5']);
+  });
+
+  it('offers a revert on the key it added, which removes that key', async () => {
+    vi.mocked(edits.addEntry).mockResolvedValueOnce({ ok: true, keyOop: 4242n });
+    vi.mocked(queries.fetchEntries).mockReturnValue([
+      { label: '#rate', value: '0.5', oop: '950', className: 'Float', index: 0, keyOop: '4242' },
+    ]);
+    send({
+      command: 'addEntry',
+      columnId: 0,
+      oop: '100',
+      keyExpression: '#rate',
+      valueExpression: '0.5',
+    });
+    await settle();
+    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'entries', from: 1 });
+    expect((postsOf('tabData').at(-1)!.rows as { revertsAdd?: boolean }[])[0].revertsAdd).toBe(
+      true,
+    );
+
+    send({ command: 'revertAdd', columnId: 0, oop: '100', keyOop: '4242' });
+    await settle();
+
+    expect(vi.mocked(edits.revertAddedEntry).mock.calls[0].slice(1)).toEqual([100n, 4242n]);
+  });
+});
+
+describe('removing from a collection', () => {
+  const COLLECTION = {
+    ...HEADER,
+    className: 'OrderedCollection',
+    namedSize: 0,
+    itemCount: 3,
+    addKind: 'element' as const,
+    removeKind: 'index' as const,
+  };
+  const REMOVE = {
+    command: 'removeRow',
+    columnId: 0,
+    oop: '100',
+    by: 'index',
+    rows: [{ index: 2, rowOop: '902', description: 'element 2 (42)' }],
+    from: 'OrderedCollection',
+    committed: true,
+  };
+  /** A removal of one key, by its OOP. */
+  const removeKey = (keyOop: string) => ({
+    ...REMOVE,
+    by: 'key',
+    rows: [{ index: 0, keyOop, description: `key #k${keyOop}` }],
+  });
+
+  beforeEach(() => {
+    vi.mocked(queries.fetchObjectHeader).mockReturnValue(COLLECTION);
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValue('Remove' as never);
+    open();
+    send({ command: 'ready' });
+  });
+
+  it('asks before removing, naming what goes and where from', async () => {
+    send(REMOVE);
+    await settle();
+
+    const [message, options] = vi.mocked(vscode.window.showWarningMessage).mock.calls[0];
+    expect(message).toBe('Remove element 2 (42) from this OrderedCollection?');
+    expect(options).toMatchObject({ modal: true });
+  });
+
+  it('removes nothing when the user cancels', async () => {
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValueOnce(undefined);
+
+    send(REMOVE);
+    await settle();
+
+    expect(edits.removeRows).not.toHaveBeenCalled();
+    expect(postsOf('structureResult')).toHaveLength(0);
+  });
+
+  it('says the removal cannot be reverted, and that Abort undoes it with every other uncommitted change, with auto-commit off', async () => {
+    send(REMOVE);
+    await settle();
+
+    const options = vi.mocked(vscode.window.showWarningMessage).mock.calls[0][1] as {
+      detail: string;
+    };
+    expect(options.detail).toMatch(/can't put back what you remove/);
+    expect(options.detail).toMatch(
+      /Abort undoes the removal, but it also undoes every other change/,
+    );
+  });
+
+  it('says the removal cannot be undone at all, with auto-commit on', async () => {
+    autoCommit.status = 'on';
+
+    send(REMOVE);
+    await settle();
+
+    const options = vi.mocked(vscode.window.showWarningMessage).mock.calls[0][1] as {
+      detail: string;
+    };
+    expect(options.detail).toMatch(/committed at once and can't be undone/);
+  });
+
+  it('says nothing undoes the removal from a collection that was never committed', async () => {
+    send({ ...REMOVE, committed: false });
+    await settle();
+
+    const options = vi.mocked(vscode.window.showWarningMessage).mock.calls[0][1] as {
+      detail: string;
+    };
+    expect(options.detail).toMatch(/never been committed/);
+    expect(options.detail).not.toMatch(/Abort undoes/);
+  });
+
+  it('says nothing undoes the removal from a never-committed collection, auto-commit or not', async () => {
+    autoCommit.status = 'on';
+
+    send({ ...REMOVE, committed: false });
+    await settle();
+
+    const options = vi.mocked(vscode.window.showWarningMessage).mock.calls[0][1] as {
+      detail: string;
+    };
+    expect(options.detail).toMatch(/never been committed/);
+  });
+
+  it('removes from an ordered collection by position', async () => {
+    send(REMOVE);
+    await settle();
+
+    expect(vi.mocked(edits.removeRows).mock.calls[0].slice(1)).toEqual([
+      100n,
+      { by: 'index', indexes: [2] },
+    ]);
+    expect(postsOf('structureResult').at(-1)).toMatchObject({ ok: true });
+  });
+
+  it('removes from an unordered collection the element itself', async () => {
+    send({ ...REMOVE, by: 'element', rows: [{ index: 0, rowOop: '902', description: '42' }] });
+    await settle();
+
+    expect(vi.mocked(edits.removeRows).mock.calls[0].slice(1)).toEqual([
+      100n,
+      { by: 'element', elementOops: [902n] },
+    ]);
+  });
+
+  it('removes a dictionary entry by its key', async () => {
+    send(removeKey('4242'));
+    await settle();
+
+    expect(vi.mocked(edits.removeRows).mock.calls[0].slice(1)).toEqual([
+      100n,
+      { by: 'key', keyOops: [4242n] },
+    ]);
+  });
+
+  it('auto-commits a removal', async () => {
+    send(REMOVE);
+    await settle();
+
+    expect(autoCommitAfterWrite).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops the reverts on the removed row and every row after it, and keeps the ones before', async () => {
+    for (const index of [1, 2, 3]) {
+      send({
+        command: 'setSlot',
+        columnId: 0,
+        oop: '100',
+        kind: 'indexed',
+        index,
+        expression: '0',
+      });
+      await settle();
+    }
+
+    send(REMOVE);
+    await settle();
+    for (const index of [1, 2, 3]) {
+      send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'indexed', index });
+      await settle();
+    }
+
+    expect(vi.mocked(edits.restoreSlot).mock.calls.map((c) => c[2])).toEqual([
+      { kind: 'indexed', index: 1, keyOop: undefined },
+    ]);
+  });
+
+  it("drops the removed key's revert only, keeping the other keys' reverts", async () => {
+    for (const keyOop of ['4242', '4343']) {
+      send({
+        command: 'setSlot',
+        columnId: 0,
+        oop: '100',
+        kind: 'entry',
+        index: 0,
+        keyOop,
+        expression: '0',
+      });
+      await settle();
+    }
+
+    send(removeKey('4242'));
+    await settle();
+    for (const keyOop of ['4242', '4343']) {
+      send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'entry', index: 0, keyOop });
+      await settle();
+    }
+
+    expect(vi.mocked(edits.restoreSlot).mock.calls.map((c) => c[2])).toEqual([
+      { kind: 'entry', index: 0, keyOop: 4343n },
+    ]);
+  });
+
+  it('stops offering to take back an element once it has been removed', async () => {
+    vi.mocked(edits.addElement).mockResolvedValueOnce({ ok: true, addedOop: 902n, position: 2 });
+    vi.mocked(queries.fetchItems).mockReturnValue([
+      { label: '[2]', value: '902', oop: '902', className: 'SmallInteger', index: 2 },
+    ]);
+    send({ command: 'addElement', columnId: 0, oop: '100', expression: '42' });
+    await settle();
+
+    send(REMOVE);
+    await settle();
+    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1 });
+
+    expect(
+      (postsOf('tabData').at(-1)!.rows as { revertsAdd?: boolean }[])[0].revertsAdd,
+    ).toBeUndefined();
+  });
+
+  it('stops offering to take back a key once it has been removed', async () => {
+    vi.mocked(edits.addEntry).mockResolvedValueOnce({ ok: true, keyOop: 4242n });
+    vi.mocked(queries.fetchEntries).mockReturnValue([
+      {
+        label: '#rate',
+        value: '1',
+        oop: '950',
+        className: 'SmallInteger',
+        index: 0,
+        keyOop: '4242',
+      },
+    ]);
+    send({
+      command: 'addEntry',
+      columnId: 0,
+      oop: '100',
+      keyExpression: '#rate',
+      valueExpression: '1',
+    });
+    await settle();
+
+    send(removeKey('4242'));
+    await settle();
+    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'entries', from: 1 });
+
+    expect(
+      (postsOf('tabData').at(-1)!.rows as { revertsAdd?: boolean }[])[0].revertsAdd,
+    ).toBeUndefined();
+  });
+
+  it('reports a removal the stone refused, and keeps every revert', async () => {
+    send({
+      command: 'setSlot',
+      columnId: 0,
+      oop: '100',
+      kind: 'indexed',
+      index: 3,
+      expression: '0',
+    });
+    await settle();
+    vi.mocked(edits.removeRows).mockResolvedValueOnce({
+      ok: false,
+      error: "You don't have permission to change this object.",
+    });
+
+    send(REMOVE);
+    await settle();
+    send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'indexed', index: 3 });
+    await settle();
+
+    expect(postsOf('structureResult').at(-1)).toMatchObject({ ok: false });
+    expect(edits.restoreSlot).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('removing several rows at once', () => {
+  const COLLECTION = {
+    ...HEADER,
+    className: 'OrderedCollection',
+    namedSize: 0,
+    itemCount: 9,
+    addKind: 'element' as const,
+    removeKind: 'index' as const,
+  };
+  const row = (index: number) => ({
+    index,
+    rowOop: String(900 + index),
+    description: `element ${index} (${index * 10})`,
+  });
+  const REMOVE = {
+    command: 'removeRow',
+    columnId: 0,
+    oop: '100',
+    by: 'index',
+    rows: [row(2), row(5), row(7)],
+    from: 'OrderedCollection',
+    committed: true,
+  };
+  const confirmation = () => vi.mocked(vscode.window.showWarningMessage).mock.calls[0];
+
+  beforeEach(() => {
+    vi.mocked(queries.fetchObjectHeader).mockReturnValue(COLLECTION);
+    vi.mocked(queries.fetchObjectHeaderAsync).mockResolvedValue(COLLECTION);
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValue('Remove' as never);
+    open();
+    send({ command: 'ready' });
+  });
+
+  it('asks once, saying how many go and listing them', async () => {
+    send(REMOVE);
+    await settle();
+
+    expect(vscode.window.showWarningMessage).toHaveBeenCalledTimes(1);
+    expect(confirmation()[0]).toBe('Remove 3 elements from this OrderedCollection?');
+    const { detail } = confirmation()[1] as { detail: string };
+    expect(detail).toContain('element 2 (20)');
+    expect(detail).toContain('element 7 (70)');
+    expect(detail).toMatch(/can't put back what you remove/);
+  });
+
+  it('calls them keys when they are a dictionary’s keys', async () => {
+    send({
+      ...REMOVE,
+      by: 'key',
+      rows: [
+        { index: 0, keyOop: '1', description: 'key #a' },
+        { index: 0, keyOop: '2', description: 'key #b' },
+      ],
+      from: 'Dictionary',
+    });
+    await settle();
+
+    expect(confirmation()[0]).toBe('Remove 2 keys from this Dictionary?');
+  });
+
+  it('lists the first few and says how many more, rather than a confirmation the screen can’t hold', async () => {
+    send({ ...REMOVE, rows: Array.from({ length: 12 }, (_, i) => row(i + 1)) });
+    await settle();
+
+    const { detail } = confirmation()[1] as { detail: string };
+    expect(detail).toContain('element 5 (50)');
+    expect(detail).not.toContain('element 6 (60)');
+    expect(detail).toContain('and 7 more');
+  });
+
+  it("drops every removed key's revert, not just the first one's", async () => {
+    for (const keyOop of ['1', '2', '3']) {
+      send({
+        command: 'setSlot',
+        columnId: 0,
+        oop: '100',
+        kind: 'entry',
+        index: 0,
+        keyOop,
+        expression: '0',
+      });
+      await settle();
+    }
+    send({
+      ...REMOVE,
+      by: 'key',
+      rows: [
+        { index: 0, keyOop: '1', description: 'key #a' },
+        { index: 0, keyOop: '2', description: 'key #b' },
+      ],
+    });
+    await settle();
+    for (const keyOop of ['1', '2', '3']) {
+      send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'entry', index: 0, keyOop });
+      await settle();
+    }
+
+    expect(vi.mocked(edits.restoreSlot).mock.calls.map((c) => c[2])).toEqual([
+      { kind: 'entry', index: 0, keyOop: 3n },
+    ]);
+  });
+
+  it('asks nothing and removes nothing when no rows are named', async () => {
+    send({ ...REMOVE, rows: [] });
+    await settle();
+
+    expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
+    expect(edits.removeRows).not.toHaveBeenCalled();
+  });
+
+  it('removes them all in one call to the stone', async () => {
+    send(REMOVE);
+    await settle();
+
+    expect(edits.removeRows).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(edits.removeRows).mock.calls[0].slice(1)).toEqual([
+      100n,
+      { by: 'index', indexes: [2, 5, 7] },
+    ]);
+  });
+
+  it('drops the reverts from the first removed position on', async () => {
+    for (const index of [1, 3]) {
+      send({
+        command: 'setSlot',
+        columnId: 0,
+        oop: '100',
+        kind: 'indexed',
+        index,
+        expression: '0',
+      });
+      await settle();
+    }
+
+    send(REMOVE);
+    await settle();
+    for (const index of [1, 3]) {
+      send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'indexed', index });
+      await settle();
+    }
+
+    expect(vi.mocked(edits.restoreSlot).mock.calls.map((c) => c[2])).toEqual([
+      { kind: 'indexed', index: 1, keyOop: undefined },
+    ]);
+  });
+
+  it('reads the collection again after a removal the stone stopped partway, and says how many went', async () => {
+    vi.mocked(edits.removeRows).mockResolvedValueOnce({
+      ok: false,
+      removed: 1,
+      error: '1 of the 3 were removed before GemStone refused the rest: no.',
+    });
+
+    send(REMOVE);
+    await settle();
+
+    expect(postsOf('structureResult').at(-1)).toMatchObject({
+      ok: true,
+      header: { className: 'OrderedCollection' },
+      note: '1 of the 3 were removed before GemStone refused the rest: no.',
+    });
+    expect(autoCommitAfterWrite).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops every revert on a collection the stone stopped partway through', async () => {
+    send({
+      command: 'setSlot',
+      columnId: 0,
+      oop: '100',
+      kind: 'indexed',
+      index: 1,
+      expression: '0',
+    });
+    await settle();
+    vi.mocked(edits.removeRows).mockResolvedValueOnce({ ok: false, removed: 1, error: 'stopped' });
+
+    send(REMOVE);
+    await settle();
+    send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'indexed', index: 1 });
+    await settle();
+
+    expect(edits.restoreSlot).not.toHaveBeenCalled();
+  });
+});
+
+describe('keeping inspected objects alive, and letting them go', () => {
+  it('keeps the object each column opens on alive on the stone, in its own slot', () => {
+    open();
+    send({ command: 'ready' });
+    send({ command: 'inspectRow', sourceColumnId: 0, oop: '200', label: 'owner' });
+
+    const slots = vi.mocked(queries.fetchObjectHeader).mock.calls.map((c) => c[2]);
+    expect(slots).toHaveLength(2);
+    expect(slots[0]).toMatch(/^JasperInspectorHeld\d+$/);
+    expect(slots[1]).toBe(slots[0]);
+  });
+
+  it('lets go of what it kept alive when the panel closes', async () => {
+    open();
+    send({ command: 'ready' });
+
+    panel.dispose();
+    await settle();
+
+    expect(vi.mocked(edits.releaseHeld).mock.calls[0][1]).toBe(
+      vi.mocked(queries.fetchObjectHeader).mock.calls[0][2],
+    );
+  });
+
+  it('claims the inspected object, and releases it from the export set when the panel closes', async () => {
+    open(100n);
+    expect(pins.pinCount(session.id, 100n)).toBe(1);
+
+    panel.dispose();
+    await settle();
+
+    expect(pins.pinCount(session.id, 100n)).toBe(0);
+    expect(debug.releaseObjs).toHaveBeenCalledWith(session, [100n]);
+  });
+
+  it('leaves the object held when the session is busy as the panel closes, rather than be refused', async () => {
+    open(100n);
+    startNonBlockingCall(session);
+
+    panel.dispose();
+    await settle();
+
+    expect(debug.releaseObjs).not.toHaveBeenCalled();
+    expect(edits.releaseHeld).not.toHaveBeenCalled();
+  });
+
+  it('lets go of what it kept alive once a run that was going as the panel closed finishes', async () => {
+    open(100n);
+    send({ command: 'ready' });
+    await settle();
+    startNonBlockingCall(session);
+
+    panel.dispose();
+    await settle();
+    expect(edits.releaseHeld).not.toHaveBeenCalled();
+    session.forgetUncollectedCall();
+    await settle();
+
+    expect(debug.releaseObjs).toHaveBeenCalledTimes(1);
+    expect(debug.releaseObjs).toHaveBeenCalledWith(session, [100n]);
+    expect(edits.releaseHeld).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves an object in the export set while another holder still claims it', async () => {
+    pins.pinObject(session, 100n);
+    open(100n);
+
+    panel.dispose();
+    await settle();
+
+    expect(debug.releaseObjs).not.toHaveBeenCalled();
+    expect(pins.pinCount(session.id, 100n)).toBe(1);
+  });
+
+  it('claims nothing for an immediate, which is never in the export set', async () => {
+    vi.mocked(debug.isSpecialOop).mockReturnValue(true);
+    open(34n);
+
+    panel.dispose();
+    await settle();
+
+    expect(pins.pinCount(session.id, 34n)).toBe(0);
+    expect(debug.saveObjs).not.toHaveBeenCalled();
+    expect(debug.releaseObjs).not.toHaveBeenCalled();
+  });
+});
+
+describe('after an abort', () => {
+  const edit = (oop: string, index: number) => ({
+    command: 'setSlot',
+    columnId: 0,
+    oop,
+    kind: 'indexed',
+    index,
+    expression: '0',
+  });
+
+  beforeEach(() => {
+    open();
+    send({ command: 'ready' });
+  });
+
+  it('asks the webview which columns to read again, even when nothing was edited', async () => {
+    await BasicInspector.refreshForSession(session.id);
+
+    expect(postsOf('rereadAll')).toHaveLength(1);
+  });
+
+  it('drops the reverts on committed objects, which the abort put back, and keeps the rest', async () => {
+    send(edit('100', 1));
+    await settle();
+    send(edit('200', 1));
+    await settle();
+    vi.mocked(edits.committedAmong).mockResolvedValueOnce([100n]);
+
+    await BasicInspector.refreshForSession(session.id);
+    send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'indexed', index: 1 });
+    await settle();
+    send({ command: 'revertSlot', columnId: 0, oop: '200', kind: 'indexed', index: 1 });
+    await settle();
+
+    expect(vi.mocked(edits.committedAmong).mock.calls[0][1]).toEqual(
+      expect.arrayContaining([100n, 200n]),
+    );
+    expect(vi.mocked(edits.restoreSlot).mock.calls.map((c) => c[1])).toEqual([200n]);
+  });
+
+  it('stops offering to take back an add to a committed collection', async () => {
+    vi.mocked(edits.addElement).mockResolvedValueOnce({ ok: true, addedOop: 909n, position: 4 });
+    vi.mocked(queries.fetchItems).mockReturnValue([
+      { label: '[4]', value: '9', oop: '909', className: 'SmallInteger', index: 4 },
+    ]);
+    send({ command: 'addElement', columnId: 0, oop: '100', expression: '9' });
+    await settle();
+    vi.mocked(edits.committedAmong).mockResolvedValueOnce([100n]);
+
+    await BasicInspector.refreshForSession(session.id);
+    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1 });
+
+    expect(
+      (postsOf('tabData').at(-1)!.rows as { revertsAdd?: boolean }[])[0].revertsAdd,
+    ).toBeUndefined();
+  });
+
+  it('keeps every revert when it cannot learn which objects are committed', async () => {
+    send(edit('100', 1));
+    await settle();
+    vi.mocked(edits.committedAmong).mockRejectedValueOnce(new Error('Session is busy'));
+
+    await BasicInspector.refreshForSession(session.id);
+    send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'indexed', index: 1 });
+    await settle();
+
+    expect(edits.restoreSlot).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads each column's header and its open tab again, to the rows it had", async () => {
+    vi.mocked(queries.fetchObjectHeaderAsync).mockResolvedValueOnce({ ...HEADER, itemCount: 3 });
+    const page = (from: number) =>
+      Array.from({ length: 100 }, (_, i) => ({
+        label: `[${from + i}]`,
+        value: '0',
+        oop: '901',
+        className: 'SmallInteger',
+        index: from + i,
+      }));
+    vi.mocked(queries.fetchItems).mockImplementation((_exec, _oop, from) => page(from));
+
+    send({
+      command: 'rereadColumns',
+      columns: [{ columnId: 0, oop: '100', tab: 'items', through: 150 }],
+    });
+    await settle();
+
+    expect(postsOf('columnReread').at(-1)).toMatchObject({
+      columnId: 0,
+      oop: '100',
+      header: { itemCount: 3 },
+    });
+    expect((postsOf('tabData').at(-1)!.rows as unknown[]).length).toBe(200);
+    expect(postsOf('tabData').at(-1)).toMatchObject({ columnId: 0, tab: 'items', from: 1 });
+  });
+
+  it('prints a column again whose open tab is Print', async () => {
+    send({
+      command: 'rereadColumns',
+      columns: [{ columnId: 0, oop: '100', tab: 'print', through: 0 }],
+    });
+    await settle();
+
+    expect(debug.fetchFullPrintString).toHaveBeenCalledWith(session, 100n);
+  });
+
+  it('reads nothing for a column on the Evaluate tab, which shows no data', async () => {
+    send({
+      command: 'rereadColumns',
+      columns: [{ columnId: 0, oop: '100', tab: 'eval', through: 0 }],
+    });
+    await settle();
+
+    expect(postsOf('columnReread')).toHaveLength(1);
+    expect(postsOf('tabData')).toHaveLength(0);
+  });
+
+  it('touches no other session’s panels', async () => {
+    await BasicInspector.refreshForSession(session.id + 1);
+
+    expect(postsOf('rereadAll')).toHaveLength(0);
   });
 });
 
@@ -1009,5 +2106,121 @@ describe('the panel title and lifetime', () => {
     inspector.close();
 
     expect(panel.dispose).toHaveBeenCalled();
+  });
+});
+
+describe('filtering a tab', () => {
+  const OPEN = { command: 'openFilter', columnId: 0, tab: 'items', filter: undefined };
+
+  beforeEach(() => {
+    open();
+    send({ command: 'ready' });
+  });
+
+  /** What the panel handed VS Code's filter box when it last opened one. */
+  const lastBox = () => vi.mocked(openLiveFilterBox).mock.calls.at(-1)![0];
+  const lastCommit = () => vi.mocked(openLiveFilterBox).mock.results.at(-1)!.value.commit as Mock;
+
+  it("opens VS Code's filter box on the filter the tab has in force", () => {
+    send({ ...OPEN, filter: 'smith' });
+
+    expect(lastBox().initial).toBe('smith');
+  });
+
+  it('says, in the box itself, that only the loaded rows are searched', () => {
+    send(OPEN);
+
+    expect(lastBox().title).toBe('Filter Loaded Rows');
+    expect(lastBox().scope).toMatch(/only .*loaded.* not the whole object/i);
+  });
+
+  it('sends each keystroke to the tab, with a match that finds the text anywhere', () => {
+    send(OPEN);
+
+    lastBox().apply('mit');
+
+    const posted = postsOf('setFilter').at(-1)!;
+    expect(posted).toMatchObject({ columnId: 0, tab: 'items', filter: 'mit' });
+    const match = new RegExp(posted.source as string, 'i');
+    expect(match.test('a Person (Smith)')).toBe(true);
+    expect(match.test('a Person (Jones)')).toBe(false);
+  });
+
+  it('keeps * as a wildcard, as the Explorer filters do', () => {
+    send(OPEN);
+
+    lastBox().apply('per*smi');
+
+    const match = new RegExp(postsOf('setFilter').at(-1)!.source as string, 'i');
+    expect(match.test('a Person (Smith)')).toBe(true);
+  });
+
+  it('matches special characters literally', () => {
+    send(OPEN);
+
+    lastBox().apply('(s');
+
+    const match = new RegExp(postsOf('setFilter').at(-1)!.source as string, 'i');
+    expect(match.test('a Person (Smith)')).toBe(true);
+    expect(match.test('a Person Smith')).toBe(false);
+  });
+
+  it('clears the tab filter when the box is emptied', () => {
+    send(OPEN);
+
+    lastBox().apply(undefined);
+
+    expect(postsOf('setFilter').at(-1)).toMatchObject({ tab: 'items', filter: undefined });
+  });
+
+  it('knows the filter in force as the box opens, before anything is typed', () => {
+    send({ ...OPEN, filter: 'smith' });
+
+    expect(lastBox().current()).toBe('smith');
+  });
+
+  it('knows the filter in force, so Escape can tell its own edit from a ✕ in the tab', () => {
+    send(OPEN);
+    lastBox().apply('smith');
+    expect(lastBox().current()).toBe('smith');
+
+    send({ command: 'filterCleared', columnId: 0, tab: 'items' });
+
+    expect(lastBox().current()).toBeUndefined();
+  });
+
+  it('keeps the filter, closing the box, when a row is used', () => {
+    send(OPEN);
+
+    send({ command: 'keepFilter' });
+
+    expect(lastCommit()).toHaveBeenCalled();
+  });
+
+  it('puts away an open box before opening another, keeping what it had', () => {
+    send(OPEN);
+    const first = lastCommit();
+
+    send({ ...OPEN, tab: 'slots' });
+
+    expect(first).toHaveBeenCalled();
+  });
+
+  it('closes an open box, keeping its filter, when the panel closes', () => {
+    send(OPEN);
+
+    panel.dispose();
+
+    expect(lastCommit()).toHaveBeenCalled();
+  });
+
+  it('posts nothing once the panel has closed', () => {
+    send(OPEN);
+    panel.dispose();
+    panel.webview.postMessage.mockClear();
+
+    lastBox().apply('late');
+
+    expect(panel.webview.postMessage).not.toHaveBeenCalled();
   });
 });

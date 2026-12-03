@@ -23,8 +23,9 @@
  * `(code: string) => string`) so it can be unit-tested without a stone.
  */
 import { compareNames } from '../../methodOrder';
-import { QueryExecutor } from '../../queries/types';
+import { NbQueryExecutor, QueryExecutor } from '../../queries/types';
 import { escapeString, homeDictionaryNameExpr, isValidSelector } from '../../queries/util';
+import { hold } from './inspectorEditQueries';
 import {
   DUMP_PAYLOAD_TEMPS,
   dumpPayloadPrelude,
@@ -41,13 +42,17 @@ export const PAGE_SIZE = 100;
  * unprintable object must not cost the user the whole column.
  */
 function inspectorExecute(execute: QueryExecutor, code: string): string | null {
-  const wrapped = `[${code}] on: AbstractException do: [:e | 'BIError:', e messageText asString]`;
   try {
-    const result = execute(wrapped);
+    const result = execute(guarded(code));
     return result.startsWith('BIError:') ? null : result;
   } catch {
     return null;
   }
+}
+
+/** `code`, answering `BIError:` and the message rather than raising. */
+function guarded(code: string): string {
+  return `[${code}] on: AbstractException do: [:e | 'BIError:', e messageText asString]`;
 }
 
 // ── Object header: what tabs does this object get? ─────
@@ -78,7 +83,7 @@ export interface ObjectHeader {
   byteSize: number;
   /** Understands `keys` + `keysAndValuesDo:` — routed to Entries, not Items. */
   isDictionary: boolean;
-  /** printString, capped. The Print tab shows far more of it. */
+  /** The whole printString: nothing caps it, on the stone or here (#955). */
   printString: string;
   /**
    * What {@link itemCount} counts, for the two classes where the count is the
@@ -87,6 +92,22 @@ export interface ObjectHeader {
    * editor-tab title follows it.
    */
   sizeUnit: string;
+  /**
+   * The user may change this object: it isn't invariant, and their object
+   * security policy lets them write it. Necessary, not sufficient — an object
+   * can keep its contents in sub-objects under another policy, so a write can
+   * still be refused, and says why when it is.
+   */
+  writable: boolean;
+  /** What Add puts in: an element, a key and its value, or nothing. */
+  addKind: '' | 'element' | 'entry';
+  /** How Remove picks what goes: by position, the element itself, by key, or not at all. */
+  removeKind: '' | 'index' | 'element' | 'key';
+  /**
+   * The object has been committed, so an abort puts it back to its committed
+   * state. One that never was keeps every change through an abort.
+   */
+  committed: boolean;
 }
 
 /**
@@ -99,15 +120,60 @@ const IS_DICTIONARY = `(dictCls isNil
     ifFalse: [obj isKindOf: dictCls])`;
 
 /**
- * One round trip per column: class, superclass, slot counts, format flags and a
- * capped printString. The webview derives the tab set from this alone, so a tab
+ * One round trip per column: class, superclass, slot counts, format flags, which
+ * changes the user may make to it, and its printString.
+ *
+ * With a `holdIn` slot, the same round trip keeps the object alive in it, so a
+ * column showing an object nothing else references cannot have it collected
+ * and its OOP reused for another (see `inspectorEditQueries.ts`). The webview derives the tab set from this alone, so a tab
  * never appears for structure the object doesn't have — the tabbed equivalent of
  * the old tree's "expandable only when it has slots" rule.
  */
-export function fetchObjectHeader(execute: QueryExecutor, oop: bigint): ObjectHeader | null {
-  const code = `| obj cls dictCls out ${DUMP_PAYLOAD_TEMPS} isDict named items entries bytes bsize unit |
+export function fetchObjectHeader(
+  execute: QueryExecutor,
+  oop: bigint,
+  holdIn: string | null = null,
+): ObjectHeader | null {
+  const data = inspectorExecute(execute, objectHeaderCode(oop, holdIn));
+  return data === null ? null : parseObjectHeader(data);
+}
+
+/** {@link fetchObjectHeader} without blocking, for re-reading a header after a change. */
+export async function fetchObjectHeaderAsync(
+  execute: NbQueryExecutor,
+  oop: bigint,
+): Promise<ObjectHeader | null> {
+  let data: string;
+  try {
+    data = await execute(guarded(objectHeaderCode(oop)));
+  } catch {
+    return null;
+  }
+  return data.startsWith('BIError:') ? null : parseObjectHeader(data);
+}
+
+/**
+ * Which edits a collection supports. An Interval is a Collection that refuses
+ * every add and remove, and is looked up rather than named, like the
+ * dictionary class above.
+ */
+const EDIT_KINDS = `intervalCls := Globals at: #Interval otherwise: nil.
+coll := (obj isKindOf: Collection)
+  and: [intervalCls isNil or: [(obj isKindOf: intervalCls) not]].
+addKind := coll ifFalse: [''] ifTrue: [isDict ifTrue: ['entry'] ifFalse: ['element']].
+removeKind := coll
+  ifFalse: ['']
+  ifTrue: [isDict
+    ifTrue: ['key']
+    ifFalse: [(obj isKindOf: SequenceableCollection) ifTrue: ['index'] ifFalse: ['element']]].
+writable := [obj isInvariant not and: [System canWrite: obj]] on: Error do: [:e | false].
+committed := [obj isCommitted] on: Error do: [:e | false].
+`;
+
+function objectHeaderCode(oop: bigint, holdIn: string | null = null): string {
+  return `| obj cls dictCls out ${DUMP_PAYLOAD_TEMPS} isDict named items entries bytes bsize unit intervalCls coll addKind removeKind writable committed |
 obj := Object _objectForOop: ${oop}.
-cls := obj class.
+${hold(holdIn, 'obj')}cls := obj class.
 dictCls := Globals at: #AbstractDictionary otherwise: nil.
 out := WriteStream on: String new.
 ${dumpPayloadPrelude()}isDict := [${IS_DICTIONARY}] on: Error do: [:e | false].
@@ -124,7 +190,7 @@ unit := [(obj isKindOf: CharacterCollection)
   ifTrue: ['characters']
   ifFalse: [(obj isKindOf: ByteArray) ifTrue: ['bytes'] ifFalse: ['']]]
     on: Error do: [:e | ''].
-out nextPutAll: (esc value: cls name asString); nextPutAll: tab;
+${EDIT_KINDS}out nextPutAll: (esc value: cls name asString); nextPutAll: tab;
     nextPutAll: (esc value: (cls superclass ifNil: [''] ifNotNil: [:s | s name asString])); nextPutAll: tab;
     nextPutAll: named printString; nextPutAll: tab;
     nextPutAll: items printString; nextPutAll: tab;
@@ -133,17 +199,20 @@ out nextPutAll: (esc value: cls name asString); nextPutAll: tab;
     nextPutAll: bsize printString; nextPutAll: tab;
     nextPutAll: isDict printString; nextPutAll: tab;
     nextPutAll: (psOf value: obj); nextPutAll: tab;
-    nextPutAll: unit.
+    nextPutAll: unit; nextPutAll: tab;
+    nextPutAll: writable printString; nextPutAll: tab;
+    nextPutAll: addKind; nextPutAll: tab;
+    nextPutAll: removeKind; nextPutAll: tab;
+    nextPutAll: committed printString.
 out contents`;
-  const data = inspectorExecute(execute, code);
-  if (data === null) return null;
-  return parseObjectHeader(data);
 }
 
 /** Exported for unit testing. */
 export function parseObjectHeader(data: string): ObjectHeader | null {
   const [f] = splitDumpRows(data, 10);
   if (!f) return null;
+  const addKind = f[11] === 'element' || f[11] === 'entry' ? f[11] : '';
+  const removeKind = f[12] === 'index' || f[12] === 'element' || f[12] === 'key' ? f[12] : '';
   return {
     className: unescapeDumpField(f[0]),
     superclassName: unescapeDumpField(f[1]),
@@ -155,6 +224,10 @@ export function parseObjectHeader(data: string): ObjectHeader | null {
     isDictionary: f[7] === 'true',
     printString: unescapeDumpField(f[8]),
     sizeUnit: f[9] === 'characters' || f[9] === 'bytes' ? f[9] : '',
+    writable: f[10] === 'true',
+    addKind,
+    removeKind,
+    committed: f[13] === 'true',
   };
 }
 
@@ -169,7 +242,7 @@ function toCount(s: string): number {
 export interface InspectorRow {
   /** Slot name, `[index]`, or a dictionary key's printString. */
   label: string;
-  /** The value's printString, capped. */
+  /** The value's whole printString; only the column's width cuts it short on screen. */
   value: string;
   /** The value's OOP, as a decimal string (how OOPs cross the webview wire). */
   oop: string;
@@ -193,6 +266,11 @@ export interface InspectorRow {
    * query — the stone knows nothing about the edit history.
    */
   revertible?: boolean;
+  /**
+   * The user added this element or key from the Inspector, so the row offers to
+   * take it back. Stamped by the panel, like {@link revertible}.
+   */
+  revertsAdd?: boolean;
 }
 
 /**

@@ -219,6 +219,7 @@ import { NbCancelledError, stoppedRunHolds } from '../../nbRunner';
 import { autoCommitAfterWrite } from '../../autoCommit/autoCommitRunner';
 import {
   _resetAutoCommitStateForTests,
+  isAutoCommitSuspended,
   registerSessionAutoCommit,
 } from '../../autoCommit/autoCommitState';
 
@@ -1111,6 +1112,50 @@ describe('DebuggerPanel', () => {
       const warning = vi.mocked(vscode.window.showWarningMessage).mock.calls.at(-1)?.[0];
       expect(warning).toContain("the Debugger couldn't open");
       expect(warning).not.toContain('the debugged run did not finish');
+    });
+
+    describe('when building the panel itself fails', () => {
+      function failBuildingThePanel() {
+        const getHtml = vi
+          .spyOn(DebuggerPanel.prototype as unknown as { getHtml: () => string }, 'getHtml')
+          .mockImplementationOnce(() => {
+            throw new Error('webview script unreadable');
+          });
+        onTestFinished(() => getHtml.mockRestore());
+      }
+
+      it('lets the session auto-commit again', () => {
+        failBuildingThePanel();
+
+        expect(() => DebuggerPanel.create(session, GS_PROCESS, ERROR_MSG)).toThrow(
+          'webview script unreadable',
+        );
+
+        expect(isAutoCommitSuspended(session.id)).toBe(false);
+      });
+
+      it('closes the half-built panel and says the Debugger could not open', () => {
+        failBuildingThePanel();
+
+        expect(() => DebuggerPanel.create(session, GS_PROCESS, ERROR_MSG)).toThrow(
+          'webview script unreadable',
+        );
+
+        expect(lastPanel().dispose).toHaveBeenCalled();
+        expect(vi.mocked(vscode.window.showWarningMessage).mock.calls.at(-1)?.[0]).toContain(
+          "the Debugger couldn't open",
+        );
+      });
+
+      it('leaves the halted process for its caller to release', () => {
+        failBuildingThePanel();
+
+        expect(() => DebuggerPanel.create(session, GS_PROCESS, ERROR_MSG)).toThrow(
+          'webview script unreadable',
+        );
+
+        expect(debug.clearStack).not.toHaveBeenCalled();
+      });
     });
 
     it('says nothing on Terminate on a session that is not auto-committing', async () => {

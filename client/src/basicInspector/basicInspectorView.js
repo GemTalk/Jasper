@@ -46,10 +46,17 @@
   function tabsFor(header) {
     var tabs = [];
     if (!header) return [{ id: 'print', label: 'Print' }];
+    // An empty collection the user can add to still gets its tab: that is
+    // where Add is.
+    var growable = header.writable !== false;
     if (header.namedSize > 0) tabs.push({ id: 'slots', label: 'Slots' });
-    if (header.isDictionary && header.entryCount > 0)
+    if (header.isDictionary && (header.entryCount > 0 || (growable && header.addKind === 'entry')))
       tabs.push({ id: 'entries', label: 'Entries' });
-    if (!header.isDictionary && header.itemCount > 0) tabs.push({ id: 'items', label: 'Items' });
+    if (
+      !header.isDictionary &&
+      (header.itemCount > 0 || (growable && header.addKind === 'element'))
+    )
+      tabs.push({ id: 'items', label: 'Items' });
     if (header.isBytes) tabs.push({ id: 'bytes', label: 'Bytes' });
     tabs.push({ id: 'print', label: 'Print' });
     tabs.push({ id: 'meta', label: 'Meta' });
@@ -172,6 +179,22 @@
     );
   }
 
+  /**
+   * The user may change the object in this column. A header from an older
+   * panel, or none at all, says nothing either way and is taken as writable; the
+   * stone still refuses a write it won't allow.
+   */
+  function canChange(col) {
+    return !!col.header && col.header.writable !== false;
+  }
+
+  /** The tab offers Add: Items on a collection, Entries on a dictionary. */
+  function canAddOn(col, tab) {
+    if (!canChange(col)) return false;
+    var kind = col.header.addKind;
+    return (tab === 'items' && kind === 'element') || (tab === 'entries' && kind === 'entry');
+  }
+
   /** The write-kind for rows on a tab; null when the tab isn't editable. */
   function slotKindFor(tab) {
     if (tab === 'slots') return 'instvar';
@@ -238,12 +261,12 @@
     col.header = msg.header || null;
     col.label = msg.label || '';
     col.className = col.header ? col.header.className : '';
-    // The editor tab is named for the OBJECT, exactly as the Enhanced
-    // Inspector names it — its printString, capped. The label is whatever
-    // opened this column, and after an Inspect It in a workspace that is the
-    // whole expression you selected, which makes for a tab you cannot read and
-    // cannot tell apart from the next one. It still has a home: the column
-    // header, where "what produced this" is the useful thing to know.
+    // The editor tab is named for the OBJECT — its class, with a count for a
+    // String or ByteArray (titleFor). The label is whatever opened this column,
+    // and after an Inspect It in a workspace that is the whole expression you
+    // selected, which makes for a tab you cannot read and cannot tell apart from
+    // the next one. It still has a home: the column header, where "what
+    // produced this" is the useful thing to know.
     col.title = titleFor(col);
     col.activeTab = null;
     // Prototype-less: tabData, loadedRows, stoppedAtLimit and loadAllRows are
@@ -263,6 +286,9 @@
     col.evalVarsRequested = false;
     col.editing = null;
     col.editError = null;
+    col.adding = null;
+    col.filters = Object.create(null);
+    col.anchorRow = null;
     col.stoppedAtLimit = Object.create(null);
     col.loadAllRows = Object.create(null);
     col.restoreScrollTop = 0;
@@ -428,17 +454,41 @@
     // Sorting in place keeps `data-row` pointing at the same row the user sees;
     // every action on a row goes through this array.
     if (tab === 'slots') sortSlots(rows);
-    if (total > rows.length) {
+    var partial = total > rows.length;
+    var addable = canAddOn(col, tab);
+    var filter = col.filters[tab];
+    var shown = filter
+      ? rows.filter(function (r) {
+          return matchesFilter(filter, r);
+        })
+      : rows;
+    if (!canChange(col)) {
       html +=
-        '<div class="toolbar"><span class="toolbar-label">Showing ' +
-        rows.length +
-        ' of ' +
-        total +
-        '</span>' +
-        moreButtons(col, tab, total - rows.length) +
+        '<div class="load-note read-only-note">You can\'t change this object: it is ' +
+        "invariant, or your object security policy doesn't let you write it.</div>";
+    }
+    if (partial || addable || rows.length > 0) {
+      html +=
+        '<div class="toolbar">' +
+        '<button class="btn" data-filter="1" title="Show only the loaded rows that match">' +
+        'Filter&#8230;</button>' +
+        (addable
+          ? '<button class="btn" data-add="1" title="Add ' +
+            (tab === 'entries' ? 'a key and its value' : 'an element') +
+            '">Add&#8230;</button>'
+          : '') +
+        (partial
+          ? '<span class="toolbar-label">Showing ' +
+            rows.length +
+            ' of ' +
+            total +
+            '</span>' +
+            moreButtons(col, tab, total - rows.length)
+          : '') +
         '</div>' +
         ceilingNote(col, tab);
     }
+    if (filter) html += filterNote(filter, shown.length, rows.length, partial);
     html += '<div class="table-wrap"><table class="rows"><thead><tr>';
     // On Slots the Name header is the sort control, the way a table's header
     // usually is — no separate row of buttons above the table to spend space on.
@@ -456,6 +506,7 @@
 
     for (var i = 0; i < rows.length; i++) {
       var r = rows[i];
+      if (filter && !matchesFilter(filter, r)) continue;
       html +=
         '<tr data-row="' +
         i +
@@ -463,41 +514,236 @@
         '<td class="cell-label" title="' +
         esc(r.label) +
         '">' +
-        esc(r.label) +
+        (filter ? showMatch(r.label, filter) : esc(r.label)) +
         '</td>' +
         '<td class="cell-value' +
-        (r.revertible ? ' cell-edited' : '') +
+        (r.revertible || r.revertsAdd ? ' cell-edited' : '') +
         '" title="' +
         esc(r.value) +
         '">' +
-        (r.revertible
+        (r.revertible || r.revertsAdd
           ? '<button class="revert-btn" data-revert="' +
             i +
-            '" title="Restore the original value">&#8634;</button> '
+            '" title="' +
+            (r.revertible
+              ? 'Restore the original value'
+              : tab === 'entries'
+                ? 'Remove the key you added'
+                : 'Remove the element you added') +
+            '">&#8634;</button> '
           : '') +
-        esc(r.value) +
+        (filter ? showMatch(r.value, filter) : esc(r.value)) +
         '</td>' +
         '<td class="cell-class">' +
         esc(r.className) +
         '</td>' +
         '</tr>';
     }
-    if (total > rows.length) {
+    if (partial) {
       html +=
         '<tr class="load-more-row" data-more="page"><td colspan="3">Load ' +
         Math.min(PAGE_SIZE, total - rows.length) +
         ' more&#8230;</td></tr>';
     }
+    if (rows.length === 0 && !col.adding) {
+      html += '<tr class="empty-row"><td colspan="3">Empty.</td></tr>';
+    } else if (shown.length === 0 && !col.adding) {
+      html += '<tr class="empty-row"><td colspan="3">No loaded rows match.</td></tr>';
+    }
+    if (col.adding && addable) html += addEditorRow(tab);
     html += '</tbody></table></div>';
     if (col.editError) html += '<div class="edit-error">' + esc(col.editError) + '</div>';
     pane.innerHTML = html;
+    if (col.adding && addable) wireAddEditor(col, pane);
     restoreRowView(col, pane);
   }
 
+  /** Whether a row's label or its value, as shown, matches the filter. */
+  function matchesFilter(filter, row) {
+    return filter.match.test(row.label) || filter.match.test(row.value);
+  }
+
+  /** Characters kept before a match, so a match far into a value shows with a little context. */
+  var MATCH_LEAD = 20;
+
   /**
-   * Note where the reader is, on the way into a write. Whichever way the write
-   * lands the table is rebuilt — re-read on success, redrawn with the error on
-   * failure — and {@link restoreRowView} puts these back.
+   * A row's text with the filter's match in bold. A match far into the text
+   * shows from just before it, behind an ellipsis: the column cuts a long value
+   * off at its right edge, and the match would otherwise be cut off with it,
+   * leaving every filtered row looking alike.
+   */
+  function showMatch(text, filter) {
+    var m = filter.match.exec(text);
+    if (!m || m[0].length === 0) return esc(text);
+    var start = m.index > MATCH_LEAD ? m.index - MATCH_LEAD : 0;
+    return (
+      (start > 0 ? '&#8230;' : '') +
+      esc(text.slice(start, m.index)) +
+      '<b>' +
+      esc(m[0]) +
+      '</b>' +
+      esc(text.slice(m.index + m[0].length))
+    );
+  }
+
+  /**
+   * The line under the toolbar while a filter is on. It searches only the rows
+   * already loaded, so on a partly loaded tab it says so: a row that isn't
+   * listed may just not be loaded yet.
+   */
+  function filterNote(filter, matched, loaded, partial) {
+    return (
+      '<div class="load-note filter-note">Filter: <code>' +
+      esc(filter.filter) +
+      '</code> &#8212; ' +
+      matched +
+      ' of ' +
+      loaded +
+      ' loaded rows match.' +
+      (partial ? ' Load more to search further.' : '') +
+      ' <button class="revert-btn" data-clear-filter="1" title="Clear the filter">' +
+      '&#10005;</button></div>'
+    );
+  }
+
+  /**
+   * Take a re-read header: the print in the label's hover, the count in the
+   * title, the tab bar. Answers whether the tab on screen is still one of the
+   * column's tabs.
+   */
+  function applyHeader(col, header) {
+    col.header = header;
+    col.title = titleFor(col);
+    col.el.objLabel.title = header.printString;
+    var tabs = tabsFor(header);
+    col.el.tabBar.innerHTML = tabs
+      .map(function (t) {
+        return (
+          '<div class="tab' +
+          (t.id === col.activeTab ? ' active' : '') +
+          '" data-tab="' +
+          t.id +
+          '">' +
+          esc(t.label) +
+          '</div>'
+        );
+      })
+      .join('');
+    Columns.focus(col, true);
+    return tabs.some(function (t) {
+      return t.id === col.activeTab;
+    });
+  }
+
+  // ── Adding ────────────────────────────────
+
+  /**
+   * The editor for a new element, or for a new key and its value: a row at
+   * the foot of the table. Both are expressions the stone evaluates with the
+   * collection as `self`, so the value is a textarea — Shift+Enter starts a new
+   * line, and a statement list with temporaries is as welcome as a literal.
+   */
+  function addEditorRow(tab) {
+    return (
+      '<tr class="add-row"><td colspan="3">' +
+      (tab === 'entries'
+        ? '<input class="row-editor add-key" type="text" placeholder="Key expression">'
+        : '') +
+      '<textarea class="row-editor add-value" rows="2" spellcheck="false" placeholder="' +
+      (tab === 'entries' ? 'Value expression' : 'Expression to add') +
+      '"></textarea>' +
+      '<div class="eval-hint">Enter adds &#183; Shift+Enter starts a new line &#183; ' +
+      'Escape cancels &#183; <code>self</code> is the collection</div>' +
+      '</td></tr>'
+    );
+  }
+
+  function wireAddEditor(col, pane) {
+    var key = pane.querySelector('.add-key');
+    var value = pane.querySelector('.add-value');
+    var adding = col.adding;
+    if (key) key.value = adding.key;
+    value.value = adding.value;
+    [key, value].forEach(function (box) {
+      if (!box) return;
+      box.addEventListener('input', function () {
+        adding.key = key ? key.value : '';
+        adding.value = value.value;
+      });
+      box.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' && !ev.shiftKey) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          adding.key = key ? key.value : '';
+          adding.value = value.value;
+          commitAdd(col);
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          col.adding = null;
+          col.editError = null;
+          renderTab(col);
+        }
+      });
+    });
+    (key && !adding.key ? key : value).focus();
+  }
+
+  function beginAdd(col) {
+    if (!col.adding) col.adding = { key: '', value: '' };
+    col.editError = null;
+    renderTab(col);
+  }
+
+  /**
+   * Send the typed expressions. The editor stays open, text and all, until the
+   * stone answers, and a second Enter meanwhile is ignored: the add may be
+   * waiting its turn, and sending it again would add it twice.
+   */
+  function commitAdd(col) {
+    var adding = col.adding;
+    if (!adding || adding.pending || !adding.value.trim()) return;
+    if (col.activeTab === 'entries' && !adding.key.trim()) return;
+    adding.pending = true;
+    col.editError = null;
+    if (col.activeTab === 'entries') {
+      post({
+        command: 'addEntry',
+        columnId: col.id,
+        oop: col.oop,
+        keyExpression: adding.key,
+        valueExpression: adding.value,
+      });
+    } else {
+      post({ command: 'addElement', columnId: col.id, oop: col.oop, expression: adding.value });
+    }
+  }
+
+  /**
+   * A change to the object landed — an edit, a revert, an add, a removal. Its
+   * print is new, and after an add or a removal so are its count and maybe its
+   * tab set, so the header the host re-read replaces the old one. Every tab's
+   * contents are stale, the Print tab's included; the one on screen is read
+   * again to the length it had.
+   */
+  function applyChange(col, header) {
+    col.adding = null;
+    col.editError = null;
+    if (header && !applyHeader(col, header)) {
+      col.tabData = Object.create(null);
+      activateTab(col, tabsFor(header)[0].id);
+      return;
+    }
+    for (var tab in col.tabData) {
+      if (tab !== col.activeTab) delete col.tabData[tab];
+    }
+    refetchActiveTab(col);
+  }
+
+  /**
+   * Note where the reader is, before a write's answer rebuilds the table:
+   * re-read on success, redrawn with the error on failure. {@link restoreRowView}
+   * puts these back. A null row keeps the scroll position and selects nothing.
    */
   function rememberRowView(col, rowIndex) {
     var scroller = col.el.contentPane.querySelector('.table-wrap');
@@ -515,7 +761,7 @@
    * has nothing to act on. Both are put back: the offset the table was at, and
    * the row the edit was on.
    *
-   * Set only on the way into a write and cleared here, so an ordinary tab
+   * Set only around a write and cleared here, so an ordinary tab
    * switch still starts at the top, where it should.
    */
   function restoreRowView(col, pane) {
@@ -1131,8 +1377,33 @@
       kind: kind,
       index: row.index,
       keyOop: row.keyOop,
-      editable: !!kind && (kind === 'entry' ? !!row.keyOop : !!row.index),
+      className: row.className,
+      editable: canChange(col) && !!kind && (kind === 'entry' ? !!row.keyOop : !!row.index),
+      removeBy: removeByFor(col, row),
     };
+  }
+
+  /** How Remove would take this row out — `index`, `element` or `key` — or null when it can't. */
+  function removeByFor(col, row) {
+    if (!canChange(col)) return null;
+    var by = col.header.removeKind;
+    var tab = col.activeTab;
+    if (by === 'index') return tab === 'items' && row.index > 0 ? by : null;
+    if (by === 'element') return tab === 'items' ? by : null;
+    if (by === 'key') return tab === 'entries' && row.keyOop ? by : null;
+    return null;
+  }
+
+  /** A printString short enough to name a row in a confirmation. */
+  function briefly(text) {
+    var s = String(text);
+    return s.length > 60 ? s.slice(0, 60) + '\u2026' : s;
+  }
+
+  function removeDescription(t) {
+    if (t.removeBy === 'index') return 'element ' + t.index + ' (' + briefly(t.value) + ')';
+    if (t.removeBy === 'key') return 'key ' + briefly(t.label);
+    return briefly(t.value);
   }
 
   /**
@@ -1147,8 +1418,23 @@
    */
   function showCtxMenu(x, y, target) {
     ctxTarget = target;
-    var edit = ctxMenu.querySelector('[data-action="edit"]');
-    if (edit) edit.style.display = target.editable ? '' : 'none';
+    var rows = target.selection;
+    var one = rows.length === 1;
+    showCtxItem('inspect', one);
+    showCtxItem('dive', one);
+    showCtxItem('edit', one && target.editable);
+    showCtxItem(
+      'remove',
+      rows.every(function (t) {
+        return t.removeBy && t.removeBy === target.removeBy;
+      }),
+    );
+    showCtxItem(
+      'browse',
+      rows.every(function (t) {
+        return t.className === target.className;
+      }),
+    );
     ctxMenu.style.display = 'block';
     var w = ctxMenu.offsetWidth || 80;
     var h = ctxMenu.offsetHeight || 30;
@@ -1156,9 +1442,71 @@
     ctxMenu.style.top = Math.max(0, Math.min(y, window.innerHeight - h - 4)) + 'px';
   }
 
+  function showCtxItem(action, shown) {
+    var item = ctxMenu.querySelector('[data-action="' + action + '"]');
+    if (item) item.style.display = shown ? '' : 'none';
+  }
+
   function hideCtxMenu() {
     ctxMenu.style.display = 'none';
     ctxTarget = null;
+  }
+
+  /**
+   * The rows a right-click acts on: every selected row when the row clicked is
+   * one of them, otherwise that row alone. In the order the table shows them.
+   */
+  function selectionFor(col, tr, clicked) {
+    if (!tr.classList.contains('selected')) return [clicked];
+    var picked = [];
+    col.el.contentPane.querySelectorAll('tr.selected[data-row]').forEach(function (r) {
+      var t = rowContext(col, Number(r.dataset.row));
+      if (t) picked.push(t);
+    });
+    return picked.length ? picked : [clicked];
+  }
+
+  /**
+   * Select a row as a list does: a click selects it alone, Ctrl (Cmd on macOS)
+   * adds or takes it out, Shift selects the run from the last row clicked,
+   * among the rows shown. A right-click on a selected row keeps the selection,
+   * so the menu can act on all of it.
+   */
+  function selectRow(col, tr, ev) {
+    var shown = Array.prototype.filter.call(tr.parentElement.children, function (r) {
+      return r.hasAttribute('data-row');
+    });
+    var row = Number(tr.dataset.row);
+    if (ev.button !== 0) {
+      if (tr.classList.contains('selected')) return;
+    } else if (ev.shiftKey && col.anchorRow !== null) {
+      var from = shown.findIndex(function (r) {
+        return Number(r.dataset.row) === col.anchorRow;
+      });
+      if (from >= 0) {
+        // Shift+click would otherwise also select the text between the two clicks.
+        ev.preventDefault();
+        var to = shown.indexOf(tr);
+        if (!(ev.ctrlKey || ev.metaKey)) clearSelection(shown);
+        for (var i = Math.min(from, to); i <= Math.max(from, to); i++) {
+          shown[i].classList.add('selected');
+        }
+        return;
+      }
+    } else if (ev.ctrlKey || ev.metaKey) {
+      tr.classList.toggle('selected');
+      col.anchorRow = row;
+      return;
+    }
+    clearSelection(shown);
+    tr.classList.add('selected');
+    col.anchorRow = row;
+  }
+
+  function clearSelection(rows) {
+    rows.forEach(function (r) {
+      r.classList.remove('selected');
+    });
   }
 
   /**
@@ -1257,13 +1605,44 @@
       if (col) dive(col, t.oop, t.label);
     } else if (action === 'edit') {
       if (col) beginEdit(col, t.rowIndex);
+    } else if (action === 'remove') {
+      if (!col || !t.removeBy) return;
+      post({
+        command: 'removeRow',
+        columnId: col.id,
+        oop: col.oop,
+        by: t.removeBy,
+        rows: t.selection.map(function (r) {
+          return {
+            index: r.index,
+            rowOop: r.oop,
+            keyOop: r.keyOop,
+            description: removeDescription(r),
+          };
+        }),
+        from: col.className,
+        committed: col.header.committed,
+      });
     } else if (action === 'copyValue') {
-      post({ command: 'copyText', text: t.value, what: 'printString' });
+      copyEach(t.selection, 'value', 'printString', 'printStrings');
     } else if (action === 'copyOop') {
-      post({ command: 'copyText', text: String(t.oop), what: 'OOP' });
+      copyEach(t.selection, 'oop', 'OOP', 'OOPs');
     } else if (action === 'browse') {
       post({ command: 'browseClass', oop: t.oop });
     }
+  }
+
+  /** Copy one field of each row, one per line. */
+  function copyEach(rows, field, one, many) {
+    post({
+      command: 'copyText',
+      text: rows
+        .map(function (r) {
+          return String(r[field]);
+        })
+        .join('\n'),
+      what: rows.length === 1 ? one : rows.length + ' ' + many,
+    });
   }
 
   // ── Event wiring ──────────────────────────
@@ -1297,8 +1676,12 @@
       if (revert) {
         var rows = col.tabData[col.activeTab];
         var row = rows && rows[Number(revert.dataset.revert)];
-        if (row) {
-          rememberRowView(col, Number(revert.dataset.revert));
+        if (!row) return;
+        // Reverting an add removes the row; its structureResult keeps the place instead.
+        if (row.revertible) rememberRowView(col, Number(revert.dataset.revert));
+        // An added row that was then edited reverts the edit first; its add is
+        // still offered afterwards.
+        if (row.revertible) {
           post({
             command: 'revertSlot',
             columnId: col.id,
@@ -1307,8 +1690,44 @@
             index: row.index,
             keyOop: row.keyOop,
           });
+        } else if (row.revertsAdd) {
+          post(
+            col.activeTab === 'entries'
+              ? { command: 'revertAdd', columnId: col.id, oop: col.oop, keyOop: row.keyOop }
+              : {
+                  command: 'revertAdd',
+                  columnId: col.id,
+                  oop: col.oop,
+                  rowOop: row.oop,
+                  index: row.index,
+                },
+          );
         }
         return;
+      }
+      if (ev.target.closest('[data-add]')) {
+        beginAdd(col);
+        return;
+      }
+      if (ev.target.closest('[data-filter]')) {
+        var inForce = col.filters[col.activeTab];
+        post({
+          command: 'openFilter',
+          columnId: col.id,
+          tab: col.activeTab,
+          filter: inForce ? inForce.filter : undefined,
+        });
+        return;
+      }
+      if (ev.target.closest('[data-clear-filter]')) {
+        delete col.filters[col.activeTab];
+        post({ command: 'filterCleared', columnId: col.id, tab: col.activeTab });
+        renderTab(col);
+        return;
+      }
+      // Using a result is not cancelling the filter: the host keeps it and closes its box.
+      if (col.filters[col.activeTab] && ev.target.closest('tr[data-row]')) {
+        post({ command: 'keepFilter' });
       }
       var setting = ev.target.closest('[data-setting]');
       if (setting) {
@@ -1426,6 +1845,7 @@
       if (!tr) return;
       var target = rowContext(col, Number(tr.dataset.row));
       if (!target) return;
+      target.selection = selectionFor(col, tr, target);
       ev.preventDefault();
       Columns.focus(col);
       hideMethodCtxMenu();
@@ -1480,15 +1900,11 @@
       if (target) dive(col, target.oop, target.label);
     });
 
-    // Row selection, so Enter has something to act on.
+    // Row selection: what Enter dives into, and what the row menu acts on.
     strip.addEventListener('mousedown', function (ev) {
       var tr = ev.target.closest ? ev.target.closest('tr[data-row]') : null;
-      if (!tr) return;
-      var body = tr.parentElement;
-      for (var i = 0; i < body.children.length; i++) {
-        body.children[i].classList.remove('selected');
-      }
-      tr.classList.add('selected');
+      var col = tr && Columns.columnOf(tr);
+      if (col) selectRow(col, tr, ev);
     });
   }
 
@@ -1560,13 +1976,63 @@
         return;
       case 'setSlotResult':
         col = Columns.get(msg.columnId);
-        if (!col) return;
-        col.editError = msg.ok ? null : msg.error;
-        // A write leaves every printString and OOP on the tab stale, so refetch.
+        if (!col || col.oop !== msg.oop) return;
         // A failure changed nothing on the stone — just redraw, which closes the
         // inline editor and surfaces the error.
-        if (msg.ok) refetchActiveTab(col);
-        else renderTab(col);
+        if (msg.ok) applyChange(col, msg.header);
+        else {
+          col.editError = msg.error;
+          renderTab(col);
+        }
+        return;
+      case 'rereadAll':
+        // The transaction view was replaced (an abort, say): every column may be
+        // stale. The host reads each one again, header and open tab.
+        post({
+          command: 'rereadColumns',
+          columns: Columns.columns.map(function (c) {
+            return {
+              columnId: c.id,
+              oop: c.oop,
+              tab: c.activeTab,
+              through: c.loadedRows[c.activeTab] || 0,
+            };
+          }),
+        });
+        return;
+      case 'columnReread':
+        col = Columns.get(msg.columnId);
+        if (!col || col.oop !== msg.oop) return;
+        // The host follows this with the open tab's rows, so nothing is asked
+        // for here; every other tab is read again when it is next opened.
+        if (msg.header) applyHeader(col, msg.header);
+        col.tabData = Object.create(null);
+        col.loadedRows = Object.create(null);
+        return;
+      case 'setFilter':
+        col = Columns.get(msg.columnId);
+        if (!col) return;
+        if (msg.filter)
+          col.filters[msg.tab] = { filter: msg.filter, match: new RegExp(msg.source, 'i') };
+        else delete col.filters[msg.tab];
+        if (col.activeTab === msg.tab && col.tabData[msg.tab]) renderTab(col);
+        return;
+      case 'structureResult':
+        col = Columns.get(msg.columnId);
+        // Dropped once the column shows another object: its header is not this one's.
+        if (!col || col.oop !== msg.oop) return;
+        if (col.adding) col.adding.pending = false;
+        // Noted now, not when the change was asked for: a cancelled Remove sends nothing back.
+        // Rows came or went, so whatever sits where the selection was was never picked.
+        rememberRowView(col, null);
+        if (msg.ok) {
+          applyChange(col, msg.header);
+          // A removal the stone stopped partway: the rows read again show what went, this says why.
+          if (msg.note) col.editError = msg.note;
+        } else {
+          col.editError = msg.error;
+          renderTab(col);
+        }
         return;
       case 'methodSource':
         col = Columns.get(msg.columnId);
@@ -1669,6 +2135,13 @@
           restoreSelectedRow: null,
           editing: null,
           editError: null,
+          // The Add editor's text while it is open: { key, value }.
+          adding: null,
+          // Per tab, the filter in force: { filter, match }, where match is the RegExp the host
+          // compiled from it.
+          filters: Object.create(null),
+          // The row a Shift+click selects from: the last one clicked.
+          anchorRow: null,
         };
       },
     });

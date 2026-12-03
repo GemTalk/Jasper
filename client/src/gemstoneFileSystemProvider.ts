@@ -491,9 +491,13 @@ function assertIsValidUriPath(parameterName: string, value: string) {
  * Used when a browser goes away, so its companion editors don't linger, and when
  * a tab asks for a session that no longer exists (see `getSession`). A logout
  * leaves its tabs to the stale-tab reaper. A dirty tab still prompts to save
- * (VS Code's default for tabGroups.close).
+ * (VS Code's default for tabGroups.close), unless `keepUnsaved` leaves it open:
+ * for a session that has gone, that prompt's Save could only fail.
  */
-export async function closeGemstoneTabsForSession(sessionId: number): Promise<void> {
+export async function closeGemstoneTabsForSession(
+  sessionId: number,
+  { keepUnsaved = false }: { keepUnsaved?: boolean } = {},
+): Promise<void> {
   const authority = String(sessionId);
   const belongsToSession = (uri: vscode.Uri | undefined): boolean =>
     !!uri && uri.scheme === 'gemstone' && uri.authority === authority;
@@ -508,7 +512,7 @@ export async function closeGemstoneTabsForSession(sessionId: number): Promise<vo
           : input instanceof vscode.TabInputTextDiff
             ? belongsToSession(input.original) || belongsToSession(input.modified)
             : false;
-      if (matches) tabs.push(tab);
+      if (matches && !(keepUnsaved && tab.isDirty)) tabs.push(tab);
     }
   }
   if (tabs.length > 0) await vscode.window.tabGroups.close(tabs);
@@ -554,7 +558,8 @@ export function listOpenGemstoneTabs(): { tab: vscode.Tab; uri: vscode.Uri }[] {
  * can't be served, and shows a broken "could not be opened" editor. A one-shot
  * scan at activation loses the restore race (tabs restore asynchronously and
  * often aren't in `tabGroups` yet), so we also listen for tabs appearing and
- * close any gemstone:// tab with no matching live session. During normal use a
+ * close any gemstone:// tab with no matching live session, except an unsaved
+ * one whose session ended in this window. During normal use a
  * freshly opened method/class tab always has a live session, so it's untouched;
  * only orphaned (post-reload, pre-login) tabs are reaped. Call once from
  * `activate()`; dispose with the returned handle.
@@ -568,6 +573,21 @@ export function installStaleGemstoneTabReaper(sessionManager: SessionManager): v
     uri.scheme === 'gemstone' &&
     sessionManager?.getSession(parseInt(uri.authority, 10)) === undefined;
 
+  // A dirty tab of a session that ended here holds the user's only copy of an
+  // edit that session can no longer take: closing it would only ask a "save?"
+  // whose Save fails. One restored from before a reload is closed, letting VS
+  // Code ask: a login here could take its session's number, and its Save would
+  // then compile into whatever that login is on.
+  const endedHere = (input: unknown): boolean => {
+    const uri =
+      input instanceof vscode.TabInputText
+        ? input.uri
+        : input instanceof vscode.TabInputTextDiff
+          ? input.modified
+          : undefined;
+    return !!uri && !!sessionManager?.endedHere?.(parseInt(uri.authority, 10));
+  };
+
   const reap = () => {
     const tabs: vscode.Tab[] = [];
     for (const group of vscode.window.tabGroups.all) {
@@ -579,7 +599,7 @@ export function installStaleGemstoneTabReaper(sessionManager: SessionManager): v
             : input instanceof vscode.TabInputTextDiff
               ? isStale(input.original) || isStale(input.modified)
               : false;
-        if (stale) tabs.push(tab);
+        if (stale && !(tab.isDirty && endedHere(tab.input))) tabs.push(tab);
       }
     }
     if (tabs.length > 0) void vscode.window.tabGroups.close(tabs);
@@ -602,7 +622,7 @@ export function installStaleGemstoneTabReaper(sessionManager: SessionManager): v
   // Session lifecycle: a logout — the Logout command, stopping the session's
   // stone, a logical restore, any other — fires NO tab event, so without this a
   // logged-out session's gemstone:// tabs would linger unservable. Reaping here
-  // removes them as soon as the session leaves the manager. onDidRemoveSession
+  // removes its saved ones as soon as the session leaves the manager. onDidRemoveSession
   // catches *any* session leaving (including a non-selected one, which
   // onDidChangeSelection misses).
   if (sessionManager?.onDidChangeSelection) {
@@ -975,9 +995,10 @@ export class GemStoneFileSystemProvider implements vscode.FileSystemProvider {
         const diag = new vscode.Diagnostic(range, e.message, vscode.DiagnosticSeverity.Error);
         diag.source = 'GemStone';
         this.diagnostics.set(uri, [diag]);
-        // Do not rethrow — VS Code considers the save complete; old method still
-        // lives in GemStone. The user sees the red squiggle and can fix and re-save.
-        return;
+        // The save fails, so VS Code keeps the tab unsaved: its text is not in the
+        // stone. Counted as saved, the tab could be reloaded with the old source
+        // (stat answers a new mtime every time) or closed without asking.
+        throw e;
       }
       logInfo(`[FS] writeFile → unexpected error: ${e instanceof Error ? e.message : String(e)}`);
       throw e;
@@ -1299,8 +1320,11 @@ export class GemStoneFileSystemProvider implements vscode.FileSystemProvider {
       // every stale tab for this dead session id instead. Deferred so we don't
       // mutate the tab model while VS Code is mid-open (and so the throw below
       // still surfaces if the close is somehow blocked).
-      setImmediate(() => void closeGemstoneTabsForSession(sessionId));
-      throw vscode.FileSystemError.Unavailable(`GemStone session ${sessionId} is no longer active`);
+      setImmediate(() => void closeGemstoneTabsForSession(sessionId, { keepUnsaved: true }));
+      throw vscode.FileSystemError.Unavailable(
+        `GemStone session ${sessionId} has ended, so this editor can no longer be saved or reloaded. ` +
+          'Copy its text if you want to keep it.',
+      );
     }
     return session;
   }
