@@ -64,13 +64,13 @@ export interface McpUiHooks {
   showHierarchy(title: string, classes: ClassNameEntry[], chains: ClassChain[]): Promise<string>;
   /** The methods to read, in order, to see how something works, each with its note. */
   showTrail(title: string, steps: FoundStep[]): Promise<string>;
-  /** Rows under `columns`, sortable by each; with `chart`, a stacked bar chart or a line chart in a
-   *  tab of its own, laid out as `layout` says. */
+  /** Rows under `columns`, sortable by each; with `chart`, a stacked bar chart, a line chart or a
+   *  timeline in a tab of its own, laid out as `layout` says. */
   showTable(
     title: string,
     columns: string[],
     rows: TableRow[],
-    chart?: 'bar' | 'line',
+    chart?: 'bar' | 'line' | 'timeline',
     layout?: { subtitle?: string; orientation?: 'vertical' | 'horizontal' },
   ): Promise<string>;
   /** A profile's call tree as a flame graph, in a tab of its own. */
@@ -1051,7 +1051,7 @@ export function registerMcpTools(
         subtitle?: string;
         orientation?: 'vertical' | 'horizontal';
       },
-      chart?: 'bar' | 'line',
+      chart?: 'bar' | 'line' | 'timeline',
     ) =>
       uiTool(async () => {
         const session = getSession();
@@ -1134,6 +1134,43 @@ export function registerMcpTools(
           ),
       },
       async (args) => await showTableFromCode(args, 'line'),
+    );
+
+    server.tool(
+      'show_timeline_in_jasper',
+      'Show events over time as a timeline in an editor tab of its own: a lane for each session, ' +
+        'process or test class, each event a bar from its start to its end, or a diamond for a ' +
+        'moment, with a tooltip of its details. Use it when the answer is what happened when: ' +
+        'which session held which lock and who waited, sessions and their transactions, the ' +
+        'phases of a long run, tests in the order they ran and how long each took. Each row is ' +
+        '`{ lane. label. start. end. detail... }`: lane names the row it sits in (a session, a ' +
+        'class); label is the kind of event, from a few kinds, since each kind gets a colour ' +
+        '(e.g. "write lock", "read lock", "in transaction"), with what it was about in a detail ' +
+        'column; start and end are DateAndTimes, or numbers of milliseconds from the start with ' +
+        'the unit in the heading, e.g. "Start (ms)"; end is nil for a moment, such as a failed ' +
+        'commit. A class or method in a row lets the user open it. Locks come from sampling ' +
+        '`System systemLocks`, a Dictionary of session id to `{ readLocks. writeLocks. ... }`: ' +
+        'read it every 100 ms or so with `(Delay forMilliseconds: n) wait`, and make a row of ' +
+        'each stretch a session held a lock. `System currentSessions` and ' +
+        '`System descriptionOfSession:` name the sessions. Keep the whole run under 30 seconds, ' +
+        'since the session is busy until it ends. ' +
+        TABLE_CODE,
+      {
+        ...tableArgs,
+        columns: z
+          .array(z.string())
+          .min(3)
+          .describe(
+            'The headings, lane first, e.g. ["Session", "Event", "Start", "End", "Object"]',
+          ),
+        subtitle: z
+          .string()
+          .optional()
+          .describe(
+            'What the timeline shows, in a few words, e.g. "Locks held, sampled every 100 ms"',
+          ),
+      },
+      async (args) => await showTableFromCode(args, 'timeline'),
     );
 
     server.tool(

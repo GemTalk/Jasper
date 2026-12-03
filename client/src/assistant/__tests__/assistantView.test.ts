@@ -124,6 +124,19 @@ describe('the banner under a result shown in Jasper', () => {
     expect(document.querySelector('.show-as button')!.textContent).toBe('By Hierarchy');
   });
 
+  it('offers Show Answer As for a timeline, with Timeline pressed', () => {
+    mount();
+    post({
+      command: 'answerFormats',
+      menu: { timeline: { suggested: [{ id: 'timeline', label: 'Timeline' }], more: [] } },
+    });
+
+    showResult('show_timeline_in_jasper', { title: 'Who held which lock' });
+
+    const pressed = document.querySelector('.show-as button[aria-pressed="true"]');
+    expect(pressed!.textContent).toBe('Timeline');
+  });
+
   it('has no button for what opens in the Explorer', () => {
     mount();
 

@@ -658,6 +658,7 @@ export function answerResults(
     case 'barChart':
     case 'lineChart':
     case 'flameGraph':
+    case 'timeline':
       // A chart opens in a chart tab of its own (see chartPanel.ts); its rows here are its table.
       return tableResults(answerTable(data).rows, sessionId);
     case 'text':

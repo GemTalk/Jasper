@@ -68,6 +68,7 @@ const UI_TOOLS = [
   'show_methods_in_search',
   'show_regex_source_search',
   'show_table_in_jasper',
+  'show_timeline_in_jasper',
   'show_trail_in_search',
 ];
 
@@ -213,6 +214,25 @@ describe("the assistant's tools that show answers in Jasper", () => {
 
     const [, columns, , chart] = vi.mocked(ui.showTable).mock.calls[0];
     expect([columns, chart]).toEqual([['Elements', 'Milliseconds'], 'line']);
+  });
+
+  it('show a timeline from rows of lane, kind of event, start and end', async () => {
+    stoneAnswers([[TABLE, '0\t\t\t0\tSession 4\twrite lock\t0\t50\nMETHODS\nTOTAL\t1\n']]);
+
+    await tools.get('show_timeline_in_jasper')!({
+      title: 'Locks',
+      columns: ['Session', 'Event', 'Start (ms)', 'End (ms)'],
+      code: 'x',
+      subtitle: 'Sampled every 100 ms',
+    });
+
+    const [, columns, rows, chart, layout] = vi.mocked(ui.showTable).mock.calls[0];
+    expect([columns, rows[0].cells, chart, layout?.subtitle]).toEqual([
+      ['Session', 'Event', 'Start (ms)', 'End (ms)'],
+      ['Session 4', 'write lock', '0', '50'],
+      'timeline',
+      'Sampled every 100 ms',
+    ]);
   });
 
   it('show a profile of the code as a flame graph', async () => {

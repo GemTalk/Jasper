@@ -3,7 +3,7 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import { chartHtml } from '../chartPage';
-import type { BarChart, Chart } from '../answerFormats';
+import type { BarChart, Chart, TimelineChart } from '../answerFormats';
 
 interface ChartApi {
   onMessage(event: { data: unknown }): void;
@@ -497,5 +497,89 @@ describe('a profile’s report', () => {
 
     expect(api.state().flameView).toBe('graph');
     expect(report().hidden).toBe(true);
+  });
+});
+
+describe('a timeline', () => {
+  const opensSet = {
+    kind: 'class' as const,
+    entry: { dictIndex: 1, dictName: 'Globals', className: 'Set' },
+  };
+  const locks: TimelineChart = {
+    type: 'timeline',
+    title: 'Who held which lock',
+    laneColumn: 'Session',
+    timeKind: 'time',
+    unit: '',
+    lanes: ['Session 4', 'Session 7'],
+    series: ['write lock', 'waiting', 'failed commit'],
+    events: [
+      {
+        lane: 0,
+        label: 'write lock',
+        start: 0,
+        end: 6500,
+        series: 0,
+        details: [['Object', 'Set']],
+        opens: opensSet,
+      },
+      { lane: 0, label: 'waiting', start: 1000, end: 3000, series: 1, details: [] },
+      { lane: 1, label: 'waiting', start: 2000, end: 6500, series: 1, details: [] },
+      { lane: 1, label: 'write lock', start: 6500, end: 9000, series: 0, details: [] },
+      { lane: 1, label: 'failed commit', start: 9500, series: 2, details: [] },
+    ],
+  };
+  const events = () => [...document.querySelectorAll<SVGGElement>('#plot .event')];
+  const top = (g: Element) => Number(g.firstElementChild!.getAttribute('y'));
+
+  beforeEach(() => mount(locks));
+
+  it('draws a bar for each span and a diamond for each moment, with a lane name for each lane', () => {
+    const svgText = document.querySelector('#plot svg')!.textContent;
+
+    expect(events().map((g) => g.firstElementChild!.tagName)).toEqual([
+      'rect',
+      'rect',
+      'rect',
+      'rect',
+      'path',
+    ]);
+    expect(svgText).toContain('Session 4');
+    expect(svgText).toContain('Session 7');
+  });
+
+  it('gives overlapping events in a lane rows of their own, and keeps touching ones on one row', () => {
+    const [lock, wait, otherWait, nextLock] = events();
+
+    expect(top(wait)).toBeGreaterThan(top(lock));
+    expect(top(nextLock)).toBe(top(otherWait));
+  });
+
+  it('names an event, its times, how long it took and its details on hover', () => {
+    events()[0].dispatchEvent(new MouseEvent('mousemove'));
+
+    const tip = document.getElementById('tip')!;
+    expect(tip.hidden).toBe(false);
+    expect(tip.textContent).toMatch(/write lock.*Session 4.*Took6\.5 s.*ObjectSet/s);
+  });
+
+  it('opens what a clicked event names, and nothing for one that names nothing', () => {
+    events()[0].dispatchEvent(new MouseEvent('click'));
+    events()[1].dispatchEvent(new MouseEvent('click'));
+
+    expect(posted.filter((m) => m.command === 'open')).toEqual([{ command: 'open', index: 0 }]);
+  });
+
+  it('hides the events of a kind whose legend entry is clicked', () => {
+    document
+      .querySelector<SVGGElement>('#plot .legend-item[data-series="1"]')!
+      .dispatchEvent(new MouseEvent('click'));
+
+    expect(events().map((g) => g.getAttribute('data-event'))).toEqual(['0', '3', '4']);
+  });
+
+  it('has none of the bar or line chart controls', () => {
+    expect(document.getElementById('barTools')!.hidden).toBe(true);
+    expect(document.getElementById('lineTools')!.hidden).toBe(true);
   });
 });

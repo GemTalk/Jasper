@@ -30,8 +30,8 @@ export type AnswerData =
       title: string;
       columns: readonly string[];
       rows: readonly TableRow[];
-      /** Shown first as a bar chart: the assistant asked for one. */
-      chart?: 'bar' | 'line';
+      /** Shown first as a chart: the assistant asked for one. */
+      chart?: 'bar' | 'line' | 'timeline';
       /** What the numbers count, for a chart's subtitle. */
       subtitle?: string;
       /** How the assistant wants a chart laid out. */
@@ -53,6 +53,7 @@ export type AnswerFormat =
   | 'barChart'
   | 'lineChart'
   | 'flameGraph'
+  | 'timeline'
   | 'text';
 
 export const FORMAT_LABELS: Record<AnswerFormat, string> = {
@@ -64,6 +65,7 @@ export const FORMAT_LABELS: Record<AnswerFormat, string> = {
   barChart: 'Bar Chart',
   lineChart: 'Line Chart',
   flameGraph: 'Flame Graph',
+  timeline: 'Timeline',
   text: 'Text in Chat',
 };
 
@@ -79,6 +81,7 @@ export type AnswerKind =
   | 'table'
   | 'barChart'
   | 'lineChart'
+  | 'timeline'
   | 'profile';
 
 export function answerKind(data: AnswerData): AnswerKind {
@@ -86,9 +89,11 @@ export function answerKind(data: AnswerData): AnswerKind {
     if (data.chains) return 'hierarchy';
     return data.methods ? 'classesWithMethods' : 'classes';
   }
-  if (data.kind === 'table' && data.chart) return data.chart === 'line' ? 'lineChart' : 'barChart';
+  if (data.kind === 'table' && data.chart) return CHART_KIND[data.chart];
   return data.kind;
 }
+
+const CHART_KIND = { bar: 'barChart', line: 'lineChart', timeline: 'timeline' } as const;
 
 /** For each kind of answer, the formats offered as buttons, the first shown at once; every other
  *  format is under More…, since the user may want one that does not fit. */
@@ -101,6 +106,7 @@ export const SUGGESTED_FORMATS: Record<AnswerKind, AnswerFormat[]> = {
   table: ['table', 'barChart', 'text'],
   barChart: ['barChart', 'table', 'text'],
   lineChart: ['lineChart', 'table', 'barChart', 'text'],
+  timeline: ['timeline', 'table', 'text'],
   profile: ['flameGraph', 'table', 'barChart', 'text'],
 };
 
@@ -131,6 +137,7 @@ export function formatMenu(): Record<
 export function needsAssistant(data: AnswerData, format: AnswerFormat): boolean {
   if (format === 'barChart') return answerBars(data) === undefined;
   if (format === 'lineChart') return answerLine(data) === undefined;
+  if (format === 'timeline') return answerTimeline(data) === undefined;
   if (format === 'flameGraph') return data.kind !== 'profile';
   const wantsMethods = format === 'trail' || format === 'byClass';
   if (data.kind === 'table') {
@@ -155,6 +162,9 @@ const HOW_TO_SHOW: Partial<Record<AnswerFormat, string>> = {
   lineChart:
     'as a line chart with show_line_chart_in_jasper: how a number about these changes, over ' +
     'time or as something grows, that helps answer the question it came from',
+  timeline:
+    'as a timeline with show_timeline_in_jasper: what happened to these over time, each event ' +
+    'in a lane with its start and end, that helps answer the question it came from',
   flameGraph:
     'as a flame graph with profile_in_jasper: profile code that exercises these, the way the ' +
     'question it came from is about',
@@ -356,7 +366,34 @@ export interface FlameChart {
   })[];
 }
 
-export type Chart = BarChart | LineChart | FlameChart;
+/** A timeline: events in lanes across time, each a span from its start to its end, or a moment. */
+export interface TimelineChart {
+  type: 'timeline';
+  title: string;
+  subtitle?: string;
+  laneColumn: string;
+  /** What a start is: a time (milliseconds since 1970) or a plain number, in `unit`. */
+  timeKind: 'time' | 'number';
+  /** The unit of a plain number, from its column's heading, e.g. "ms"; empty when it names none. */
+  unit: string;
+  lanes: string[];
+  /** What the colours stand for, in the legend: the kinds of event, or the lanes. */
+  series: string[];
+  events: {
+    lane: number;
+    label: string;
+    start: number;
+    /** Left out for a moment, such as a failed commit. */
+    end?: number;
+    /** The event's colour, an index into `series`. */
+    series: number;
+    /** The row's other cells, under their headings, for the tooltip. */
+    details: [string, string][];
+    opens?: TableRow['opens'];
+  }[];
+}
+
+export type Chart = BarChart | LineChart | FlameChart | TimelineChart;
 
 /** A profile's methods, the busiest first, its blocks apart from their methods. `self` adds up a
  *  method's own samples on every path; `total` counts a sample once however deep it recursed. */
@@ -435,6 +472,102 @@ export function answerLine(data: AnswerData): LineChart | undefined {
     xKind,
     series: kept.map((i) => data.columns[i]),
     rows,
+  };
+}
+
+/** A column's cells as times or numbers: 'time' when all are times, 'number' when all are numbers,
+ *  allowing empty cells when `blanks` is set; undefined otherwise, or when all are empty. */
+function columnClock(cells: readonly string[], blanks: boolean): 'time' | 'number' | undefined {
+  const filled = cells.filter((c) => c.trim() !== '');
+  if (filled.length === 0 || (!blanks && filled.length < cells.length)) return undefined;
+  if (filled.every((c) => cellNumber(c) !== undefined)) return 'number';
+  if (filled.every((c) => cellTime(c) !== undefined)) return 'time';
+  return undefined;
+}
+
+/** The unit a column heading names, as in "Start (ms)" or "Seconds". */
+function headingUnit(heading: string): string {
+  const inBrackets = /\(([^)]+)\)/.exec(heading);
+  if (inBrackets) return inBrackets[1].trim();
+  if (/\bms\b|millisecond/i.test(heading)) return 'ms';
+  if (/\bseconds?\b/i.test(heading)) return 's';
+  return '';
+}
+
+/**
+ * The answer as a timeline. A table read as lane, label, start, then end and further details, as
+ * show_timeline_in_jasper asks; failing that, its first column of times is the start, the next the
+ * end, and its first two other columns the lane and the label. An empty end, or one before its
+ * start, is a moment. Colours stand for the labels when there are few kinds, else for the lanes.
+ */
+export function answerTimeline(data: AnswerData): TimelineChart | undefined {
+  if (data.kind !== 'table' || data.rows.length === 0) return undefined;
+  const column = (i: number) => data.rows.map((r) => (r.cells[i] ?? '').trim());
+  let laneAt = 0;
+  let labelAt = 1;
+  let startAt = 2;
+  let endAt: number | undefined = 3;
+  const laneAndLabel =
+    columnClock(column(0), true) !== 'time' && columnClock(column(1), true) !== 'time';
+  let kind = laneAndLabel && data.columns.length >= 3 ? columnClock(column(2), false) : undefined;
+  if (kind) {
+    if (data.columns.length < 4 || columnClock(column(3), true) !== kind) endAt = undefined;
+  } else {
+    const times = data.columns
+      .map((_, i) => i)
+      .filter((i) => columnClock(column(i), true) === 'time');
+    const first = times.find((i) => columnClock(column(i), false) === 'time');
+    if (first === undefined) return undefined;
+    kind = 'time';
+    startAt = first;
+    endAt = times.find((i) => i > first);
+    const others = data.columns.map((_, i) => i).filter((i) => i !== startAt && i !== endAt);
+    laneAt = others[0] ?? startAt;
+    labelAt = others[1] ?? laneAt;
+  }
+  const clock = kind === 'number' ? cellNumber : cellTime;
+  const lanes: string[] = [];
+  const labels: string[] = [];
+  const parsed = data.rows.map((row) => {
+    const cell = (i: number) => (row.cells[i] ?? '').trim();
+    const lane = cell(laneAt);
+    const label = cell(labelAt);
+    if (!lanes.includes(lane)) lanes.push(lane);
+    if (!labels.includes(label)) labels.push(label);
+    const start = clock(cell(startAt)) ?? 0;
+    const end = endAt === undefined ? undefined : clock(cell(endAt));
+    const details: [string, string][] = data.columns
+      .map((heading, i): [string, string] => [heading, cell(i)])
+      .filter(([, value], i) => value !== '' && ![laneAt, labelAt, startAt, endAt].includes(i));
+    return {
+      row,
+      lane,
+      label,
+      start,
+      end: end !== undefined && end >= start ? end : undefined,
+      details,
+    };
+  });
+  const byLabel = labels.length <= CHART_SERIES_LIMIT;
+  const series = byLabel ? labels : lanes.length <= CHART_SERIES_LIMIT ? lanes : [];
+  return {
+    type: 'timeline',
+    title: data.title,
+    subtitle: data.subtitle,
+    laneColumn: data.columns[laneAt] ?? '',
+    timeKind: kind,
+    unit: kind === 'number' ? headingUnit(data.columns[startAt] ?? '') : '',
+    lanes,
+    series,
+    events: parsed.map((e) => ({
+      lane: lanes.indexOf(e.lane),
+      label: e.label,
+      start: e.start,
+      ...(e.end !== undefined ? { end: e.end } : {}),
+      series: series.length === 0 ? 0 : byLabel ? labels.indexOf(e.label) : lanes.indexOf(e.lane),
+      details: e.details,
+      ...(e.row.opens ? { opens: e.row.opens } : {}),
+    })),
   };
 }
 
@@ -548,6 +681,7 @@ function tableBars(data: Extract<AnswerData, { kind: 'table' }>): BarChart | und
 export function answerChart(data: AnswerData, format: AnswerFormat): Chart | undefined {
   if (format === 'barChart') return answerBars(data);
   if (format === 'lineChart') return answerLine(data);
+  if (format === 'timeline') return answerTimeline(data);
   if (format === 'flameGraph' && data.kind === 'profile') {
     return {
       type: 'flame',

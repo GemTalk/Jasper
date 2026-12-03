@@ -1,5 +1,6 @@
-// The Jasper Assistant's chart tab: a stacked bar chart, drawn as one SVG holding its title, plot,
-// legend and footer, so Save keeps all of it. Plain JS run in the webview; see chartPanel.ts.
+// The Jasper Assistant's chart tab: a bar chart, line chart, flame graph or timeline, drawn as one SVG
+// holding its title, plot, legend and footer, so Save keeps all of it. Plain JS run in the webview;
+// see chartPanel.ts.
 (function () {
   'use strict';
 
@@ -37,6 +38,11 @@
   var RAMP = ['#cde2fb', '#9ec5f4', '#6da7ec', '#3987e5', '#256abf', '#184f95', '#0d366b'];
   // Narrower than this, the legend goes under the chart rather than beside it.
   var NARROW = 640;
+  // A time axis steps by one of these, in milliseconds: round to the eye at every span.
+  var TIME_STEPS = [
+    1, 2, 5, 10, 20, 50, 100, 200, 500, 1e3, 2e3, 5e3, 1e4, 15e3, 3e4, 6e4, 12e4, 3e5, 6e5, 9e5,
+    18e5, 36e5, 72e5, 108e5, 216e5, 432e5, 864e5, 1728e5, 6048e5, 2592e6,
+  ];
 
   /** Round ticks from at or below `lo` to at or past `hi`, about five steps of 1, 2, 2.5 or 5. */
   function niceRange(lo, hi) {
@@ -312,6 +318,17 @@
       var width = Math.max(320, plotEl.clientWidth || 800);
       if (chart.type === 'flame') {
         return renderFlame({ ink: ink, muted: muted, surface: surface, font: font, width: width });
+      }
+      if (chart.type === 'timeline') {
+        return renderTimeline({
+          colors: colors,
+          ink: ink,
+          muted: muted,
+          surface: surface,
+          gridInk: gridInk,
+          font: font,
+          width: width,
+        });
       }
       var shown = shownSeries();
       var rows = order(shown);
@@ -710,6 +727,288 @@
       plotEl.appendChild(svg);
     }
 
+    /** The timeline: a lane per session or class down the left, time across, each event a bar from
+     *  its start to its end or a diamond at its moment. Events that overlap in a lane go on rows of
+     *  their own within it, so none hides another. */
+    function renderTimeline(c) {
+      var events = chart.events;
+      var shownEvent = function (e) {
+        return chart.series.length === 0 || !hidden[e.series];
+      };
+      var many = chart.series.length > 1;
+      var narrow = c.width < NARROW;
+      var legendW = many && !narrow ? Math.min(240, 36 + CHAR * longest(chart.series)) : 0;
+      var svg = el('svg', {
+        xmlns: NS,
+        role: 'img',
+        'aria-label': chart.title,
+        'font-family': c.font,
+        'font-size': 12,
+      });
+      el('rect', { x: 0, y: 0, width: '100%', height: '100%', fill: c.surface }, svg);
+      text(svg, 0, 24, chart.title, {
+        'font-family': 'Georgia, "Times New Roman", serif',
+        'font-size': 19,
+        fill: c.ink,
+      });
+      if (chart.subtitle) text(svg, 0, 46, chart.subtitle, { fill: c.muted, 'font-size': 12.5 });
+      var plotTop = chart.subtitle ? 66 : 48;
+
+      var lo = Infinity;
+      var hi = -Infinity;
+      events.forEach(function (e) {
+        lo = Math.min(lo, e.start);
+        hi = Math.max(hi, e.end === undefined ? e.start : e.end);
+      });
+      if (!(hi > lo)) hi = lo + (chart.timeKind === 'time' ? 1000 : 1);
+      var laneW = Math.min(200, 16 + CHAR * longest(chart.lanes));
+      var plotX = laneW;
+      var plotW = Math.max(120, c.width - legendW - plotX - 16);
+      // A moment at either end keeps its whole diamond inside the plot.
+      var pad = 6;
+      var xOf = function (t) {
+        return plotX + pad + ((t - lo) / (hi - lo)) * (plotW - 2 * pad);
+      };
+
+      // Pack each lane's events into rows: an event goes on the first row it does not overlap.
+      var rowH = 22;
+      var barH = 16;
+      var slot = [];
+      var laneRows = chart.lanes.map(function () {
+        return [];
+      });
+      events.forEach(function (e, i) {
+        if (!shownEvent(e)) return;
+        var x0 = xOf(e.start) - (e.end === undefined ? 6 : 0);
+        var x1 = e.end === undefined ? xOf(e.start) + 6 : Math.max(xOf(e.end), xOf(e.start) + 2);
+        var rows = laneRows[e.lane];
+        var k = 0;
+        // Touching is not overlapping: a lock taken as the wait for it ends stays on one row.
+        while (k < rows.length && rows[k] > x0 + 0.5) k++;
+        rows[k] = x1;
+        slot[i] = k;
+      });
+      var laneTop = [];
+      var y = plotTop + 24;
+      chart.lanes.forEach(function (_, l) {
+        laneTop[l] = y;
+        y += Math.max(1, laneRows[l].length) * rowH + 8;
+      });
+      var plotBottom = y;
+
+      // The time axis, at the top, with its grid running down through every lane.
+      var axis = el('g', {}, svg);
+      var ticks;
+      var relative = chart.timeKind === 'time' && hi - lo < 10000;
+      if (chart.timeKind === 'time') {
+        var want = (hi - lo) / Math.max(2, Math.floor(plotW / 90));
+        var step =
+          TIME_STEPS.find(function (st) {
+            return st >= want;
+          }) || TIME_STEPS[TIME_STEPS.length - 1];
+        ticks = [];
+        // Under ten seconds, clock times would all read the same: the first tick gives the time,
+        // the rest the seconds after it.
+        for (var t = relative ? lo : Math.ceil(lo / step) * step; t <= hi + 1e-6; t += step) {
+          ticks.push(t);
+        }
+      } else {
+        ticks = niceRange(lo, hi).filter(function (t) {
+          return t >= lo && t <= hi;
+        });
+      }
+      text(axis, 0, plotTop + 8, clip(chart.laneColumn, Math.floor((laneW - 12) / CHAR)), {
+        fill: c.muted,
+      });
+      ticks.forEach(function (t, k) {
+        var x = xOf(t);
+        el('line', { x1: x, x2: x, y1: plotTop + 14, y2: plotBottom, stroke: c.gridInk }, axis);
+        var label =
+          chart.timeKind !== 'time'
+            ? fmt(t) + (chart.unit && k === ticks.length - 1 ? ' ' + chart.unit : '')
+            : relative && k > 0
+              ? '+' + fmt((t - lo) / 1000) + ' s'
+              : timeLabel(t, relative ? 0 : hi - lo);
+        text(axis, x, plotTop + 8, label, { 'text-anchor': 'middle', fill: c.muted });
+      });
+
+      chart.lanes.forEach(function (lane, l) {
+        var top = laneTop[l];
+        var h = Math.max(1, laneRows[l].length) * rowH;
+        if (l > 0) {
+          el(
+            'line',
+            { x1: 0, x2: plotX + plotW, y1: top - 4, y2: top - 4, stroke: c.gridInk },
+            axis,
+          );
+        }
+        text(svg, 0, top + Math.min(h, rowH) / 2 + 4, clip(lane, Math.floor((laneW - 12) / CHAR)), {
+          fill: c.ink,
+        });
+      });
+
+      var marks = el('g', {}, svg);
+      events.forEach(function (e, i) {
+        if (!shownEvent(e)) return;
+        var color = chart.series.length === 0 ? c.colors[0] : c.colors[e.series % c.colors.length];
+        var top = laneTop[e.lane] + slot[i] * rowH + (rowH - barH) / 2;
+        var g = el('g', { class: 'event' + (e.opens ? ' opens' : ''), 'data-event': i }, marks);
+        var x = xOf(e.start);
+        if (e.end === undefined) {
+          var cy = top + barH / 2;
+          el(
+            'path',
+            {
+              d:
+                'M' +
+                x +
+                ',' +
+                (cy - 7) +
+                'L' +
+                (x + 7) +
+                ',' +
+                cy +
+                'L' +
+                x +
+                ',' +
+                (cy + 7) +
+                'L' +
+                (x - 7) +
+                ',' +
+                cy +
+                'Z',
+              fill: color,
+              stroke: c.surface,
+              'stroke-width': 2,
+            },
+            g,
+          );
+          el('rect', { x: x - 9, y: top - 2, width: 18, height: barH + 4, fill: 'transparent' }, g);
+        } else {
+          var full = xOf(e.end) - x;
+          // A surface gap at the end keeps it apart from a span that starts as it stops.
+          var w = Math.max(2, full > 4 ? full - GAP : full);
+          el(
+            'rect',
+            { x: x, y: top, width: w, height: barH, rx: Math.min(4, w / 2), fill: color },
+            g,
+          );
+          var room = Math.floor((w - 8) / CHAR);
+          if (room >= 3) {
+            text(g, x + 4, top + 12, clip(e.label, room), { fill: '#ffffff', 'font-size': 11.5 });
+          }
+          if (w < 10) {
+            el(
+              'rect',
+              { x: x - 4, y: top - 2, width: w + 8, height: barH + 4, fill: 'transparent' },
+              g,
+            );
+          }
+        }
+        g.addEventListener('mousemove', function (ev) {
+          showTimelineTip(i, ev, color);
+        });
+        g.addEventListener('mouseleave', hideTip);
+        g.addEventListener('click', function () {
+          if (e.opens) vscode.postMessage({ command: 'open', index: i });
+        });
+      });
+
+      var height = plotBottom + 30;
+      if (many && narrow) {
+        height += drawLegend(svg, 0, height - 18, c.colors, c.ink, c.muted, c.width);
+      } else if (many) {
+        drawLegend(svg, c.width - legendW + 12, plotTop + 24, c.colors, c.ink, c.muted);
+      }
+      if (narrow) height += 16;
+      text(svg, 0, height - (narrow ? 26 : 10), source ? 'Source: ' + source : '', {
+        fill: c.muted,
+        'font-size': 11,
+      });
+      text(
+        svg,
+        narrow ? 0 : c.width,
+        height - 10,
+        'Jasper Assistant' + (when ? ' \u00b7 ' + when : ''),
+        {
+          'text-anchor': narrow ? 'start' : 'end',
+          fill: c.muted,
+          'font-size': 11,
+        },
+      );
+      svg.setAttribute('width', c.width);
+      svg.setAttribute('height', height);
+      svg.setAttribute('viewBox', '0 0 ' + c.width + ' ' + height);
+      plotEl.appendChild(svg);
+    }
+
+    /** How long a span took: a time's in plain units, a plain number's in its own. */
+    function duration(span) {
+      if (chart.timeKind !== 'time') return fmt(span) + (chart.unit ? ' ' + chart.unit : '');
+      if (span < 1000) return fmt(span) + ' ms';
+      if (span < 60000) return fmt(span / 1000) + ' s';
+      var min = Math.floor(span / 60000);
+      if (min < 60) return min + ' min ' + Math.round((span % 60000) / 1000) + ' s';
+      return Math.floor(min / 60) + ' h ' + (min % 60) + ' min';
+    }
+
+    function showTimelineTip(i, ev, color) {
+      var e = chart.events[i];
+      var at = function (t) {
+        if (chart.timeKind !== 'time') return fmt(t) + (chart.unit ? ' ' + chart.unit : '');
+        var d = new Date(t);
+        var pad = function (n, w) {
+          return String(n).padStart(w, '0');
+        };
+        return (
+          pad(d.getHours(), 2) +
+          ':' +
+          pad(d.getMinutes(), 2) +
+          ':' +
+          pad(d.getSeconds(), 2) +
+          '.' +
+          pad(d.getMilliseconds(), 3)
+        );
+      };
+      tipEl.textContent = '';
+      var head = doc.createElement('div');
+      head.className = 'tip-head';
+      head.textContent = e.label;
+      tipEl.appendChild(head);
+      var lines = [[chart.laneColumn || 'Lane', chart.lanes[e.lane]]];
+      if (e.end === undefined) {
+        lines.push(['At', at(e.start)]);
+      } else {
+        lines.push(['From', at(e.start)], ['To', at(e.end)], ['Took', duration(e.end - e.start)]);
+      }
+      lines = lines.concat(e.details);
+      lines.forEach(function (l, k) {
+        var line = doc.createElement('div');
+        line.className = 'tip-line';
+        var swatch = doc.createElement('span');
+        if (k === 0) {
+          swatch.className = 'swatch';
+          swatch.style.background = color;
+        }
+        var name = doc.createElement('span');
+        name.textContent = l[0];
+        var value = doc.createElement('span');
+        value.className = 'tip-value';
+        value.textContent = l[1];
+        line.appendChild(swatch);
+        line.appendChild(name);
+        line.appendChild(value);
+        tipEl.appendChild(line);
+      });
+      if (e.opens) {
+        var hint = doc.createElement('div');
+        hint.className = 'tip-hint';
+        hint.textContent = 'Click to open';
+        tipEl.appendChild(hint);
+      }
+      placeTip(ev);
+    }
+
     /** Samples as a share of the whole run: one decimal under 10%, whole numbers above. */
     function runShare(samples) {
       var pct = (samples / Math.max(1, chart.samples)) * 100;
@@ -763,7 +1062,8 @@
       var ids = chart.series.map(function (_, i) {
         return i;
       });
-      if (chart.type !== 'line' && orientation === 'vertical' && mode !== 'grouped') ids.reverse();
+      var stacked = chart.type === undefined || chart.type === 'bar';
+      if (stacked && orientation === 'vertical' && mode !== 'grouped') ids.reverse();
       var g = el('g', { class: 'legend' }, svg);
       var ex = x;
       var ey = y;
@@ -1317,6 +1617,13 @@
       }
       flameView = 'graph';
       showFlameView();
+      if (chart.type === 'timeline') {
+        doc.getElementById('barTools').hidden = true;
+        doc.getElementById('lineTools').hidden = true;
+        hidden = {};
+        render();
+        return;
+      }
       var line = chart.type === 'line';
       orientation =
         (!line && chart.orientation) ||

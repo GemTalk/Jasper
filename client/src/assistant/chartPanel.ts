@@ -3,7 +3,7 @@ import type { Chart, TableRow } from './answerFormats';
 import { chartHtml } from './chartPage';
 
 export interface ChartPanelDeps {
-  /** Open the class or method a bar stands for. */
+  /** Open the class or method a bar, frame or event stands for. */
   openRow(row: TableRow): Promise<void>;
   /** Open `code` in a new Workspace named `name`. */
   openWorkspace(name: string, code: string): Promise<void>;
@@ -119,9 +119,10 @@ async function save(title: string, format: 'svg' | 'png', data: string): Promise
   await vscode.workspace.fs.writeFile(uri, bytes);
 }
 
-/** What the bar or frame at `index` opens, if anything: a line chart's points open nothing. */
+/** What the bar, frame or event at `index` opens, if anything: a line chart's points open nothing. */
 function whatOpens(chart: Chart, index: number): TableRow['opens'] {
   if (chart.type === 'line') return undefined;
+  if (chart.type === 'timeline') return chart.events[index]?.opens;
   if (chart.type === 'flame') {
     const method = chart.nodes[index]?.method;
     return method ? { kind: 'method', method } : undefined;

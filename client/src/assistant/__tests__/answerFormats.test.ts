@@ -7,6 +7,7 @@ import {
   answerBars,
   answerChart,
   answerLine,
+  answerTimeline,
   answerMethods,
   hotMethods,
   answerTable,
@@ -56,13 +57,14 @@ describe('the formats an answer is offered in', () => {
 
     const counts = Object.values(menu).map((m) => m.suggested.length + m.more.length);
 
-    expect(new Set(counts)).toEqual(new Set([9]));
+    expect(new Set(counts)).toEqual(new Set([10]));
     expect(menu.methods.more.map((f) => f.label)).toEqual([
       'Steps',
       'Table',
       'Bar Chart',
       'Line Chart',
       'Flame Graph',
+      'Timeline',
     ]);
   });
 });
@@ -457,5 +459,142 @@ describe('a profile', () => {
       'Set>>add:',
       'SmallInteger>>printString',
     ]);
+  });
+});
+
+describe('a timeline', () => {
+  const locks: AnswerData = {
+    kind: 'table',
+    title: 'Who held which lock',
+    columns: ['Session', 'Event', 'Start', 'End', 'Object'],
+    rows: [
+      {
+        cells: [
+          'Session 4',
+          'write lock',
+          '2026-12-02T16:20:00.000000-08:00',
+          '2026-12-02T16:20:06.500000-08:00',
+          'anOrder',
+        ],
+      },
+      {
+        cells: [
+          'Session 7',
+          'waiting',
+          '2026-12-02T16:20:02.000000-08:00',
+          '2026-12-02T16:20:06.500000-08:00',
+          'anOrder',
+        ],
+      },
+      { cells: ['Session 7', 'failed commit', '2026-12-02T16:20:12.400000-08:00', '', ''] },
+      {
+        cells: [
+          'Session 4',
+          'waiting',
+          '2026-12-02T16:20:08.000000-08:00',
+          '2026-12-02T16:20:07.000000-08:00',
+          '',
+        ],
+      },
+    ],
+    chart: 'timeline',
+  };
+
+  it('shows first as a timeline when the assistant asked for one, then as a table', () => {
+    expect(defaultFormat(locks)).toBe('timeline');
+    expect(formatMenu().timeline.suggested.map((f) => f.id)).toEqual(['timeline', 'table', 'text']);
+  });
+
+  it('puts each row in its lane, in the order the lanes first appear, coloured by its kind', () => {
+    const chart = answerTimeline(locks)!;
+
+    expect([chart.laneColumn, chart.timeKind, chart.lanes]).toEqual([
+      'Session',
+      'time',
+      ['Session 4', 'Session 7'],
+    ]);
+    expect(chart.series).toEqual(['write lock', 'waiting', 'failed commit']);
+    expect(chart.events.map((e) => [e.lane, e.series])).toEqual([
+      [0, 0],
+      [1, 1],
+      [1, 2],
+      [0, 1],
+    ]);
+  });
+
+  it('spans an event from its start to its end, and keeps its other cells for the tooltip', () => {
+    const [lock] = answerTimeline(locks)!.events;
+
+    expect(lock.end! - lock.start).toBe(6500);
+    expect(lock.details).toEqual([['Object', 'anOrder']]);
+  });
+
+  it('makes a moment of a row with no end, or an end before its start', () => {
+    const events = answerTimeline(locks)!.events;
+
+    expect([events[2].end, events[3].end]).toEqual([undefined, undefined]);
+  });
+
+  it('places plain numbers in the unit their heading names', () => {
+    const run: AnswerData = {
+      kind: 'table',
+      title: 'Phases',
+      columns: ['Phase', 'Step', 'Start (ms)', 'End (ms)'],
+      rows: [{ cells: ['load', 'read', '0', '1,200'] }],
+    };
+
+    const chart = answerTimeline(run)!;
+
+    expect([chart.timeKind, chart.unit, chart.events[0].end]).toEqual(['number', 'ms', 1200]);
+  });
+
+  it('finds the times in any table, with its first other columns as lane and label', () => {
+    const sessions: AnswerData = {
+      kind: 'table',
+      title: 'Sessions',
+      columns: ['Login', 'User', 'Last commit', 'Host'],
+      rows: [
+        {
+          cells: ['2026-12-02T09:00:00-08:00', 'DataCurator', '2026-12-02T10:00:00-08:00', 'thor'],
+        },
+      ],
+    };
+
+    const chart = answerTimeline(sessions)!;
+
+    expect([
+      chart.lanes,
+      chart.events[0].label,
+      chart.events[0].end! - chart.events[0].start,
+    ]).toEqual([['DataCurator'], 'thor', 3600000]);
+  });
+
+  it('colours by lane when there are too many kinds of event to tell apart', () => {
+    const tests: AnswerData = {
+      kind: 'table',
+      title: 'Tests',
+      columns: ['Class', 'Test', 'Start (ms)', 'End (ms)'],
+      rows: Array.from({ length: CHART_SERIES_LIMIT + 1 }, (_, i) => ({
+        cells: [i % 2 ? 'SetTest' : 'BagTest', `test${i}`, String(i * 10), String(i * 10 + 5)],
+      })),
+    };
+
+    const chart = answerTimeline(tests)!;
+
+    expect(chart.series).toEqual(['BagTest', 'SetTest']);
+    expect(chart.events[1].series).toBe(1);
+  });
+
+  it('is not offered for a table with no times, and asks the assistant instead', () => {
+    const counts: AnswerData = {
+      kind: 'table',
+      title: 'Counts',
+      columns: ['Class', 'Instances'],
+      rows: [{ cells: ['Set', '12'] }],
+    };
+
+    expect(answerTimeline(counts)).toBeUndefined();
+    expect(needsAssistant(counts, 'timeline')).toBe(true);
+    expect(needsAssistant(locks, 'timeline')).toBe(false);
   });
 });

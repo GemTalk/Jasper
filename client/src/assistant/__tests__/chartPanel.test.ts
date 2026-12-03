@@ -134,3 +134,36 @@ describe('the chart tabs', () => {
     expect(vscode.env.clipboard.writeText).toHaveBeenCalledWith('Set new add: 3');
   });
 });
+
+describe('a timeline tab', () => {
+  it('opens the class or method a clicked event names', async () => {
+    const openRow = vi.fn<(row: TableRow) => Promise<void>>(async () => {});
+    const charts = new ChartPanels({ openRow, openWorkspace: vi.fn(async () => {}) });
+    const opens = {
+      kind: 'class' as const,
+      entry: { dictIndex: 1, dictName: 'Globals', className: 'Set' },
+    };
+    charts.show(
+      {
+        type: 'timeline',
+        title: 'Locks',
+        laneColumn: 'Session',
+        timeKind: 'number',
+        unit: 'ms',
+        lanes: ['Session 4'],
+        series: [],
+        events: [
+          { lane: 0, label: 'write lock', start: 0, end: 5, series: 0, details: [], opens },
+          { lane: 0, label: 'waiting', start: 5, series: 0, details: [] },
+        ],
+      },
+      's',
+    );
+
+    await lastPanel().send({ command: 'open', index: 1 });
+    await lastPanel().send({ command: 'open', index: 0 });
+
+    expect(openRow).toHaveBeenCalledTimes(1);
+    expect(openRow.mock.calls[0][0]).toMatchObject({ opens });
+  });
+});

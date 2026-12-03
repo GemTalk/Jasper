@@ -46,6 +46,7 @@ const GUI_TOOLS = [
   'mcp__jasper__show_table_in_jasper',
   'mcp__jasper__show_bar_chart_in_jasper',
   'mcp__jasper__show_line_chart_in_jasper',
+  'mcp__jasper__show_timeline_in_jasper',
   'mcp__jasper__profile_in_jasper',
   'mcp__jasper__show_class_in_explorer',
   'mcp__jasper__show_example_in_workspace',
@@ -63,6 +64,7 @@ When one request creates several classes, show them instead with show_classes_in
 After creating classes and showing them, open one example with show_example_in_workspace, using the class the user would call first, and say the user can try it in that Workspace.
 When the user asks about a class hierarchy, superclasses or subclasses, show it with show_hierarchy_in_search rather than drawing it in chat.
 When the answer is rows of data to compare (counts, sizes, sessions, settings), show it with show_table_in_jasper rather than a table in chat; when the point is how big things are next to each other, use show_bar_chart_in_jasper, with the parts of a whole as separate columns; when it is how a number changes over time or with size, use show_line_chart_in_jasper.
+When the answer is things that happen over time, each starting and maybe ending (which session held which lock when, sessions and their transactions, the phases of a run, tests in the order they ran), show it with show_timeline_in_jasper rather than listing times in chat.
 For any question about time or speed (how long something takes, how fast it is, timing or benchmarking it, why it is slow, which way is faster) or what an operation really does, profile it with profile_in_jasper rather than guessing or timing it by hand; the user need not ask for a profile. When a question asks both about time and what something finds, profile it for the time and show what it finds as well. When you have timed code some other way, offer to profile it to show where the time goes.
 When the user asks how something works or where something happens, trace the real sends and show them with show_trail_in_search, titled for example "How an order is priced", one note per step.
 Keep answers short. When you show Smalltalk, use fenced code blocks.`;
@@ -238,7 +240,10 @@ export class AssistantPanel {
         return;
       case 'revealResults': {
         const isChart =
-          msg.format === 'barChart' || msg.format === 'lineChart' || msg.format === 'flameGraph';
+          msg.format === 'barChart' ||
+          msg.format === 'lineChart' ||
+          msg.format === 'flameGraph' ||
+          msg.format === 'timeline';
         if (msg.title && isChart && this.deps.revealChart(msg.title)) return;
         await vscode.commands.executeCommand(`${ASSISTANT_RESULTS_VIEW_ID}.focus`);
         if (msg.title) this.deps.selectAnswerTab(msg.title);
