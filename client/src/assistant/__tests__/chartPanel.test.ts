@@ -3,7 +3,7 @@ vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
 import * as vscode from 'vscode';
 import { ChartPanels } from '../chartPanel';
-import type { BarChart, Chart, TableRow } from '../answerFormats';
+import type { BarChart, Chart, TableRow, TimelineChart } from '../answerFormats';
 
 const chart: BarChart = {
   title: 'Methods per class',
@@ -207,5 +207,88 @@ describe('a timeline tab', () => {
 
     expect(openRow).toHaveBeenCalledTimes(1);
     expect(openRow.mock.calls[0][0]).toMatchObject({ opens });
+  });
+});
+
+describe('the menu on a right-clicked bar, frame or event', () => {
+  const method = {
+    dictName: 'Globals',
+    className: 'Behavior',
+    isMeta: false,
+    selector: 'compileMethod:dictionaries:category:environmentId:',
+    category: 'compiling',
+    environmentId: 0,
+  };
+  const senders: BarChart = {
+    title: 'Methods by number of senders',
+    labelColumn: 'Selector',
+    series: ['Senders'],
+    rows: [
+      { label: 'compileMethod:dictionaries:…', values: [19], opens: { kind: 'method', method } },
+    ],
+  };
+  let charts: ChartPanels;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    charts = new ChartPanels({ openRow: vi.fn(), openWorkspace: vi.fn(), editPrompt: vi.fn() });
+  });
+
+  it('copies a method by its class and whole selector, however the chart shortens it', async () => {
+    charts.show(senders, 's');
+
+    await lastPanel().send({ command: 'markMenu', action: 'copy', kind: 'row', index: 0 });
+
+    expect(vscode.env.clipboard.writeText).toHaveBeenCalledWith(
+      'Behavior>>compileMethod:dictionaries:category:environmentId:',
+    );
+  });
+
+  it('opens the chat to ask about it, telling the assistant the chart, its prompt and its numbers', async () => {
+    charts.show(senders, 's', 'Which methods change the environment?');
+
+    await lastPanel().send({ command: 'markMenu', action: 'ask', kind: 'row', index: 0 });
+
+    const [command, about] = vi.mocked(vscode.commands.executeCommand).mock.calls[0] as [
+      string,
+      { label: string; context: string },
+    ];
+    expect(command).toBe('jasper.askAbout');
+    expect(about.label).toBe(
+      'Methods by number of senders: Behavior>>compileMethod:dictionaries:category:environmentId:',
+    );
+    expect(about.context).toContain(
+      'made for their prompt "Which methods change the environment?"',
+    );
+    expect(about.context).toContain('Senders: 19');
+  });
+
+  it("copies a timeline lane's or a flame graph frame's name", async () => {
+    const timeline: TimelineChart = {
+      type: 'timeline',
+      title: 'Steps',
+      laneColumn: 'Step',
+      timeKind: 'number',
+      unit: 'ms',
+      lanes: ['1 make an Array of 300,000 random integers'],
+      series: [],
+      events: [{ lane: 0, label: 'step', start: 0, end: 5, series: 0, details: [] }],
+    };
+    const flame: Chart = {
+      type: 'flame',
+      title: 'Sorting',
+      samples: 4,
+      ms: 4,
+      nodes: [{ depth: 0, total: 4, self: 1, receiver: '', name: 'SortedCollection>>add:' }],
+    };
+    charts.show(timeline, 's');
+    await lastPanel().send({ command: 'markMenu', action: 'copy', kind: 'lane', index: 0 });
+    charts.show(flame, 's');
+    await lastPanel().send({ command: 'markMenu', action: 'copy', kind: 'node', index: 0 });
+
+    expect(vi.mocked(vscode.env.clipboard.writeText).mock.calls.map((c) => c[0])).toEqual([
+      '1 make an Array of 300,000 random integers',
+      'SortedCollection>>add:',
+    ]);
   });
 });

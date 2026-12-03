@@ -626,6 +626,50 @@ describe('GemStone Search view — results rendering (flat, no grouping)', () =>
       expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'askAbout', ids: [1] });
     });
 
+    const rightClick = (i: number) => {
+      const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+      rowEls()[i].dispatchEvent(ev);
+      return ev;
+    };
+    const rowMenu = () => document.getElementById('rowMenu');
+
+    it('offers Copy name and Ask about this on a right-clicked row, for that row', () => {
+      const { vscode } = mountResults();
+      click(0);
+
+      const ev = rightClick(2);
+      const items = [...rowMenu()!.querySelectorAll('button')].map((b) => b.textContent);
+      rowMenu()!.querySelector<HTMLButtonElement>('[data-action="copyName"]')!.click();
+
+      expect(ev.defaultPrevented).toBe(true);
+      expect(items).toEqual(['Copy name', 'Ask about this']);
+      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'copyName', ids: [2] });
+      expect(rowMenu()!.hidden).toBe(true);
+    });
+
+    it('keeps the rows picked when one of them is right-clicked, and acts on them all', () => {
+      const { vscode } = mountResults();
+      click(1);
+      click(3, { ctrlKey: true });
+
+      rightClick(3);
+      const items = [...rowMenu()!.querySelectorAll('button')].map((b) => b.textContent);
+      rowMenu()!.querySelector<HTMLButtonElement>('[data-action="askAbout"]')!.click();
+
+      expect(items).toEqual(['Copy 2 names', 'Ask about 2']);
+      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'askAbout', ids: [1, 3] });
+    });
+
+    it('shows no menu, nor cut, copy and paste, on a row of GemStone Search', () => {
+      const { handle } = mount();
+      handle.renderResults(list());
+
+      const ev = rightClick(1);
+
+      expect(ev.defaultPrevented).toBe(true);
+      expect(rowMenu()).toBeNull();
+    });
+
     it('picks one row at a time in GemStone Search, which has no Ask button', () => {
       const { handle } = mount();
       handle.renderResults(list());

@@ -55,6 +55,10 @@ export function chartHtml(): string {
     .tip-total { border-top: 1px solid var(--vscode-editorHoverWidget-border, #8884); margin-top: 4px; padding-top: 3px; font-weight: 600; }
     .tip-value { text-align: right; font-variant-numeric: tabular-nums; }
     .swatch { width: 10px; height: 10px; border-radius: 2px; }
+    #menu { position: fixed; z-index: 20; min-width: 150px; padding: 4px 0; border-radius: 5px; background: var(--vscode-menu-background, var(--vscode-editor-background)); color: var(--vscode-menu-foreground, inherit); border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, #8884)); box-shadow: 0 2px 8px var(--vscode-widget-shadow, #0004); }
+    #menu[hidden] { display: none; }
+    #menu button { display: block; width: 100%; text-align: left; background: none; border: none; color: inherit; font: inherit; padding: 4px 14px; cursor: pointer; }
+    #menu button:hover { background: var(--vscode-menu-selectionBackground, var(--vscode-list-hoverBackground)); color: var(--vscode-menu-selectionForeground, inherit); }
     .tip-hint { margin-top: 4px; color: var(--vscode-descriptionForeground); }
   </style>
 </head>
@@ -108,6 +112,7 @@ export function chartHtml(): string {
   <div id="plot"></div>
   <pre id="report" hidden></pre>
   <div id="tip" role="tooltip" hidden></div>
+  <div id="menu" role="menu" hidden></div>
   <script nonce="${nonce}">${chartViewJs}</script>
 </body>
 </html>`;

@@ -329,6 +329,19 @@ describe('asking about a row of Assistant Results', () => {
     });
   });
 
+  it("says in the empty box that the question goes with what About names, until it's gone", () => {
+    mount();
+    const input = document.getElementById('input') as HTMLTextAreaElement;
+    const usual = input.placeholder;
+
+    post({ command: 'about', label: 'Senders: System class>>gemEnvironmentVariable:' });
+    const withAbout = input.placeholder;
+    document.getElementById('aboutClear')!.click();
+
+    expect(withAbout).toMatch(/question about what About names.*needn't name it/);
+    expect(input.placeholder).toBe(usual);
+  });
+
   it('lets the user ask without it', () => {
     const vscode = mount();
     post({ command: 'about', label: 'Results 2: SortedCollection>>resort' });

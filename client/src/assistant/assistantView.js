@@ -230,10 +230,17 @@
     }
 
     /** Show what the next question is about over the input, or nothing for null. */
+    // The box's own hint, and the one it gives while a question will go with what About names.
+    const askHint = input.placeholder;
+    const ABOUT_HINT =
+      'Type your question about what About names above. The assistant is told what it is, ' +
+      "so you needn't name it.";
+
     function showAbout(label) {
       if (!about) return;
       about.hidden = !label;
       aboutLabel.textContent = label || '';
+      input.placeholder = label ? ABOUT_HINT : askHint;
     }
 
     function dropLive() {

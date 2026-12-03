@@ -280,6 +280,16 @@ export class AssistantResultsView implements vscode.WebviewViewProvider {
         this.post({ command: 'referenceSource', refId: m.refId, source });
         return;
       }
+      case 'copyName': {
+        const names = (m.ids ?? []).flatMap((id) => engine.resultFor(id) ?? []).map(copyableName);
+        if (names.length === 0) return;
+        await vscode.env.clipboard.writeText(names.join('\n'));
+        void vscode.window.setStatusBarMessage(
+          names.length === 1 ? `Copied ${names[0]}` : `Copied ${names.length} names`,
+          3000,
+        );
+        return;
+      }
       case 'askAbout': {
         const picked = (m.ids ?? []).flatMap((id) => engine.resultFor(id) ?? []);
         if (picked.length === 0) return;
@@ -310,6 +320,23 @@ function rowName(r: OmniResult): string {
     return `${r.action.className}${r.action.isMeta ? ' class' : ''}>>${r.action.selector}`;
   }
   return r.label;
+}
+
+/** A row's name to paste elsewhere: a method by its class and selector, a class or global by its
+ *  own name, whatever columns the row shows. */
+export function copyableName(r: OmniResult): string {
+  switch (r.action.kind) {
+    case 'openMethod':
+      return `${r.action.className}${r.action.isMeta ? ' class' : ''}>>${r.action.selector}`;
+    case 'openClass':
+      return r.action.className;
+    case 'revealGlobal':
+      return r.action.name;
+    case 'revealDictionary':
+      return r.action.dictName;
+    default:
+      return r.label;
+  }
 }
 
 /** The most rows of a list sent with a question about it; the assistant can look up the rest. */

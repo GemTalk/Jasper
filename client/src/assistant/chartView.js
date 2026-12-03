@@ -479,7 +479,7 @@
           if (j % every === 0) {
             var lx = x0 + band / 2;
             var ly = plotTop + plotH + 15;
-            text(
+            var columnLabel = text(
               plot,
               lx,
               ly,
@@ -492,6 +492,7 @@
                   }
                 : { 'text-anchor': 'middle', fill: ink },
             );
+            columnLabel.setAttribute('data-row', r);
           }
           hit(x0, plotTop, band, plotH + 6, r);
         });
@@ -528,6 +529,7 @@
           text(plot, hx - 8, ry + rowH / 2 + 4, clip(labels[j], 28), {
             'text-anchor': 'end',
             fill: ink,
+            'data-row': r,
           });
           if (grouped) {
             var sub = (barH - GAP * (vs.length - 1)) / Math.max(1, vs.length);
@@ -862,7 +864,7 @@
           0,
           top + Math.min(h, rowH) / 2 + 4,
           clip(lane, Math.floor((laneW - 12) / CHAR)),
-          { fill: c.ink },
+          { fill: c.ink, 'data-lane': l },
         );
         el('title', {}, name).textContent = lane;
       });
@@ -1653,6 +1655,69 @@
     doc.getElementById('editPrompt').addEventListener('click', function () {
       vscode.postMessage({ command: 'editPrompt' });
     });
+
+    // Right-click: Jasper's own menu on a bar, frame, event or their label, and never the webview's
+    // Cut/Copy/Paste, which has nothing to cut or paste on a chart. Text boxes keep theirs.
+    var menuEl = doc.getElementById('menu');
+    function hideMenu() {
+      menuEl.hidden = true;
+    }
+    function markAt(target) {
+      var kinds = [
+        ['data-row', 'row'],
+        ['data-node', 'node'],
+        ['data-event', 'event'],
+        ['data-lane', 'lane'],
+      ];
+      for (var n = target; n && n !== plotEl; n = n.parentNode) {
+        if (!n.getAttribute) continue;
+        for (var k = 0; k < kinds.length; k++) {
+          var v = n.getAttribute(kinds[k][0]);
+          if (v !== null) return { kind: kinds[k][1], index: Number(v) };
+        }
+      }
+      return null;
+    }
+    doc.addEventListener('contextmenu', function (ev) {
+      if (ev.target.closest && ev.target.closest('#promptText, #codeText, #report')) return;
+      ev.preventDefault();
+      var mark = plotEl.contains(ev.target) ? markAt(ev.target) : null;
+      if (!mark || !chart) return hideMenu();
+      hideTip();
+      menuEl.textContent = '';
+      [
+        ['copy', 'Copy name'],
+        ['ask', 'Ask about this'],
+      ].forEach(function (item) {
+        var b = doc.createElement('button');
+        b.type = 'button';
+        b.setAttribute('data-action', item[0]);
+        b.textContent = item[1];
+        b.addEventListener('click', function () {
+          hideMenu();
+          vscode.postMessage({
+            command: 'markMenu',
+            action: item[0],
+            kind: mark.kind,
+            index: mark.index,
+          });
+        });
+        menuEl.appendChild(b);
+      });
+      menuEl.hidden = false;
+      var win = doc.defaultView;
+      var left = Math.min(ev.clientX, win.innerWidth - menuEl.offsetWidth - 4);
+      var top = Math.min(ev.clientY, win.innerHeight - menuEl.offsetHeight - 4);
+      menuEl.style.left = Math.max(0, left) + 'px';
+      menuEl.style.top = Math.max(0, top) + 'px';
+    });
+    doc.addEventListener('mousedown', function (ev) {
+      if (!menuEl.contains(ev.target)) hideMenu();
+    });
+    doc.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape') hideMenu();
+    });
+    doc.defaultView.addEventListener('blur', hideMenu);
 
     function svgText() {
       var svg = plotEl.querySelector('svg');

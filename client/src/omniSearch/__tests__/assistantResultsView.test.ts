@@ -250,6 +250,19 @@ describe('the Assistant Results view', () => {
     );
   });
 
+  it('copies the right-clicked rows by name, a method by its class and selector', async () => {
+    const { results, send } = mount();
+    await results.open(deps(), library);
+
+    await send({ command: 'copyName', ids: [1] });
+    await send({ command: 'copyName', ids: [0, 1] });
+
+    expect(vi.mocked(vscode.env.clipboard.writeText).mock.calls.map((c) => c[0])).toEqual([
+      'Library>>lend:to:',
+      'Library>>addBook:\nLibrary>>lend:to:',
+    ]);
+  });
+
   it("copies the selected list's assistant prompt, or hands it to the chat to change", async () => {
     const { results, send } = mount();
     results.setQuestionSource(() => 'What does Library do?');

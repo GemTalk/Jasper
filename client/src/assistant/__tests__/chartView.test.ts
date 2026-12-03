@@ -500,6 +500,71 @@ describe('a profile’s report', () => {
   });
 });
 
+describe('right-clicking a chart', () => {
+  const menu = () => document.getElementById('menu')!;
+  const rightClick = (target: Element) => {
+    const ev = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 50,
+      clientY: 60,
+    });
+    target.dispatchEvent(ev);
+    return ev;
+  };
+  const label = (name: string) =>
+    [...document.querySelectorAll('#plot svg text')].find((t) => t.textContent === name)!;
+
+  beforeEach(() => mount(methods));
+
+  it("offers Jasper's own menu on a bar's label, never the webview's cut, copy and paste", () => {
+    const ev = rightClick(label('Set'));
+
+    expect(ev.defaultPrevented).toBe(true);
+    expect(menu().hidden).toBe(false);
+    expect([...menu().querySelectorAll('button')].map((b) => b.textContent)).toEqual([
+      'Copy name',
+      'Ask about this',
+    ]);
+  });
+
+  it('asks Jasper to copy the name of, or ask about, the bar that was right-clicked', () => {
+    rightClick(label('Set'));
+    menu().querySelector<HTMLButtonElement>('[data-action="copy"]')!.click();
+    rightClick(document.querySelector('#plot [data-row="1"]')!);
+    menu().querySelector<HTMLButtonElement>('[data-action="ask"]')!.click();
+
+    const sent = posted.filter((m) => m.command === 'markMenu');
+    expect(sent).toEqual([
+      { command: 'markMenu', action: 'copy', kind: 'row', index: 1 },
+      { command: 'markMenu', action: 'ask', kind: 'row', index: 1 },
+    ]);
+    expect(menu().hidden).toBe(true);
+  });
+
+  it('shows no menu at all away from a bar, and closes on Escape', () => {
+    rightClick(label('Set'));
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    const closed = menu().hidden;
+
+    const ev = rightClick(label('Methods per class'));
+
+    expect(closed).toBe(true);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(menu().hidden).toBe(true);
+  });
+
+  it('leaves the usual menu on the text of a prompt, to copy part of it', () => {
+    api.onMessage({
+      data: { command: 'chart', chart: methods, prompt: 'How big are these classes?' },
+    });
+
+    const ev = rightClick(document.getElementById('promptText')!);
+
+    expect(ev.defaultPrevented).toBe(false);
+  });
+});
+
 describe('the assistant prompt behind a chart', () => {
   const box = () => document.getElementById('promptBox')!;
   const button = () => document.getElementById('showPrompt')!;

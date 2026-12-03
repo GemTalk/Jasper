@@ -537,6 +537,10 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
     .results-prompt pre { margin: 0; padding: 6px 10px; max-height: 10em; overflow: auto; white-space: pre-wrap; border-top: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); font: inherit; user-select: text; }
     #askAbout { flex: 0 0 auto; background: var(--vscode-button-background); color: var(--vscode-button-foreground); border: none; border-radius: 2px; padding: 3px 10px; cursor: pointer; font: inherit; white-space: nowrap; }
     #askAbout:hover { background: var(--vscode-button-hoverBackground); }
+    #rowMenu { position: fixed; z-index: 20; min-width: 150px; padding: 4px 0; border-radius: 5px; background: var(--vscode-menu-background, var(--vscode-editor-background)); color: var(--vscode-menu-foreground, inherit); border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, #8884)); box-shadow: 0 2px 8px var(--vscode-widget-shadow, #0004); }
+    #rowMenu[hidden] { display: none; }
+    #rowMenu button { display: block; width: 100%; text-align: left; background: none; border: none; color: inherit; font: inherit; padding: 4px 14px; cursor: pointer; }
+    #rowMenu button:hover { background: var(--vscode-menu-selectionBackground, var(--vscode-list-hoverBackground)); color: var(--vscode-menu-selectionForeground, inherit); }
     .row.picked { background: var(--vscode-list-inactiveSelectionBackground); }
     .results-empty { color: var(--vscode-descriptionForeground); font-style: italic; padding: 3px 0; }
     .coach {

@@ -2427,9 +2427,63 @@
     // is source you may well want to copy out, and the box is a text field. Same
     // split the Inspector draws between its Meta tab and its Definition/Comment
     // sub-tabs, and the same one-liner the Actions & Navigation pane uses.
+    // Assistant Results offers its own menu on a row instead: the row's name to copy, and Ask
+    // about this, for the rows picked (the right-clicked one, unless it is among them).
     resultsEl.addEventListener('contextmenu', function (ev) {
       ev.preventDefault();
+      if (!multiPick) return;
+      var li = ev.target.closest ? ev.target.closest('[data-id]') : null;
+      var idx = li ? rows.indexOf(li) : -1;
+      if (idx < 0) return hideRowMenu();
+      if (picked.indexOf(idx) < 0) {
+        chosen = true;
+        coachClosed = false;
+        setActive(idx);
+      }
+      showRowMenu(ev.clientX, ev.clientY);
     });
+
+    var rowMenu = null;
+    function hideRowMenu() {
+      if (rowMenu) rowMenu.hidden = true;
+    }
+    function showRowMenu(x, y) {
+      if (!rowMenu) {
+        rowMenu = doc.createElement('div');
+        rowMenu.id = 'rowMenu';
+        rowMenu.setAttribute('role', 'menu');
+        doc.body.appendChild(rowMenu);
+        doc.addEventListener('mousedown', function (ev) {
+          if (!rowMenu.contains(ev.target)) hideRowMenu();
+        });
+        doc.addEventListener('keydown', function (ev) {
+          if (ev.key === 'Escape') hideRowMenu();
+        });
+        doc.defaultView.addEventListener('blur', hideRowMenu);
+      }
+      var n = picked.length;
+      rowMenu.textContent = '';
+      [
+        ['copyName', n > 1 ? 'Copy ' + n + ' names' : 'Copy name'],
+        ['askAbout', n > 1 ? 'Ask about ' + n : 'Ask about this'],
+      ].forEach(function (item) {
+        var b = doc.createElement('button');
+        b.type = 'button';
+        b.setAttribute('data-action', item[0]);
+        b.textContent = item[1];
+        b.addEventListener('click', function () {
+          hideRowMenu();
+          post(item[0], { ids: pickedIds() });
+        });
+        rowMenu.appendChild(b);
+      });
+      rowMenu.hidden = false;
+      var win = doc.defaultView;
+      rowMenu.style.left =
+        Math.max(0, Math.min(x, win.innerWidth - rowMenu.offsetWidth - 4)) + 'px';
+      rowMenu.style.top =
+        Math.max(0, Math.min(y, win.innerHeight - rowMenu.offsetHeight - 4)) + 'px';
+    }
 
     doc.defaultView.addEventListener('message', onMessage);
     // Leaving the panel gives up a waiting Enter, so late results don't open a row and pull focus
