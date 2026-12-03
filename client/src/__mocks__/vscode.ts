@@ -1,4 +1,6 @@
 import { vi } from 'vitest';
+import * as fs from 'fs';
+import * as path from 'path';
 import { URI as Uri, Utils as UriUtils } from 'vscode-uri';
 
 // Real `vscode.Uri` carries a static `joinPath`; `vscode-uri` puts the same
@@ -705,6 +707,27 @@ export const workspace = {
 export function __setWorkspaceFolders(paths: string[] | undefined): void {
   workspace.workspaceFolders = paths?.map((p) => ({ uri: { fsPath: p, path: p } }));
 }
+
+// ── Extensions mock ────────────────────────────────────────
+
+/** Jasper's real manifest, found only under its real `<publisher>.<name>` id, so a mistyped id in
+ *  the code under test finds nothing, as it would in VS Code. Read on demand, not at load, because
+ *  many test files mock `fs`. */
+function jasperManifest(): { publisher: string; name: string } {
+  return JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../package.json'), 'utf8')) as {
+    publisher: string;
+    name: string;
+  };
+}
+
+export const extensions = {
+  getExtension: vi.fn((id: string) => {
+    const manifest = jasperManifest();
+    return id === `${manifest.publisher}.${manifest.name}`
+      ? { id, packageJSON: manifest }
+      : undefined;
+  }),
+};
 
 // ── Commands mock ──────────────────────────────────────────
 

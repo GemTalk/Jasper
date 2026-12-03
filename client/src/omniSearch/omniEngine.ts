@@ -31,6 +31,7 @@ import { match, compareMatches, MatchMode } from './omniMatch';
 import { messageOf } from '../messageOf';
 import { compareMethodRows } from './rank';
 import { referenceRequestFor } from './references';
+import { compareSettingRows } from './providers/settingsProvider';
 
 /** A provider's truncation report plus the human scope name, so the webview can say WHICH scope was
  *  capped and at what number without carrying a category table of its own. */
@@ -141,6 +142,7 @@ const CATEGORY_TAG: Record<OmniCategoryId, string> = {
   source: 'Source',
   literals: 'Literal',
   categories: 'Category',
+  settings: 'Setting',
 };
 
 /** A result the reference pivot loaded: its breadcrumb title + the reference rows. */
@@ -234,10 +236,11 @@ export const LOAD_ALL_LIMIT = 100_000;
  * The enabled providers in scope.
  *
  * Under the all-scope (`null`) two things are held back, for the same reason but by different
- * authority: `explicitOnly` categories (Source/Literals/Categories) are held back BY DESIGN so
- * heavyweight searches never fire on a plain keystroke, and `excludedFromAll` categories are held
- * back BY THE USER, who decided a category's per-keystroke cost isn't worth it (Methods being the
- * usual one — it queries the stone on every keystroke).
+ * authority: `explicitOnly` categories (Source/Literals/Categories/Settings) are held back BY
+ * DESIGN so heavyweight searches never fire on a plain keystroke and settings never crowd a code
+ * search, and `excludedFromAll` categories are held back BY THE USER, who decided a category's
+ * per-keystroke cost isn't worth it (Methods being the usual one — it queries the stone on every
+ * keystroke).
  *
  * Scoping directly to a category always runs it: excluding a category from "All" must never make it
  * unreachable, which is exactly what the `categories` setting does and why it is not the same knob.
@@ -308,8 +311,11 @@ function isNameLike(categoryId: OmniCategoryId): boolean {
  * two kinds break ties differently: method-like rows by score, then class/side/selector
  * (`compareMethodRows`, shared with the Methods provider); name-like rows by the matcher's
  * shorter-then-alphabetical label order. `q` is the trimmed, lower-cased query.
+ *
+ * Settings rows only ever list alone (their scope is explicit-only), and keep their own order: A–Z.
  */
 function omniRank(a: OmniResult, b: OmniResult, q: string, upperFirst: boolean): number {
+  if (a.categoryId === 'settings' && b.categoryId === 'settings') return compareSettingRows(a, b);
   if (!a.exact !== !b.exact) return a.exact ? -1 : 1;
   const aPrefix = primaryName(a).toLowerCase().startsWith(q) ? 0 : 1;
   const bPrefix = primaryName(b).toLowerCase().startsWith(q) ? 0 : 1;
@@ -775,8 +781,9 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
     if (term !== lastRawValue.trim()) scopeLimit = config.maxResultsPerCategory;
     lastRawValue = rawValue;
     // Empty term shows nothing rather than dumping the whole image (recents is a follow-up). Bump the
-    // generation so a slow in-flight query dispatched just before the clear can't repopulate.
-    if (term.length === 0) {
+    // generation so a slow in-flight query dispatched just before the clear can't repopulate. The
+    // Settings tab is the exception: its few dozen rows are the place to start browsing.
+    if (term.length === 0 && scopeId !== CATEGORY_BY_ID.settings.id) {
       ++generation;
       current = [];
       return buildView([], { hasMore: false, exact: false, truncations: [], pivot: false }, () => ({
@@ -801,8 +808,10 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
 
     // Offer "load more" whenever ANY category filled its cap (so it works in the all-scope too).
     const perCategory = new Map<string, number>();
-    for (const r of results)
+    for (const r of results) {
+      if (CATEGORY_BY_ID[r.categoryId].uncapped) continue;
       perCategory.set(r.categoryId, (perCategory.get(r.categoryId) ?? 0) + 1);
+    }
     const hasMore = [...perCategory.values()].some((n) => n >= scopeLimit);
     current = results;
     return buildView(

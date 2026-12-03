@@ -15,6 +15,7 @@ function handlers(): OmniActionHandlers & { calls: Record<string, unknown[]> } {
     revealDictionary: vi.fn((a) => void (calls.revealDictionary = [a])),
     revealGlobal: vi.fn((a) => void (calls.revealGlobal = [a])),
     revealCategory: vi.fn((a) => void (calls.revealCategory = [a])),
+    openSetting: vi.fn((a) => void (calls.openSetting = [a])),
   };
 }
 
@@ -48,6 +49,7 @@ describe('runOmniAction', () => {
         dictIndex: 1,
         category: 'Kernel',
       },
+      { kind: 'openSetting', key: 'gemstone.omniSearch.previewPane' },
     ];
     for (const action of cases) {
       const h = handlers();

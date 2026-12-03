@@ -337,6 +337,42 @@ describe('OmniSearchPanel with regex search', () => {
   });
 });
 
+describe('the Spotter previewing a setting', () => {
+  let panel: ReturnType<typeof open> | undefined;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    panel = undefined;
+  });
+  afterEach(() => panel?.dispose());
+
+  it("shows the setting's details rather than source", async () => {
+    const details = { key: 'gemstone.loginTimeout', value: '30', source: 'Default' };
+    const previewSource = vi.fn(() => 'never read');
+    const settingDetails = vi.fn(() => details);
+    OmniSearchPanel.show({ ...deps(1), previewSource, settingDetails } as unknown as OmniPanelDeps);
+    const created = vi.mocked(vscode.window.createWebviewPanel).mock.results;
+    const p = (panel = created[created.length - 1].value);
+    const engines = vi.mocked(createOmniEngine).mock.results;
+    engines[engines.length - 1].value.resultFor = () => ({
+      label: 'gemstone.loginTimeout',
+      action: { kind: 'openSetting', key: 'gemstone.loginTimeout' },
+    });
+
+    messagesTo(p)({ command: 'preview', id: 2 });
+
+    await vi.waitFor(() =>
+      expect(p.webview.postMessage).toHaveBeenCalledWith({
+        command: 'settingPreview',
+        id: 2,
+        setting: details,
+      }),
+    );
+    expect(settingDetails).toHaveBeenCalledWith('gemstone.loginTimeout');
+    expect(previewSource).not.toHaveBeenCalled();
+  });
+});
+
 describe('the Spotter opened with text to search for', () => {
   let panel: ReturnType<typeof open> | undefined;
   beforeEach(() => vi.clearAllMocks());
