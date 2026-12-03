@@ -465,7 +465,8 @@ function share(part: number, whole: number): string {
   return whole > 0 ? ((part / whole) * 100).toFixed(1) : '0';
 }
 
-function percent(part: number, whole: number): string {
+/** `part` as a share of `whole`, to one decimal place: "12.5%". */
+export function percent(part: number, whole: number): string {
   return `${share(part, whole)}%`;
 }
 
@@ -693,7 +694,10 @@ function tableBars(data: Extract<AnswerData, { kind: 'table' }>): BarChart | und
       data.rows.some((_r, r) => cell(r, i).trim() !== '') &&
       data.rows.every((_r, r) => cell(r, i).trim() === '' || cellNumber(cell(r, i)) !== undefined),
   );
-  const labelAt = numeric.indexOf(false);
+  // The first text column names the bars; in a table of numbers only (session ids, years), the
+  // first column does, as the row's label it was given as, rather than a series stacked in.
+  const textAt = numeric.indexOf(false);
+  const labelAt = textAt >= 0 ? textAt : data.columns.length > 1 ? 0 : -1;
   const numericAt = numeric.flatMap((n, i) => (n && i !== labelAt ? [i] : []));
   const value = (r: number, i: number) => cellNumber(cell(r, i)) ?? 0;
   const seriesAt = numericAt.filter(

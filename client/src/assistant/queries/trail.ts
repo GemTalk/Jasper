@@ -1,4 +1,9 @@
-import type { MethodSearchResult } from '../../queries/methodSearch';
+import {
+  methodSerialization,
+  parseMethodSearchResults,
+  type MethodSearchResult,
+} from '../../queries/methodSearch';
+import type { QueryExecutor } from '../../queries/types';
 import { classLookupExpr, escapeString, isValidSelector } from '../../queries/util';
 
 export interface TrailStep {
@@ -20,9 +25,9 @@ export interface FoundStep {
   focus?: string;
 }
 
-/** Smalltalk answering each step's method, for methodsFromCode, in step order. A step whose class
- *  or method is not there, or whose selector is not one, answers nothing; an inherited method
- *  answers the method where it is defined. */
+/** Smalltalk answering an Array of each step's method, in step order: nil for a step whose class
+ *  or method is not there, or whose selector is not one; for an inherited method, the method
+ *  where it is defined. */
 export function trailCode(steps: readonly TrailStep[]): string {
   const lookups = steps.map((s) => {
     if (!isValidSelector(s.selector)) return 'nil';
@@ -31,7 +36,30 @@ export function trailCode(steps: readonly TrailStep[]): string {
     const sel = `#'${escapeString(s.selector)}'`;
     return `(((${beh}) ifNotNil: [:b | b whichClassIncludesSelector: ${sel}]) ifNotNil: [:w | w compiledMethodAt: ${sel}])`;
   });
-  return `{ ${lookups.join('. ')} } reject: [:m | m isNil]`;
+  return `{ ${lookups.join('. ')} }`;
+}
+
+/** Each step's method, in step order, undefined where the step names none (or one no dictionary's
+ *  class holds). Each row the stone writes carries its step's number, so a missing step can never
+ *  take the method of a later step with the same selector. */
+export function trailMethods(
+  execute: QueryExecutor,
+  steps: readonly TrailStep[],
+): (MethodSearchResult | undefined)[] {
+  const raw = execute(`| found methods steps sl classDict stream limit |
+found := ${trailCode(steps)}.
+methods := OrderedCollection new.
+steps := OrderedCollection new.
+found doWithIndex: [:m :i | m isNil ifFalse: [methods add: m. steps add: i]].
+methods := methods asArray.
+${methodSerialization(0, steps.length, 'stream tab; nextPutAll: (steps at: i) printString.')}`);
+  const perStep: (MethodSearchResult | undefined)[] = steps.map(() => undefined);
+  for (const line of raw.split('\n')) {
+    const [method] = parseMethodSearchResults(line);
+    const at = Number(line.split('\t')[6]) - 1;
+    if (method && method.dictName !== '' && at >= 0 && at < steps.length) perStep[at] = method;
+  }
+  return perStep;
 }
 
 /** Where `focus` (code copied from `source`) is in it, as UTF-16 offsets, or undefined when it is
@@ -49,24 +77,18 @@ export function findFocus(
   return found ? { start: found.index, end: found.index + found[0].length } : undefined;
 }
 
-/** Pair each step with its method from `methods` (trailCode's answer, so in step order with the
- *  missing ones left out), and name the steps that found none. */
+/** Pair each step with its method (trailMethods' answer, one per step), and name the steps that
+ *  found none. A class-side step may find an inherited instance method (`new` in Class). */
 export function matchTrail(
   steps: readonly TrailStep[],
-  methods: readonly MethodSearchResult[],
+  methods: readonly (MethodSearchResult | undefined)[],
 ): { found: FoundStep[]; missing: TrailStep[] } {
   const found: FoundStep[] = [];
   const missing: TrailStep[] = [];
-  let next = 0;
-  for (const step of steps) {
-    const m = methods[next];
-    // Not the side: a class-side step can find an inherited instance method (`new` in Class).
-    if (m && m.selector === step.selector) {
-      found.push({ method: m, note: step.note, depth: step.depth, focus: step.focus });
-      next++;
-    } else {
-      missing.push(step);
-    }
-  }
+  steps.forEach((step, i) => {
+    const m = methods[i];
+    if (m) found.push({ method: m, note: step.note, depth: step.depth, focus: step.focus });
+    else missing.push(step);
+  });
   return { found, missing };
 }

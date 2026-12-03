@@ -11,7 +11,7 @@ import { QueryExecutor } from '../../../queries/types';
 import { classesFromCode } from '../classesFromCode';
 import { methodsFromCode } from '../methodsFromCode';
 import { classMethodsCode } from '../classMethodsCode';
-import { matchTrail, trailCode } from '../trail';
+import { matchTrail, trailMethods } from '../trail';
 import { superclassChains } from '../hierarchy';
 import { startingPoints } from '../startingPoints';
 import { checkExample } from '../checkExample';
@@ -96,15 +96,28 @@ describe("the assistant's queries (integration)", () => {
       { className: 'Set', selector: 'printString', note: 'inherited from Object' },
       { className: 'Set', selector: 'noSuchSelectorHere', note: 'not there' },
     ];
-    const { methods } = methodsFromCode(execute, trailCode(steps), steps.length);
 
-    const { found, missing } = matchTrail(steps, methods);
+    const { found, missing } = matchTrail(steps, trailMethods(execute, steps));
 
     expect(found.map((s) => `${s.method.className}>>${s.method.selector}`)).toEqual([
       'OrderedCollection>>add:',
       'Object>>printString',
     ]);
     expect(missing.map((s) => s.selector)).toEqual(['noSuchSelectorHere']);
+  });
+
+  it('keeps a missing step from taking a later step with the same selector', () => {
+    const steps = [
+      { className: 'NoSuchClassHere', selector: 'add:', note: 'a misspelt class' },
+      { className: 'OrderedCollection', selector: 'add:', note: 'adds at the end' },
+    ];
+
+    const { found, missing } = matchTrail(steps, trailMethods(execute, steps));
+
+    expect(found.map((s) => [s.method.className, s.note])).toEqual([
+      ['OrderedCollection', 'adds at the end'],
+    ]);
+    expect(missing.map((s) => s.className)).toEqual(['NoSuchClassHere']);
   });
 
   it("answers each class's superclasses from Object down, leaving out a class that is gone", async () => {

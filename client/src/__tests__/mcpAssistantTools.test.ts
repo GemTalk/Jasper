@@ -14,6 +14,8 @@ type Handler = (
   args: Record<string, unknown>,
 ) => Promise<{ content: Array<{ type: string; text: string }>; isError?: boolean }>;
 
+const transactionMayHaveMoved = vi.fn();
+
 function register(ui: McpUiHooks | undefined) {
   const tools = new Map<string, Handler>();
   const server = {
@@ -23,7 +25,7 @@ function register(ui: McpUiHooks | undefined) {
   registerMcpTools(
     server as unknown as Parameters<typeof registerMcpTools>[0],
     () => fakeActiveSession({ id: 1, gci: {}, handle: {}, stoneVersion: '3.7.4' }),
-    () => {},
+    transactionMayHaveMoved,
     ui,
   );
   return tools;
@@ -58,6 +60,7 @@ const CLASSES = /seen := IdentitySet new/;
 const METHODS = /respondsTo: #inClass/;
 const CHAINS = /k := k superclass/;
 const TABLE = /tableRows := \[/;
+const TRAIL = /found doWithIndex:/;
 const method = (cls: string, sel: string) => `UserGlobals\t${cls}\t0\t${sel}\taccessing\t0`;
 
 const UI_TOOLS = [
@@ -155,7 +158,7 @@ describe("the assistant's tools that show answers in Jasper", () => {
   });
 
   it('show a trail, each step with its note, and name the steps that do not exist', async () => {
-    stoneAnswers([[METHODS, method('Library', 'lend:to:')]]);
+    stoneAnswers([[TRAIL, `${method('Library', 'lend:to:')}\t1`]]);
 
     const result = await tools.get('show_trail_in_search')!({
       title: 'How lending works',
@@ -170,6 +173,35 @@ describe("the assistant's tools that show answers in Jasper", () => {
     expect(result.content[0].text).toContain(
       'Left out, since no such method exists: Library>>ghost',
     );
+  });
+
+  it('pair a step with its own method, not a later step with the same selector', async () => {
+    stoneAnswers([[TRAIL, `${method('Order', 'initialize')}\t2`]]);
+
+    const result = await tools.get('show_trail_in_search')!({
+      title: 'Making an order',
+      steps: [
+        { className: 'Ordr', selector: 'initialize', note: 'a misspelt class' },
+        { className: 'Order', selector: 'initialize', note: 'sets up the lines' },
+      ],
+    });
+
+    const [, found] = vi.mocked(ui.showTrail).mock.calls[0];
+    expect(found.map((s) => [s.method.className, s.note])).toEqual([
+      ['Order', 'sets up the lines'],
+    ]);
+    expect(result.content[0].text).toContain('no such method exists: Ordr>>initialize');
+  });
+
+  it("re-read the session's transaction state after running the model's code, even when it fails", async () => {
+    stoneAnswers([[TABLE, '']]);
+    vi.mocked(queries.executeFetchString).mockImplementationOnce(() => {
+      throw new Error('a compile error');
+    });
+
+    await tools.get('show_table_in_jasper')!({ title: 'T', columns: ['A'], code: 'x' });
+
+    expect(transactionMayHaveMoved).toHaveBeenCalledWith(1);
   });
 
   it('report a failure to show as an error the assistant can read', async () => {

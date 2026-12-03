@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'events';
+import { PassThrough } from 'stream';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
+vi.mock('child_process', () => ({ spawn: vi.fn() }));
+vi.mock('fs', async (original) => ({
+  ...(await original<typeof import('fs')>()),
+  // The MCP proxy the panel starts Claude Code with: built, as far as these tests are concerned.
+  existsSync: vi.fn(() => true),
+}));
+
+import { spawn } from 'child_process';
 
 import * as vscode from 'vscode';
 import { AssistantPanel, AssistantPanelDeps, SYSTEM_PROMPT } from '../assistantPanel';
@@ -176,5 +186,99 @@ describe("the assistant's instructions about speed", () => {
 
   it('offer a profile after timing code some other way', () => {
     expect(SYSTEM_PROMPT).toMatch(/timed code some other way, offer to profile it/);
+  });
+});
+
+/** A Claude Code process that the test speaks for: what it prints, and how it ends. */
+function fakeClaude() {
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    stdin: new PassThrough(),
+    kill: vi.fn(),
+  });
+  const say = (event: object) => child.stdout.write(JSON.stringify(event) + '\n');
+  return { child, say };
+}
+
+describe('the Claude Code process behind the chat', () => {
+  let opened: ReturnType<typeof open>;
+  let processes: ReturnType<typeof fakeClaude>[];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    processes = [];
+    vi.mocked(spawn).mockImplementation(() => {
+      const fake = fakeClaude();
+      processes.push(fake);
+      return fake.child as unknown as ReturnType<typeof spawn>;
+    });
+    opened = open();
+  });
+
+  afterEach(() => {
+    void opened.send({ command: 'newConversation' });
+    opened.panel.dispose();
+  });
+
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const resumes = () =>
+    vi.mocked(spawn).mock.calls.map((c) => (c[1] as string[]).includes('--resume'));
+
+  it("lets nothing a cleared conversation's process still prints reach the new one", async () => {
+    await opened.send({ command: 'send', text: 'first question' });
+    await opened.send({ command: 'newConversation' });
+
+    processes[0].say({ type: 'result', subtype: 'success', session_id: 'old-session' });
+    await flush();
+    await opened.send({ command: 'send', text: 'a fresh question' });
+
+    expect(resumes()).toEqual([false, false]);
+    expect(opened.posted().filter((m) => m.command === 'event')).toEqual([]);
+  });
+
+  it("does not let a stopped answer's last words release the next answer's held displays", async () => {
+    const release = vi.spyOn(opened.deps.heldDisplay, 'release');
+    await opened.send({ command: 'send', text: 'first question' });
+    await opened.send({ command: 'stop' });
+    await opened.send({ command: 'send', text: 'second question' });
+    const releasedSoFar = release.mock.calls.length;
+
+    processes[0].say({ type: 'result', subtype: 'success', session_id: 's1' });
+    await flush();
+
+    expect(release.mock.calls.length).toBe(releasedSoFar);
+  });
+
+  it('keeps the session of the process that is answering, to resume it next time', async () => {
+    await opened.send({ command: 'send', text: 'a question' });
+
+    processes[0].say({ type: 'system', subtype: 'init', session_id: 'live-session' });
+    await flush();
+    processes[0].child.emit('close', 0, null);
+    await opened.send({ command: 'send', text: 'a follow-up' });
+
+    const lastArgs = vi.mocked(spawn).mock.calls.at(-1)![1] as string[];
+    expect(lastArgs.slice(lastArgs.indexOf('--resume'), lastArgs.indexOf('--resume') + 2)).toEqual([
+      '--resume',
+      'live-session',
+    ]);
+  });
+
+  it('says once that Claude Code is missing, and survives the question it could not take', async () => {
+    await opened.send({ command: 'send', text: 'a question' });
+    const { child } = processes[0];
+
+    child.emit('error', Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT' }));
+    child.stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+    child.emit('close', -2, null);
+
+    const errors = opened.posted().filter((m) => m.command === 'error');
+    expect(errors).toEqual([
+      {
+        command: 'error',
+        text: 'Claude Code (`claude`) is not on the PATH VS Code was started with.',
+      },
+    ]);
   });
 });

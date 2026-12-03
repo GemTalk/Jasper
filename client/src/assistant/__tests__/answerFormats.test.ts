@@ -308,6 +308,24 @@ describe('a table', () => {
 });
 
 describe('a bar chart', () => {
+  it('names the bars by the first column when every column holds numbers', () => {
+    const locks: AnswerData = {
+      kind: 'table',
+      title: 'Locks per session',
+      columns: ['Session', 'Locks'],
+      rows: [{ cells: ['3', '12'] }, { cells: ['7', '4'] }],
+    };
+
+    const chart = answerBars(locks)!;
+
+    expect(chart.labelColumn).toBe('Session');
+    expect(chart.series).toEqual(['Locks']);
+    expect(chart.rows.map((r) => [r.label, r.values])).toEqual([
+      ['3', [12]],
+      ['7', [4]],
+    ]);
+  });
+
   const sides: AnswerData = {
     kind: 'table',
     title: 'Methods per class',

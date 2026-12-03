@@ -34,7 +34,7 @@ function controller(session: ActiveSession | undefined): ExplorerController {
 }
 
 describe("a method's history, opened for the Jasper Assistant", () => {
-  it('opens the panel without a message of its own, and says it did', async () => {
+  it('opens the panel without a message of its own, answering no problem', async () => {
     const ctl = controller({ id: 1 } as ActiveSession);
 
     const told = await ctl.showMethodHistoryForAssistant('OrderLine', 'total', false);
@@ -46,7 +46,7 @@ describe("a method's history, opened for the Jasper Assistant", () => {
       expect.anything(),
     );
     expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
-    expect(told).toBe('Opened the Method History of OrderLine>>total.');
+    expect(told).toBeUndefined();
   });
 
   it('says so when no session is selected', async () => {

@@ -3867,14 +3867,18 @@ export function activate(context: vscode.ExtensionContext) {
       selector: string,
       isMeta: boolean,
       dictName?: string,
-    ): Promise<string> =>
-      (await vscode.commands.executeCommand<string>(
+    ): Promise<string> => {
+      const label = `${className}${isMeta ? ' class' : ''}>>${selector}`;
+      const problem = await vscode.commands.executeCommand<string | undefined>(
         'gemstone.explorer.showMethodHistoryForAssistant',
         className,
         selector,
         isMeta,
         dictName,
-      )) ?? 'Could not open the Method History.';
+      );
+      if (problem) throw new Error(problem);
+      return `Opened the Method History of ${label}.`;
+    };
     const openConfigurationPanel = async (filter?: string): Promise<void> => {
       const session = sessionManager.getSelectedSession();
       if (!session) throw new Error('Log in to GemStone to see its configuration.');
@@ -3901,14 +3905,12 @@ export function activate(context: vscode.ExtensionContext) {
         const prompt = answers.promptFor(data.title);
         const panel = data.kind === 'table' ? data.panel : undefined;
         if (format === 'historyPanel' && panel?.kind === 'methodHistory') {
-          const opened = await openMethodHistoryPanel(
+          await openMethodHistoryPanel(
             panel.className,
             panel.selector,
             panel.isMeta,
             panel.dictName,
           );
-          if (!opened.startsWith('Opened') && !opened.startsWith('Brought'))
-            throw new Error(opened);
           return;
         }
         if (format === 'configPanel' && panel?.kind === 'configuration') {

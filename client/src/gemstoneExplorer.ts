@@ -5600,17 +5600,16 @@ export class ExplorerController {
     return { versions };
   }
 
-  /** Open the history of a method the Jasper Assistant names, in the selected session. Answers
-   *  what to tell the assistant: that it opened, or why it did not. */
+  /** Open the history of a method the Jasper Assistant names, in the selected session, or bring
+   *  its open panel forward. Answers why it could not, or undefined when it did. */
   async showMethodHistoryForAssistant(
     className: string,
     selector: string,
     isMeta: boolean,
     dictName?: string,
-  ): Promise<string> {
+  ): Promise<string | undefined> {
     const session = this.session();
     if (!session) return 'No GemStone session is selected.';
-    const label = `${className}${isMeta ? ' class' : ''}>>${selector}`;
     const outcome = await this.openMethodHistory(
       session,
       className,
@@ -5619,9 +5618,7 @@ export class ExplorerController {
       dictName,
       false,
     );
-    if ('problem' in outcome) return outcome.problem;
-    if ('revealed' in outcome) return `Brought the open Method History of ${label} to the front.`;
-    return `Opened the Method History of ${label}.`;
+    return 'problem' in outcome ? outcome.problem : undefined;
   }
 
   // Open the method-history viewer for the method a gemstone:// editor URI names —
@@ -10284,7 +10281,8 @@ export function registerGemStoneExplorer(
       'gemstone.explorer.showClassForAssistant',
       (className: string, dictName?: string) => ctl.showClassForAssistant(className, dictName),
     ),
-    // The Jasper Assistant's "show me that method's history": answers what to tell it.
+    // The Jasper Assistant's "show me that method's history": answers an error message, or
+    // undefined.
     vscode.commands.registerCommand(
       'gemstone.explorer.showMethodHistoryForAssistant',
       (className: string, selector: string, isMeta: boolean, dictName?: string) =>

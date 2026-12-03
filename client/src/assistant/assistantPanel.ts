@@ -126,7 +126,6 @@ export class AssistantPanel {
   // The conversation outlives the panel: closing it and opening it again shows the same messages,
   // and the next one continues the same Claude session. Only Clear (or a window reload) ends it.
   private static conversation: { sessionId?: string; log: LogMessage[] } = { log: [] };
-  private stdoutBuffer = '';
   // Processes we ended ourselves. Claude Code traps SIGTERM and exits with 143, so the exit
   // signal alone can't tell a Stop from a crash.
   private readonly killed = new WeakSet<ChildProcessWithoutNullStreams>();
@@ -383,16 +382,34 @@ export class AssistantPanel {
       return undefined;
     }
     this.child = child;
-    this.stdoutBuffer = '';
 
+    // Each process reads its own output. One that was stopped or replaced (Stop, Clear, the
+    // Show-results box) can still flush a last `result` and its session id: taken as the current
+    // one's, it would resume the cleared conversation and release the next answer's held displays.
+    let stdout = '';
     child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => this.onStdout(chunk));
+    child.stdout.on('data', (chunk: string) => {
+      if (this.child !== child) return;
+      stdout += chunk;
+      let newline: number;
+      while ((newline = stdout.indexOf('\n')) >= 0) {
+        const line = stdout.slice(0, newline).trim();
+        stdout = stdout.slice(newline + 1);
+        if (line) this.onLine(line);
+      }
+    });
     let stderr = '';
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => {
       stderr += chunk;
     });
+    // A process that could not start (ENOENT) or has gone: `error` or `close` says so, once. The
+    // question written to its stdin then fails too; without a listener that is an uncaught error
+    // in the extension host.
+    let failed = false;
+    child.stdin.on('error', () => {});
     child.on('error', (err: NodeJS.ErrnoException) => {
+      failed = true;
       const text =
         err.code === 'ENOENT'
           ? 'Claude Code (`claude`) is not on the PATH VS Code was started with.'
@@ -405,7 +422,7 @@ export class AssistantPanel {
         // Stopped or crashed mid-answer: no `result` comes, but what was done so far still shows.
         void this.showHeld();
       }
-      if (!this.killed.has(child) && signal === null && code !== 0) {
+      if (!failed && !this.killed.has(child) && signal === null && code !== 0) {
         this.postLog({
           command: 'error',
           text: `Claude Code exited with code ${code}.${stderr ? '\n' + stderr.trim() : ''}`,
@@ -415,33 +432,25 @@ export class AssistantPanel {
     return child;
   }
 
-  private onStdout(chunk: string): void {
-    this.stdoutBuffer += chunk;
-    let newline: number;
-    while ((newline = this.stdoutBuffer.indexOf('\n')) >= 0) {
-      const line = this.stdoutBuffer.slice(0, newline).trim();
-      this.stdoutBuffer = this.stdoutBuffer.slice(newline + 1);
-      if (!line) {
-        continue;
-      }
-      let event: { type?: string; session_id?: string };
-      try {
-        event = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (event.session_id) {
-        AssistantPanel.conversation.sessionId = event.session_id;
-      }
-      // Streamed deltas and the start-up notice only matter live; the complete events replace them.
-      if (event.type === 'stream_event' || event.type === 'system') {
-        this.post({ command: 'event', event });
-      } else {
-        this.postLog({ command: 'event', event });
-      }
-      if (event.type === 'result') {
-        void this.showHeld();
-      }
+  /** One line of the current Claude Code's stream-json output. */
+  private onLine(line: string): void {
+    let event: { type?: string; session_id?: string };
+    try {
+      event = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (event.session_id) {
+      AssistantPanel.conversation.sessionId = event.session_id;
+    }
+    // Streamed deltas and the start-up notice only matter live; the complete events replace them.
+    if (event.type === 'stream_event' || event.type === 'system') {
+      this.post({ command: 'event', event });
+    } else {
+      this.postLog({ command: 'event', event });
+    }
+    if (event.type === 'result') {
+      void this.showHeld();
     }
   }
 

@@ -1,12 +1,12 @@
 // GemStone's profiler, on a real stone: only it shows the tree is read the way the flame graph
 // draws it.
-import { describe, it, expect, vi } from 'vitest';
+import { beforeAll, describe, it, expect, vi } from 'vitest';
 vi.mock('vscode', () => import('../../../__mocks__/vscode.js'));
 
 import { useIntegrationTest } from '../../../__tests__/useIntegrationTest';
 import { GciLibrary } from '../../../gciLibrary';
 import { QueryExecutor } from '../../../queries/types';
-import { profileFromCode, profileNodeName } from '../profileFromCode';
+import { Profile, profileFromCode, profileNodeName } from '../profileFromCode';
 
 describe('profiling code on the stone (integration)', () => {
   let execute: QueryExecutor;
@@ -15,11 +15,15 @@ describe('profiling code on the stone (integration)', () => {
     execute = (code) => gci.executeAndFetchString(testContext.session, code);
   });
 
+  // Measured on 3.7.5: about 2 s under the profiler and 10,000 samples, 97% of them in Set>>add:,
+  // so no run misses it. Profiled once for the tests that only read the result.
   const work = '| s | s := Set new. 1 to: 100000 do: [:i | s add: i printString]. s size';
+  let profile: Profile;
+  beforeAll(() => {
+    profile = profileFromCode(execute, work);
+  }, 60_000);
 
   it('answers the call tree from the code down, leaving out the profiler’s own frames', () => {
-    const profile = profileFromCode(execute, work);
-
     expect(profile.samples).toBeGreaterThan(0);
     expect(profile.nodes[0]).toMatchObject({ depth: 0 });
     expect(profileNodeName(profile.nodes[0])).toBe('the profiled code');
@@ -29,7 +33,7 @@ describe('profiling code on the stone (integration)', () => {
   });
 
   it('counts each node’s own time apart from what it called', () => {
-    const { nodes } = profileFromCode(execute, work);
+    const { nodes } = profile;
 
     for (const [i, n] of nodes.entries()) {
       const kids = nodes
@@ -44,22 +48,20 @@ describe('profiling code on the stone (integration)', () => {
   });
 
   it('names a method it can open', () => {
-    const add = profileFromCode(execute, work).nodes.find(
-      (n) => profileNodeName(n) === 'Set>>add:',
-    );
+    const add = profile.nodes.find((n) => profileNodeName(n) === 'Set>>add:');
 
     expect(add?.method).toMatchObject({ dictName: 'Globals', className: 'Set', selector: 'add:' });
   });
 
   it('reports what the code signalled, with what was sampled until then', () => {
-    const profile = profileFromCode(execute, `${work}. nil foo`);
+    const failed = profileFromCode(execute, `${work}. nil foo`);
 
-    expect(profile.error).toContain('foo');
-    expect(profile.nodes.length).toBeGreaterThan(0);
+    expect(failed.error).toContain('foo');
+    expect(failed.nodes.length).toBeGreaterThan(0);
   });
 
   it('brings back the profiler’s own printed report as well', () => {
-    const { report } = profileFromCode(execute, work);
+    const { report } = profile;
 
     expect(report).toContain('STATISTICAL SAMPLING RESULTS');
   });

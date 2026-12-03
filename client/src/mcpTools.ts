@@ -26,15 +26,11 @@ import { classesFromCode } from './assistant/queries/classesFromCode';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
 import { TABLE_ROW_LIMIT, tableFromCode } from './assistant/queries/tableFromCode';
 import { Profile, profileFromCode } from './assistant/queries/profileFromCode';
-import { hotMethods } from './assistant/answerFormats';
-
-function percentOf(part: number, whole: number): string {
-  return `${whole > 0 ? ((part / whole) * 100).toFixed(1) : '0'}%`;
-}
+import { hotMethods, percent } from './assistant/answerFormats';
 import type { TableRow } from './assistant/answerFormats';
 import { checkExample } from './assistant/queries/checkExample';
 import { classMethodsCode } from './assistant/queries/classMethodsCode';
-import { FoundStep, matchTrail, trailCode } from './assistant/queries/trail';
+import { FoundStep, matchTrail, trailMethods } from './assistant/queries/trail';
 import type { ClassNameEntry } from './queries/getAllClassNames';
 
 /** More classes than this, and a class list with methods leaves out where reading starts. */
@@ -928,6 +924,9 @@ export function registerMcpTools(
   const GUI_RESULT_GUIDANCE =
     'it shows them far better than listing them in chat. Afterwards reply with one or two ' +
     'sentences; do not list the methods again.';
+  // Most of these tools run Smalltalk the model wrote (the code behind a list, table, chart or
+  // profile), which is as free as execute_code's to begin a transaction or change the mode: like
+  // wrapMoving, re-read the session's transaction state afterwards, whatever happened.
   const uiTool =
     (run: () => Promise<string>) =>
     async (): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: boolean }> => {
@@ -938,6 +937,9 @@ export function registerMcpTools(
           content: [{ type: 'text', text: `Error: ${(err as Error).message}` }],
           isError: true,
         };
+      } finally {
+        const session = getSession();
+        if (session) onTransactionStateMayHaveMoved(session.id);
       }
     };
 
@@ -1225,7 +1227,7 @@ export function registerMcpTools(
               .slice(0, 8)
               .map(
                 (h) =>
-                  `${h.name} ${percentOf(h.self, profile.samples)} / ${percentOf(h.total, profile.samples)}`,
+                  `${h.name} ${percent(h.self, profile.samples)} / ${percent(h.total, profile.samples)}`,
               )
               .join('; ') +
             '.';
@@ -1284,11 +1286,7 @@ export function registerMcpTools(
         await uiTool(async () => {
           const session = getSession();
           if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
-          const { methods } = methodsFromCode(
-            (code) => executeString(session, code),
-            trailCode(args.steps),
-            args.steps.length,
-          );
+          const methods = trailMethods((code) => executeString(session, code), args.steps);
           const { found, missing } = matchTrail(args.steps, methods);
           if (found.length === 0) {
             return 'None of the steps names a method that exists, so nothing was shown.';

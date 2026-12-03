@@ -33,6 +33,7 @@ describe('a trail of methods to read', () => {
 
     const { found, missing } = matchTrail(steps, [
       method('Order', 'total'),
+      undefined,
       method('Order', 'tax'),
     ]);
 
