@@ -545,6 +545,26 @@ describe('a timeline', () => {
     expect([events[2].end, events[3].end]).toEqual([undefined, undefined]);
   });
 
+  it('makes a moment of a row whose end is its start, not a span of no time', () => {
+    const same: AnswerData = {
+      kind: 'table',
+      title: 'Sessions',
+      columns: ['Session', 'User', 'Logged in', 'Last commit'],
+      rows: [
+        {
+          cells: [
+            '5',
+            'DataCurator',
+            '2026-12-01T15:23:19.000000-08:00',
+            '2026-12-01T15:23:19.000000-08:00',
+          ],
+        },
+      ],
+    };
+
+    expect(answerTimeline(same)!.events[0].end).toBeUndefined();
+  });
+
   it('places plain numbers in the unit their heading names', () => {
     const run: AnswerData = {
       kind: 'table',

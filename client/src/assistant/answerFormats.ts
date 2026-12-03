@@ -497,8 +497,8 @@ function headingUnit(heading: string): string {
 /**
  * The answer as a timeline. A table read as lane, label, start, then end and further details, as
  * show_timeline_in_jasper asks; failing that, its first column of times is the start, the next the
- * end, and its first two other columns the lane and the label. An empty end, or one before its
- * start, is a moment. Colours stand for the labels when there are few kinds, else for the lanes.
+ * end, and its first two other columns the lane and the label. An empty end, or one at or before
+ * its start, is a moment. Colours stand for the labels when there are few kinds, else for the lanes.
  */
 export function answerTimeline(data: AnswerData): TimelineChart | undefined {
   if (data.kind !== 'table' || data.rows.length === 0) return undefined;
@@ -544,7 +544,7 @@ export function answerTimeline(data: AnswerData): TimelineChart | undefined {
       lane,
       label,
       start,
-      end: end !== undefined && end >= start ? end : undefined,
+      end: end !== undefined && end > start ? end : undefined,
       details,
     };
   });

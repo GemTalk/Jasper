@@ -784,7 +784,10 @@
       var widest = Math.max(120, c.width - legendW - 176);
       var laneW =
         laneWidth === null
-          ? Math.min(Math.max(200, Math.floor(c.width * 0.3)), 16 + CHAR * longest(chart.lanes))
+          ? Math.min(
+              Math.max(200, Math.floor(c.width * 0.3)),
+              16 + CHAR * longest(chart.lanes.concat(chart.laneColumn)),
+            )
           : laneWidth;
       laneW = Math.max(60, Math.min(widest, laneW));
       var plotX = laneW;

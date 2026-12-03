@@ -775,6 +775,14 @@ describe('a timeline', () => {
     expect(new Set(ticks).size).toBe(ticks.length);
   });
 
+  it('makes the names column wide enough for its heading, however short the names', () => {
+    mount({ ...locks, laneColumn: 'Session', lanes: ['2', '3'] });
+
+    const texts = [...document.querySelectorAll('#plot svg text')].map((t) => t.textContent);
+
+    expect(texts).toContain('Session');
+  });
+
   it('treats a click on the plot as no zoom at all', () => {
     const area = document.querySelector<SVGRectElement>('#plot .zoom-area')!;
     const x = Number(area.getAttribute('x')) + 50;

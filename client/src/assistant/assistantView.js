@@ -325,30 +325,36 @@
       row.className = 'show-as';
       row.dataset.title = title;
       row.appendChild(doc.createTextNode('Show Answer As:'));
+      row.moreFormats = menu.more;
       menu.suggested.forEach((f, i) => {
-        const b = doc.createElement('button');
-        b.type = 'button';
-        b.textContent = f.label;
-        b.dataset.format = f.id;
-        b.setAttribute('aria-pressed', i === 0 ? 'true' : 'false');
-        b.addEventListener('click', () =>
-          vscode.postMessage(
-            b.getAttribute('aria-pressed') === 'true'
-              ? { command: 'revealResults', title, format: b.dataset.format }
-              : { command: 'showAs', title, format: f.id },
-          ),
-        );
-        row.appendChild(b);
+        row.appendChild(formatButton(title, f, i === 0));
       });
       if (menu.more.length) {
         const more = doc.createElement('button');
         more.type = 'button';
+        more.className = 'more';
         more.textContent = 'More…';
         more.addEventListener('click', () => vscode.postMessage({ command: 'showAsMore', title }));
         row.appendChild(more);
       }
       markTitles(row);
       return row;
+    }
+
+    function formatButton(title, f, pressed) {
+      const b = doc.createElement('button');
+      b.type = 'button';
+      b.textContent = f.label;
+      b.dataset.format = f.id;
+      b.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+      b.addEventListener('click', () =>
+        vscode.postMessage(
+          b.getAttribute('aria-pressed') === 'true'
+            ? { command: 'revealResults', title, format: f.id }
+            : { command: 'showAs', title, format: f.id },
+        ),
+      );
+      return b;
     }
 
     /** What each button does, on hover: the pressed one shows the tab as it is. */
@@ -367,6 +373,17 @@
       if (format === 'text') return;
       log.querySelectorAll('.show-as').forEach((row) => {
         if (row.dataset.title !== title) return;
+        // A format picked from More… gets a button of its own while it shows, so the card still
+        // says which format its tab is in.
+        row.querySelectorAll('button.from-more').forEach((b) => {
+          if (b.dataset.format !== format) b.remove();
+        });
+        const picked = (row.moreFormats || []).find((f) => f.id === format);
+        if (picked && !row.querySelector('button[data-format="' + format + '"]')) {
+          const b = formatButton(title, picked, true);
+          b.classList.add('from-more');
+          row.insertBefore(b, row.querySelector('button.more'));
+        }
         row.querySelectorAll('button[data-format]').forEach((b) => {
           b.setAttribute('aria-pressed', b.dataset.format === format ? 'true' : 'false');
         });

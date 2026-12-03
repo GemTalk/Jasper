@@ -274,6 +274,29 @@ describe('Show Answer As, under a list shown in Jasper', () => {
     expect(pressed()).toEqual(['By Class']);
   });
 
+  it('gives a format picked from More… a pressed button of its own until another is picked', () => {
+    const vscode = mount();
+    showList('Methods in Library');
+
+    post({ command: 'shownAs', title: 'Methods in Library', format: 'trail' });
+    const labels = buttons().map((b) => b.textContent);
+    const pressedThen = pressed();
+    buttons()
+      .find((b) => b.textContent === 'Steps')!
+      .click();
+    post({ command: 'shownAs', title: 'Methods in Library', format: 'list' });
+
+    expect(labels).toEqual(['List', 'By Class', 'Steps', 'More…']);
+    expect(pressedThen).toEqual(['Steps']);
+    expect(vscode.postMessage).toHaveBeenCalledWith({
+      command: 'revealResults',
+      title: 'Methods in Library',
+      format: 'trail',
+    });
+    expect(buttons().map((b) => b.textContent)).toEqual(['List', 'By Class', 'More…']);
+    expect(pressed()).toEqual(['List']);
+  });
+
   it('shows a list written out by Jasper apart from the answers', () => {
     mount();
 
