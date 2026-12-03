@@ -24,7 +24,12 @@
  */
 import { compareNames } from '../../methodOrder';
 import { NbQueryExecutor, QueryExecutor } from '../../queries/types';
-import { escapeString, homeDictionaryNameExpr, isValidSelector } from '../../queries/util';
+import {
+  escapeString,
+  homeDictionaryNameExpr,
+  isValidSelector,
+  symbolExpression,
+} from '../../queries/util';
 import { hold } from './inspectorEditQueries';
 import {
   DUMP_PAYLOAD_TEMPS,
@@ -274,6 +279,11 @@ export interface InspectorRow {
    */
   dynamic?: true;
   /**
+   * For a dynamic row, the Smalltalk that reads it with the object as `self`,
+   * which the Evaluate tab lists since the variable isn't in scope by name.
+   */
+  readExpression?: string;
+  /**
    * The user has edited this slot and its original value is still recorded, so
    * the row offers a revert. Stamped by the panel on the way out, not by the
    * query — the stone knows nothing about the edit history.
@@ -380,15 +390,23 @@ chain do: [:c |
 
 /** Exported for unit testing. */
 export function parseSlotRows(data: string): InspectorRow[] {
-  return splitDumpRows(data, 6).map((f) => ({
-    label: unescapeDumpField(f[0]),
-    value: unescapeDumpField(f[1]),
-    oop: f[2],
-    className: unescapeDumpField(f[3]),
-    index: parseInt(f[4], 10) || 0,
-    definingClass: unescapeDumpField(f[5]),
-    ...(f[6] === 'dynamic' ? { dynamic: true as const } : {}),
-  }));
+  return splitDumpRows(data, 6).map((f) => {
+    const label = unescapeDumpField(f[0]);
+    return {
+      label,
+      value: unescapeDumpField(f[1]),
+      oop: f[2],
+      className: unescapeDumpField(f[3]),
+      index: parseInt(f[4], 10) || 0,
+      definingClass: unescapeDumpField(f[5]),
+      ...(f[6] === 'dynamic'
+        ? {
+            dynamic: true as const,
+            readExpression: `(self dynamicInstVarAt: ${symbolExpression(label)})`,
+          }
+        : {}),
+    };
+  });
 }
 
 /** Exported for unit testing. */

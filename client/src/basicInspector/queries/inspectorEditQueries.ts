@@ -20,7 +20,7 @@
  * and the doits stay ASCII-only for 3.6.x (see `textExpression`).
  */
 import { NbQueryExecutor } from '../../queries/types';
-import { textExpression } from '../../queries/util';
+import { symbolExpression, textExpression } from '../../queries/util';
 import {
   DUMP_PAYLOAD_TEMPS,
   dumpPayloadPrelude,
@@ -60,9 +60,6 @@ const INVARIANT_OBJECT = 2031;
 
 const obj = (oop: bigint) => `(Object _objectForOop: ${oop})`;
 
-/** A dynamic instance variable's name as a Symbol, ASCII-only whatever the name. */
-const symbol = (name: string) => `${textExpression(name)} asSymbol`;
-
 const evaluated = (expression: string) =>
   `(${textExpression(expression)} evaluateInContext: obj symbolList: System myUserProfile symbolList)`;
 
@@ -89,14 +86,15 @@ ${dumpPayloadPrelude()}[${body}]
 function slotRead(slot: SlotRef): string {
   if (slot.kind === 'instvar') return `obj instVarAt: ${slot.index}`;
   if (slot.kind === 'indexed') return `obj at: ${slot.index}`;
-  if (slot.kind === 'dynamic') return `obj dynamicInstVarAt: ${symbol(slot.name!)}`;
+  if (slot.kind === 'dynamic') return `obj dynamicInstVarAt: ${symbolExpression(slot.name!)}`;
   return `obj at: ${obj(slot.keyOop!)}`;
 }
 
 function slotWrite(slot: SlotRef, value: string): string {
   if (slot.kind === 'instvar') return `obj instVarAt: ${slot.index} put: ${value}`;
   if (slot.kind === 'indexed') return `obj at: ${slot.index} put: ${value}`;
-  if (slot.kind === 'dynamic') return `obj dynamicInstVarAt: ${symbol(slot.name!)} put: ${value}`;
+  if (slot.kind === 'dynamic')
+    return `obj dynamicInstVarAt: ${symbolExpression(slot.name!)} put: ${value}`;
   return `obj at: ${obj(slot.keyOop!)} put: ${value}`;
 }
 
@@ -288,7 +286,7 @@ export async function removeRows(
   } else if (removal.by === 'dynamic') {
     total = removal.names.length;
     each = removal.names
-      .map((n) => `obj removeDynamicInstVar: ${symbol(n)}. done := done + 1`)
+      .map((n) => `obj removeDynamicInstVar: ${symbolExpression(n)}. done := done + 1`)
       .join('.\n');
   } else {
     const oops = removal.by === 'key' ? removal.keyOops : removal.elementOops;

@@ -17,7 +17,7 @@
  */
 (function () {
   var strip, ctxMenu, methodCtxMenu, headerCtxMenu, vscode, PAGE_SIZE, Columns;
-  var ctxTarget = null; // { columnId, oop, label, value, kind, index, keyOop, editable }
+  var ctxTarget = null; // rowContext() of the row right-clicked, plus `selection`: the rows it acts on
   var methodCtxTarget = null; // { oop, selector, isMeta } — the Meta tab's selector rows
   var headerCtxTarget = null; // { text, what } — what the header menu's Copy copies
 
@@ -1233,44 +1233,24 @@
       group.vars.push({ name: ordered[i].label, className: ordered[i].className });
     }
     // A dynamic variable isn't in scope by name, so its entry is the expression that reads it.
-    var dynamic = rows.filter(function (r) {
-      return r.dynamic;
-    });
+    // In the order they were added, whatever sortSlots has done to the shared rows in place:
+    // until it first runs, `arrived` is unset and the rows are still in that order.
+    var dynamic = rows
+      .filter(function (r) {
+        return r.dynamic;
+      })
+      .sort(function (a, b) {
+        return (a.arrived || 0) - (b.arrived || 0);
+      });
     if (dynamic.length) {
       groups.push({
-        owner: 'Dynamic',
+        owner: 'Dynamic instance variables',
         vars: dynamic.map(function (r) {
-          return {
-            name: '(self dynamicInstVarAt: ' + symbolExpression(r.label) + ')',
-            className: r.className,
-          };
+          return { name: r.readExpression, className: r.className, isExpression: true };
         }),
       });
     }
     return groups;
-  }
-
-  /**
-   * Smalltalk answering the Symbol `name`: `#name`, `#'any text'`, or, for a
-   * name that isn't ASCII, one built from its code points, because the 3.6.x
-   * compiler refuses non-ASCII source (the same rule as `textExpression` in
-   * `queries/util.ts`).
-   */
-  function symbolExpression(name) {
-    var text = String(name);
-    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(text)) return '#' + text;
-    var codePoints = Array.from(text).map(function (c) {
-      return c.codePointAt(0);
-    });
-    var ascii = codePoints.every(function (cp) {
-      return cp < 128;
-    });
-    if (ascii) return "#'" + text.replace(/'/g, "''") + "'";
-    return (
-      '(String withAll: (#(' +
-      codePoints.join(' ') +
-      ') collect: [:c | Character codePoint: c])) asUnicodeString asSymbol'
-    );
   }
 
   /**
@@ -1331,7 +1311,9 @@
           '</span>' +
           '<button class="eval-var-copy" data-copy-var="' +
           esc(item.name) +
-          '" title="Copy this name">&#128203;</button>' +
+          '" title="Copy this ' +
+          (item.isExpression ? 'expression' : 'name') +
+          '">&#128203;</button>' +
           '</div>';
       }
     }

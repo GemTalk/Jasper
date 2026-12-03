@@ -111,15 +111,15 @@ describe('what a write sends to the stone', () => {
     const s = stone('ok\t555');
     await writeSlot(s.exec, 100n, { kind: 'dynamic', index: 0, name: 'color' }, '#blue', null);
 
-    expect(s.code()).toContain("obj dynamicInstVarAt: 'color' asSymbol put:");
+    expect(s.code()).toContain('obj dynamicInstVarAt: #color put:');
   });
 
   it('removes dynamic instance variables by name, not by slot number', async () => {
     const s = stone('ok\t2');
     await removeRows(s.exec, 100n, { by: 'dynamic', names: ['color', 'size'] });
 
-    expect(s.code()).toContain("obj removeDynamicInstVar: 'color' asSymbol.");
-    expect(s.code()).toContain("obj removeDynamicInstVar: 'size' asSymbol.");
+    expect(s.code()).toContain('obj removeDynamicInstVar: #color.');
+    expect(s.code()).toContain('obj removeDynamicInstVar: #size.');
   });
 
   it('keeps a dynamic name that is not ASCII from breaking the Smalltalk it sends', async () => {

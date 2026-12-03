@@ -6,6 +6,7 @@ import { testActiveSession } from '../../__tests__/testActiveSession';
 import { GciLibrary } from '../../gciLibrary';
 import { executeFetchString, nbQueryExecutorUsing } from '../../browserQueries';
 import type { ActiveSession } from '../../sessionManager';
+import { symbolExpression, textExpression } from '../../queries/util';
 import { fetchEntries, fetchObjectHeader, fetchSlots } from '../queries/basicInspectorQueries';
 import {
   committedAmong,
@@ -135,6 +136,22 @@ describe('editing objects from the Inspector (integration)', () => {
         ok: true,
         removed: 1,
       });
+    });
+
+    it.each([
+      ['an identifier', 'color'],
+      ['a name with a space and a quote', "it's red"],
+      ['a name that is not ASCII', 'caf\u00e9'],
+      ['a name beyond Latin-1', '\u6771\u4eac'],
+    ])("lists %s on the Evaluate tab as Smalltalk that reads the variable's value", (_n, name) => {
+      const oop = make(`Object new dynamicInstVarAt: ${symbolExpression(name)} put: 42; yourself`);
+      const read = fetchSlots(run, oop).find((r) => r.label === name)!.readExpression!;
+
+      expect(
+        run(
+          `(${textExpression(read)} evaluateInContext: (Object _objectForOop: ${oop}) symbolList: System myUserProfile symbolList) printString`,
+        ),
+      ).toBe('42');
     });
 
     it.each([

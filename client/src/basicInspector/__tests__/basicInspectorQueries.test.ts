@@ -310,8 +310,29 @@ describe('dynamic instance variables', () => {
         index: 0,
         definingClass: '',
         dynamic: true,
+        readExpression: '(self dynamicInstVarAt: #color)',
       },
     ]);
+  });
+
+  it('gives a dynamic row the Smalltalk that reads it, in a form every supported compiler accepts', () => {
+    const read = (name: string) =>
+      bi.parseSlotRows(`${name}\tnil\t20\tUndefinedObject\t0\t\tdynamic\n`)[0].readExpression;
+
+    expect(read('color')).toBe('(self dynamicInstVarAt: #color)');
+    expect(read('_x2')).toBe('(self dynamicInstVarAt: #_x2)');
+    expect(read('odd name')).toBe("(self dynamicInstVarAt: #'odd name')");
+    expect(read("it's")).toBe("(self dynamicInstVarAt: #'it''s')");
+    expect(read('2nd')).toBe("(self dynamicInstVarAt: #'2nd')");
+    expect(read('caf\u00e9')).toBe(
+      '(self dynamicInstVarAt: (((String withAll: (#(99 97 102 233) collect: [:c | Character codePoint: c])) asUnicodeString) asSymbol))',
+    );
+  });
+
+  it('gives a declared slot no read expression, since it is in scope by name', () => {
+    const rows = bi.parseSlotRows('balance\t5\t42\tSmallInteger\t1\tAccount\t\n');
+
+    expect(rows[0]).not.toHaveProperty('readExpression');
   });
 
   it('keeps a dynamic variable apart from a declared slot of the same name', () => {

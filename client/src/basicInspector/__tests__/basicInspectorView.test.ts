@@ -59,6 +59,7 @@ interface Row {
   revertsAdd?: boolean;
   definingClass?: string;
   dynamic?: true;
+  readExpression?: string;
 }
 
 interface Column {
@@ -3342,7 +3343,14 @@ describe('dynamic instance variables on the Slots tab', () => {
   const sortByName = (col: Column) =>
     (col.el.contentPane.querySelector('th[data-slot-sort]') as HTMLElement).click();
   const dyn = (label: string, over: Partial<Row> = {}) =>
-    row({ label, index: 0, definingClass: '', dynamic: true, ...over });
+    row({
+      label,
+      index: 0,
+      definingClass: '',
+      dynamic: true,
+      readExpression: `(self dynamicInstVarAt: #${label})`,
+      ...over,
+    });
 
   beforeEach(() => {
     document
@@ -3560,20 +3568,13 @@ describe('dynamic instance variables on the Slots tab', () => {
     });
   });
 
-  it('lists a dynamic variable whose name is not ASCII as Smalltalk the 3.6 compiler accepts', () => {
-    const col = openRoot({ namedSize: 0, dynamicCount: 1 });
-    openTab(col, 'eval');
-    sendRows(0, 'slots', [dyn('caf\u00e9')]);
-
-    const name = col.el.contentPane.querySelectorAll('.eval-var-name')[1].textContent;
-    expect([...name].every((c) => c.charCodeAt(0) < 128)).toBe(true);
-    expect(name).toContain('Character codePoint:');
-  });
-
-  it('lists dynamic variables in the evaluation pane as the expression that reads them', () => {
+  it('lists each dynamic variable in the evaluation pane as the expression the panel sent', () => {
     const col = openRoot({ namedSize: 0, dynamicCount: 2 });
     openTab(col, 'eval');
-    sendRows(0, 'slots', [dyn('color'), dyn('odd name')]);
+    sendRows(0, 'slots', [
+      dyn('color'),
+      dyn('caf\u00e9', { readExpression: '(self dynamicInstVarAt: (codePoints asSymbol))' }),
+    ]);
 
     const owners = Array.from(col.el.contentPane.querySelectorAll('.eval-var-owner')).map(
       (v) => v.textContent,
@@ -3581,11 +3582,43 @@ describe('dynamic instance variables on the Slots tab', () => {
     const vars = Array.from(col.el.contentPane.querySelectorAll('.eval-var-name')).map(
       (v) => v.textContent,
     );
-    expect(owners).toEqual(['Receiver', 'Dynamic']);
+    expect(owners).toEqual(['Receiver', 'Dynamic instance variables']);
     expect(vars).toEqual([
       'self',
       '(self dynamicInstVarAt: #color)',
-      "(self dynamicInstVarAt: #'odd name')",
+      '(self dynamicInstVarAt: (codePoints asSymbol))',
+    ]);
+  });
+
+  it('offers to copy a dynamic variable as an expression, and a declared one as a name', () => {
+    const col = openRoot({ namedSize: 1, dynamicCount: 1 });
+    openTab(col, 'eval');
+    sendRows(0, 'slots', [row({ label: 'balance' }), dyn('color')]);
+
+    const titles = Array.from(
+      col.el.contentPane.querySelectorAll<HTMLElement>('.eval-var-copy'),
+      (b) => `${b.dataset.copyVar}: ${b.title}`,
+    );
+    expect(titles).toEqual([
+      'self: Copy this name',
+      'balance: Copy this name',
+      '(self dynamicInstVarAt: #color): Copy this expression',
+    ]);
+  });
+
+  it('lists dynamic variables in the evaluation pane in the order they were added, however Slots is sorted', () => {
+    const col = openRoot({ namedSize: 0, dynamicCount: 2 });
+    sendRows(0, 'slots', [dyn('zeta'), dyn('alpha')]);
+
+    openTab(col, 'eval');
+
+    const vars = Array.from(col.el.contentPane.querySelectorAll('.eval-var-name')).map(
+      (v) => v.textContent,
+    );
+    expect(vars).toEqual([
+      'self',
+      '(self dynamicInstVarAt: #zeta)',
+      '(self dynamicInstVarAt: #alpha)',
     ]);
   });
 });
