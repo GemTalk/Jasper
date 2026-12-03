@@ -249,6 +249,12 @@ describe('row payloads', () => {
     expect(rows.map((r) => r.definingClass)).toEqual(['Object', 'Account']);
   });
 
+  it('restores a slot name and declaring class that contained the separators', () => {
+    const rows = bi.parseSlotRows('a\\tb\t42\t1\tSmallInteger\t0\tMy\\nClass\tdynamic\n');
+
+    expect([rows[0].label, rows[0].definingClass]).toEqual(['a\tb', 'My\nClass']);
+  });
+
   it('reads a slot row as label, value, oop, class and write index', () => {
     const rows = bi.parseRows('balance\t42\t1234\tSmallInteger\t2\n');
 
@@ -269,6 +275,21 @@ describe('row payloads', () => {
     const rows = bi.parseRows("name\t'a\\tb\\nc'\t99\tString\t1\n");
 
     expect(rows[0].value).toBe("'a\tb\nc'");
+  });
+
+  it('restores a class name that contained the separators', () => {
+    const rows = bi.parseRows('[1]\t1\t10\tOdd\\tClass\t1\n');
+
+    expect(rows[0].className).toBe('Odd\tClass');
+  });
+
+  it("skips a record cut off before a tab's own fields", () => {
+    const cut = 'x\t1\t10\tSmallInteger\n';
+
+    expect(bi.parseRows(cut)).toEqual([]);
+    expect(bi.parseEntries(cut)).toEqual([]);
+    expect(bi.parseSlotRows(cut)).toEqual([]);
+    expect(bi.parseSlotRows('x\t1\t10\tSmallInteger\t1\n')).toEqual([]);
   });
 
   it('marks a row unwritable when the stone reports no index for it', () => {
@@ -353,8 +374,8 @@ describe('dynamic instance variables', () => {
     bi.fetchSlots(execute, 100n);
     const code = execute.mock.calls[0][0];
 
-    expect(code).toMatch(/dynamicInstanceVariables\][^]*value: 'dynamic'\]/);
-    expect(code.match(/value: ''\]/g)).toHaveLength(1);
+    expect(code).toMatch(/dynamicInstanceVariables\][^]*with: 'dynamic'\)\]/);
+    expect(code.match(/with: ''\)\]/g)).toHaveLength(1);
   });
 
   it("asks for the dynamic count as the header's last field, guarded like the rest", () => {

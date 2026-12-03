@@ -46,6 +46,7 @@ import * as edits from './queries/inspectorEditQueries';
 import { EditResult, SlotKind, SlotRef } from './queries/inspectorEditQueries';
 import { openLiveFilterBox, LiveFilterBox } from '../liveFilterBox';
 import { filterRegExp } from '../explorerFilter';
+import { SessionPanelRegistry } from '../sessionPanelRegistry';
 
 // All three webview scripts are read at runtime and injected as <script> tags —
 // they are NOT compiled into the bundle (see webviewAssets.ts, and the `!` lines
@@ -94,6 +95,22 @@ function loadAllPageLimit(): number {
 
 /** Which tab's data is being asked for. */
 type TabName = 'slots' | 'items' | 'entries' | 'bytes' | 'meta' | 'print';
+
+type PageReader<T> = (exec: QueryExecutor, oop: bigint, from: number, count: number) => T[];
+
+/**
+ * A tab read a page at a time, and how. A tab of rows names the slot kind they
+ * revert as; Bytes have none, and post as `bytes`, not `rows`.
+ */
+type PagedTab =
+  | { pageSize: number; read: PageReader<InspectorRow>; revertKind: SlotKind }
+  | { pageSize: number; read: PageReader<number> };
+
+const PAGED_TABS: Partial<Record<TabName, PagedTab>> = {
+  items: { pageSize: PAGE_SIZE, read: fetchItems, revertKind: 'indexed' },
+  entries: { pageSize: PAGE_SIZE, read: fetchEntries, revertKind: 'entry' },
+  bytes: { pageSize: PAGE_SIZE * 4, read: fetchBytes },
+};
 
 /** A SessionTemps key unique to each panel, for what it keeps alive on the stone. */
 let nextHoldId = 1;
@@ -266,7 +283,7 @@ type BasicInspectorMessage =
   | { command: 'closePanel' };
 
 export class BasicInspector {
-  private static panels = new Map<number, Set<BasicInspector>>();
+  private static panels = new SessionPanelRegistry<BasicInspector>();
   private readonly panel: vscode.WebviewPanel;
   private readonly sessionId: number;
   private disposables: vscode.Disposable[] = [];
@@ -325,17 +342,14 @@ export class BasicInspector {
     );
     const inspector = new BasicInspector(panel, session, oop, label);
     inspector.claimRoot();
-    if (!BasicInspector.panels.has(session.id)) {
-      BasicInspector.panels.set(session.id, new Set());
-    }
-    BasicInspector.panels.get(session.id)!.add(inspector);
+    BasicInspector.panels.add(session.id, inspector);
     return inspector;
   }
 
   /**
    * Close this inspector's panel. Used by an owner (e.g. the debugger that
    * opened it) to tear it down; disposing the panel fires onDidDispose →
-   * `dispose()`, which de-registers it from the per-session set.
+   * `dispose()`, which takes it out of the session's registry.
    */
   close(): void {
     this.panel.dispose();
@@ -357,7 +371,7 @@ export class BasicInspector {
    * name it opened under, which is the same bargain the tree struck.
    */
   static revealExisting(session: ActiveSession, label: string): boolean {
-    for (const inspector of BasicInspector.panels.get(session.id) ?? []) {
+    for (const inspector of BasicInspector.panels.of(session.id)) {
       if (inspector.rootLabel === label) {
         inspector.panel.reveal();
         return true;
@@ -375,18 +389,12 @@ export class BasicInspector {
    */
   static async refreshForSession(sessionId: number): Promise<void> {
     await Promise.all(
-      [...(BasicInspector.panels.get(sessionId) ?? [])].map((inspector) =>
-        inspector.afterViewReplaced(),
-      ),
+      BasicInspector.panels.of(sessionId).map((inspector) => inspector.afterViewReplaced()),
     );
   }
 
   static disposeForSession(sessionId: number): void {
-    const set = BasicInspector.panels.get(sessionId);
-    if (set) {
-      for (const inspector of set) inspector.panel.dispose();
-      BasicInspector.panels.delete(sessionId);
-    }
+    BasicInspector.panels.closeAll(sessionId);
   }
 
   private constructor(
@@ -414,7 +422,7 @@ export class BasicInspector {
     // A print or write still running holds the session, which would refuse the
     // release; the last one to finish releases instead.
     this.releaseWhenIdle();
-    BasicInspector.panels.get(this.sessionId)?.delete(this);
+    BasicInspector.panels.remove(this.sessionId, this);
     for (const d of this.disposables) d.dispose();
     this.disposables = [];
   }
@@ -607,52 +615,32 @@ export class BasicInspector {
     };
     const maxPages = loadAllPageLimit();
 
-    switch (tab) {
-      case 'slots':
-        payload.rows = this.stampRevertible(oop, fetchSlots(exec, oop), 'instvar');
-        break;
-      case 'items': {
-        const read = this.readPages(
+    const paged = PAGED_TABS[tab];
+    if (paged) {
+      const pages = <T>(read: PageReader<T>) =>
+        this.readPages(
           from,
-          PAGE_SIZE,
+          paged.pageSize,
           all,
-          (at, count) => fetchItems(exec, oop, at, count),
+          (at, count) => read(exec, oop, at, count),
           through,
           maxPages,
         );
-        payload.rows = this.stampRevertible(oop, read.rows, 'indexed');
-        this.stampCeiling(payload, read.stoppedAtLimit, maxPages * PAGE_SIZE);
-        break;
-      }
-      case 'entries': {
-        const read = this.readPages(
-          from,
-          PAGE_SIZE,
-          all,
-          (at, count) => fetchEntries(exec, oop, at, count),
-          through,
-          maxPages,
-        );
-        payload.rows = this.stampRevertible(oop, read.rows, 'entry');
-        this.stampCeiling(payload, read.stoppedAtLimit, maxPages * PAGE_SIZE);
-        break;
-      }
-      case 'bytes': {
-        const read = this.readPages(
-          from,
-          PAGE_SIZE * 4,
-          all,
-          (at, count) => fetchBytes(exec, oop, at, count),
-          through,
-          maxPages,
-        );
+      if ('revertKind' in paged) {
+        const read = pages(paged.read);
+        payload.rows = this.stampRevertible(oop, read.rows, paged.revertKind);
+        payload.stoppedAtLimit = read.stoppedAtLimit;
+      } else {
+        const read = pages(paged.read);
         payload.bytes = read.rows;
-        this.stampCeiling(payload, read.stoppedAtLimit, maxPages * PAGE_SIZE * 4);
-        break;
+        payload.stoppedAtLimit = read.stoppedAtLimit;
       }
-      case 'meta':
-        payload.meta = fetchObjectMeta(exec, oop);
-        break;
+      // With stoppedAtLimit, lets the toolbar explain a Load all that stopped short of "all".
+      payload.loadAllRows = maxPages * paged.pageSize;
+    } else if (tab === 'slots') {
+      payload.rows = this.stampRevertible(oop, fetchSlots(exec, oop), 'instvar');
+    } else if (tab === 'meta') {
+      payload.meta = fetchObjectMeta(exec, oop);
     }
     this.panel.webview.postMessage(payload);
   }
@@ -700,20 +688,6 @@ export class BasicInspector {
       tab,
       error,
     });
-  }
-
-  /**
-   * Tell the webview a read stopped at the ceiling rather than at the end of the
-   * object, and how many rows one click is worth, so the toolbar can say so
-   * instead of leaving the user to wonder why a "Load all" didn't.
-   */
-  private stampCeiling(
-    payload: Record<string, unknown>,
-    stoppedAtLimit: boolean,
-    limitRows: number,
-  ): void {
-    payload.stoppedAtLimit = stoppedAtLimit;
-    payload.loadAllRows = limitRows;
   }
 
   /**

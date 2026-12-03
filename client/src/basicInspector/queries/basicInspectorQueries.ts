@@ -343,27 +343,18 @@ const PAGE_SNAPSHOT = `snapshot := [:key :obj2 :isFirstPage :build | | memo sz |
       arr]].
 `;
 
-/** Emits one `label \t value \t oop \t class \t index` record. Needs `out`, `tab`, `esc`, `psOf`. */
-const ROW_BLOCK = `row := [:lbl :obj2 :idx |
-  out nextPutAll: (esc value: lbl); nextPutAll: tab;
-      nextPutAll: (psOf value: obj2); nextPutAll: tab;
-      nextPutAll: obj2 asOop printString; nextPutAll: tab;
-      nextPutAll: (esc value: ([obj2 class name asString] on: Error do: [:e | '?'])); nextPutAll: tab;
-      nextPutAll: idx printString; nextPut: Character lf].
-`;
-
 /**
- * A Slots row: the shared five fields, the class that declares the slot, and
- * `dynamic` on a dynamic instance variable's row.
+ * Every tab's row: `label \t value \t oop \t class`, then each string in `more`,
+ * the tab's own fields. Read back by {@link parseRowsOf}. Needs `out`, `tab`,
+ * `esc`, `psOf`.
  */
-const SLOT_ROW_BLOCK = `row := [:lbl :obj2 :idx :owner :kind |
+const ROW_BLOCK = `row := [:lbl :obj2 :more |
   out nextPutAll: (esc value: lbl); nextPutAll: tab;
       nextPutAll: (psOf value: obj2); nextPutAll: tab;
       nextPutAll: obj2 asOop printString; nextPutAll: tab;
-      nextPutAll: (esc value: ([obj2 class name asString] on: Error do: [:e | '?'])); nextPutAll: tab;
-      nextPutAll: idx printString; nextPutAll: tab;
-      nextPutAll: (esc value: owner); nextPutAll: tab;
-      nextPutAll: kind; nextPut: Character lf].
+      nextPutAll: (esc value: ([obj2 class name asString] on: Error do: [:e | '?'])).
+  more do: [:f | out nextPutAll: tab; nextPutAll: (esc value: f)].
+  out nextPut: Character lf].
 `;
 
 /**
@@ -388,36 +379,48 @@ chain do: [:c |
       i := i + 1]]].
 `;
 
-/** Exported for unit testing. */
-export function parseSlotRows(data: string): InspectorRow[] {
-  return splitDumpRows(data, 6).map((f) => {
+/**
+ * Rows as {@link ROW_BLOCK} writes them. `own` turns a row's extra fields (at
+ * least `minExtra` of them) into the tab's own part of the row.
+ */
+function parseRowsOf(
+  data: string,
+  minExtra: number,
+  own: (
+    more: string[],
+    label: string,
+  ) => Pick<InspectorRow, 'index'> &
+    Omit<Partial<InspectorRow>, 'label' | 'value' | 'oop' | 'className'>,
+): InspectorRow[] {
+  return splitDumpRows(data, 4 + minExtra).map((f) => {
     const label = unescapeDumpField(f[0]);
     return {
       label,
       value: unescapeDumpField(f[1]),
       oop: f[2],
       className: unescapeDumpField(f[3]),
-      index: parseInt(f[4], 10) || 0,
-      definingClass: unescapeDumpField(f[5]),
-      ...(f[6] === 'dynamic'
-        ? {
-            dynamic: true as const,
-            readExpression: `(self dynamicInstVarAt: ${symbolExpression(label)})`,
-          }
-        : {}),
+      ...own(f.slice(4).map(unescapeDumpField), label),
     };
   });
 }
 
-/** Exported for unit testing. */
-export function parseRows(data: string): InspectorRow[] {
-  return splitDumpRows(data, 5).map((f) => ({
-    label: unescapeDumpField(f[0]),
-    value: unescapeDumpField(f[1]),
-    oop: f[2],
-    className: unescapeDumpField(f[3]),
-    index: parseInt(f[4], 10) || 0,
+/** Exported for unit testing. The extra fields: write index, declaring class, `dynamic` or empty. */
+export function parseSlotRows(data: string): InspectorRow[] {
+  return parseRowsOf(data, 2, ([index, owner, kind], label) => ({
+    index: parseInt(index, 10) || 0,
+    definingClass: owner,
+    ...(kind === 'dynamic'
+      ? {
+          dynamic: true as const,
+          readExpression: `(self dynamicInstVarAt: ${symbolExpression(label)})`,
+        }
+      : {}),
   }));
+}
+
+/** Exported for unit testing. The extra field: the write index. */
+export function parseRows(data: string): InspectorRow[] {
+  return parseRowsOf(data, 1, ([index]) => ({ index: parseInt(index, 10) || 0 }));
 }
 
 /**
@@ -429,19 +432,15 @@ export function fetchSlots(execute: QueryExecutor, oop: bigint): InspectorRow[] 
   const code = `| obj out ${DUMP_PAYLOAD_TEMPS} row names owners chain k i |
 obj := Object _objectForOop: ${oop}.
 out := WriteStream on: String new.
-${dumpPayloadPrelude()}${SLOT_ROW_BLOCK}names := [obj class allInstVarNames] on: Error do: [:e | #()].
+${dumpPayloadPrelude()}${ROW_BLOCK}names := [obj class allInstVarNames] on: Error do: [:e | #()].
 ${SLOT_OWNERS}1 to: names size do: [:j |
   row value: (names at: j) asString
       value: ([obj instVarAt: j] on: Error do: [:e | nil])
-      value: j
-      value: (owners at: j)
-      value: ''].
+      value: (Array with: j printString with: (owners at: j) with: '')].
 ([obj dynamicInstanceVariables] on: Error do: [:e | #()]) do: [:n |
   row value: n asString
       value: ([obj dynamicInstVarAt: n] on: Error do: [:e | nil])
-      value: 0
-      value: ''
-      value: 'dynamic'].
+      value: (Array with: '0' with: '' with: 'dynamic')].
 out contents`;
   const data = inspectorExecute(execute, code);
   return data === null ? [] : parseSlotRows(data);
@@ -475,7 +474,7 @@ ${dumpPayloadPrelude()}${ROW_BLOCK}${PAGE_SNAPSHOT}last := ${from} + ${count} - 
     ${from} to: (last min: obj size) do: [:i |
       row value: '[', i printString, ']'
           value: ([obj at: i] on: Error do: [:e | nil])
-          value: i]]
+          value: (Array with: i printString)]]
   ifFalse: [
     (obj isKindOf: Collection)
       ifTrue: [
@@ -485,12 +484,12 @@ ${dumpPayloadPrelude()}${ROW_BLOCK}${PAGE_SNAPSHOT}last := ${from} + ${count} - 
           value: ${from === 1 ? 'true' : 'false'}
           value: [[obj asArray] on: Error do: [:e | Array new]].
         ${from} to: (last min: elems size) do: [:i |
-          row value: '[', i printString, ']' value: (elems at: i) value: 0]]
+          row value: '[', i printString, ']' value: (elems at: i) value: (Array with: '0')]]
       ifFalse: [
         ${from} to: (last min: obj _basicSize) do: [:i |
           row value: '[', i printString, ']'
               value: ([obj _basicAt: i] on: Error do: [:e | nil])
-              value: i]]].
+              value: (Array with: i printString)]]].
 out contents`;
   const data = inspectorExecute(execute, code);
   return data === null ? [] : parseRows(data);
@@ -514,10 +513,10 @@ export function fetchEntries(
 ): InspectorRow[] {
   if (!Number.isInteger(from) || from < 1) return [];
   if (!Number.isInteger(count) || count < 1) return [];
-  const code = `| obj out ${DUMP_PAYLOAD_TEMPS} snapshot keys k v |
+  const code = `| obj out ${DUMP_PAYLOAD_TEMPS} row snapshot keys k |
 obj := Object _objectForOop: ${oop}.
 out := WriteStream on: String new.
-${dumpPayloadPrelude()}${PAGE_SNAPSHOT}keys := snapshot
+${dumpPayloadPrelude()}${ROW_BLOCK}${PAGE_SNAPSHOT}keys := snapshot
   value: #'${ENTRIES_SNAPSHOT_KEY}'
   value: obj
   value: ${from === 1 ? 'true' : 'false'}
@@ -525,28 +524,18 @@ ${dumpPayloadPrelude()}${PAGE_SNAPSHOT}keys := snapshot
     on: Error do: [:e | [obj keys asArray] on: Error do: [:e2 | Array new]]].
 ${from} to: (${from} + ${count} - 1 min: keys size) do: [:i |
   k := keys at: i.
-  v := [obj at: k] on: Error do: [:e | nil].
-  out nextPutAll: (psOf value: k); nextPutAll: tab;
-      nextPutAll: (psOf value: v); nextPutAll: tab;
-      nextPutAll: v asOop printString; nextPutAll: tab;
-      nextPutAll: (esc value: ([v class name asString] on: Error do: [:e | '?'])); nextPutAll: tab;
-      nextPutAll: k asOop printString; nextPut: Character lf].
+  row value: ([k printString] on: Error do: [:e | '<unprintable>'])
+      value: ([obj at: k] on: Error do: [:e | nil])
+      value: (Array with: k asOop printString)].
 out contents`;
   const data = inspectorExecute(execute, code);
   return data === null ? [] : parseEntries(data);
 }
 
-/** Exported for unit testing. */
+/** Exported for unit testing. The extra field: the key's OOP. */
 export function parseEntries(data: string): InspectorRow[] {
-  return splitDumpRows(data, 5).map((f) => ({
-    label: unescapeDumpField(f[0]),
-    value: unescapeDumpField(f[1]),
-    oop: f[2],
-    className: unescapeDumpField(f[3]),
-    // An entry is written with `at:put:` on its key, not by slot number.
-    index: 0,
-    keyOop: f[4],
-  }));
+  // An entry is written with `at:put:` on its key, not by slot number.
+  return parseRowsOf(data, 1, ([keyOop]) => ({ index: 0, keyOop }));
 }
 
 // ── Bytes ──────────────────────────────────────────────

@@ -84,6 +84,7 @@ vi.mock('../../debugger/debugQueries', () => ({
 
 import * as vscode from 'vscode';
 import { BasicInspector } from '../basicInspector';
+import { SessionPanelRegistry } from '../../sessionPanelRegistry';
 import * as queries from '../queries/basicInspectorQueries';
 import * as debug from '../../debugger/debugQueries';
 import * as edits from '../queries/inspectorEditQueries';
@@ -204,7 +205,7 @@ beforeEach(() => {
   autoCommit.status = 'off';
   // Panels stay in the static per-session registry until disposed; a leftover
   // from an earlier test would be closed by the next disposeForSession.
-  (BasicInspector as unknown as { panels: Map<number, unknown> }).panels = new Map();
+  (BasicInspector as unknown as { panels: unknown }).panels = new SessionPanelRegistry();
 });
 
 describe('opening the panel', () => {
@@ -438,23 +439,6 @@ describe('serving a tab', () => {
       }));
   }
 
-  it('takes one page when the tab asks for one page', () => {
-    vi.mocked(queries.fetchItems).mockImplementation(pagesOf(450));
-
-    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1 });
-
-    expect(queries.fetchItems).toHaveBeenCalledTimes(1);
-    expect((postsOf('tabData').at(-1)!.rows as unknown[]).length).toBe(100);
-  });
-
-  it('reads on to the end of the object for a Load all', () => {
-    vi.mocked(queries.fetchItems).mockImplementation(pagesOf(450));
-
-    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1, all: true });
-
-    expect((postsOf('tabData').at(-1)!.rows as unknown[]).length).toBe(450);
-  });
-
   it('carries a Load all on from the rows already loaded', () => {
     vi.mocked(queries.fetchItems).mockImplementation(pagesOf(450));
 
@@ -493,53 +477,12 @@ describe('serving a tab', () => {
     expect((postsOf('tabData').at(-1)!.rows as unknown[]).length).toBe(5000);
   });
 
-  it('stops a Load all at a ceiling rather than holding the session', () => {
-    vi.mocked(queries.fetchItems).mockImplementation(pagesOf(1_000_000));
-
-    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1, all: true });
-
-    // 50 pages of 100. The tab still shows a remainder, and another click
-    // carries on from there.
-    expect((postsOf('tabData').at(-1)!.rows as unknown[]).length).toBe(5000);
-  });
-
-  /**
-   * A "Load all" that stops short of "all" reads as a bug unless the tab says
-   * what happened, so the reply carries whether the ceiling is what stopped it
-   * and how many rows one click is worth.
-   */
-  it('reports a Load all that stopped at the ceiling, and what a click is worth', () => {
-    vi.mocked(queries.fetchItems).mockImplementation(pagesOf(1_000_000));
-
-    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1, all: true });
-
-    expect(postsOf('tabData').at(-1)).toMatchObject({ stoppedAtLimit: true, loadAllRows: 5000 });
-  });
-
-  it('reports no ceiling when a Load all reached the end of the object', () => {
-    vi.mocked(queries.fetchItems).mockImplementation(pagesOf(450));
-
-    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1, all: true });
-
-    expect(postsOf('tabData').at(-1)).toMatchObject({ stoppedAtLimit: false });
-  });
-
   it('reports no ceiling for a plain Load more, which only ever wanted one page', () => {
     vi.mocked(queries.fetchItems).mockImplementation(pagesOf(1_000_000));
 
     send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 101 });
 
     expect(postsOf('tabData').at(-1)).toMatchObject({ stoppedAtLimit: false });
-  });
-
-  it('reads as far as the user has set the ceiling', () => {
-    settings.loadAllPageLimit = 200;
-    vi.mocked(queries.fetchItems).mockImplementation(pagesOf(1_000_000));
-
-    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1, all: true });
-
-    expect(postsOf('tabData').at(-1)).toMatchObject({ loadAllRows: 20_000 });
-    expect((postsOf('tabData').at(-1)!.rows as unknown[]).length).toBe(20_000);
   });
 
   it('falls back to the standard ceiling when the setting is nonsense', () => {
@@ -551,26 +494,79 @@ describe('serving a tab', () => {
     expect((postsOf('tabData').at(-1)!.rows as unknown[]).length).toBe(5000);
   });
 
-  it('counts the bytes ceiling in bytes, which page four at a time', () => {
-    vi.mocked(queries.fetchBytes).mockImplementation(
-      (_exec: unknown, _oop: bigint, _from: number, count: number) =>
-        Array.from({ length: count }, () => 98),
-    );
+  /**
+   * Items, Entries and Bytes share one paging path, so each guarantee is
+   * checked on all three: a slip in one tab's settings shows only on that tab.
+   */
+  describe.each([
+    { tab: 'items', fetch: 'fetchItems', pageSize: 100, field: 'rows' },
+    { tab: 'entries', fetch: 'fetchEntries', pageSize: 100, field: 'rows' },
+    { tab: 'bytes', fetch: 'fetchBytes', pageSize: 400, field: 'bytes' },
+  ] as const)('the $tab tab', ({ tab, fetch, pageSize, field }) => {
+    function holding(total: number) {
+      vi.mocked(queries[fetch]).mockImplementation(pagesOf(total) as never);
+    }
+    function shown(): number {
+      return (postsOf('tabData').at(-1)![field] as unknown[]).length;
+    }
 
-    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'bytes', from: 1, all: true });
+    it('reads one page of its own size', () => {
+      holding(1_000_000);
 
-    expect(postsOf('tabData').at(-1)).toMatchObject({ stoppedAtLimit: true, loadAllRows: 20_000 });
+      send({ command: 'fetchTab', columnId: 0, oop: '100', tab, from: 1 });
+
+      expect(queries[fetch]).toHaveBeenCalledTimes(1);
+      expect(queries[fetch]).toHaveBeenCalledWith(expect.anything(), 100n, 1, pageSize);
+      expect(shown()).toBe(pageSize);
+    });
+
+    it('reads to the end of the object for a Load all', () => {
+      holding(pageSize * 3 + 7);
+
+      send({ command: 'fetchTab', columnId: 0, oop: '100', tab, from: 1, all: true });
+
+      expect(shown()).toBe(pageSize * 3 + 7);
+      expect(postsOf('tabData').at(-1)).toMatchObject({ stoppedAtLimit: false });
+    });
+
+    it('reads back to the length it had after a write', () => {
+      holding(1_000_000);
+
+      send({ command: 'fetchTab', columnId: 0, oop: '100', tab, from: 1, through: pageSize * 3 });
+
+      expect(shown()).toBe(pageSize * 3);
+    });
+
+    it('stops a Load all at the ceiling, and says how many rows a click is worth', () => {
+      holding(1_000_000);
+
+      send({ command: 'fetchTab', columnId: 0, oop: '100', tab, from: 1, all: true });
+
+      expect(shown()).toBe(pageSize * 50);
+      expect(postsOf('tabData').at(-1)).toMatchObject({
+        stoppedAtLimit: true,
+        loadAllRows: pageSize * 50,
+      });
+    });
+
+    it('stops a Load all where the user set the ceiling', () => {
+      settings.loadAllPageLimit = 2;
+      holding(1_000_000);
+
+      send({ command: 'fetchTab', columnId: 0, oop: '100', tab, from: 1, all: true });
+
+      expect(shown()).toBe(pageSize * 2);
+      expect(postsOf('tabData').at(-1)).toMatchObject({ loadAllRows: pageSize * 2 });
+    });
   });
 
-  it('reads every remaining byte for a Load all on the bytes tab', () => {
-    vi.mocked(queries.fetchBytes).mockImplementation(
-      (_exec: unknown, _oop: bigint, from: number, count: number) =>
-        Array.from({ length: Math.max(0, Math.min(count, 1000 - from + 1)) }, () => 98),
-    );
+  it('sends the Meta tab what the stone says about the object', () => {
+    const meta = { className: 'Account' } as unknown as ReturnType<typeof queries.fetchObjectMeta>;
+    vi.mocked(queries.fetchObjectMeta).mockReturnValue(meta);
 
-    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'bytes', from: 1, all: true });
+    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'meta', from: 1 });
 
-    expect((postsOf('tabData').at(-1)!.bytes as unknown[]).length).toBe(1000);
+    expect(postsOf('tabData').at(-1)).toMatchObject({ tab: 'meta', meta });
   });
 
   it('answers the column that asked, so a stale reply cannot land elsewhere', () => {
@@ -2274,6 +2270,15 @@ describe('the panel title and lifetime', () => {
       BasicInspector.revealExisting(Object.assign(makeSession(), { id: 2 }), 'Transcript'),
     ).toBe(false);
     expect(panel.reveal).not.toHaveBeenCalled();
+  });
+
+  it('forgets a panel the user closed: no reveal, and no second dispose at logout', () => {
+    open(100n, 'Transcript');
+    panel.onDidDispose.mock.calls[0][0]();
+
+    expect(BasicInspector.revealExisting(session, 'Transcript')).toBe(false);
+    BasicInspector.disposeForSession(session.id);
+    expect(panel.dispose).not.toHaveBeenCalled();
   });
 
   it('leaves the panels of another session alone', () => {
