@@ -3,7 +3,7 @@ vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
 import * as vscode from 'vscode';
 import { ChartPanels } from '../chartPanel';
-import type { BarChart, TableRow } from '../answerFormats';
+import type { BarChart, Chart, TableRow } from '../answerFormats';
 
 const chart: BarChart = {
   title: 'Methods per class',
@@ -30,13 +30,17 @@ function lastPanel() {
 describe('the chart tabs', () => {
   let openRow: ReturnType<typeof vi.fn<(row: TableRow) => Promise<void>>>;
   let charts: ChartPanels;
-  let openWorkspace: ReturnType<typeof vi.fn<(name: string, code: string) => Promise<void>>>;
+  let openWorkspace: ReturnType<
+    typeof vi.fn<(name: string, code: string, prompt?: string) => Promise<void>>
+  >;
+  let editPrompt: ReturnType<typeof vi.fn<(prompt: string) => void>>;
 
   beforeEach(() => {
     vi.clearAllMocks();
     openRow = vi.fn(async () => {});
     openWorkspace = vi.fn(async () => {});
-    charts = new ChartPanels({ openRow, openWorkspace });
+    editPrompt = vi.fn();
+    charts = new ChartPanels({ openRow, openWorkspace, editPrompt });
   });
 
   it('opens a chart in an editor tab named by its title, and sends it once the page is ready', async () => {
@@ -54,6 +58,40 @@ describe('the chart tabs', () => {
     expect(panel.webview.postMessage).toHaveBeenCalledWith(
       expect.objectContaining({ command: 'chart', chart, source: 'DataCurator on gs64stone' }),
     );
+  });
+
+  it('sends the prompt the chart answers, and passes it on to the profiled code', async () => {
+    const flame: Chart = {
+      type: 'flame',
+      title: 'Filling a Set',
+      samples: 1,
+      ms: 1,
+      code: 'x',
+      nodes: [],
+    };
+    charts.show(flame, 's', 'How fast is adding to a Set?');
+
+    await lastPanel().send({ command: 'ready' });
+    await lastPanel().send({ command: 'openCode' });
+
+    expect(lastPanel().panel.webview.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ prompt: 'How fast is adding to a Set?' }),
+    );
+    expect(openWorkspace).toHaveBeenCalledWith(
+      'Filling a Set',
+      'x',
+      'How fast is adding to a Set?',
+    );
+  });
+
+  it('copies the prompt, or hands it to the assistant to change', async () => {
+    charts.show(chart, 's', 'How many methods has each class?');
+
+    await lastPanel().send({ command: 'copyPrompt' });
+    await lastPanel().send({ command: 'editPrompt' });
+
+    expect(vscode.env.clipboard.writeText).toHaveBeenCalledWith('How many methods has each class?');
+    expect(editPrompt).toHaveBeenCalledWith('How many methods has each class?');
   });
 
   it('redraws the tab already showing a chart of the same title', () => {
@@ -130,7 +168,7 @@ describe('the chart tabs', () => {
     await lastPanel().send({ command: 'openCode' });
     await lastPanel().send({ command: 'copyCode' });
 
-    expect(openWorkspace).toHaveBeenCalledWith('Filling a Set', 'Set new add: 3');
+    expect(openWorkspace).toHaveBeenCalledWith('Filling a Set', 'Set new add: 3', undefined);
     expect(vscode.env.clipboard.writeText).toHaveBeenCalledWith('Set new add: 3');
   });
 });
@@ -138,7 +176,11 @@ describe('the chart tabs', () => {
 describe('a timeline tab', () => {
   it('opens the class or method a clicked event names', async () => {
     const openRow = vi.fn<(row: TableRow) => Promise<void>>(async () => {});
-    const charts = new ChartPanels({ openRow, openWorkspace: vi.fn(async () => {}) });
+    const charts = new ChartPanels({
+      openRow,
+      openWorkspace: vi.fn(async () => {}),
+      editPrompt: vi.fn(),
+    });
     const opens = {
       kind: 'class' as const,
       entry: { dictIndex: 1, dictName: 'Globals', className: 'Set' },

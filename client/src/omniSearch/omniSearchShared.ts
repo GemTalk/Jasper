@@ -526,7 +526,15 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
     .result-tab.active { color: var(--vscode-foreground); border-bottom-color: var(--vscode-focusBorder, #007acc); }
     .result-tab .close { background: none; border: none; color: inherit; cursor: pointer; padding: 0 4px; opacity: 0.7; font: inherit; }
     .result-tab .close:hover { opacity: 1; }
-    .results-asked { flex-basis: 100%; color: var(--vscode-descriptionForeground); font-size: 0.85em; padding: 4px 2px 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .results-prompt-btn { margin: 0 0 4px auto; align-self: center; background: transparent; color: var(--vscode-foreground); border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); border-radius: 4px; padding: 3px 10px; cursor: pointer; font: inherit; }
+    .results-prompt-btn:hover:not([aria-pressed="true"]) { background: var(--vscode-toolbar-hoverBackground, #8882); }
+    .results-prompt-btn[aria-pressed="true"] { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+    .results-prompt { flex-basis: 100%; margin: 4px 0; border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); border-radius: 4px; }
+    .results-prompt[hidden] { display: none; }
+    .results-prompt-head { display: flex; align-items: center; gap: 8px; padding: 3px 8px; color: var(--vscode-descriptionForeground); font-size: 0.9em; }
+    .results-prompt-head span { flex: 1; }
+    .results-prompt-head button { background: transparent; color: var(--vscode-foreground); border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); border-radius: 4px; padding: 1px 8px; cursor: pointer; font: inherit; }
+    .results-prompt pre { margin: 0; padding: 6px 10px; max-height: 10em; overflow: auto; white-space: pre-wrap; border-top: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); font: inherit; user-select: text; }
     #askAbout { flex: 0 0 auto; background: var(--vscode-button-background); color: var(--vscode-button-foreground); border: none; border-radius: 2px; padding: 3px 10px; cursor: pointer; font: inherit; white-space: nowrap; }
     #askAbout:hover { background: var(--vscode-button-hoverBackground); }
     .row.picked { background: var(--vscode-list-inactiveSelectionBackground); }

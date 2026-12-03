@@ -249,6 +249,21 @@ describe('the Assistant Results view', () => {
       expect.objectContaining({ label: 'Results 1: Library>>lend:to:' }),
     );
   });
+
+  it("copies the selected list's assistant prompt, or hands it to the chat to change", async () => {
+    const { results, send } = mount();
+    results.setQuestionSource(() => 'What does Library do?');
+    await results.open(deps(), library);
+
+    await send({ command: 'copyPrompt' });
+    await send({ command: 'editPrompt' });
+
+    expect(vscode.env.clipboard.writeText).toHaveBeenCalledWith('What does Library do?');
+    expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
+      'jasper.editAssistantPrompt',
+      'What does Library do?',
+    );
+  });
 });
 
 describe('what Ask about this tells the assistant', () => {

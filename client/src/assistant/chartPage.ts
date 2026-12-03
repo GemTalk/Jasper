@@ -26,6 +26,14 @@ export function chartHtml(): string {
     #toolbar > button { border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); border-radius: 4px; }
     select { background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); border: 1px solid var(--vscode-dropdown-border, transparent); padding: 2px 4px; font: inherit; }
     .spacer { flex: 1; }
+    #promptBox { margin: 0 0 12px; border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); border-radius: 4px; }
+    #promptBox[hidden], #showPrompt[hidden] { display: none; }
+    #promptBox .prompt-head { display: flex; align-items: center; gap: 8px; padding: 4px 8px; color: var(--vscode-descriptionForeground); }
+    #promptBox .prompt-head span { flex: 1; }
+    #promptBox button { background: transparent; color: var(--vscode-foreground); border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); border-radius: 4px; padding: 2px 10px; font: inherit; cursor: pointer; }
+    #promptBox button:hover { background: var(--vscode-toolbar-hoverBackground, #8882); }
+    #promptText { margin: 0; padding: 8px 12px; max-height: 16em; overflow: auto; white-space: pre-wrap; border-top: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); font: inherit; user-select: text; }
+    #toolbar > button[aria-pressed="true"] { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
     #plot { width: 100%; overflow-x: auto; }
     #plot svg { display: block; }
     #plot .opens { cursor: pointer; }
@@ -79,8 +87,16 @@ export function chartHtml(): string {
       </span>
     </span>
     <span class="spacer"></span>
+    <button type="button" id="showPrompt" aria-pressed="false" hidden title="Show the prompt to the Jasper Assistant that made this chart">Prompt</button>
     <button type="button" id="savePng" title="Save the chart as a PNG image">Save PNG</button>
     <button type="button" id="saveSvg" title="Save the chart as an SVG image">Save SVG</button>
+  </div>
+  <div id="promptBox" hidden>
+    <div class="prompt-head"><span>Prompt</span>
+      <button type="button" id="editPrompt" title="Put this prompt in the Jasper Assistant's message box, to change it and send it again">Edit in Assistant</button>
+      <button type="button" id="copyPrompt" title="Copy the prompt">Copy</button>
+    </div>
+    <pre id="promptText"></pre>
   </div>
   <details id="codeBox" open hidden>
     <summary><span class="code-head">Profiled code</span>

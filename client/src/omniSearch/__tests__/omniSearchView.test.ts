@@ -457,13 +457,43 @@ describe('GemStone Search view — results rendering (flat, no grouping)', () =>
       },
     });
 
-    it('shows the question the selected list answers', () => {
+    it("keeps the selected list's assistant prompt behind a button that shows all of it", () => {
       const { handle } = mount();
       const el = strip();
+      handle.onMessage(tabsMsg(1));
+      const hiddenAtFirst = el.querySelector<HTMLElement>('.results-prompt')!.hidden;
+
+      el.querySelector<HTMLButtonElement>('.results-prompt-btn')!.click();
+
+      expect(hiddenAtFirst).toBe(true);
+      expect(el.querySelector<HTMLElement>('.results-prompt')!.hidden).toBe(false);
+      expect(el.querySelector('.results-prompt pre')!.textContent).toBe('What does Library do?');
+    });
+
+    it('keeps the prompt open as the tabs are redrawn, and has no button for a list without one', () => {
+      const { handle } = mount();
+      const el = strip();
+      handle.onMessage(tabsMsg(1));
+      el.querySelector<HTMLButtonElement>('.results-prompt-btn')!.click();
 
       handle.onMessage(tabsMsg(1));
+      const stillOpen = !el.querySelector<HTMLElement>('.results-prompt')!.hidden;
+      handle.onMessage(tabsMsg(2));
 
-      expect(el.querySelector('.results-asked')!.textContent).toBe('Asked: What does Library do?');
+      expect(stillOpen).toBe(true);
+      expect(el.querySelector('.results-prompt-btn')).toBeNull();
+    });
+
+    it('asks Jasper to copy the prompt, or to put it in the assistant to change', () => {
+      const { handle, vscode } = mount();
+      const el = strip();
+      handle.onMessage(tabsMsg(1));
+
+      el.querySelector<HTMLButtonElement>('.results-prompt .copyPrompt')!.click();
+      el.querySelector<HTMLButtonElement>('.results-prompt .editPrompt')!.click();
+
+      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'copyPrompt' });
+      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'editPrompt' });
     });
 
     it('selects a tab on a click, and closes one from its ×', () => {
@@ -487,7 +517,7 @@ describe('GemStone Search view — results rendering (flat, no grouping)', () =>
 
       const first = el.querySelector<HTMLElement>('.result-tab')!;
       expect(first.textContent).toContain('Results 1');
-      expect(first.title).toBe('Methods in Library\nAsked: What does Library do?');
+      expect(first.title).toBe('Methods in Library\nPrompt: What does Library do?');
     });
 
     it('says what goes there when there are no lists', () => {

@@ -214,6 +214,16 @@ export class AssistantResultsView implements vscode.WebviewViewProvider {
     }
     const tab = this.active();
     if (!tab) return;
+    if (m.command === 'copyPrompt' || m.command === 'editPrompt') {
+      if (!tab.question) return;
+      if (m.command === 'editPrompt') {
+        await vscode.commands.executeCommand(EDIT_PROMPT_COMMAND, tab.question);
+      } else {
+        await vscode.env.clipboard.writeText(tab.question);
+        void vscode.window.setStatusBarMessage('Copied the prompt.', 3000);
+      }
+      return;
+    }
     try {
       await this.onListMessage(tab, m);
     } catch (e: unknown) {
@@ -287,6 +297,10 @@ export class AssistantResultsView implements vscode.WebviewViewProvider {
 
 /** Opens the Jasper Assistant ready for a question about a row (registered in extension.ts). */
 export const ASK_ABOUT_COMMAND = 'jasper.askAbout';
+
+/** Opens the Jasper Assistant with a prompt in its message box, unsent (registered in
+ *  extension.ts). */
+export const EDIT_PROMPT_COMMAND = 'jasper.editAssistantPrompt';
 
 /** A row as the assistant should read it: a method as Class>>selector, whatever its row shows (a
  *  step number, or only the selector under its class), and a table's row as all its cells. */

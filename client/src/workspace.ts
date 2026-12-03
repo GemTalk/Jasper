@@ -66,12 +66,25 @@ export async function openWorkspace(): Promise<void> {
   }
 }
 
-/** A new Workspace, `<Class> example`, holding an example the Jasper Assistant wrote. */
-export async function openExampleWorkspace(className: string, code: string): Promise<void> {
+/** A Smalltalk comment line giving the prompt the Jasper Assistant was answering, or nothing
+ *  when it was not answering one. */
+export function promptComment(prompt: string | undefined): string {
+  return prompt ? `"Prompt: ${prompt.replace(/\s+/g, ' ').trim().replace(/"/g, '""')}"\n` : '';
+}
+
+/** A new Workspace, `<Class> example`, holding an example the Jasper Assistant wrote for
+ *  `prompt`. */
+export async function openExampleWorkspace(
+  className: string,
+  code: string,
+  prompt?: string,
+): Promise<void> {
   const header =
     `"Trying ${className}, an example from the Jasper Assistant. Put the cursor on an\n` +
     ` expression, then Display It (<${MOD_KEY}>+<K> then <D>) or Inspect It (<${MOD_KEY}>+<K> then <I>).\n` +
-    ` Jasper has not run this example. Make sure you understand what ${className} does before\n you run it."\n\n`;
+    ` Jasper has not run this example. Make sure you understand what ${className} does before\n you run it."\n` +
+    promptComment(prompt) +
+    '\n';
   await openCodeWorkspace(`${className} example`, `${header}${code.trim()}\n`);
 }
 

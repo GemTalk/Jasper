@@ -108,6 +108,10 @@
     var chart = null;
     var source = '';
     var when = '';
+    // The prompt to the assistant the chart answers: shown on request, and kept in a saved SVG.
+    var prompt = '';
+    var showPromptEl = doc.getElementById('showPrompt');
+    var promptBox = doc.getElementById('promptBox');
     var orientation = 'vertical';
     var mode = 'stacked';
     var sort = 'given';
@@ -1635,9 +1639,30 @@
       render();
     });
 
+    function showPrompt(on) {
+      promptBox.hidden = !on;
+      showPromptEl.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+
+    showPromptEl.addEventListener('click', function () {
+      showPrompt(promptBox.hidden);
+    });
+    doc.getElementById('copyPrompt').addEventListener('click', function () {
+      vscode.postMessage({ command: 'copyPrompt' });
+    });
+    doc.getElementById('editPrompt').addEventListener('click', function () {
+      vscode.postMessage({ command: 'editPrompt' });
+    });
+
     function svgText() {
       var svg = plotEl.querySelector('svg');
-      return svg ? new XMLSerializer().serializeToString(svg) : '';
+      if (!svg) return '';
+      if (!prompt) return new XMLSerializer().serializeToString(svg);
+      var saved = svg.cloneNode(true);
+      var desc = doc.createElementNS(NS, 'desc');
+      desc.textContent = 'Prompt: ' + prompt;
+      saved.insertBefore(desc, saved.firstChild);
+      return new XMLSerializer().serializeToString(saved);
     }
 
     doc.getElementById('saveSvg').addEventListener('click', function () {
@@ -1677,6 +1702,10 @@
       chart = msg.chart;
       source = msg.source || '';
       when = msg.when || '';
+      prompt = msg.prompt || '';
+      showPromptEl.hidden = !prompt;
+      doc.getElementById('promptText').textContent = prompt;
+      if (!prompt) showPrompt(false);
       var flame = chart.type === 'flame';
       doc.getElementById('flameTools').hidden = !flame;
       if (flame) {

@@ -131,6 +131,8 @@ export class AssistantPanel {
   private restartBeforeNextSend = false;
   // Set by Ask about this, until the next message is sent or the user removes it.
   private about: AskAbout | undefined;
+  // Text for the message box that a new panel's page may not be ready to take yet.
+  private pendingDraft: string | undefined;
 
   static show(deps: AssistantPanelDeps): void {
     if (AssistantPanel.current) {
@@ -150,6 +152,16 @@ export class AssistantPanel {
   static askAbout(deps: AssistantPanelDeps, about: AskAbout): void {
     AssistantPanel.show(deps);
     AssistantPanel.current?.setAbout(about);
+  }
+
+  /** Open the chat with `text` in its message box, unsent, to change before sending. */
+  static draft(deps: AssistantPanelDeps, text: string): void {
+    const opening = !AssistantPanel.current;
+    AssistantPanel.show(deps);
+    const panel = AssistantPanel.current;
+    if (!panel) return;
+    if (opening) panel.pendingDraft = text;
+    else panel.post({ command: 'draft', text });
   }
 
   private setAbout(about: AskAbout | undefined): void {
@@ -191,6 +203,9 @@ export class AssistantPanel {
           this.post({ command: 'replay', log: AssistantPanel.conversation.log });
         }
         if (this.about) this.post({ command: 'about', label: this.about.label });
+        if (this.pendingDraft !== undefined)
+          this.post({ command: 'draft', text: this.pendingDraft });
+        this.pendingDraft = undefined;
         return;
       case 'send': {
         this.postMcpStatus();

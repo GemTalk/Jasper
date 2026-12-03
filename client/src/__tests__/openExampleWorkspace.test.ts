@@ -36,6 +36,14 @@ describe('openExampleWorkspace', () => {
     expect(text.endsWith('"Display It: a Dictionary"\nParser parse: \'{}\'\n')).toBe(true);
   });
 
+  it('gives the assistant prompt the example answers, as a comment', async () => {
+    await openExampleWorkspace('Parser', 'Parser new', 'Show me a "quick" parser\nexample');
+
+    expect(insertedText()).toContain(
+      'you run it."\n"Prompt: Show me a ""quick"" parser example"\n\nParser new',
+    );
+  });
+
   it('takes a new name while a document still holds the old one, even with its tab closed', async () => {
     workspace.textDocuments = [{ uri: Uri.from({ scheme: 'untitled', path: 'Parser example' }) }];
 

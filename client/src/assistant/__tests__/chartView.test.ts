@@ -500,6 +500,55 @@ describe('a profile’s report', () => {
   });
 });
 
+describe('the assistant prompt behind a chart', () => {
+  const box = () => document.getElementById('promptBox')!;
+  const button = () => document.getElementById('showPrompt')!;
+  const withPrompt = (prompt: string) =>
+    api.onMessage({ data: { command: 'chart', chart: methods, prompt } });
+
+  it('keeps the prompt out of sight until its button is pressed, then shows all of it', () => {
+    mount(methods);
+    const long = 'How big are these classes? '.repeat(20).trim();
+    withPrompt(long);
+    const before = box().hidden;
+
+    button().click();
+
+    expect(before).toBe(true);
+    expect(box().hidden).toBe(false);
+    expect(document.getElementById('promptText')!.textContent).toBe(long);
+    expect(button().getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('has no prompt button for a chart no prompt asked for', () => {
+    mount(methods);
+
+    expect(button().hidden).toBe(true);
+  });
+
+  it('asks Jasper to copy the prompt, or to put it in the assistant to change', () => {
+    mount(methods);
+    withPrompt('How big are these classes?');
+
+    document.getElementById('copyPrompt')!.click();
+    document.getElementById('editPrompt')!.click();
+
+    expect(posted.map((m) => m.command)).toEqual(
+      expect.arrayContaining(['copyPrompt', 'editPrompt']),
+    );
+  });
+
+  it('keeps the prompt in a saved SVG', () => {
+    mount(methods);
+    withPrompt('How big are these classes?');
+
+    document.getElementById('saveSvg')!.click();
+
+    const saved = posted.find((m) => m.command === 'save')!.data as string;
+    expect(saved).toContain('<desc>Prompt: How big are these classes?</desc>');
+  });
+});
+
 describe('a timeline', () => {
   const opensSet = {
     kind: 'class' as const,

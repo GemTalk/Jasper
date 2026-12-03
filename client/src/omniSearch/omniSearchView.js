@@ -442,15 +442,14 @@
         strip.appendChild(empty);
         return;
       }
-      var asked = doc.createElement('div');
-      asked.className = 'results-asked';
+      var prompt = '';
       tabs.forEach(function (t) {
-        if (t.id === active && t.question) asked.textContent = 'Asked: ' + t.question;
+        if (t.id === active && t.question) prompt = t.question;
         var b = doc.createElement('div');
         b.className = t.id === active ? 'result-tab active' : 'result-tab';
         b.setAttribute('role', 'tab');
         b.setAttribute('aria-selected', t.id === active ? 'true' : 'false');
-        b.title = t.question ? t.title + '\nAsked: ' + t.question : t.title;
+        b.title = t.question ? t.title + '\nPrompt: ' + t.question : t.title;
         var name = doc.createElement('span');
         name.textContent = t.label;
         b.appendChild(name);
@@ -470,7 +469,58 @@
         });
         strip.appendChild(b);
       });
-      if (asked.textContent) strip.appendChild(asked);
+      if (prompt) renderPrompt(strip, prompt);
+    }
+
+    // Whether the prompt box is open; it stays open as tabs come and go, like the chart tab's.
+    var promptOpen = false;
+
+    /** The Prompt button at the end of the tab row, and, while it is pressed, the whole
+     *  prompt the selected list answers, to copy or to change and send again. */
+    function renderPrompt(strip, prompt) {
+      var btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'results-prompt-btn';
+      btn.textContent = 'Prompt';
+      btn.title = 'Show the prompt to the Jasper Assistant that made this list';
+      btn.setAttribute('aria-pressed', promptOpen ? 'true' : 'false');
+      strip.appendChild(btn);
+      var box = doc.createElement('div');
+      box.className = 'results-prompt';
+      box.hidden = !promptOpen;
+      var head = doc.createElement('div');
+      head.className = 'results-prompt-head';
+      var name = doc.createElement('span');
+      name.textContent = 'Prompt';
+      head.appendChild(name);
+      [
+        [
+          'editPrompt',
+          'Edit in Assistant',
+          "Put this prompt in the Jasper Assistant's message box, to change it and send it again",
+        ],
+        ['copyPrompt', 'Copy', 'Copy the prompt'],
+      ].forEach(function (b) {
+        var el = doc.createElement('button');
+        el.type = 'button';
+        el.className = b[0];
+        el.textContent = b[1];
+        el.title = b[2];
+        el.addEventListener('click', function () {
+          post(b[0], {});
+        });
+        head.appendChild(el);
+      });
+      box.appendChild(head);
+      var text = doc.createElement('pre');
+      text.textContent = prompt;
+      box.appendChild(text);
+      strip.appendChild(box);
+      btn.addEventListener('click', function () {
+        promptOpen = !promptOpen;
+        box.hidden = !promptOpen;
+        btn.setAttribute('aria-pressed', promptOpen ? 'true' : 'false');
+      });
     }
 
     function setPicked(list) {

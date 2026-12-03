@@ -5,8 +5,10 @@ import { chartHtml } from './chartPage';
 export interface ChartPanelDeps {
   /** Open the class or method a bar, frame or event stands for. */
   openRow(row: TableRow): Promise<void>;
-  /** Open `code` in a new Workspace named `name`. */
-  openWorkspace(name: string, code: string): Promise<void>;
+  /** Open `code` in a new Workspace named `name`, saying it was profiled for `prompt`. */
+  openWorkspace(name: string, code: string, prompt?: string): Promise<void>;
+  /** Put `prompt` in the Jasper Assistant's message box, unsent, to change and send again. */
+  editPrompt(prompt: string): void;
 }
 
 type Inbound =
@@ -15,13 +17,16 @@ type Inbound =
   | { command: 'save'; format: 'svg' | 'png'; data: string }
   | { command: 'saveFailed' }
   | { command: 'openCode' }
-  | { command: 'copyCode' };
+  | { command: 'copyCode' }
+  | { command: 'copyPrompt' }
+  | { command: 'editPrompt' };
 
 interface OpenChart {
   panel: vscode.WebviewPanel;
   chart: Chart;
   source: string;
   when: string;
+  prompt?: string;
 }
 
 /**
@@ -33,12 +38,13 @@ export class ChartPanels {
 
   constructor(private readonly deps: ChartPanelDeps) {}
 
-  /** Show `chart`, `source` naming where its numbers came from (the session) in its footer. */
-  show(chart: Chart, source: string): void {
+  /** Show `chart`, `source` naming where its numbers came from (the session) in its footer, and
+   *  `prompt` the prompt to the assistant it answers, if any. */
+  show(chart: Chart, source: string, prompt?: string): void {
     const when = new Date().toLocaleString();
     const found = this.open.get(chart.title);
     if (found) {
-      Object.assign(found, { chart, source, when });
+      Object.assign(found, { chart, source, when, prompt });
       found.panel.reveal(undefined, true);
       this.post(found);
       return;
@@ -49,7 +55,7 @@ export class ChartPanels {
       { viewColumn: vscode.ViewColumn.One, preserveFocus: true },
       { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [] },
     );
-    const entry: OpenChart = { panel, chart, source, when };
+    const entry: OpenChart = { panel, chart, source, when, prompt };
     this.open.set(chart.title, entry);
     panel.webview.html = chartHtml();
     panel.webview.onDidReceiveMessage((m: Inbound) => void this.onMessage(entry, m));
@@ -71,6 +77,7 @@ export class ChartPanels {
       chart: entry.chart,
       source: entry.source,
       when: entry.when,
+      prompt: entry.prompt,
     });
   }
 
@@ -88,7 +95,7 @@ export class ChartPanels {
           return await save(entry.chart.title, m.format, m.data);
         case 'openCode':
           if (entry.chart.type === 'flame' && entry.chart.code) {
-            await this.deps.openWorkspace(entry.chart.title, entry.chart.code);
+            await this.deps.openWorkspace(entry.chart.title, entry.chart.code, entry.prompt);
           }
           return;
         case 'copyCode':
@@ -96,6 +103,15 @@ export class ChartPanels {
             await vscode.env.clipboard.writeText(entry.chart.code);
             void vscode.window.setStatusBarMessage('Copied the profiled code.', 3000);
           }
+          return;
+        case 'copyPrompt':
+          if (entry.prompt) {
+            await vscode.env.clipboard.writeText(entry.prompt);
+            void vscode.window.setStatusBarMessage('Copied the prompt.', 3000);
+          }
+          return;
+        case 'editPrompt':
+          if (entry.prompt) this.deps.editPrompt(entry.prompt);
           return;
         case 'saveFailed':
           void vscode.window.showErrorMessage('Jasper could not draw the chart as a PNG image.');

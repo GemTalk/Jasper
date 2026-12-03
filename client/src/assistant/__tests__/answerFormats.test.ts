@@ -117,6 +117,16 @@ describe('the answers kept for Show Answer As', () => {
 
     expect(['a', 'b', 'c'].map((t) => store.get(t) !== undefined)).toEqual([false, true, true]);
   });
+
+  it('keeps the prompt each answer answered, for showing it again', () => {
+    const store = new AnswerStore();
+    store.remember(methods, 'Which methods lend a book?');
+    store.remember({ ...trail, title: 'Returning' });
+
+    const prompts = ['Lending', 'Returning'].map((t) => store.promptFor(t));
+
+    expect(prompts).toEqual(['Which methods lend a book?', undefined]);
+  });
 });
 
 describe('a hierarchy the assistant showed', () => {

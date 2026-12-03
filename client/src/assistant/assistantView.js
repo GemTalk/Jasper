@@ -588,6 +588,11 @@
         case 'answerFormats':
           formatMenu = msg.menu || {};
           return;
+        case 'draft':
+          input.value = msg.text;
+          input.focus();
+          input.setSelectionRange(input.value.length, input.value.length);
+          return;
         case 'askFor':
           // Show Answer As in a format only the assistant can make: sent as though typed, unless
           // an answer is still running, when it waits in the box for Send.

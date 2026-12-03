@@ -190,7 +190,7 @@ import {
   withGemstoneLanguage,
 } from './languageIds';
 import { provideDocumentFormattingEdits } from './formattingMiddleware';
-import { openCodeWorkspace, openExampleWorkspace, openWorkspace } from './workspace';
+import { promptComment, openCodeWorkspace, openExampleWorkspace, openWorkspace } from './workspace';
 import { HeldDisplay } from './assistant/heldDisplay';
 import {
   AnswerData,
@@ -297,7 +297,11 @@ import { ProcessManager } from './manager/processManager';
 import { openMcpInspector } from './openMcpInspector';
 import { McpSocketServer, proxyScriptPath, writeClaudeDesktopMcpConfig } from './mcpSocketServer';
 import { AssistantPanel, AssistantPanelDeps, AskAbout } from './assistant/assistantPanel';
-import { ASK_ABOUT_COMMAND, showAssistantResultsTab } from './omniSearch/assistantResultsView';
+import {
+  ASK_ABOUT_COMMAND,
+  EDIT_PROMPT_COMMAND,
+  showAssistantResultsTab,
+} from './omniSearch/assistantResultsView';
 import { CLASSES_FROM_CODE_LIMIT } from './assistant/queries/classesFromCode';
 import { readOmniConfig } from './omniSearch/omniConfig';
 import type { McpUiHooks } from './mcpTools';
@@ -3745,12 +3749,18 @@ export function activate(context: vscode.ExtensionContext) {
     const heldDisplay = new HeldDisplay(
       (message) => void vscode.window.showWarningMessage(message),
     );
-    omniSearch.setQuestionSource(() => heldDisplay.question);
+    // Showing an answer again from its chat card, after it is answered, keeps its question.
+    let reshownQuestion: string | undefined;
+    omniSearch.setQuestionSource(() => heldDisplay.question ?? reshownQuestion);
     const answers = new AnswerStore();
     const charts = new ChartPanels({
       openRow: (row) => omniSearch.openAnswerRow(row),
-      openWorkspace: (name, code) =>
-        openCodeWorkspace(name, `"Profiled by the Jasper Assistant: ${name}"\n\n${code.trim()}\n`),
+      openWorkspace: (name, code, prompt) =>
+        openCodeWorkspace(
+          name,
+          `"Profiled by the Jasper Assistant: ${name}"\n${promptComment(prompt)}\n${code.trim()}\n`,
+        ),
+      editPrompt: (prompt) => AssistantPanel.draft(assistantDeps(), prompt),
     });
     const chartSource = () => {
       const session = sessionManager.getSelectedSession();
@@ -3767,8 +3777,9 @@ export function activate(context: vscode.ExtensionContext) {
       selectAnswerTab: (title) => void omniSearch.selectAnswerTab(title),
       revealChart: (title) => charts.reveal(title),
       showAnswerAs: async (data, format) => {
+        const prompt = answers.promptFor(data.title);
         const chart = answerChart(data, format);
-        if (chart) return charts.show(chart, chartSource());
+        if (chart) return charts.show(chart, chartSource(), prompt);
         let chains: ClassChain[] | undefined;
         if (format === 'hierarchy' && !(data.kind === 'classes' && data.chains)) {
           const session = sessionManager.getSelectedSession();
@@ -3781,8 +3792,13 @@ export function activate(context: vscode.ExtensionContext) {
           }
           chains = await superclassChains(queries.queuedNbQueryExecutorUsing(session), classes);
         }
-        const outcome = await omniSearch.showAnswer(data, format, true, chains);
-        if ('error' in outcome) throw new Error(outcome.error);
+        reshownQuestion = prompt;
+        try {
+          const outcome = await omniSearch.showAnswer(data, format, true, chains);
+          if ('error' in outcome) throw new Error(outcome.error);
+        } finally {
+          reshownQuestion = undefined;
+        }
       },
     });
     const whenAnswered = 'when your answer is finished';
@@ -3800,7 +3816,7 @@ export function activate(context: vscode.ExtensionContext) {
         const capped = classes.length >= CLASSES_FROM_CODE_LIMIT ? ' (the most it shows)' : '';
         const where = `in a new tab of the Assistant Results panel, titled "${title}"`;
         const data: AnswerData = { kind: 'classes', title, classes, methods, notes };
-        answers.remember(data);
+        answers.remember(data, heldDisplay.question);
         return await heldDisplay.show(async () => {
           const outcome = await omniSearch.showAnswer(data);
           if ('error' in outcome) throw new Error(outcome.error);
@@ -3810,7 +3826,7 @@ export function activate(context: vscode.ExtensionContext) {
       showHierarchy: async (title, classes, chains) => {
         const where = `in a new tab of the Assistant Results panel, titled "${title}"`;
         const data: AnswerData = { kind: 'classes', title, classes, chains };
-        answers.remember(data);
+        answers.remember(data, heldDisplay.question);
         return await heldDisplay.show(async () => {
           const outcome = await omniSearch.showAnswer(data);
           if ('error' in outcome) throw new Error(outcome.error);
@@ -3820,7 +3836,7 @@ export function activate(context: vscode.ExtensionContext) {
       showMethodList: async (title, methods, highlight, notes) => {
         const where = `in a new tab of the Assistant Results panel, titled "${title}"`;
         const data: AnswerData = { kind: 'methods', title, methods, highlight, notes };
-        answers.remember(data);
+        answers.remember(data, heldDisplay.question);
         return await heldDisplay.show(async () => {
           const outcome = await omniSearch.showAnswer(data);
           if ('error' in outcome) throw new Error(outcome.error);
@@ -3830,7 +3846,7 @@ export function activate(context: vscode.ExtensionContext) {
       showTrail: async (title, steps) => {
         const where = `in a new tab of the Assistant Results panel, titled "${title}"`;
         const data: AnswerData = { kind: 'trail', title, steps };
-        answers.remember(data);
+        answers.remember(data, heldDisplay.question);
         return await heldDisplay.show(async () => {
           const outcome = await omniSearch.showAnswer(data);
           if ('error' in outcome) throw new Error(outcome.error);
@@ -3840,7 +3856,7 @@ export function activate(context: vscode.ExtensionContext) {
       showTable: async (title, columns, rows, chart, layout) => {
         const where = `in a new tab of the Assistant Results panel, titled "${title}"`;
         const data: AnswerData = { kind: 'table', title, columns, rows, chart, ...layout };
-        answers.remember(data);
+        answers.remember(data, heldDisplay.question);
         const drawn = chart ? answerChart(data, defaultFormat(data)) : undefined;
         if (drawn) {
           const inTab = `in an editor tab titled "${title}"`;
@@ -3849,7 +3865,7 @@ export function activate(context: vscode.ExtensionContext) {
               ? `a timeline of ${rows.length} events`
               : `a ${chart} chart of ${rows.length} rows`;
           return await heldDisplay.show(async () => {
-            charts.show(drawn, chartSource());
+            charts.show(drawn, chartSource(), heldDisplay.question);
             return `Showing ${what} ${inTab}.`;
           }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
         }
@@ -3863,12 +3879,12 @@ export function activate(context: vscode.ExtensionContext) {
       },
       showProfile: async (title, subtitle, profile, code) => {
         const data: AnswerData = { kind: 'profile', title, subtitle, code, ...profile };
-        answers.remember(data);
+        answers.remember(data, heldDisplay.question);
         const inTab = `in an editor tab titled "${title}"`;
         const what = `a flame graph of ${profile.samples} samples (${profile.ms} ms)`;
         return await heldDisplay.show(async () => {
           const chart = answerChart(data, 'flameGraph');
-          if (chart) charts.show(chart, chartSource());
+          if (chart) charts.show(chart, chartSource(), heldDisplay.question);
           return `Showing ${what} ${inTab}.`;
         }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
       },
@@ -3887,7 +3903,7 @@ export function activate(context: vscode.ExtensionContext) {
       showExample: async (className, code) => {
         const where = `a new Workspace, "${className} example"`;
         return await heldDisplay.show(async () => {
-          await openExampleWorkspace(className, code);
+          await openExampleWorkspace(className, code, heldDisplay.question);
           return `Opened the example in ${where}.`;
         }, `Will open the example in ${where}, ${whenAnswered}.`);
       },
@@ -4156,6 +4172,9 @@ export function activate(context: vscode.ExtensionContext) {
       }),
       vscode.commands.registerCommand(ASK_ABOUT_COMMAND, (about: AskAbout) =>
         AssistantPanel.askAbout(assistantDeps(), about),
+      ),
+      vscode.commands.registerCommand(EDIT_PROMPT_COMMAND, (prompt: string) =>
+        AssistantPanel.draft(assistantDeps(), prompt),
       ),
       vscode.commands.registerCommand('jasper.installMcpTlsCertificate', async () => {
         if (!certPathForTrust) {

@@ -770,19 +770,25 @@ export function answerText(data: AnswerData): string {
 /** The answers shown in this window, by title, so Show Answer As can show one again. The newest
  *  of two with the same title wins: its banner is the one nearest the end of the chat. */
 export class AnswerStore {
-  private readonly byTitle = new Map<string, AnswerData>();
+  private readonly byTitle = new Map<string, { data: AnswerData; prompt?: string }>();
 
   constructor(private readonly max = 100) {}
 
-  remember(data: AnswerData): void {
+  /** Keep `data`, with the prompt it answered, so showing it again can say so too. */
+  remember(data: AnswerData, prompt?: string): void {
     this.byTitle.delete(data.title);
-    this.byTitle.set(data.title, data);
+    this.byTitle.set(data.title, { data, prompt });
     while (this.byTitle.size > this.max) {
       this.byTitle.delete(this.byTitle.keys().next().value as string);
     }
   }
 
   get(title: string): AnswerData | undefined {
-    return this.byTitle.get(title);
+    return this.byTitle.get(title)?.data;
+  }
+
+  /** The prompt the answer titled `title` answered, if it came from the chat. */
+  promptFor(title: string): string | undefined {
+    return this.byTitle.get(title)?.prompt;
   }
 }

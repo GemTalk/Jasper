@@ -285,6 +285,19 @@ describe('Show Answer As, under a list shown in Jasper', () => {
   });
 });
 
+describe('a prompt brought back from a chart', () => {
+  it('waits in the message box, unsent, for the user to change it', () => {
+    const { postMessage } = mount();
+
+    post({ command: 'draft', text: 'Time each of these 10 steps' });
+
+    const input = document.getElementById('input') as HTMLTextAreaElement;
+    expect(input.value).toBe('Time each of these 10 steps');
+    expect(document.activeElement).toBe(input);
+    expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ command: 'send' }));
+  });
+});
+
 describe('asking about a row of Assistant Results', () => {
   const about = () => document.getElementById('about')!;
 

@@ -132,6 +132,21 @@ describe('Show Answer As, in the chat panel', () => {
   });
 });
 
+describe('a prompt to change and send again', () => {
+  afterEach(() => vi.mocked(vscode.window.createWebviewPanel).mock.results.at(-1)?.value.dispose());
+
+  it('reaches the message box of a chat that opens for it, once its page is ready', async () => {
+    vi.clearAllMocks();
+    const { deps, send, posted } = open();
+
+    AssistantPanel.draft(deps, 'Show the locks again, for a minute');
+    await send({ command: 'ready' });
+
+    const drafts = posted().filter((m) => m.command === 'draft');
+    expect(drafts.at(-1)).toEqual({ command: 'draft', text: 'Show the locks again, for a minute' });
+  });
+});
+
 describe("the assistant's instructions about speed", () => {
   it('send a question about how long something takes to the profiler, unasked', () => {
     const line = SYSTEM_PROMPT.split('\n').find((l) => l.includes('profile_in_jasper'));
