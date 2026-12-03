@@ -148,6 +148,7 @@ import { undoLastCommand } from './undo/undoLastCommand';
 import { FS_CHANGED_COMMAND, SEARCH_RESYNC_COMMAND } from './undo/afterUndo';
 import { resyncEditorsAfterAbort } from './afterAbort';
 import { GlobalsBrowser } from './globalsBrowser/globalsBrowser';
+import { BasicInspector } from './basicInspector/basicInspector';
 import { clearUndoStack, onUndoStackChanged } from './undo/undoStack';
 import {
   AUTO_COMMIT_NEEDS_AUTO_BEGIN,
@@ -2005,6 +2006,7 @@ export function activate(context: vscode.ExtensionContext) {
     await exportManager.refreshSession(session);
     SystemBrowser.refresh(session.id);
     void GlobalsBrowser.refreshForSession(session.id);
+    void BasicInspector.refreshForSession(session.id);
     // The new view can hold classes/globals/dicts committed by other sessions —
     // rebuild an open GemStone Search's cached corpora so they show up, and drop
     // the cached ClassOrganizer whose class list they would be searched against.

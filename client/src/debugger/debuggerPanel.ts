@@ -1595,8 +1595,9 @@ export class DebuggerPanel {
    * non-immediate originals pinned against GC through `exportSetPins.ts` —
    * released together (never per-slot, since the export set itself isn't
    * ref-counted) by clearUndoState() on any stack-mutating op and on dispose.
-   * The pin registry counts claims, so releasing here cannot unpin an object a
-   * basic Inspector on this same session is still holding for its own revert.
+   * The pin registry counts claims, so releasing here cannot unpin an object
+   * another holder on this same session still claims: another debugger panel's
+   * revert, or an Inspector open on it.
    * See setVariable / revertVariable.
    */
   private undoOriginals = new Map<string, bigint>();
