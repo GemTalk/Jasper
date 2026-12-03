@@ -1391,7 +1391,7 @@ describe('the evaluation pane’s variables list', () => {
 
     (col.el.contentPane.querySelector('[data-copy-var="balance"]') as HTMLElement).click();
 
-    expect(sent('copyText').at(-1)).toMatchObject({ text: 'balance' });
+    expect(sent('copyText').at(-1)).toMatchObject({ text: 'balance', what: 'Variable name' });
     expect((col.el.contentPane.querySelector('.eval-input') as HTMLTextAreaElement).value).toBe('');
   });
 
@@ -3608,6 +3608,85 @@ describe('dynamic instance variables on the Slots tab', () => {
     ]);
   });
 
+  it('says it copied an expression, not a name, for a dynamic variable', () => {
+    const col = openRoot({ namedSize: 0, dynamicCount: 1 });
+    openTab(col, 'eval');
+    sendRows(0, 'slots', [dyn('color')]);
+
+    col.el.contentPane
+      .querySelector<HTMLElement>('.eval-var-copy[data-copy-var^="(self"]')!
+      .click();
+
+    expect(sent('copyText').at(-1)).toMatchObject({
+      text: '(self dynamicInstVarAt: #color)',
+      what: 'Expression',
+    });
+  });
+
+  it('reads the variables again for the Evaluate tab after a change elsewhere threw them away', () => {
+    const COLL: Partial<Header> = {
+      namedSize: 1,
+      itemCount: 1,
+      className: 'OrderedCollection',
+      addKind: 'element',
+      removeKind: 'index',
+      writable: true,
+    };
+    const col = openRoot(COLL);
+    openTab(col, 'eval');
+    sendRows(0, 'slots', [row({ label: 'tally' })]);
+    openTab(col, 'items');
+    sendRows(0, 'items', [row({ label: '[1]', index: 1 })]);
+    view.handleHostMessage({
+      command: 'structureResult',
+      columnId: 0,
+      oop: '100',
+      ok: true,
+      header: header({ ...COLL, itemCount: 2 }),
+    });
+    const before = sent('fetchTab').filter((m) => m.tab === 'slots').length;
+
+    openTab(col, 'eval');
+
+    expect(sent('fetchTab').filter((m) => m.tab === 'slots')).toHaveLength(before + 1);
+  });
+
+  it('tries again to read the variables for the Evaluate tab after a read of them failed', () => {
+    const col = openRoot({ namedSize: 1 });
+    openTab(col, 'eval');
+    view.handleHostMessage({
+      command: 'tabFailed',
+      columnId: 0,
+      oop: '100',
+      tab: 'slots',
+      error: 'busy',
+    });
+    const before = sent('fetchTab').filter((m) => m.tab === 'slots').length;
+
+    openTab(col, 'print');
+    openTab(col, 'eval');
+
+    expect(sent('fetchTab').filter((m) => m.tab === 'slots')).toHaveLength(before + 1);
+  });
+
+  it('reads the variables again for the Evaluate tab after an abort', () => {
+    const col = openRoot({ namedSize: 1 });
+    openTab(col, 'eval');
+    sendRows(0, 'slots', [row({ label: 'tally' })]);
+    view.handleHostMessage({
+      command: 'columnReread',
+      columnId: 0,
+      oop: '100',
+      header: header({ namedSize: 1 }),
+    });
+    const before = sent('fetchTab').filter((m) => m.tab === 'slots').length;
+
+    openTab(col, 'print');
+    openTab(col, 'eval');
+
+    expect(sent('fetchTab').filter((m) => m.tab === 'slots')).toHaveLength(before + 1);
+  });
+
   it('lists dynamic variables in the evaluation pane in the order they were added, however Slots is sorted', () => {
     const col = openRoot({ namedSize: 0, dynamicCount: 2 });
     sendRows(0, 'slots', [dyn('zeta'), dyn('alpha')]);
@@ -3828,10 +3907,25 @@ describe('the status line', () => {
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   }
 
+  /** The id the page gave the last write it sent, which the panel echoes with the answer. */
+  const lastRequestId = () =>
+    [...posted].reverse().find((m) => m.requestId !== undefined)?.requestId;
   const slotResult = (over: Record<string, unknown>) =>
-    view.handleHostMessage({ command: 'setSlotResult', columnId: 0, oop: '100', ...over });
+    view.handleHostMessage({
+      command: 'setSlotResult',
+      columnId: 0,
+      oop: '100',
+      requestId: lastRequestId(),
+      ...over,
+    });
   const structureResult = (over: Record<string, unknown>) =>
-    view.handleHostMessage({ command: 'structureResult', columnId: 0, oop: '100', ...over });
+    view.handleHostMessage({
+      command: 'structureResult',
+      columnId: 0,
+      oop: '100',
+      requestId: lastRequestId(),
+      ...over,
+    });
 
   describe('what is selected', () => {
     it('is empty until a row is selected', () => {
@@ -4069,8 +4163,55 @@ describe('the status line', () => {
         note: 'Removed 1 of 2: key not found',
       });
 
-      expect(event()).toBe('Removal stopped partway: Removed 1 of 2: key not found');
+      expect(event()).toBe('Removal stopped partway. Committed. Removed 1 of 2: key not found');
       expect(isError()).toBe(true);
+    });
+
+    it('gives every write its own id, so each answer can be matched to it', () => {
+      const col = slotsColumn();
+      editRow(col, 0, '5');
+      editRow(col, 1, '6');
+
+      const ids = sent('setSlot').map((m) => m.requestId);
+      expect(ids).toHaveLength(2);
+      expect(typeof ids[0]).toBe('number');
+      expect(ids[0]).not.toBe(ids[1]);
+    });
+
+    it('reports each answer as the action it belongs to when two writes are in flight', () => {
+      const col = openRoot(DICTIONARY);
+      sendRows(0, 'entries', [
+        row({ label: '#a', value: '1', keyOop: '801' }),
+        row({ label: '#b', value: '2', oop: '902', keyOop: '802' }),
+      ]);
+      editRow(col, 0, '5');
+      const edit = sent('setSlot').at(-1)!.requestId;
+      openCtxMenu(col, 1);
+      menuItem('remove').click();
+      const removal = sent('removeRow').at(-1)!.requestId;
+
+      slotResult({ ok: true, header: header(DICTIONARY), commit: 'committed', requestId: edit });
+      expect(event()).toBe('Changed #a. Committed.');
+
+      structureResult({
+        ok: true,
+        header: header(DICTIONARY),
+        commit: 'skipped',
+        requestId: removal,
+      });
+      expect(event()).toBe('Removed key #b. Not committed yet.');
+    });
+
+    it('still reports a late answer once the column has had a newer one', () => {
+      const col = slotsColumn();
+      editRow(col, 0, '5');
+      const first = sent('setSlot').at(-1)!.requestId;
+      editRow(col, 1, '6');
+
+      slotResult({ ok: true, header: header({ namedSize: 2 }), commit: 'committed' });
+      slotResult({ ok: false, error: 'late', requestId: first });
+
+      expect(event()).toBe("Couldn't change balance: late");
     });
 
     it('says why nothing was removed, as an error', () => {

@@ -125,19 +125,6 @@ describe('editing objects from the Inspector (integration)', () => {
       expect(run(`(Object _objectForOop: ${oop}) key printString`)).toBe('5');
     });
 
-    it('handles a name beyond Latin-1', async () => {
-      const oop = make('Object new');
-      const name = '\u6771\u4eac';
-      const slot = { kind: 'dynamic' as const, index: 0, name };
-
-      expect((await writeSlot(nb(), oop, slot, '7', null)).ok).toBe(true);
-      expect(fetchSlots(run, oop).map((r) => [r.label, r.value])).toEqual([[name, '7']]);
-      expect(await removeRows(nb(), oop, { by: 'dynamic', names: [name] })).toEqual({
-        ok: true,
-        removed: 1,
-      });
-    });
-
     it.each([
       ['an identifier', 'color'],
       ['a name with a space and a quote', "it's red"],
@@ -164,14 +151,16 @@ describe('editing objects from the Inspector (integration)', () => {
       expect(fetchSlots(run, oop).filter((r) => r.dynamic)).toEqual([]);
     });
 
-    it('handles a name that is not ASCII', async () => {
+    it.each([
+      ['not ASCII', 'caf\u00e9'],
+      ['beyond Latin-1', '\u6771\u4eac'],
+    ])('writes, lists and removes a name that is %s', async (_n, name) => {
       const oop = make('Object new');
-      const slot = { kind: 'dynamic' as const, index: 0, name: 'caf\u00e9' };
+      const slot = { kind: 'dynamic' as const, index: 0, name };
 
       expect((await writeSlot(nb(), oop, slot, '7', null)).ok).toBe(true);
-      expect(fetchSlots(run, oop).map((r) => [r.label, r.value])).toEqual([['caf\u00e9', '7']]);
-
-      expect(await removeRows(nb(), oop, { by: 'dynamic', names: ['caf\u00e9'] })).toEqual({
+      expect(fetchSlots(run, oop).map((r) => [r.label, r.value])).toEqual([[name, '7']]);
+      expect(await removeRows(nb(), oop, { by: 'dynamic', names: [name] })).toEqual({
         ok: true,
         removed: 1,
       });

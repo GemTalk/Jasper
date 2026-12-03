@@ -2482,6 +2482,51 @@ describe('telling the page whether a change was committed', () => {
     expect(postsOf('structureResult').at(-1)).toMatchObject({ ok: true, commit: 'skipped' });
   });
 
+  it("echoes each write's id with its answer, so the page can tell which write it answers", async () => {
+    vi.mocked(queries.fetchObjectHeader).mockReturnValue(COLLECTION);
+
+    send({ ...EDIT, requestId: 7 });
+    await settle();
+    send({
+      command: 'revertSlot',
+      columnId: 0,
+      oop: '100',
+      kind: 'instvar',
+      index: 2,
+      requestId: 8,
+    });
+    await settle();
+    send({ command: 'addElement', columnId: 0, oop: '100', expression: '4', requestId: 9 });
+    await settle();
+    send({
+      command: 'addEntry',
+      columnId: 0,
+      oop: '100',
+      keyExpression: '#k',
+      valueExpression: '1',
+      requestId: 10,
+    });
+    await settle();
+    send({
+      command: 'removeRow',
+      columnId: 0,
+      oop: '100',
+      by: 'index',
+      rows: [{ index: 2, rowOop: '902', description: 'element 2 (42)' }],
+      from: 'OrderedCollection',
+      committed: true,
+      requestId: 11,
+    });
+    await settle();
+    send({ command: 'revertAdd', columnId: 0, oop: '100', rowOop: '909', index: 4, requestId: 12 });
+    await settle();
+    send({ ...EDIT, kind: 'dynamic', requestId: 13 });
+    await settle();
+
+    expect(postsOf('setSlotResult').map((m) => m.requestId)).toEqual([7, 8, 13]);
+    expect(postsOf('structureResult').map((m) => m.requestId)).toEqual([9, 10, 11, 12]);
+  });
+
   it('sends no commit outcome with a change that failed, since nothing was committed', async () => {
     vi.mocked(edits.writeSlot).mockResolvedValueOnce({ ok: false, error: 'nope' });
 

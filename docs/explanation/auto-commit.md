@@ -33,7 +33,7 @@ These hooks, chosen to be the places an operation *finishes*:
 | `codeExecutor` after a completed execution | Do It, Display It, Inspect It |
 | `smalltalkNotebookController` / MCP `execute_code` | a doit by another route, unless it raised (its error comes back as an answer, not a throw); a cell that stopped in the debugger commits as the Debugger row says |
 | the GemStone Debugger | a run that halted and was then resumed or stepped to the end, together with everything done while it was halted (see *Holds* below); not a notebook cell whose answer is an error |
-| the basic Inspector | an expression in its evaluation pane; a slot edited or reverted; an element or key added, removed or taken back |
+| the basic Inspector | an expression in its evaluation pane; a slot edited or reverted; an element or key added, removed or taken back; a dynamic instance variable edited, reverted or removed |
 | `notifyRefactoringApplied` | all fifteen refactorings |
 | `undoRefactoringCommand` | an undo of a refactoring, when it reversed every change |
 | `runWithAutoCommitDeferred` closing | a file-in (`.gs` or Tonel `.st`), an editor save, adding a class variable with its accessors, each undo reverser's writes, and the Explorer's multi-row actions — removing a class subtree or several methods, a drag that moves or copies several methods, a drag that refiles several classes |

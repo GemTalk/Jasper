@@ -122,6 +122,17 @@ interface AddedElement {
 }
 
 /** A dynamic instance variable is written and removed by name, so a request without one is refused. */
+/** Where a write's answer goes: its column, and the id the page gave the write, echoed back. */
+interface ReplyTo {
+  columnId: number;
+  requestId?: number;
+}
+
+const replyFields = (to: ReplyTo) => ({
+  columnId: to.columnId,
+  ...(to.requestId === undefined ? {} : { requestId: to.requestId }),
+});
+
 const NO_DYNAMIC_NAME = { ok: false as const, error: 'No dynamic instance variable was named.' };
 
 /** What a confirmation calls several of the rows a remove takes out. */
@@ -181,6 +192,7 @@ type BasicInspectorMessage =
   | {
       command: 'setSlot';
       columnId: number;
+      requestId?: number;
       oop: string;
       kind: SlotKind;
       index: number;
@@ -191,16 +203,24 @@ type BasicInspectorMessage =
   | {
       command: 'revertSlot';
       columnId: number;
+      requestId?: number;
       oop: string;
       kind: SlotKind;
       index: number;
       keyOop?: string;
       name?: string;
     }
-  | { command: 'addElement'; columnId: number; oop: string; expression: string }
+  | {
+      command: 'addElement';
+      columnId: number;
+      requestId?: number;
+      oop: string;
+      expression: string;
+    }
   | {
       command: 'addEntry';
       columnId: number;
+      requestId?: number;
       oop: string;
       keyExpression: string;
       valueExpression: string;
@@ -208,6 +228,7 @@ type BasicInspectorMessage =
   | {
       command: 'removeRow';
       columnId: number;
+      requestId?: number;
       oop: string;
       by: RemoveBy;
       /** The rows selected, removed in one call. */
@@ -224,6 +245,7 @@ type BasicInspectorMessage =
   | {
       command: 'revertAdd';
       columnId: number;
+      requestId?: number;
       oop: string;
       rowOop?: string;
       index?: number;
@@ -829,6 +851,7 @@ export class BasicInspector {
    */
   private async setSlot(msg: {
     columnId: number;
+    requestId?: number;
     oop: string;
     kind: SlotKind;
     index: number;
@@ -838,7 +861,7 @@ export class BasicInspector {
   }): Promise<void> {
     const oop = BigInt(msg.oop);
     if (msg.kind === 'dynamic' && !msg.name) {
-      await this.postSlotResult(msg.columnId, oop, NO_DYNAMIC_NAME);
+      await this.postSlotResult(msg, oop, NO_DYNAMIC_NAME);
       return;
     }
     const key = this.slotKey(oop, msg.kind, msg.index, msg.keyOop, msg.name);
@@ -859,11 +882,12 @@ export class BasicInspector {
       this.undoDirty.add(key);
       commit = autoCommitAfterWrite(this.session, 'Inspector value edit');
     }
-    await this.postSlotResult(msg.columnId, oop, result, commit);
+    await this.postSlotResult(msg, oop, result, commit);
   }
 
   private async revertSlot(msg: {
     columnId: number;
+    requestId?: number;
     oop: string;
     kind: SlotKind;
     index: number;
@@ -872,13 +896,13 @@ export class BasicInspector {
   }): Promise<void> {
     const oop = BigInt(msg.oop);
     if (msg.kind === 'dynamic' && !msg.name) {
-      await this.postSlotResult(msg.columnId, oop, NO_DYNAMIC_NAME);
+      await this.postSlotResult(msg, oop, NO_DYNAMIC_NAME);
       return;
     }
     const key = this.slotKey(oop, msg.kind, msg.index, msg.keyOop, msg.name);
     const original = this.undoOriginals.get(key);
     if (original === undefined) {
-      await this.postSlotResult(msg.columnId, oop, {
+      await this.postSlotResult(msg, oop, {
         ok: false,
         error: 'No original value recorded for this slot.',
       });
@@ -897,7 +921,7 @@ export class BasicInspector {
       this.undoDirty.delete(key);
       commit = autoCommitAfterWrite(this.session, 'Inspector value revert');
     }
-    await this.postSlotResult(msg.columnId, oop, result, commit);
+    await this.postSlotResult(msg, oop, result, commit);
   }
 
   /**
@@ -907,7 +931,7 @@ export class BasicInspector {
    * than patching the one row.
    */
   private async postSlotResult(
-    columnId: number,
+    to: ReplyTo,
     oop: bigint,
     result: EditResult,
     commit?: AutoCommitOutcome,
@@ -916,7 +940,7 @@ export class BasicInspector {
     if (this.disposed) return;
     this.panel.webview.postMessage({
       command: 'setSlotResult',
-      columnId,
+      ...replyFields(to),
       oop: String(oop),
       ok: result.ok,
       error: result.ok ? undefined : result.error,
@@ -989,7 +1013,7 @@ export class BasicInspector {
       );
   }
 
-  private async addElement(msg: { columnId: number; oop: string; expression: string }) {
+  private async addElement(msg: ReplyTo & { oop: string; expression: string }) {
     const oop = BigInt(msg.oop);
     const result = await edits.addElement(this.editExecutor(), oop, msg.expression, this.holdIn);
     if (result.ok) {
@@ -1004,11 +1028,12 @@ export class BasicInspector {
       }
       added.elements.push({ oop: result.addedOop, position: result.position });
     }
-    await this.postStructureResult(msg.columnId, oop, result, 'Inspector add');
+    await this.postStructureResult(msg, oop, result, 'Inspector add');
   }
 
   private async addEntry(msg: {
     columnId: number;
+    requestId?: number;
     oop: string;
     keyExpression: string;
     valueExpression: string;
@@ -1025,7 +1050,7 @@ export class BasicInspector {
       this.holding = true;
       this.addedTo(oop).keys.push(result.keyOop);
     }
-    await this.postStructureResult(msg.columnId, oop, result, 'Inspector add');
+    await this.postStructureResult(msg, oop, result, 'Inspector add');
   }
 
   /**
@@ -1036,6 +1061,7 @@ export class BasicInspector {
    */
   private async removeRow(msg: {
     columnId: number;
+    requestId?: number;
     oop: string;
     by: RemoveBy;
     rows: RowToRemove[];
@@ -1044,12 +1070,7 @@ export class BasicInspector {
   }): Promise<void> {
     if (msg.rows.length === 0) return;
     if (msg.by === 'dynamic' && msg.rows.some((r) => !r.name)) {
-      await this.postStructureResult(
-        msg.columnId,
-        BigInt(msg.oop),
-        NO_DYNAMIC_NAME,
-        'Inspector remove',
-      );
+      await this.postStructureResult(msg, BigInt(msg.oop), NO_DYNAMIC_NAME, 'Inspector remove');
       return;
     }
     const undo =
@@ -1076,6 +1097,7 @@ export class BasicInspector {
 
   private async remove(msg: {
     columnId: number;
+    requestId?: number;
     oop: string;
     by: RemoveBy;
     rows: RowToRemove[];
@@ -1105,7 +1127,7 @@ export class BasicInspector {
       // Some went and some didn't, and only the stone knows which: no revert on it is safe.
       this.forgetEverythingOn(oop);
     }
-    await this.postStructureResult(msg.columnId, oop, result, 'Inspector remove');
+    await this.postStructureResult(msg, oop, result, 'Inspector remove');
   }
 
   /**
@@ -1121,6 +1143,7 @@ export class BasicInspector {
   /** Take back an add: the very object added, or the key. */
   private async revertAdd(msg: {
     columnId: number;
+    requestId?: number;
     oop: string;
     rowOop?: string;
     index?: number;
@@ -1149,7 +1172,7 @@ export class BasicInspector {
         this.forgetPositionsFrom(oop, position);
       }
     }
-    await this.postStructureResult(msg.columnId, oop, result, 'Inspector add revert');
+    await this.postStructureResult(msg, oop, result, 'Inspector add revert');
   }
 
   /**
@@ -1158,7 +1181,7 @@ export class BasicInspector {
    * header, re-read.
    */
   private async postStructureResult(
-    columnId: number,
+    to: ReplyTo,
     oop: bigint,
     result: EditResult,
     what: string,
@@ -1168,7 +1191,7 @@ export class BasicInspector {
       if (!this.disposed) {
         this.panel.webview.postMessage({
           command: 'structureResult',
-          columnId,
+          ...replyFields(to),
           oop: String(oop),
           ok: false,
           error: result.error,
@@ -1181,7 +1204,7 @@ export class BasicInspector {
     if (this.disposed) return;
     this.panel.webview.postMessage({
       command: 'structureResult',
-      columnId,
+      ...replyFields(to),
       oop: String(oop),
       ok: true,
       header: header ?? undefined,

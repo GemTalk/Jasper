@@ -64,6 +64,13 @@
     return tabs;
   }
 
+  /** The tabs read a page at a time, each with the header field that counts its rows. */
+  var PAGED_TABS = {
+    items: { total: 'itemCount' },
+    entries: { total: 'entryCount' },
+    bytes: { total: 'byteSize' },
+  };
+
   /**
    * Total rows behind a paged tab, so the toolbar can say "N of M".
    *
@@ -75,11 +82,8 @@
    * character count, leaving the rest of the object unreachable.
    */
   function totalFor(col, tab) {
-    if (!col.header) return 0;
-    if (tab === 'items') return col.header.itemCount;
-    if (tab === 'entries') return col.header.entryCount;
-    if (tab === 'bytes') return col.header.byteSize;
-    return 0;
+    var paged = PAGED_TABS[tab];
+    return col.header && paged ? col.header[paged.total] : 0;
   }
 
   /**
@@ -296,7 +300,6 @@
     col.tabData = Object.create(null);
     col.loadedRows = Object.create(null);
     col.quietLoad = null;
-    col.pendingEvent = null;
     col.evalText = '';
     col.evalOut = null;
     col.metaSubTab = 'instanceMethods';
@@ -739,15 +742,8 @@
     if (col.activeTab === 'entries' && !adding.key.trim()) return;
     adding.pending = true;
     col.editError = null;
-    expectEvent(
-      col,
-      col.activeTab === 'entries'
-        ? 'Added key ' + briefly(adding.key.trim())
-        : 'Added ' + briefly(adding.value.trim()),
-      "Couldn't add",
-    );
     if (col.activeTab === 'entries') {
-      post({
+      postWrite('Added key ' + briefly(adding.key.trim()), "Couldn't add", {
         command: 'addEntry',
         columnId: col.id,
         oop: col.oop,
@@ -755,7 +751,12 @@
         valueExpression: adding.value,
       });
     } else {
-      post({ command: 'addElement', columnId: col.id, oop: col.oop, expression: adding.value });
+      postWrite('Added ' + briefly(adding.value.trim()), "Couldn't add", {
+        command: 'addElement',
+        columnId: col.id,
+        oop: col.oop,
+        expression: adding.value,
+      });
     }
   }
 
@@ -871,8 +872,7 @@
     col.editError = null;
     rememberRowView(col, edit.rowIndex);
     var label = rowLabel(col, edit.rowIndex);
-    expectEvent(col, 'Changed ' + label, "Couldn't change " + label);
-    post({
+    postWrite('Changed ' + label, "Couldn't change " + label, {
       command: 'setSlot',
       columnId: col.id,
       oop: col.oop,
@@ -1325,6 +1325,7 @@
           '</span>' +
           '<button class="eval-var-copy" data-copy-var="' +
           esc(item.name) +
+          (item.isExpression ? '" data-copy-what="Expression' : '') +
           '" title="Copy this ' +
           (item.isExpression ? 'expression' : 'name') +
           '">&#128203;</button>' +
@@ -1700,14 +1701,11 @@
       if (col) beginEdit(col, t.rowIndex);
     } else if (action === 'remove') {
       if (!col || !t.removeBy) return;
-      expectEvent(
-        col,
+      var removed =
         t.selection.length === 1
           ? 'Removed ' + removeDescription(t.selection[0])
-          : 'Removed ' + t.selection.length + ' rows',
-        "Couldn't remove",
-      );
-      post({
+          : 'Removed ' + t.selection.length + ' rows';
+      postWrite(removed, "Couldn't remove", {
         command: 'removeRow',
         columnId: col.id,
         oop: col.oop,
@@ -1788,8 +1786,7 @@
         // An added row that was then edited reverts the edit first; its add is
         // still offered afterwards.
         if (row.revertible) {
-          expectEvent(col, 'Reverted ' + row.label, "Couldn't revert " + row.label);
-          post({
+          postWrite('Reverted ' + row.label, "Couldn't revert " + row.label, {
             command: 'revertSlot',
             columnId: col.id,
             oop: col.oop,
@@ -1799,8 +1796,9 @@
             name: dynamicName(row),
           });
         } else if (row.revertsAdd) {
-          expectEvent(col, 'Took back the added ' + row.label, "Couldn't take back " + row.label);
-          post(
+          postWrite(
+            'Took back the added ' + row.label,
+            "Couldn't take back " + row.label,
             col.activeTab === 'entries'
               ? { command: 'revertAdd', columnId: col.id, oop: col.oop, keyOop: row.keyOop }
               : {
@@ -1884,7 +1882,11 @@
       }
       var copyVar = ev.target.closest('[data-copy-var]');
       if (copyVar) {
-        post({ command: 'copyText', text: copyVar.dataset.copyVar, what: 'Variable name' });
+        post({
+          command: 'copyText',
+          text: copyVar.dataset.copyVar,
+          what: copyVar.dataset.copyWhat || 'Variable name',
+        });
         return;
       }
       var useVar = ev.target.closest('[data-var]');
@@ -2070,7 +2072,8 @@
         col = acceptTabReply(msg);
         if (!col) return;
         if (col.quietLoad === msg.tab) col.quietLoad = null;
-        showEvent("Couldn't read the " + tabLabel(msg.tab) + ' tab: ' + msg.error, true);
+        if (msg.tab === 'slots') col.evalVarsRequested = false;
+        showEvent("Couldn't read the " + tabLabel(col, msg.tab) + ' tab: ' + msg.error, true);
         if (col.activeTab !== msg.tab) return;
         // A later page that failed keeps the rows already read.
         if (col.tabData[msg.tab] !== undefined) renderTab(col);
@@ -2091,7 +2094,7 @@
       case 'setSlotResult':
         col = Columns.get(msg.columnId);
         if (!col || col.oop !== msg.oop) return;
-        reportResult(col, msg);
+        reportResult(msg);
         // A failure changed nothing on the stone — just redraw, which closes the
         // inline editor and surfaces the error.
         if (msg.ok) applyChange(col, msg.header);
@@ -2124,7 +2127,7 @@
         if (msg.header) applyHeader(col, msg.header);
         col.tabData = Object.create(null);
         col.loadedRows = Object.create(null);
-        col.quietLoad = PAGED_NOUNS[col.activeTab] ? col.activeTab : null;
+        col.quietLoad = PAGED_TABS[col.activeTab] ? col.activeTab : null;
         return;
       case 'setFilter':
         col = Columns.get(msg.columnId);
@@ -2143,9 +2146,12 @@
         // Rows came or went, so whatever sits where the selection was was never picked.
         rememberRowView(col, null);
         if (msg.ok && msg.note) {
-          col.pendingEvent = null;
-          showEvent('Removal stopped partway: ' + msg.note, true);
-        } else reportResult(col, msg);
+          takeWrite(msg.requestId);
+          showEvent(
+            'Removal stopped partway.' + (COMMIT_TEXT[msg.commit] || '') + ' ' + msg.note,
+            true,
+          );
+        } else reportResult(msg);
         if (msg.ok) {
           applyChange(col, msg.header);
           // A removal the stone stopped partway: the rows read again show what went, this says why.
@@ -2203,6 +2209,8 @@
       col.loadedRows[msg.tab] = rows.length;
     }
     reportLoad(col, msg.tab);
+    // Asked for once per read: a change or an abort may throw these rows away again.
+    if (msg.tab === 'slots') col.evalVarsRequested = false;
     if (col.activeTab === msg.tab) renderTab(col);
     // The evaluation pane builds its variables list out of the Slots rows, so
     // a page that lands while it is open fills that list in.
@@ -2214,8 +2222,6 @@
   // One line under the columns: on the left what is selected in the column you
   // are working in, on the right the last thing that happened. Errors also show
   // where they happened; this puts them where the eye already is.
-
-  var PAGED_NOUNS = { items: 'items', entries: 'entries', bytes: 'bytes' };
 
   var COMMIT_TEXT = {
     committed: ' Committed.',
@@ -2253,14 +2259,29 @@
     return t ? 'Selected ' + t.label + ' \u2014 ' + briefly(t.value) : '';
   }
 
-  /** What to say when the answer to a write the column just sent comes back. */
-  function expectEvent(col, done, failed) {
-    col.pendingEvent = { done: done, failed: failed };
+  /**
+   * Send a write, keeping what to say when its answer comes back. Writes don't
+   * wait for each other, so answers can arrive in any order: each carries an id
+   * the panel echoes, and the answer is matched to its own write by that.
+   */
+  var nextRequestId = 1;
+  var pendingWrites = Object.create(null);
+
+  function postWrite(done, failed, msg) {
+    var id = nextRequestId++;
+    pendingWrites[id] = { done: done, failed: failed };
+    msg.requestId = id;
+    post(msg);
   }
 
-  function reportResult(col, msg) {
-    var expected = col.pendingEvent || { done: 'Done', failed: 'Failed' };
-    col.pendingEvent = null;
+  function takeWrite(id) {
+    var expected = pendingWrites[id] || { done: 'Done', failed: 'Failed' };
+    delete pendingWrites[id];
+    return expected;
+  }
+
+  function reportResult(msg) {
+    var expected = takeWrite(msg.requestId);
     if (msg.ok) {
       showEvent(expected.done + '.' + (COMMIT_TEXT[msg.commit] || ''), msg.commit === 'failed');
     } else showEvent(expected.failed + ': ' + msg.error, true);
@@ -2276,14 +2297,14 @@
       col.quietLoad = null;
       return;
     }
-    if (!PAGED_NOUNS[tab]) return;
+    if (!PAGED_TABS[tab]) return;
     showEvent(
       'Loaded ' +
         (col.loadedRows[tab] || 0).toLocaleString('en-US') +
         ' of ' +
         totalFor(col, tab).toLocaleString('en-US') +
         ' ' +
-        PAGED_NOUNS[tab] +
+        tab + // each paged tab's id is also the noun for its rows
         '.',
       false,
     );
@@ -2294,8 +2315,11 @@
     return rows && rows[rowIndex] ? rows[rowIndex].label : 'the value';
   }
 
-  function tabLabel(tab) {
-    return tab.charAt(0).toUpperCase() + tab.slice(1);
+  function tabLabel(col, tab) {
+    var shown = tabsFor(col.header).filter(function (t) {
+      return t.id === tab;
+    })[0];
+    return shown ? shown.label : tab;
   }
 
   // ── Init ──────────────────────────────────
