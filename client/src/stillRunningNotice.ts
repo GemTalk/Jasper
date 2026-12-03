@@ -14,7 +14,8 @@ export interface StillRunningDeps {
   cleaningUp(session: ActiveSession): boolean;
   /** Answers whether the run ended; see forceStop.ts. */
   forceStop(session: ActiveSession): Promise<boolean>;
-  logout(sessionId: number): Promise<unknown>;
+  /** `why` is for the user, if the logout strands unsaved edits. */
+  logout(sessionId: number, why: string): Promise<unknown>;
   /** Reveal the session's row in the stone's session list, where Kill is. */
   showInSessions(session: ActiveSession): void;
 }
@@ -122,7 +123,7 @@ export async function showStillRunning(
   );
   if (confirmed !== LOG_OUT) return;
   try {
-    await deps.logout(session.id);
+    await deps.logout(session.id, 'its run would not stop');
   } catch (e) {
     void vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
   }

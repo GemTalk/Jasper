@@ -1584,7 +1584,7 @@ export class DebuggerPanel {
   private processReleasedByCaller = false;
   /** Set in dispose() so an in-flight Nb op's continuation skips touching a dead panel. */
   private disposed = false;
-  /** Closes this debugger's hold on auto-commit (issue #254): see the constructor. */
+  /** Closes this debugger's hold on auto-commit (issue #254): see `open`. */
   private releaseAutoCommit: (finished: boolean) => boolean = () => false;
 
   /**
@@ -1595,8 +1595,9 @@ export class DebuggerPanel {
    * non-immediate originals pinned against GC through `exportSetPins.ts` —
    * released together (never per-slot, since the export set itself isn't
    * ref-counted) by clearUndoState() on any stack-mutating op and on dispose.
-   * The pin registry counts claims, so releasing here cannot unpin an object a
-   * basic Inspector on this same session is still holding for its own revert.
+   * The pin registry counts claims, so releasing here cannot unpin an object
+   * another holder on this same session still claims: another debugger panel's
+   * revert, or an Inspector open on it.
    * See setVariable / revertVariable.
    */
   private undoOriginals = new Map<string, bigint>();
@@ -1652,6 +1653,7 @@ export class DebuggerPanel {
       // Seed the remembered column from the one we asked for, so teardown has an
       // answer even for a panel that closed before anything read it off the panel.
       debugger_.cachedPanelColumn = panelColumn;
+      debugger_.open();
       debugger_.sourceColumn = shared?.sourceColumn ?? panelColumn + 1;
       // The source group must exist (and be sized) before anything opens into it;
       // the webview's `ready` arrives asynchronously, so every source open awaits
@@ -1730,14 +1732,23 @@ export class DebuggerPanel {
   ) {
     this.panel = panel;
     this.sessionId = session.id;
+  }
+
+  /**
+   * Everything that can fail while opening. It runs inside `create`'s `try`, and its first step
+   * routes the panel's disposal to `dispose`, so a throw anywhere after it releases the
+   * auto-commit hold and the listeners taken so far.
+   */
+  private open(): void {
+    this.panel.onDidDispose(() => this.dispose(), null, this.disposables);
     // While the run is halted its half-done work is in the transaction, so nothing may commit
     // it: an evaluate here, a save elsewhere, all wait for the run to finish, and a Terminate
     // commits none of it.
-    this.releaseAutoCommit = holdAutoCommit(session, 'run finished in the Debugger');
+    this.releaseAutoCommit = holdAutoCommit(this.session, 'run finished in the Debugger');
     // The run's work so far never passed through a write hook, so it is owed from the start.
-    autoCommitAfterWrite(session, 'halted run');
+    autoCommitAfterWrite(this.session, 'halted run');
     this.disposables.push(
-      new SessionPanelTitle(panel, session.id, 'GemStone Debugger'),
+      new SessionPanelTitle(this.panel, this.sessionId, 'GemStone Debugger'),
       onDidChangeSessionMode(
         () =>
           void this.panel.webview.postMessage({
@@ -1747,7 +1758,6 @@ export class DebuggerPanel {
       ),
     );
     this.panel.webview.html = this.getHtml();
-    this.panel.onDidDispose(() => this.dispose(), null, this.disposables);
     // A panel that moves column updates the remembered value while it still can
     // answer, so teardown never has to ask a disposed panel where it was. This
     // covers a PURE renumber (a group closing elsewhere shifting the numbers

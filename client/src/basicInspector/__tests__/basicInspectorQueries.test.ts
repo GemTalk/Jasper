@@ -17,9 +17,21 @@ function executorAnswering(payload: string) {
   return vi.fn((_code: string) => payload);
 }
 
-const HEADER = ['Account', 'Object', '3', '0', '0', 'false', '0', 'false', 'an Account', ''].join(
-  '\t',
-);
+const HEADER = [
+  'Account',
+  'Object',
+  '3',
+  '0',
+  '0',
+  'false',
+  '0',
+  'false',
+  'an Account',
+  '',
+  'true',
+  '',
+  '',
+].join('\t');
 
 describe('object header', () => {
   it('reads the class, slot counts and format flags of an object', () => {
@@ -36,7 +48,41 @@ describe('object header', () => {
       isDictionary: false,
       printString: 'an Account',
       sizeUnit: '',
+      writable: true,
+      addKind: '',
+      removeKind: '',
+      committed: false,
     });
+  });
+
+  it('reads which changes the user may make to an object', () => {
+    const header = bi.parseObjectHeader(
+      [
+        'Set',
+        'Collection',
+        '0',
+        '2',
+        '0',
+        'false',
+        '0',
+        'false',
+        'aSet',
+        '',
+        'true',
+        'element',
+        'element',
+      ].join('\t'),
+    );
+
+    expect(header).toMatchObject({ writable: true, addKind: 'element', removeKind: 'element' });
+  });
+
+  it('takes an object as read-only when the stone does not say it may be written', () => {
+    const header = bi.parseObjectHeader(
+      ['Set', 'Collection', '0', '2', '0', 'false', '0', 'false', 'aSet', ''].join('\t'),
+    );
+
+    expect(header).toMatchObject({ writable: false, addKind: '', removeKind: '' });
   });
 
   it('reads a dictionary as a dictionary, with its entry count', () => {

@@ -22,13 +22,15 @@ work on `main`.
 
 ## Made non-blocking since the hand-off
 
-| Feature                                                                           | Category | PR    |
-| --------------------------------------------------------------------------------- | -------- | ----- |
-| VS Code's Find All References on a selector in a Smalltalk editor                 | E        | #940  |
-| The **Class Hierarchy** command, once a class is picked                           | E        | #940  |
-| An Inspector's **Print** tab, and the Enhanced Inspector's **Show all…**          | D        | #957  |
-| Clicking a class in the GemStone Explorer's **Hierarchy** pane                    | D        | #1007 |
-| The **Globals** tab: Show Globals on a dictionary, and its re-read after an abort | E        | #1016 |
+| Feature                                                                                    | Category | PR    |
+| ------------------------------------------------------------------------------------------ | -------- | ----- |
+| VS Code's Find All References on a selector in a Smalltalk editor                          | E        | #940  |
+| The **Class Hierarchy** command, once a class is picked                                    | E        | #940  |
+| An Inspector's **Print** tab, and the Enhanced Inspector's **Show all…**                   | D        | #957  |
+| Clicking a class in the GemStone Explorer's **Hierarchy** pane                             | D        | #1007 |
+| The **Globals** tab: Show Globals on a dictionary, and its re-read after an abort          | E        | #1016 |
+| An Inspector's **Edit Value**, revert, **Add…** and **Remove…** (a run still refuses them) | B (part) | #1023 |
+| An Inspector's header, read again after an abort (its tab's rows still block)              | E        | #1023 |
 
 ## Still blocking, though it looks done
 
@@ -68,3 +70,4 @@ From the hand-off's "Open issues from this work" list.
 | #812  | The Explorer's Dictionaries pane read during a run says why it is empty, keeps what it showed, and fills in once the run ends                                                                   | #1018 |
 | #863  | Class rows' arrows and version tags, and the Hierarchy pane, stay as they were when a run refuses their reload, and are read again once it ends; a Refresh pressed during a run runs again then | #1018 |
 | #841  | GemStone Search loads its classes, globals and dictionaries again once a run that refused them ends, in the bottom panel and the editor tab                                                     | #1018 |
+| #770  | Logging out with unsaved method or class tabs asks about them first, offering Save, Commit & Log Out, and a logout that cannot ask says why and leaves the tabs open                            | #1029 |

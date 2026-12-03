@@ -9,6 +9,7 @@ import {
   toBigInt,
 } from '../gciConstants';
 import { gsStringLiteral as literal } from '../serverPlugin/installHelpers';
+import { textExpression as developerText } from '../queries/util';
 import { logError, logInfo } from '../gciLog';
 import {
   cancelRunOn,
@@ -184,24 +185,6 @@ const YIELD_EVERY_MS = 25;
 /** Let pending timers — the progress notification, and its Cancel — run. */
 function yieldToTimers(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
-}
-
-/**
- * The developer's `text` as a Smalltalk expression answering a Unicode string,
- * for the decider's source, which has to stay ASCII.
- *
- * Non-ASCII text is spelled out as code points: as a literal, `name = 'café'`
- * broke the 3.6.x compiler on the WHOLE decider ("ComStrmSetCursor: new cursor
- * out of range"), failing every rule in the session. A Unicode string either
- * way, so `evaluateInContext:` compiles it exactly as a workspace would.
- */
-function developerText(text: string): string {
-  const codePoints = [...text].map((c) => c.codePointAt(0) as number);
-  if (codePoints.every((cp) => cp < 128)) return literal(text);
-  return (
-    `((String withAll: (#(${codePoints.join(' ')}) collect: [:c | Character codePoint: c])) ` +
-    `asUnicodeString)`
-  );
 }
 
 /**

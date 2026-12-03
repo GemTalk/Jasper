@@ -3,6 +3,8 @@ import { SessionPanelTitle } from '../activeSessionDisplay';
 import * as crypto from 'crypto';
 import { ActiveSession } from '../sessionManager';
 import * as debug from '../debugger/debugQueries';
+import * as pins from '../exportSetPins';
+import { logError } from '../gciLog';
 import { executeFetchString } from '../browserQueries';
 import {
   getEnhancedInspectorViewSpecs,
@@ -122,6 +124,11 @@ export class EnhancedInspector {
   private readonly rootColumnId = 0;
   private nextColumnId = 1;
   private disposed = false;
+  /** The object it was opened on, claimed in the export set; see {@link claimRoot}. */
+  private readonly rootOop: bigint;
+  private rootClaimed = false;
+  /** Full prints still running, which hold the session until they end. */
+  private printsInFlight = 0;
 
   static create(session: ActiveSession, oop: bigint, label: string): EnhancedInspector {
     const panel = vscode.window.createWebviewPanel(
@@ -166,7 +173,9 @@ export class EnhancedInspector {
     this.title = new SessionPanelTitle(panel, session.id, 'Inspector');
     this.disposables.push(this.title);
     this.currentOop = oop;
+    this.rootOop = oop;
     this.currentLabel = label;
+    this.claimRoot();
     this.panel.webview.html = this.getHtml();
     this.panel.onDidDispose(() => this.dispose(), null, this.disposables);
     this.panel.webview.onDidReceiveMessage(
@@ -448,7 +457,14 @@ export class EnhancedInspector {
     oop: bigint,
     methodSelector: string,
   ): Promise<void> {
-    const full = await debug.fetchFullPrintString(this.session, oop);
+    this.printsInFlight++;
+    let full: Awaited<ReturnType<typeof debug.fetchFullPrintString>>;
+    try {
+      full = await debug.fetchFullPrintString(this.session, oop);
+    } finally {
+      this.printsInFlight--;
+      this.releaseWhenIdle();
+    }
     if (this.disposed) return;
     if ('error' in full) {
       this.panel.webview.postMessage({
@@ -469,9 +485,40 @@ export class EnhancedInspector {
 
   private dispose(): void {
     this.disposed = true;
+    // A print still running holds the session, which would refuse the release;
+    // it releases instead when it ends.
+    this.releaseWhenIdle();
     EnhancedInspector.panels.get(this.sessionId)?.delete(this);
     for (const d of this.disposables) d.dispose();
     this.disposables = [];
+  }
+
+  /**
+   * Claim the object the panel was opened on. Inspect It's answer arrives in
+   * the export set and would otherwise stay there until logout. The claim is
+   * counted (`exportSetPins.ts`), so closing the panel releases the object only
+   * when no other holder, such as a tabbed Inspector on the same object, still
+   * claims it. If the claim can't be made, the panel simply doesn't release.
+   */
+  private claimRoot(): void {
+    try {
+      this.rootClaimed = pins.pinUnlessImmediate(this.session, this.rootOop);
+    } catch (e: unknown) {
+      logError(this.sessionId, e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  /** Let go of the root once the panel is closed and nothing it started holds the session. */
+  private releaseWhenIdle(): void {
+    if (!this.disposed || !this.rootClaimed || this.printsInFlight > 0) return;
+    // Asking a busy session would only be refused; the object then stays until logout.
+    if (this.session.isBusy()) return;
+    this.rootClaimed = false;
+    try {
+      pins.unpinObjects(this.session, [this.rootOop]);
+    } catch {
+      // Best effort: the session may already be gone, and its export set with it.
+    }
   }
 
   private getHtml(): string {
