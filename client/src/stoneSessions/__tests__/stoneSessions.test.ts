@@ -189,7 +189,7 @@ describe('Stop Session', () => {
       { modal: true },
       STOP_SESSION,
     );
-    expect(d.logout).toHaveBeenCalledWith(3);
+    expect(d.logout).toHaveBeenCalledWith(3, 'its gem was stopped from Session Processes');
     expect(d.logout.mock.invocationCallOrder[0]).toBeLessThan(
       d.refresh.mock.invocationCallOrder[0],
     );
@@ -400,7 +400,7 @@ describe('Kill', () => {
       { modal: true },
       KILL,
     );
-    expect(d.logout).toHaveBeenCalledWith(3);
+    expect(d.logout).toHaveBeenCalledWith(3, 'its gem was killed from Session Processes');
   });
 
   it('says why the gem could not be killed, and what someone allowed to can run', async () => {

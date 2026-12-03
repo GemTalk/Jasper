@@ -332,6 +332,8 @@ export class BasicInspector {
    * where Inspect It's answer arrives; see {@link claimRoot}.
    */
   private rootClaimed = false;
+  /** Stops waiting for the session to free up, set while a release waits for it. */
+  private stopWaitingForFree: (() => void) | undefined;
 
   static create(session: ActiveSession, oop: bigint, label: string): BasicInspector {
     const panel = vscode.window.createWebviewPanel(
@@ -1196,8 +1198,18 @@ export class BasicInspector {
   private releaseWhenIdle(): void {
     if (!this.disposed || this.printsInFlight > 0 || this.writesInFlight > 0) return;
     // Asking a busy session would only be refused, with a notice about a run the
-    // user did not start here; what is held then lives until the session ends.
-    if (this.session.isBusy()) return;
+    // user did not start here, so wait for it to free up. A logout never frees
+    // it, and takes what is held with it.
+    if (this.session.isBusy()) {
+      try {
+        this.stopWaitingForFree ??= this.session.onFreed(() => this.releaseWhenIdle());
+      } catch {
+        // Logged out: nothing is left to release.
+      }
+      return;
+    }
+    this.stopWaitingForFree?.();
+    this.stopWaitingForFree = undefined;
     if (this.rootClaimed) {
       this.rootClaimed = false;
       try {

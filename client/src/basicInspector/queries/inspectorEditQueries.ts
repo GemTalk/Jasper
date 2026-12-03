@@ -67,7 +67,7 @@ const evaluated = (expression: string) =>
 export const hold = (holdIn: string | null, what: string) =>
   holdIn === null
     ? ''
-    : `(SessionTemps current at: #${holdIn} ifAbsent: [SessionTemps current at: #${holdIn} put: IdentityBag new]) add: ${what}.\n`;
+    : `(SessionTemps current at: #${holdIn} ifAbsent: [SessionTemps current at: #${holdIn} put: IdentitySet new]) add: ${what}.\n`;
 
 /**
  * Wrap `body`, whose last statement answers the `ok` line, so that any Error

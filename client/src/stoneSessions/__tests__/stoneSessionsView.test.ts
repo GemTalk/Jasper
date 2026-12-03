@@ -410,6 +410,6 @@ describe("a stone's session list", () => {
     await sessions.kill('db:db-1', 3);
     expect(deps.kill).toHaveBeenCalledTimes(1);
     // Killing this window's own session logs it out.
-    expect(deps.logout).toHaveBeenCalledWith(1);
+    expect(deps.logout).toHaveBeenCalledWith(1, 'its gem was killed from Session Processes');
   });
 });

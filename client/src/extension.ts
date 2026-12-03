@@ -325,7 +325,17 @@ import {
 } from './wslFs';
 import type { OutputChannel } from 'vscode';
 import { initializeExtensionFolder } from './extensionPath';
+import { JASPER_EXTENSION_ID } from './extensionId';
 import { initializeBundledGci } from './bundledGci';
+import {
+  discardEdits,
+  type PutBack,
+  saveEdits,
+  type UnsavedEdit,
+  unsavedEditsOn,
+  unsavedEditsSummary,
+  watchForStrandedEdits,
+} from './unsavedSessionEdits';
 
 let client: LanguageClient;
 let sessionManager: SessionManager;
@@ -352,12 +362,12 @@ async function logJasperError(message: string, scope: string, error: unknown) {
 }
 
 /**
- * Pre-logout guard for a session that may hold uncommitted work. Given the
- * tri-state result of `sessionNeedsCommit` (true = pending, false = clean,
- * undefined = couldn't tell), returns:
- *  - `'proceed'` — nothing pending, or the user chose to log out (having
- *    optionally committed first);
- *  - `'cancel'`  — the user backed out, or a requested commit failed.
+ * Pre-logout guard for a session that may hold uncommitted work or `unsaved`
+ * editors. Given the tri-state result of `sessionNeedsCommit` (true = pending,
+ * false = clean, undefined = couldn't tell), returns:
+ *  - `'proceed'` — nothing pending and nothing unsaved, or the user chose to log
+ *    out (having optionally saved and committed first);
+ *  - `'cancel'`  — the user backed out, or a requested save or commit failed.
  *
  * `commit` is injected so the flow is unit-testable without a live session, and
  * `undefined` is treated like `true`: a failed probe is not evidence of a clean
@@ -370,7 +380,7 @@ async function logJasperError(message: string, scope: string, error: unknown) {
  * `inTransaction` decides which BUTTONS the prompt carries, not whether it is
  * shown: a session outside a transaction can still hold uncommitted work (see
  * `canCommit`), so the warning still fires, and what is dropped is "Commit &
- * Logout", which there could only fail. `undefined` keeps the button, on
+ * Logout" (or "Save, Commit & Log Out"), which there could only fail. `undefined` keeps the button, on
  * `canCommit`'s terms. `runIgnoresStop` drops it too: a run that ignored every
  * stop holds the session, so neither the check nor a commit can reach it.
  */
@@ -381,33 +391,66 @@ export async function confirmLogoutWithUncommittedChanges(
   commit: (id: number) => { success: boolean; err: { number: number; message: string } },
   inTransaction?: boolean,
   runIgnoresStop = false,
+  unsaved?: UnsavedEditsPrompt,
 ): Promise<'proceed' | 'cancel'> {
-  if (needsCommit === false) return 'proceed';
+  const edits = unsaved && unsaved.labels.length > 0 ? unsavedEditsSummary(unsaved.labels) : null;
+  if (needsCommit === false && !edits) return 'proceed';
 
   const commitIsPossible = !runIgnoresStop && canCommit(inTransaction);
-  const title =
-    needsCommit === true
+  const title = !edits
+    ? needsCommit === true
       ? `Session ${sessionId} has uncommitted changes.`
-      : `Session ${sessionId} may have uncommitted changes.`;
+      : `Session ${sessionId} may have uncommitted changes.`
+    : needsCommit === false
+      ? `Session ${sessionId} has ${edits}.`
+      : needsCommit === true
+        ? `Session ${sessionId} has uncommitted changes and ${edits}.`
+        : `Session ${sessionId} has ${edits} and may have uncommitted changes.`;
+  // One unsaved edit and nothing else at stake is "it"; anything more is "them".
+  const oneEdit = unsaved?.labels.length === 1;
   const stake =
-    needsCommit === true
-      ? 'Logging out discards them.'
-      : 'Its commit state could not be checked; logging out may discard uncommitted work.';
+    needsCommit === undefined
+      ? edits
+        ? `Logging out discards the unsaved ${oneEdit ? 'edit' : 'edits'}, and may discard uncommitted work: its commit state could not be checked.`
+        : 'Its commit state could not be checked; logging out may discard uncommitted work.'
+      : `Logging out discards ${oneEdit && needsCommit === false ? 'it' : 'them'}.`;
   // Outside a transaction the work cannot be saved at all, so say that rather
   // than "commit first" over a button the dialog is not offering.
   const detail = runIgnoresStop
-    ? 'Its run ignored every stop and still holds the session, so its changes cannot be checked or committed. Logging out discards any uncommitted work.'
+    ? edits
+      ? `Its run ignored every stop and still holds the session, so its ${oneEdit ? 'edit' : 'edits'} cannot be saved or committed. ${oneEdit ? 'Its text stays in its tab' : 'Their text stays in their tabs'} after logging out, to copy if you want to keep it; any uncommitted work is discarded.`
+      : 'Its run ignored every stop and still holds the session, so its changes cannot be checked or committed. Logging out discards any uncommitted work.'
     : commitIsPossible
-      ? `${stake} Commit first to keep your work.`
+      ? `${stake} ${edits ? 'Save and commit' : 'Commit'} first to keep your work.`
       : `${stake} This session is not in a transaction, so the changes cannot be committed — begin a transaction before making them, or let them go.`;
+  // Saving alone would only compile into the session, and the logout discards
+  // whatever is uncommitted: the one button that keeps the edits also commits.
+  const keepLabel = edits ? SAVE_COMMIT_AND_LOG_OUT : 'Commit & Logout';
   const choice = await vscode.window.showWarningMessage(
     title,
     { modal: true, detail },
-    ...(commitIsPossible ? (['Commit & Logout'] as const) : []),
+    ...(commitIsPossible ? [keepLabel] : []),
     'Logout Anyway',
   );
 
-  if (choice === 'Commit & Logout') {
+  if (choice === keepLabel && commitIsPossible) {
+    if (edits) {
+      const failedAt = await unsaved!.save();
+      if (failedAt !== undefined) {
+        const failed = unsaved!.labels[failedAt];
+        // Saved in order, so those before it compiled: their tabs look saved, but
+        // only a commit keeps them.
+        const saved = unsaved!.labels.slice(0, failedAt);
+        const savedNote =
+          saved.length === 0
+            ? ''
+            : ` ${saved.join(' and ')} did save, but ${saved.length === 1 ? 'is' : 'are'} not committed.`;
+        vscode.window.showErrorMessage(
+          `Session ${sessionId} — ${sessionLabel}: ${failed} could not be saved, so nothing was committed.${savedNote} Not logging out.`,
+        );
+        return 'cancel';
+      }
+    }
     try {
       const { success, err } = commit(sessionId);
       if (!success) {
@@ -434,6 +477,17 @@ export async function confirmLogoutWithUncommittedChanges(
 }
 
 export const STOP_AND_LOG_OUT = 'Stop and Log Out';
+export const SAVE_COMMIT_AND_LOG_OUT = 'Save, Commit & Log Out';
+
+/** A session's unsaved editors, as the logout question needs them: their names, and how to save them. */
+export interface UnsavedEditsPrompt {
+  labels: string[];
+  /**
+   * Saves every edit in order; answers where in `labels` the first that would not
+   * save is, since two edits can share a label.
+   */
+  save(): Promise<number | undefined>;
+}
 
 /**
  * Ask what logging `session` out needs asked, stopping its run only once the
@@ -447,6 +501,7 @@ export async function decideLogout(
     commit: Parameters<typeof confirmLogoutWithUncommittedChanges>[3];
   },
   needsCommit: (session: ActiveSession) => boolean | undefined,
+  unsavedOf: (session: ActiveSession) => UnsavedEditsPrompt | undefined = () => undefined,
 ): Promise<{ logOut: boolean; runIgnoresStop: boolean }> {
   const label = loginLabel(session.login);
   if (manager.hasRun(session.id)) {
@@ -465,8 +520,57 @@ export async function decideLogout(
     (id) => manager.commit(id),
     session.inTransaction,
     runIgnoresStop,
+    unsavedOf(session),
   );
   return { logOut: decision === 'proceed', runIgnoresStop };
+}
+
+/** How the Logout command finds, saves and discards a session's unsaved editors. */
+export interface SessionEdits {
+  of(sessionId: number): UnsavedEdit[];
+  /** Answers where in `edits` the first that would not save is. */
+  save(edits: readonly UnsavedEdit[]): Promise<number | undefined>;
+  discard(edits: readonly UnsavedEdit[]): Promise<PutBack>;
+}
+
+const sessionEdits: SessionEdits = {
+  of: (id) => unsavedEditsOn(id),
+  save: saveEdits,
+  discard: discardEdits,
+};
+
+/**
+ * The Logout command, once it has a session: ask what {@link decideLogout} asks,
+ * then log out. Answers whether this call logged the session out.
+ */
+export async function logOutAsking(
+  session: ActiveSession,
+  manager: Parameters<typeof decideLogout>[1] & Pick<SessionManager, 'logout'>,
+  needsCommit: (session: ActiveSession) => boolean | undefined,
+  edits: SessionEdits = sessionEdits,
+): Promise<boolean> {
+  const { logOut, runIgnoresStop } = await decideLogout(session, manager, needsCommit, (s) => {
+    const unsaved = edits.of(s.id);
+    return { labels: unsaved.map((e) => e.label), save: () => edits.save(unsaved) };
+  });
+  if (!logOut) return false;
+  // What is still unsaved, the user chose to log out without. Reverted while the
+  // session can still serve the stored source, so the tabs then close without a
+  // "save?" whose Save could only fail; not when a run holds the session, and the
+  // question then said the text stays in its tab.
+  const left = runIgnoresStop ? [] : edits.of(session.id);
+  const putBack = left.length > 0 ? await edits.discard(left) : undefined;
+  // The session's views close only once it is gone: GemStone can refuse the
+  // logout, and the session then stays open with its views intact.
+  try {
+    // A second click, or a stale tree item, finds the work already done.
+    return await manager.logout(session.id, runIgnoresStop);
+  } catch (e) {
+    // Still logged in, so the edits can still be saved.
+    await putBack?.();
+    vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
+    return false;
+  }
 }
 
 /** The button on a refused-commit toast; also what the choice is compared against. */
@@ -648,7 +752,7 @@ export async function handleClassDefinitionCompiled(event: ClassDefinitionCompil
 // been shown. Clear it via the `gemstone.resetGettingStarted` command to make it
 // auto-open again on the next startup.
 const GETTING_STARTED_SEEN_KEY = 'gemstone.hasSeenGettingStarted';
-const GETTING_STARTED_WALKTHROUGH_ID = 'gemtalksystems.gemstone-ide#gemstoneGettingStarted';
+const GETTING_STARTED_WALKTHROUGH_ID = `${JASPER_EXTENSION_ID}#gemstoneGettingStarted`;
 
 // Open the Getting Started walkthrough on the first activation after install.
 // Keyed off activation (the extension declares onStartupFinished) rather than a
@@ -1019,7 +1123,7 @@ export function activate(context: vscode.ExtensionContext) {
     transientLogin: (through) => transientLoginOn(through),
     stop: stopStoneSession,
     kill: (target, login) => killStoneSession(target, login, (command) => wslExec(command)),
-    logout: (id) => sessionManager.logout(id, true),
+    logout: (id, why) => sessionManager.logout(id, true, why),
   });
   function transientLoginOn(through: ActiveSession) {
     return () => sessionManager.loginTransient(through.login, through);
@@ -1033,7 +1137,7 @@ export function activate(context: vscode.ExtensionContext) {
       forceStop: (s) =>
         forceStop(s, { loginTransient: (from) => sessionManager.loginTransient(from.login, from) }),
       // Force Stop has just failed: the logout need not try it again.
-      logout: (id) => sessionManager.logout(id, true),
+      logout: (id, why) => sessionManager.logout(id, true, why),
       showInSessions: (s) => DatabasesPanel.showStoneSession(databasesPanelDeps(), s.id),
     });
   });
@@ -1061,6 +1165,7 @@ export function activate(context: vscode.ExtensionContext) {
   // present and (winning the async-restore race) those that appear afterward.
   // Must run after sessionManager exists (the reaper checks for a live session).
   context.subscriptions.push(installStaleGemstoneTabReaper(sessionManager));
+  context.subscriptions.push(watchForStrandedEdits(sessionManager));
 
   // Answers "is this window serving MCP, and for which session" for the session
   // rows. Assigned by the MCP block later in activate(); until then — and for
@@ -1164,7 +1269,6 @@ export function activate(context: vscode.ExtensionContext) {
   // Sessions tree (treeProvider above); there is no separate Sessions view.
   exportManager = new ExportManager({
     defaultMirrorDir: path.join(context.globalStorageUri.fsPath, 'mirror'),
-    memento: context.globalState,
   });
   context.subscriptions.push(
     sessionManager.onDidRemoveSession((id) => exportManager.releaseSession(id)),
@@ -2942,17 +3046,7 @@ export function activate(context: vscode.ExtensionContext) {
           vscode.window.showInformationMessage('No GemStone session to log out of.');
           return;
         }
-        const { logOut, runIgnoresStop } = await decideLogout(session, sessionManager, (s) =>
-          queries.sessionNeedsCommit(s),
-        );
-        if (!logOut) return;
-        // The session's views close only once it is gone: GemStone can refuse
-        // the logout, and the session then stays open with its views intact.
-        try {
-          // A second click, or a stale tree item, finds the work already done.
-          if (!(await sessionManager.logout(session.id, runIgnoresStop))) return;
-        } catch (e) {
-          vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
+        if (!(await logOutAsking(session, sessionManager, (s) => queries.sessionNeedsCommit(s)))) {
           return;
         }
         // Its panels, breakpoints and gemstone:// tabs go on the session's
@@ -4658,7 +4752,10 @@ export function activate(context: vscode.ExtensionContext) {
     );
     // Together, not one after another: a refused logout waits for its call to
     // stop, and the stone's stop should not wait for each of those in turn.
-    const outcomes = await sessionManager.logoutAll(doomed.map((s) => s.id));
+    const outcomes = await sessionManager.logoutAll(
+      doomed.map((s) => s.id),
+      'its database was stopped',
+    );
     for (const outcome of outcomes) {
       if (outcome.status === 'rejected') {
         const e: unknown = outcome.reason;
@@ -5545,7 +5642,7 @@ export function activate(context: vscode.ExtensionContext) {
             return serverBackupFilePaths(execute, backupFolderInServer(execute));
           },
           closeCurrentSession: async () => {
-            await sessionManager.logout(sessionId);
+            await sessionManager.logout(sessionId, false, 'a backup is being restored');
           },
           stopStone: async () => {
             // The logout returns before the stone finishes deregistering our gem,
