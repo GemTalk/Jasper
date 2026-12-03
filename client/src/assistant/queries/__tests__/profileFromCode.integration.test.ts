@@ -15,7 +15,7 @@ describe('profiling code on the stone (integration)', () => {
     execute = (code) => gci.executeAndFetchString(testContext.session, code);
   });
 
-  // Measured on 3.7.5: about 2 s under the profiler and 10,000 samples, 97% of them in Set>>add:,
+  // Measured on 3.6.2: about 2 s under the profiler and 10,000 samples, 97% of them in Set>>add:,
   // so no run misses it. Profiled once for the tests that only read the result.
   const work = '| s | s := Set new. 1 to: 100000 do: [:i | s add: i printString]. s size';
   let profile: Profile;
