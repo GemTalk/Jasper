@@ -306,10 +306,10 @@ another extension's settings or VS Code's, and needs no stone. The manifest is r
 - **Matching**: an empty box lists every setting (the engine's empty-term rule makes an exception for
   this scope). Otherwise every word of the term must appear, as a plain substring, somewhere in the
   key, the Settings-page title, the description, the choices or their descriptions. The Match Mode
-  setting is ignored here, so typing more can only narrow the list. Matches list strictly A–Z by key, however
-  well each matched, not by the engine's usual best-match-then-shortest order (`compareSettingRows`).
-  Every match is listed at once: the category is `uncapped`, so `maxResultsPerCategory` and Load more
-  don't apply to a list of a few dozen.
+  setting is ignored here, so typing more can only narrow the list. Matches list strictly A–Z by
+  key, however well each matched, not by the engine's usual best-match-then-shortest order
+  (`compareSettingRows`). Every match is listed at once: the category is `uncapped`, so
+  `maxResultsPerCategory` and Load more don't apply to a list of a few dozen.
 - **Preview pane**: the Settings-page title and key, the value and where it is set (Default / User /
   Workspace, from `inspect()` with no resource, which is how Jasper reads them too), the default when
   the value differs, the description with the searched words marked, every fixed choice with the

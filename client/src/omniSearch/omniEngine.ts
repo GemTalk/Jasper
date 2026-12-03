@@ -236,10 +236,11 @@ export const LOAD_ALL_LIMIT = 100_000;
  * The enabled providers in scope.
  *
  * Under the all-scope (`null`) two things are held back, for the same reason but by different
- * authority: `explicitOnly` categories (Source/Literals/Categories/Settings) are held back BY DESIGN
- * so heavyweight searches never fire on a plain keystroke and settings never crowd a code search,
- * and `excludedFromAll` categories are held back BY THE USER, who decided a category's per-keystroke
- * cost isn't worth it (Methods being the usual one — it queries the stone on every keystroke).
+ * authority: `explicitOnly` categories (Source/Literals/Categories/Settings) are held back BY
+ * DESIGN so heavyweight searches never fire on a plain keystroke and settings never crowd a code
+ * search, and `excludedFromAll` categories are held back BY THE USER, who decided a category's
+ * per-keystroke cost isn't worth it (Methods being the usual one — it queries the stone on every
+ * keystroke).
  *
  * Scoping directly to a category always runs it: excluding a category from "All" must never make it
  * unreachable, which is exactly what the `categories` setting does and why it is not the same knob.
