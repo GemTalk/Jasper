@@ -364,6 +364,16 @@ describe('editing objects from the Inspector (integration)', () => {
       );
     });
 
+    it('keeps an object once, however often its column is opened', async () => {
+      const oop = make('OrderedCollection new');
+
+      fetchObjectHeader(run, oop, 'JasperEditTestHeld');
+      fetchObjectHeader(run, oop, 'JasperEditTestHeld');
+
+      expect(run('(SessionTemps current at: #JasperEditTestHeld) size printString')).toBe('1');
+      await releaseHeld(nb(), 'JasperEditTestHeld');
+    });
+
     it('writes a named instance variable', async () => {
       const oop = make('3 -> 4');
 

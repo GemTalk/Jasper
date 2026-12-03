@@ -1659,6 +1659,23 @@ describe('keeping inspected objects alive, and letting them go', () => {
     expect(edits.releaseHeld).not.toHaveBeenCalled();
   });
 
+  it('lets go of what it kept alive once a run that was going as the panel closed finishes', async () => {
+    open(100n);
+    send({ command: 'ready' });
+    await settle();
+    startNonBlockingCall(session);
+
+    panel.dispose();
+    await settle();
+    expect(edits.releaseHeld).not.toHaveBeenCalled();
+    session.forgetUncollectedCall();
+    await settle();
+
+    expect(debug.releaseObjs).toHaveBeenCalledTimes(1);
+    expect(debug.releaseObjs).toHaveBeenCalledWith(session, [100n]);
+    expect(edits.releaseHeld).toHaveBeenCalledTimes(1);
+  });
+
   it('leaves an object in the export set while another holder still claims it', async () => {
     pins.pinObject(session, 100n);
     open(100n);
