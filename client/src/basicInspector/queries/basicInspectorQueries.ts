@@ -61,7 +61,7 @@ function guarded(code: string): string {
 export interface ObjectHeader {
   className: string;
   superclassName: string;
-  /** Number of named instance variables — drives the Slots tab. */
+  /** Number of named instance variables — drives the Slots tab, with {@link dynamicCount}. */
   namedSize: number;
   /**
    * Element count — drives the Items tab. Semantic where it can be: a
@@ -108,6 +108,11 @@ export interface ObjectHeader {
    * state. One that never was keeps every change through an abort.
    */
   committed: boolean;
+  /**
+   * Instance variables added to this one object with `dynamicInstVarAt:put:`,
+   * which `allInstVarNames` leaves out. They show on the Slots tab too.
+   */
+  dynamicCount: number;
 }
 
 /**
@@ -171,7 +176,7 @@ committed := [obj isCommitted] on: Error do: [:e | false].
 `;
 
 function objectHeaderCode(oop: bigint, holdIn: string | null = null): string {
-  return `| obj cls dictCls out ${DUMP_PAYLOAD_TEMPS} isDict named items entries bytes bsize unit intervalCls coll addKind removeKind writable committed |
+  return `| obj cls dictCls out ${DUMP_PAYLOAD_TEMPS} isDict named items entries bytes bsize unit intervalCls coll addKind removeKind writable committed dynamic |
 obj := Object _objectForOop: ${oop}.
 ${hold(holdIn, 'obj')}cls := obj class.
 dictCls := Globals at: #AbstractDictionary otherwise: nil.
@@ -190,6 +195,7 @@ unit := [(obj isKindOf: CharacterCollection)
   ifTrue: ['characters']
   ifFalse: [(obj isKindOf: ByteArray) ifTrue: ['bytes'] ifFalse: ['']]]
     on: Error do: [:e | ''].
+dynamic := [obj dynamicInstanceVariables size] on: Error do: [:e | 0].
 ${EDIT_KINDS}out nextPutAll: (esc value: cls name asString); nextPutAll: tab;
     nextPutAll: (esc value: (cls superclass ifNil: [''] ifNotNil: [:s | s name asString])); nextPutAll: tab;
     nextPutAll: named printString; nextPutAll: tab;
@@ -203,7 +209,8 @@ ${EDIT_KINDS}out nextPutAll: (esc value: cls name asString); nextPutAll: tab;
     nextPutAll: writable printString; nextPutAll: tab;
     nextPutAll: addKind; nextPutAll: tab;
     nextPutAll: removeKind; nextPutAll: tab;
-    nextPutAll: committed printString.
+    nextPutAll: committed printString; nextPutAll: tab;
+    nextPutAll: dynamic printString.
 out contents`;
 }
 
@@ -228,11 +235,12 @@ export function parseObjectHeader(data: string): ObjectHeader | null {
     addKind,
     removeKind,
     committed: f[13] === 'true',
+    dynamicCount: toCount(f[14]),
   };
 }
 
-function toCount(s: string): number {
-  const n = parseInt(s, 10);
+function toCount(s: string | undefined): number {
+  const n = parseInt(s ?? '', 10);
   return Number.isNaN(n) || n < 0 ? 0 : n;
 }
 
@@ -260,6 +268,11 @@ export interface InspectorRow {
    * a superclass for most of them on any real class. Absent on other tabs.
    */
   definingClass?: string;
+  /**
+   * A Slots row for a dynamic instance variable: `label` is its name, and it is
+   * read and written by that name, so `index` is 0.
+   */
+  dynamic?: true;
   /**
    * The user has edited this slot and its original value is still recorded, so
    * the row offers a revert. Stamped by the panel on the way out, not by the
@@ -330,15 +343,17 @@ const ROW_BLOCK = `row := [:lbl :obj2 :idx |
 `;
 
 /**
- * A Slots row: the shared five fields plus the class that declares the slot.
+ * A Slots row: the shared five fields, the class that declares the slot, and
+ * `dynamic` on a dynamic instance variable's row.
  */
-const SLOT_ROW_BLOCK = `row := [:lbl :obj2 :idx :owner |
+const SLOT_ROW_BLOCK = `row := [:lbl :obj2 :idx :owner :kind |
   out nextPutAll: (esc value: lbl); nextPutAll: tab;
       nextPutAll: (psOf value: obj2); nextPutAll: tab;
       nextPutAll: obj2 asOop printString; nextPutAll: tab;
       nextPutAll: (esc value: ([obj2 class name asString] on: Error do: [:e | '?'])); nextPutAll: tab;
       nextPutAll: idx printString; nextPutAll: tab;
-      nextPutAll: (esc value: owner); nextPut: Character lf].
+      nextPutAll: (esc value: owner); nextPutAll: tab;
+      nextPutAll: kind; nextPut: Character lf].
 `;
 
 /**
@@ -372,6 +387,7 @@ export function parseSlotRows(data: string): InspectorRow[] {
     className: unescapeDumpField(f[3]),
     index: parseInt(f[4], 10) || 0,
     definingClass: unescapeDumpField(f[5]),
+    ...(f[6] === 'dynamic' ? { dynamic: true as const } : {}),
   }));
 }
 
@@ -387,8 +403,9 @@ export function parseRows(data: string): InspectorRow[] {
 }
 
 /**
- * Named instance variables, by name. Unpaged — a class with more named slots
- * than fit in one payload doesn't exist in practice.
+ * Named instance variables, then the object's dynamic ones, by name. Unpaged —
+ * an object with more of them than fit in one payload doesn't exist in
+ * practice.
  */
 export function fetchSlots(execute: QueryExecutor, oop: bigint): InspectorRow[] {
   const code = `| obj out ${DUMP_PAYLOAD_TEMPS} row names owners chain k i |
@@ -399,7 +416,14 @@ ${SLOT_OWNERS}1 to: names size do: [:j |
   row value: (names at: j) asString
       value: ([obj instVarAt: j] on: Error do: [:e | nil])
       value: j
-      value: (owners at: j)].
+      value: (owners at: j)
+      value: ''].
+([obj dynamicInstanceVariables] on: Error do: [:e | #()]) do: [:n |
+  row value: n asString
+      value: ([obj dynamicInstVarAt: n] on: Error do: [:e | nil])
+      value: 0
+      value: ''
+      value: 'dynamic'].
 out contents`;
   const data = inspectorExecute(execute, code);
   return data === null ? [] : parseSlotRows(data);

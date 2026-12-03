@@ -52,6 +52,7 @@ describe('object header', () => {
       addKind: '',
       removeKind: '',
       committed: false,
+      dynamicCount: 0,
     });
   });
 
@@ -287,6 +288,63 @@ describe('row payloads', () => {
       index: 0,
       keyOop: '800',
     });
+  });
+});
+
+describe('dynamic instance variables', () => {
+  it('counts the dynamic instance variables an object holds', () => {
+    const header = bi.parseObjectHeader([HEADER, 'false', '2'].join('\t'));
+
+    expect(header!.dynamicCount).toBe(2);
+  });
+
+  it('marks a dynamic row, and gives it no slot number to write by', () => {
+    const rows = bi.parseSlotRows('color\t#red\t77\tSymbol\t0\t\tdynamic\n');
+
+    expect(rows).toEqual([
+      {
+        label: 'color',
+        value: '#red',
+        oop: '77',
+        className: 'Symbol',
+        index: 0,
+        definingClass: '',
+        dynamic: true,
+      },
+    ]);
+  });
+
+  it('keeps a dynamic variable apart from a declared slot of the same name', () => {
+    const rows = bi.parseSlotRows(
+      ['key\t#a\t1\tSymbol\t1\tAssociation\t', 'key\t3\t2\tSmallInteger\t0\t\tdynamic', ''].join(
+        '\n',
+      ),
+    );
+
+    expect(rows.map((r) => [r.label, r.index, !!r.dynamic])).toEqual([
+      ['key', 1, false],
+      ['key', 0, true],
+    ]);
+  });
+
+  it('asks the stone for dynamic instance variables as well as the declared ones, marking their rows', () => {
+    const execute = executorAnswering('');
+    bi.fetchSlots(execute, 100n);
+    const code = execute.mock.calls[0][0];
+
+    expect(code).toMatch(/dynamicInstanceVariables\][^]*value: 'dynamic'\]/);
+    expect(code.match(/value: ''\]/g)).toHaveLength(1);
+  });
+
+  it("asks for the dynamic count as the header's last field, guarded like the rest", () => {
+    const execute = executorAnswering('');
+    bi.fetchObjectHeader(execute, 100n);
+    const code = execute.mock.calls[0][0];
+
+    expect(code).toContain(
+      'dynamic := [obj dynamicInstanceVariables size] on: Error do: [:e | 0].',
+    );
+    expect(code).toMatch(/nextPutAll: tab;\s+nextPutAll: dynamic printString\.\s+out contents/);
   });
 });
 

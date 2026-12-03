@@ -49,7 +49,7 @@
     // An empty collection the user can add to still gets its tab: that is
     // where Add is.
     var growable = header.writable !== false;
-    if (header.namedSize > 0) tabs.push({ id: 'slots', label: 'Slots' });
+    if (header.namedSize > 0 || header.dynamicCount > 0) tabs.push({ id: 'slots', label: 'Slots' });
     if (header.isDictionary && (header.entryCount > 0 || (growable && header.addKind === 'entry')))
       tabs.push({ id: 'entries', label: 'Entries' });
     if (
@@ -164,19 +164,23 @@
    * matters when you are reading the class rather than a value. Nothing is lost
    * by sorting: each row carries the `instVarAt:` index it was read at, so
    * writes are unaffected and definition order is just that index ascending.
+   *
+   * Dynamic instance variables come after the declared ones in either order, as
+   * a group of their own: one may share its name with a declared slot. They
+   * have no index, so their definition order is the order the stone answered
+   * them in, the order they were added, kept in `arrived` before the first sort.
    */
   var slotSort = 'name';
 
   function sortSlots(rows) {
-    return rows.sort(
-      slotSort === 'name'
-        ? function (a, b) {
-            return String(a.label).localeCompare(String(b.label));
-          }
-        : function (a, b) {
-            return a.index - b.index;
-          },
-    );
+    rows.forEach(function (r, i) {
+      if (r.arrived === undefined) r.arrived = i;
+    });
+    return rows.sort(function (a, b) {
+      if (!!a.dynamic !== !!b.dynamic) return a.dynamic ? 1 : -1;
+      if (slotSort === 'name') return String(a.label).localeCompare(String(b.label));
+      return a.dynamic ? a.arrived - b.arrived : a.index - b.index;
+    });
   }
 
   /**
@@ -201,6 +205,22 @@
     if (tab === 'items') return 'indexed';
     if (tab === 'entries') return 'entry';
     return null;
+  }
+
+  /** The write-kind for one row: a dynamic instance variable goes by its name. */
+  function rowKindFor(tab, row) {
+    return row.dynamic ? 'dynamic' : slotKindFor(tab);
+  }
+
+  /** A row can be written: by its key, by name, or at the slot number it was read at. */
+  function writableRow(kind, row) {
+    if (kind === 'entry') return !!row.keyOop;
+    return kind === 'dynamic' || !!row.index;
+  }
+
+  /** A dynamic instance variable's name, which it is written and removed by; undefined on other rows. */
+  function dynamicName(row) {
+    return row.dynamic ? row.label : undefined;
   }
 
   // ── Column DOM ────────────────────────────
@@ -504,13 +524,23 @@
         : '') +
       '</th><th>Value</th><th class="cell-class">Class</th></tr></thead><tbody>';
 
+    var headed = false;
     for (var i = 0; i < rows.length; i++) {
       var r = rows[i];
       if (filter && !matchesFilter(filter, r)) continue;
+      if (r.dynamic && !headed) {
+        headed = true;
+        html +=
+          '<tr class="dynamic-heading" title="Added to this one object with ' +
+          'dynamicInstVarAt:put:, not declared by its class">' +
+          '<td colspan="3">Dynamic instance variables</td></tr>';
+      }
       html +=
         '<tr data-row="' +
         i +
-        '">' +
+        '"' +
+        (r.dynamic ? ' class="dynamic-row"' : '') +
+        '>' +
         '<td class="cell-label" title="' +
         esc(r.label) +
         '">' +
@@ -782,15 +812,21 @@
    * variables are all in scope.
    */
   function beginEdit(col, rowIndex) {
-    var kind = slotKindFor(col.activeTab);
     var rows = col.tabData[col.activeTab];
-    if (!kind || !rows || !rows[rowIndex]) return;
+    if (!rows || !rows[rowIndex]) return;
     var row = rows[rowIndex];
-    if (kind !== 'entry' && !row.index) return; // unwritable slot
+    var kind = rowKindFor(col.activeTab, row);
+    if (!kind || !writableRow(kind, row)) return;
 
     var cell = col.el.contentPane.querySelector('tr[data-row="' + rowIndex + '"] .cell-value');
     if (!cell) return;
-    col.editing = { rowIndex: rowIndex, kind: kind, index: row.index, keyOop: row.keyOop };
+    col.editing = {
+      rowIndex: rowIndex,
+      kind: kind,
+      index: row.index,
+      keyOop: row.keyOop,
+      name: dynamicName(row),
+    };
     cell.innerHTML = '<input class="row-editor" type="text">';
     var input = cell.querySelector('.row-editor');
     input.value = row.value;
@@ -829,6 +865,7 @@
       kind: edit.kind,
       index: edit.index,
       keyOop: edit.keyOop,
+      name: edit.name,
       expression: expression,
     });
   }
@@ -1163,11 +1200,12 @@
    * The names the pane will type for you, grouped by the class that declares
    * them.
    *
-   * Every one of these is in scope: `allInstVarNames` is the whole chain, so an
+   * Every declared one is in scope: `allInstVarNames` is the whole chain, so an
    * inherited instance variable is as writable here as one the class declares
    * itself — grouping under the declaring class is what makes that visible
    * rather than something you have to already know. The receiver comes first,
-   * on its own, because `self` is the one name that is always there.
+   * on its own, because `self` is the one name that is always there. Dynamic
+   * instance variables come last, under Dynamic.
    *
    * Each row carries the class of the value currently in the slot, which is the
    * other half of what you need before sending it anything.
@@ -1178,9 +1216,13 @@
     if (!rows) return groups;
     // Declaration order, root class first, so the groups read down the chain
     // however the Slots tab itself happens to be sorted.
-    var ordered = rows.slice().sort(function (a, b) {
-      return a.index - b.index;
-    });
+    var ordered = rows
+      .filter(function (r) {
+        return !r.dynamic;
+      })
+      .sort(function (a, b) {
+        return a.index - b.index;
+      });
     for (var i = 0; i < ordered.length; i++) {
       var owner = ordered[i].definingClass || col.className || '';
       var group = groups[groups.length - 1];
@@ -1190,7 +1232,45 @@
       }
       group.vars.push({ name: ordered[i].label, className: ordered[i].className });
     }
+    // A dynamic variable isn't in scope by name, so its entry is the expression that reads it.
+    var dynamic = rows.filter(function (r) {
+      return r.dynamic;
+    });
+    if (dynamic.length) {
+      groups.push({
+        owner: 'Dynamic',
+        vars: dynamic.map(function (r) {
+          return {
+            name: '(self dynamicInstVarAt: ' + symbolExpression(r.label) + ')',
+            className: r.className,
+          };
+        }),
+      });
+    }
     return groups;
+  }
+
+  /**
+   * Smalltalk answering the Symbol `name`: `#name`, `#'any text'`, or, for a
+   * name that isn't ASCII, one built from its code points, because the 3.6.x
+   * compiler refuses non-ASCII source (the same rule as `textExpression` in
+   * `queries/util.ts`).
+   */
+  function symbolExpression(name) {
+    var text = String(name);
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(text)) return '#' + text;
+    var codePoints = Array.from(text).map(function (c) {
+      return c.codePointAt(0);
+    });
+    var ascii = codePoints.every(function (cp) {
+      return cp < 128;
+    });
+    if (ascii) return "#'" + text.replace(/'/g, "''") + "'";
+    return (
+      '(String withAll: (#(' +
+      codePoints.join(' ') +
+      ') collect: [:c | Character codePoint: c])) asUnicodeString asSymbol'
+    );
   }
 
   /**
@@ -1220,11 +1300,11 @@
 
   /**
    * Ask for the slot names the variables list is built from, once per column.
-   * Only worth doing for an object that has named instance variables.
+   * Only worth doing for an object that has instance variables, named or dynamic.
    */
   function ensureEvalVariables(col) {
     if (col.tabData.slots !== undefined) return;
-    if (!col.header || !col.header.namedSize) return;
+    if (!col.header || !(col.header.namedSize || col.header.dynamicCount)) return;
     if (col.evalVarsRequested) return;
     col.evalVarsRequested = true;
     post({ command: 'fetchTab', columnId: col.id, oop: col.oop, tab: 'slots', from: 1 });
@@ -1367,7 +1447,7 @@
     var rows = col.tabData[col.activeTab];
     if (!rows || !rows[rowIndex]) return null;
     var row = rows[rowIndex];
-    var kind = slotKindFor(col.activeTab);
+    var kind = rowKindFor(col.activeTab, row);
     return {
       columnId: col.id,
       rowIndex: rowIndex,
@@ -1377,17 +1457,22 @@
       kind: kind,
       index: row.index,
       keyOop: row.keyOop,
+      name: dynamicName(row),
       className: row.className,
-      editable: canChange(col) && !!kind && (kind === 'entry' ? !!row.keyOop : !!row.index),
+      editable: canChange(col) && !!kind && writableRow(kind, row),
       removeBy: removeByFor(col, row),
     };
   }
 
-  /** How Remove would take this row out — `index`, `element` or `key` — or null when it can't. */
+  /**
+   * How Remove would take this row out — `index`, `element`, `key`, or
+   * `dynamic` for a dynamic instance variable — or null when it can't.
+   */
   function removeByFor(col, row) {
     if (!canChange(col)) return null;
     var by = col.header.removeKind;
     var tab = col.activeTab;
+    if (tab === 'slots') return row.dynamic ? 'dynamic' : null;
     if (by === 'index') return tab === 'items' && row.index > 0 ? by : null;
     if (by === 'element') return tab === 'items' ? by : null;
     if (by === 'key') return tab === 'entries' && row.keyOop ? by : null;
@@ -1403,6 +1488,7 @@
   function removeDescription(t) {
     if (t.removeBy === 'index') return 'element ' + t.index + ' (' + briefly(t.value) + ')';
     if (t.removeBy === 'key') return 'key ' + briefly(t.label);
+    if (t.removeBy === 'dynamic') return 'dynamic instance variable ' + briefly(t.label);
     return briefly(t.value);
   }
 
@@ -1617,6 +1703,7 @@
             index: r.index,
             rowOop: r.oop,
             keyOop: r.keyOop,
+            name: r.name,
             description: removeDescription(r),
           };
         }),
@@ -1686,9 +1773,10 @@
             command: 'revertSlot',
             columnId: col.id,
             oop: col.oop,
-            kind: slotKindFor(col.activeTab),
+            kind: rowKindFor(col.activeTab, row),
             index: row.index,
             keyOop: row.keyOop,
+            name: dynamicName(row),
           });
         } else if (row.revertsAdd) {
           post(

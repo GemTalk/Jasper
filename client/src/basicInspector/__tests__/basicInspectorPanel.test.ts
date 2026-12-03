@@ -167,6 +167,7 @@ const HEADER = {
   addKind: '' as const,
   removeKind: '' as const,
   committed: true,
+  dynamicCount: 0,
 };
 
 beforeEach(() => {
@@ -1610,6 +1611,180 @@ describe('removing several rows at once', () => {
     await settle();
 
     expect(edits.restoreSlot).not.toHaveBeenCalled();
+  });
+});
+
+describe('dynamic instance variables', () => {
+  /** An Association holding a dynamic `key` beside its declared one. */
+  const SLOTS = [
+    { label: 'key', value: '#a', oop: '901', className: 'Symbol', index: 1 },
+    {
+      label: 'key',
+      value: '3',
+      oop: '902',
+      className: 'SmallInteger',
+      index: 0,
+      dynamic: true as const,
+    },
+  ];
+  const edit = (name: string, expression = '7') => ({
+    command: 'setSlot',
+    columnId: 0,
+    oop: '100',
+    kind: 'dynamic',
+    index: 0,
+    name,
+    expression,
+  });
+  const revert = (name: string) => ({
+    command: 'revertSlot',
+    columnId: 0,
+    oop: '100',
+    kind: 'dynamic',
+    index: 0,
+    name,
+  });
+  const remove = (...names: string[]) => ({
+    command: 'removeRow',
+    columnId: 0,
+    oop: '100',
+    by: 'dynamic',
+    rows: names.map((name) => ({
+      index: 0,
+      name,
+      description: `dynamic instance variable ${name}`,
+    })),
+    from: 'Association',
+    committed: true,
+  });
+  const slotRows = () => {
+    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'slots', from: 1 });
+    return postsOf('tabData').at(-1)!.rows as { label: string; revertible?: boolean }[];
+  };
+
+  beforeEach(() => {
+    vi.mocked(queries.fetchObjectHeader).mockReturnValue({ ...HEADER, className: 'Association' });
+    vi.mocked(queries.fetchSlots).mockReturnValue(SLOTS);
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValue('Remove' as never);
+    open();
+    send({ command: 'ready' });
+  });
+
+  it('writes a dynamic instance variable by its name', async () => {
+    send(edit('key', 'self value + 1'));
+    await settle();
+
+    expect(vi.mocked(edits.writeSlot).mock.calls[0].slice(1, 4)).toEqual([
+      100n,
+      { kind: 'dynamic', index: 0, keyOop: undefined, name: 'key' },
+      'self value + 1',
+    ]);
+  });
+
+  it('keeps the original of each dynamic variable apart, though none has a slot number', async () => {
+    send(edit('color'));
+    await settle();
+    vi.mocked(edits.writeSlot).mockResolvedValueOnce({ ok: true, previousOop: 600n });
+    send(edit('size'));
+    await settle();
+
+    send(revert('size'));
+    await settle();
+
+    expect(vi.mocked(edits.restoreSlot).mock.calls[0].slice(1)).toEqual([
+      100n,
+      { kind: 'dynamic', index: 0, keyOop: undefined, name: 'size' },
+      600n,
+    ]);
+  });
+
+  it('offers a revert on the edited dynamic variable, not on the declared slot of the same name', async () => {
+    send(edit('key'));
+    await settle();
+
+    expect(slotRows().map((r) => r.revertible)).toEqual([undefined, true]);
+  });
+
+  it('removes dynamic instance variables by name, in one call', async () => {
+    send(remove('color', 'size'));
+    await settle();
+
+    expect(vi.mocked(edits.removeRows).mock.calls[0].slice(1)).toEqual([
+      100n,
+      { by: 'dynamic', names: ['color', 'size'] },
+    ]);
+  });
+
+  it('names what goes when asked to remove several dynamic variables', async () => {
+    send(remove('color', 'size'));
+    await settle();
+
+    const [message] = vi.mocked(vscode.window.showWarningMessage).mock.calls[0];
+    expect(message).toBe('Remove 2 dynamic instance variables from this Association?');
+  });
+
+  it('says nothing undoes removing one from an object that was never committed', async () => {
+    send({ ...remove('color'), committed: false });
+    await settle();
+
+    const options = vi.mocked(vscode.window.showWarningMessage).mock.calls[0][1] as {
+      detail: string;
+    };
+    expect(options.detail).toMatch(/an object that has never been committed/);
+  });
+
+  it('refuses a dynamic edit or revert that names no variable, rather than guessing', async () => {
+    send({ ...edit('key'), name: undefined });
+    await settle();
+    send({ ...revert('key'), name: undefined });
+    await settle();
+
+    expect(edits.writeSlot).not.toHaveBeenCalled();
+    expect(edits.restoreSlot).not.toHaveBeenCalled();
+    expect(postsOf('setSlotResult').map((r) => r.ok)).toEqual([false, false]);
+  });
+
+  it('refuses to remove a dynamic variable it is given no name for', async () => {
+    send({ ...remove('key'), rows: [{ index: 0, description: 'dynamic instance variable key' }] });
+    await settle();
+
+    expect(edits.removeRows).not.toHaveBeenCalled();
+    expect(postsOf('structureResult').at(-1)).toMatchObject({ ok: false });
+  });
+
+  it('says a removal is committed at once when auto-commit is on', async () => {
+    autoCommit.status = 'on';
+
+    send(remove('color'));
+    await settle();
+
+    const options = vi.mocked(vscode.window.showWarningMessage).mock.calls[0][1] as {
+      detail: string;
+    };
+    expect(options.detail).toMatch(/committed at once and can't be undone/);
+  });
+
+  it('drops every revert on the object when the stone stops partway through removing them', async () => {
+    send(edit('color'));
+    await settle();
+    vi.mocked(edits.removeRows).mockResolvedValueOnce({ ok: false, removed: 1, error: 'stopped' });
+
+    send(remove('key', 'color'));
+    await settle();
+    send(revert('color'));
+    await settle();
+
+    expect(edits.restoreSlot).not.toHaveBeenCalled();
+  });
+
+  it('stops offering a revert on a dynamic variable once it has been removed', async () => {
+    send(edit('key'));
+    await settle();
+
+    send(remove('key'));
+    await settle();
+
+    expect(slotRows().map((r) => r.revertible)).toEqual([undefined, undefined]);
   });
 });
 

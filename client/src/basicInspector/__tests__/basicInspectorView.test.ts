@@ -40,6 +40,7 @@ interface Header {
   addKind?: '' | 'element' | 'entry';
   removeKind?: '' | 'index' | 'element' | 'key';
   committed?: boolean;
+  dynamicCount?: number;
 }
 
 interface Tab {
@@ -57,6 +58,7 @@ interface Row {
   revertible?: boolean;
   revertsAdd?: boolean;
   definingClass?: string;
+  dynamic?: true;
 }
 
 interface Column {
@@ -222,6 +224,10 @@ describe('which tabs an object gets', () => {
   it('offers slots only when the object has named instance variables', () => {
     expect(ids(header({ namedSize: 3 }))).toContain('slots');
     expect(ids(header({ namedSize: 0 }))).not.toContain('slots');
+  });
+
+  it('offers slots for an object whose only instance variables are dynamic', () => {
+    expect(ids(header({ namedSize: 0, dynamicCount: 2 }))).toContain('slots');
   });
 
   it('offers items only when the object holds elements', () => {
@@ -3324,5 +3330,262 @@ describe('selecting several rows', () => {
     rightClick(col, 4);
 
     expect(shown('browse')).toBe(false);
+  });
+});
+
+describe('dynamic instance variables on the Slots tab', () => {
+  const names = (col: Column) =>
+    Array.from(col.el.contentPane.querySelectorAll('tbody tr[data-row] .cell-label')).map(
+      (c) => c.textContent,
+    );
+  const heading = (col: Column) => col.el.contentPane.querySelector('tbody .dynamic-heading');
+  const sortByName = (col: Column) =>
+    (col.el.contentPane.querySelector('th[data-slot-sort]') as HTMLElement).click();
+  const dyn = (label: string, over: Partial<Row> = {}) =>
+    row({ label, index: 0, definingClass: '', dynamic: true, ...over });
+
+  beforeEach(() => {
+    document
+      .getElementById('ctx')!
+      .insertAdjacentHTML(
+        'beforeend',
+        '<div class="ctx-item" data-action="edit"></div>' +
+          '<div class="ctx-item" data-action="remove"></div>',
+      );
+  });
+
+  /** An Association with a dynamic `key` beside its declared one, and a dynamic `color`. */
+  function openAssociation(over: Partial<Header> = {}): Column {
+    const col = openRoot({ className: 'Association', namedSize: 2, dynamicCount: 2, ...over });
+    sendRows(0, 'slots', [
+      row({ label: 'key', index: 1, definingClass: 'Association' }),
+      row({ label: 'value', index: 2, definingClass: 'Association' }),
+      dyn('key'),
+      dyn('color'),
+    ]);
+    return col;
+  }
+
+  function rightClickRowLabelled(col: Column, label: string, dynamic: boolean) {
+    const rows = Array.from(col.el.contentPane.querySelectorAll('tbody tr[data-row]'));
+    const tr = rows.find(
+      (r) =>
+        r.querySelector('.cell-label')!.textContent === label &&
+        r.classList.contains('dynamic-row') === dynamic,
+    )!;
+    tr.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+  }
+  const menuItem = (action: string) =>
+    document.querySelector<HTMLElement>(`#ctx [data-action="${action}"]`)!;
+
+  it('lists dynamic variables under their own heading, after the declared ones', () => {
+    const col = openAssociation();
+
+    expect(heading(col)!.textContent).toBe('Dynamic instance variables');
+    expect(names(col)).toEqual(['key', 'value', 'color', 'key']);
+  });
+
+  it('keeps the dynamic variables below the heading in either sort order', () => {
+    const col = openAssociation();
+
+    sortByName(col);
+
+    // Definition order: the class's slots as declared, then the dynamic ones as added.
+    expect(names(col)).toEqual(['key', 'value', 'key', 'color']);
+  });
+
+  it('shows no dynamic heading on an object without dynamic variables', () => {
+    const col = openRoot({ namedSize: 1 });
+    sendRows(0, 'slots', [row()]);
+
+    expect(heading(col)).toBeNull();
+  });
+
+  it('shows the heading for an object whose only instance variables are dynamic', () => {
+    const col = openRoot({ namedSize: 0, dynamicCount: 1 });
+    sendRows(0, 'slots', [dyn('color')]);
+
+    expect(heading(col)).not.toBeNull();
+    expect(names(col)).toEqual(['color']);
+  });
+
+  it('hides the heading while a filter matches none of the dynamic variables', () => {
+    const col = openAssociation();
+
+    view.handleHostMessage({
+      command: 'setFilter',
+      columnId: 0,
+      tab: 'slots',
+      filter: 'value',
+      source: 'value',
+    });
+
+    expect(heading(col)).toBeNull();
+  });
+
+  it('keeps the heading above the dynamic variables a filter matches', () => {
+    const col = openAssociation();
+
+    view.handleHostMessage({
+      command: 'setFilter',
+      columnId: 0,
+      tab: 'slots',
+      filter: 'key',
+      source: 'key',
+    });
+
+    expect(heading(col)).not.toBeNull();
+    expect(names(col)).toEqual(['key', 'key']);
+  });
+
+  it('edits a dynamic variable by its name, not the declared slot of the same name', () => {
+    const col = openAssociation();
+    rightClickRowLabelled(col, 'key', true);
+    menuItem('edit').click();
+    const editor = col.el.contentPane.querySelector('.row-editor') as HTMLInputElement;
+    editor.value = '99';
+    editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+
+    expect(sent('setSlot').at(-1)).toMatchObject({
+      kind: 'dynamic',
+      name: 'key',
+      expression: '99',
+    });
+  });
+
+  it('restores a dynamic variable by its name', () => {
+    const col = openRoot({ namedSize: 0, dynamicCount: 1 });
+    sendRows(0, 'slots', [dyn('color', { revertible: true })]);
+
+    (col.el.contentPane.querySelector('.revert-btn') as HTMLElement).click();
+
+    expect(sent('revertSlot').at(-1)).toMatchObject({ kind: 'dynamic', name: 'color' });
+  });
+
+  it('removes a dynamic variable by name, describing it for the confirmation', () => {
+    const col = openAssociation();
+    rightClickRowLabelled(col, 'color', true);
+
+    menuItem('remove').click();
+
+    expect(sent('removeRow').at(-1)).toMatchObject({
+      by: 'dynamic',
+      rows: [{ name: 'color', description: 'dynamic instance variable color' }],
+      from: 'Association',
+    });
+  });
+
+  it('offers no Remove on a declared slot', () => {
+    const col = openAssociation();
+    rightClickRowLabelled(col, 'value', false);
+
+    expect(menuItem('remove').style.display).toBe('none');
+  });
+
+  it('offers no Remove on an object the user may not change', () => {
+    const col = openAssociation({ writable: false });
+    rightClickRowLabelled(col, 'color', true);
+
+    expect(menuItem('remove').style.display).toBe('none');
+  });
+
+  it('leaves the Slots tab once its last dynamic variable is removed from an object with no declared slots', () => {
+    const col = openRoot({ className: 'Array', itemCount: 2, dynamicCount: 1 });
+    sendRows(0, 'slots', [dyn('note')]);
+
+    view.handleHostMessage({
+      command: 'structureResult',
+      oop: '100',
+      columnId: 0,
+      ok: true,
+      header: header({ className: 'Array', itemCount: 2, dynamicCount: 0 }),
+    });
+
+    expect(tabIds(col)).not.toContain('slots');
+    expect(col.activeTab).toBe('items');
+  });
+
+  describe('selecting across the heading', () => {
+    const press = (col: Column, i: number, opts: MouseEventInit = {}) =>
+      col.el.contentPane
+        .querySelector(`tr[data-row="${i}"]`)!
+        .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, ...opts }));
+    const rightClick = (col: Column, i: number) => {
+      press(col, i, { button: 2 });
+      col.el.contentPane
+        .querySelector(`tr[data-row="${i}"]`)!
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    };
+    const selectedLabels = (col: Column) =>
+      Array.from(col.el.contentPane.querySelectorAll('tr.selected')).map((t) =>
+        t.classList.contains('dynamic-heading')
+          ? 'heading'
+          : t.querySelector('.cell-label')!.textContent,
+      );
+
+    // Sorted by name, the rows are: key, value, the heading, color, key.
+    it('never selects the heading, and offers no Remove for a declared slot and a dynamic one together', () => {
+      const col = openAssociation();
+
+      press(col, 1);
+      press(col, 2, { shiftKey: true });
+      rightClick(col, 2);
+
+      expect(selectedLabels(col)).toEqual(['value', 'color']);
+      expect(menuItem('remove').style.display).toBe('none');
+    });
+
+    it('offers no Remove for a Ctrl+click selection of a declared slot and a dynamic one', () => {
+      const col = openAssociation();
+
+      press(col, 0);
+      press(col, 3, { ctrlKey: true });
+      rightClick(col, 3);
+
+      expect(menuItem('remove').style.display).toBe('none');
+    });
+
+    it('removes several dynamic variables by name in one step', () => {
+      const col = openAssociation();
+
+      press(col, 2);
+      press(col, 3, { shiftKey: true });
+      rightClick(col, 3);
+      menuItem('remove').click();
+
+      expect(sent('removeRow').at(-1)).toMatchObject({
+        by: 'dynamic',
+        rows: [{ name: 'color' }, { name: 'key' }],
+      });
+    });
+  });
+
+  it('lists a dynamic variable whose name is not ASCII as Smalltalk the 3.6 compiler accepts', () => {
+    const col = openRoot({ namedSize: 0, dynamicCount: 1 });
+    openTab(col, 'eval');
+    sendRows(0, 'slots', [dyn('caf\u00e9')]);
+
+    const name = col.el.contentPane.querySelectorAll('.eval-var-name')[1].textContent;
+    expect([...name].every((c) => c.charCodeAt(0) < 128)).toBe(true);
+    expect(name).toContain('Character codePoint:');
+  });
+
+  it('lists dynamic variables in the evaluation pane as the expression that reads them', () => {
+    const col = openRoot({ namedSize: 0, dynamicCount: 2 });
+    openTab(col, 'eval');
+    sendRows(0, 'slots', [dyn('color'), dyn('odd name')]);
+
+    const owners = Array.from(col.el.contentPane.querySelectorAll('.eval-var-owner')).map(
+      (v) => v.textContent,
+    );
+    const vars = Array.from(col.el.contentPane.querySelectorAll('.eval-var-name')).map(
+      (v) => v.textContent,
+    );
+    expect(owners).toEqual(['Receiver', 'Dynamic']);
+    expect(vars).toEqual([
+      'self',
+      '(self dynamicInstVarAt: #color)',
+      "(self dynamicInstVarAt: #'odd name')",
+    ]);
   });
 });

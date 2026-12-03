@@ -103,15 +103,34 @@ interface RowToRemove {
   index: number;
   rowOop?: string;
   keyOop?: string;
-  /** What the confirmation calls the row: `element 2 (42)`, a value, `key #a`. */
+  /** A dynamic instance variable's name. */
+  name?: string;
+  /**
+   * What the confirmation calls the row: `element 2 (42)`, a value, `key #a`,
+   * `dynamic instance variable color`.
+   */
   description: string;
 }
+
+/** How Remove takes rows out: by position, the elements themselves, by key, or by name. */
+type RemoveBy = 'index' | 'element' | 'key' | 'dynamic';
 
 /** An element the user added, and the position it sits at now: 0 in a collection with no positions. */
 interface AddedElement {
   oop: bigint;
   position: number;
 }
+
+/** A dynamic instance variable is written and removed by name, so a request without one is refused. */
+const NO_DYNAMIC_NAME = { ok: false as const, error: 'No dynamic instance variable was named.' };
+
+/** What a confirmation calls several of the rows a remove takes out. */
+const REMOVED_THINGS: Record<RemoveBy, string> = {
+  index: 'elements',
+  element: 'elements',
+  key: 'keys',
+  dynamic: 'dynamic instance variables',
+};
 
 /** How many rows a remove confirmation lists before saying how many more. */
 const REMOVE_LIST_LIMIT = 5;
@@ -166,6 +185,7 @@ type BasicInspectorMessage =
       kind: SlotKind;
       index: number;
       keyOop?: string;
+      name?: string;
       expression: string;
     }
   | {
@@ -175,6 +195,7 @@ type BasicInspectorMessage =
       kind: SlotKind;
       index: number;
       keyOop?: string;
+      name?: string;
     }
   | { command: 'addElement'; columnId: number; oop: string; expression: string }
   | {
@@ -188,12 +209,12 @@ type BasicInspectorMessage =
       command: 'removeRow';
       columnId: number;
       oop: string;
-      by: 'index' | 'element' | 'key';
+      by: RemoveBy;
       /** The rows selected, removed in one call. */
       rows: RowToRemove[];
-      /** The collection's class name, for the confirmation. */
+      /** The object's class name, for the confirmation. */
       from: string;
-      /** The collection has been committed, so an abort would put it back. */
+      /** The object has been committed, so an abort would put it back. */
       committed?: boolean;
     }
   | {
@@ -729,8 +750,15 @@ export class BasicInspector {
    * panel holds several objects at once, and two of them can have a slot at the
    * same index.
    */
-  private slotKey(oop: bigint, kind: SlotKind, index: number, keyOop?: string): string {
-    return `${oop}:${kind}:${kind === 'entry' ? keyOop : index}`;
+  private slotKey(
+    oop: bigint,
+    kind: SlotKind,
+    index: number,
+    keyOop?: string,
+    name?: string,
+  ): string {
+    const at = kind === 'entry' ? keyOop : kind === 'dynamic' ? name : index;
+    return `${oop}:${kind}:${at}`;
   }
 
   /**
@@ -743,7 +771,10 @@ export class BasicInspector {
     const addedElements = added?.elements ?? [];
     const addedKeys = new Set((added?.keys ?? []).map(String));
     return rows.map((row) => {
-      const revertible = this.undoDirty.has(this.slotKey(oop, kind, row.index, row.keyOop));
+      const rowKind = row.dynamic ? 'dynamic' : kind;
+      const revertible = this.undoDirty.has(
+        this.slotKey(oop, rowKind, row.index, row.keyOop, row.label),
+      );
       const revertsAdd =
         kind === 'entry'
           ? row.keyOop !== undefined && addedKeys.has(row.keyOop)
@@ -782,8 +813,13 @@ export class BasicInspector {
     }
   }
 
-  private slotRef(kind: SlotKind, index: number, keyOop?: string): SlotRef {
-    return { kind, index, keyOop: keyOop === undefined ? undefined : BigInt(keyOop) };
+  private slotRef(kind: SlotKind, index: number, keyOop?: string, name?: string): SlotRef {
+    return {
+      kind,
+      index,
+      keyOop: keyOop === undefined ? undefined : BigInt(keyOop),
+      ...(kind === 'dynamic' ? { name } : {}),
+    };
   }
 
   /**
@@ -797,15 +833,20 @@ export class BasicInspector {
     kind: SlotKind;
     index: number;
     keyOop?: string;
+    name?: string;
     expression: string;
   }): Promise<void> {
     const oop = BigInt(msg.oop);
-    const key = this.slotKey(oop, msg.kind, msg.index, msg.keyOop);
+    if (msg.kind === 'dynamic' && !msg.name) {
+      await this.postSlotResult(msg.columnId, oop, NO_DYNAMIC_NAME);
+      return;
+    }
+    const key = this.slotKey(oop, msg.kind, msg.index, msg.keyOop, msg.name);
     const first = !this.undoOriginals.has(key);
     const result = await edits.writeSlot(
       this.editExecutor(),
       oop,
-      this.slotRef(msg.kind, msg.index, msg.keyOop),
+      this.slotRef(msg.kind, msg.index, msg.keyOop, msg.name),
       msg.expression,
       first ? this.holdIn : null,
     );
@@ -826,9 +867,14 @@ export class BasicInspector {
     kind: SlotKind;
     index: number;
     keyOop?: string;
+    name?: string;
   }): Promise<void> {
     const oop = BigInt(msg.oop);
-    const key = this.slotKey(oop, msg.kind, msg.index, msg.keyOop);
+    if (msg.kind === 'dynamic' && !msg.name) {
+      await this.postSlotResult(msg.columnId, oop, NO_DYNAMIC_NAME);
+      return;
+    }
+    const key = this.slotKey(oop, msg.kind, msg.index, msg.keyOop, msg.name);
     const original = this.undoOriginals.get(key);
     if (original === undefined) {
       await this.postSlotResult(msg.columnId, oop, {
@@ -842,7 +888,7 @@ export class BasicInspector {
     const result = await edits.restoreSlot(
       this.editExecutor(),
       oop,
-      this.slotRef(msg.kind, msg.index, msg.keyOop),
+      this.slotRef(msg.kind, msg.index, msg.keyOop, msg.name),
       original,
     );
     if (result.ok) {
@@ -893,6 +939,13 @@ export class BasicInspector {
         this.undoDirty.delete(key);
       }
     }
+  }
+
+  /** Stop offering a revert on a dynamic instance variable that is gone. */
+  private forgetDynamic(oop: bigint, name: string): void {
+    const key = this.slotKey(oop, 'dynamic', 0, undefined, name);
+    this.undoOriginals.delete(key);
+    this.undoDirty.delete(key);
   }
 
   /** Stop offering any revert on a key that is gone. */
@@ -968,29 +1021,37 @@ export class BasicInspector {
   }
 
   /**
-   * Remove one element or key, once the user has confirmed it. A removal
-   * offers no revert, so the confirmation says what undoes it instead: nothing,
-   * once auto-commit has committed it; Abort, otherwise.
+   * Remove elements, keys or dynamic instance variables, once the user has
+   * confirmed it. A removal offers no revert, so the confirmation says what
+   * undoes it instead: nothing, once auto-commit has committed it; Abort,
+   * otherwise.
    */
   private async removeRow(msg: {
     columnId: number;
     oop: string;
-    by: 'index' | 'element' | 'key';
+    by: RemoveBy;
     rows: RowToRemove[];
     from: string;
     committed?: boolean;
   }): Promise<void> {
     if (msg.rows.length === 0) return;
+    if (msg.by === 'dynamic' && msg.rows.some((r) => !r.name)) {
+      await this.postStructureResult(
+        msg.columnId,
+        BigInt(msg.oop),
+        NO_DYNAMIC_NAME,
+        'Inspector remove',
+      );
+      return;
+    }
     const undo =
       msg.committed === false
-        ? "Nothing can undo this: the Inspector can't put back what you remove, and Abort leaves alone a collection that has never been committed."
+        ? `Nothing can undo this: the Inspector can't put back what you remove, and Abort leaves alone ${msg.by === 'dynamic' ? 'an object' : 'a collection'} that has never been committed.`
         : getAutoCommitStatus(this.sessionId) === 'on'
           ? "Auto-commit is on, so the removal is committed at once and can't be undone."
           : "The Inspector can't put back what you remove. Abort undoes the removal, but it also undoes every other change you haven't committed.";
     const many = msg.rows.length > 1;
-    const what = many
-      ? `${msg.rows.length} ${msg.by === 'key' ? 'keys' : 'elements'}`
-      : msg.rows[0].description;
+    const what = many ? `${msg.rows.length} ${REMOVED_THINGS[msg.by]}` : msg.rows[0].description;
     const listed = msg.rows.slice(0, REMOVE_LIST_LIMIT).map((r) => r.description);
     const more = msg.rows.length - listed.length;
     const detail = many
@@ -1008,7 +1069,7 @@ export class BasicInspector {
   private async remove(msg: {
     columnId: number;
     oop: string;
-    by: 'index' | 'element' | 'key';
+    by: RemoveBy;
     rows: RowToRemove[];
   }): Promise<void> {
     const oop = BigInt(msg.oop);
@@ -1017,11 +1078,14 @@ export class BasicInspector {
         ? { by: 'key', keyOops: msg.rows.map((r) => BigInt(r.keyOop!)) }
         : msg.by === 'index'
           ? { by: 'index', indexes: msg.rows.map((r) => r.index) }
-          : { by: 'element', elementOops: msg.rows.map((r) => BigInt(r.rowOop!)) };
+          : msg.by === 'dynamic'
+            ? { by: 'dynamic', names: msg.rows.map((r) => r.name!) }
+            : { by: 'element', elementOops: msg.rows.map((r) => BigInt(r.rowOop!)) };
     const result = await edits.removeRows(this.editExecutor(), oop, removal);
     if (result.ok) {
       for (const r of msg.rows) {
         if (msg.by === 'key') this.forgetKey(oop, BigInt(r.keyOop!));
+        else if (msg.by === 'dynamic') this.forgetDynamic(oop, r.name!);
         else if (msg.by === 'element' && r.rowOop !== undefined)
           this.forgetAddedElement(oop, BigInt(r.rowOop), 0);
       }
@@ -1526,6 +1590,8 @@ export class BasicInspector {
     .add-row .row-editor { display: block; margin-bottom: 3px; }
     textarea.row-editor { resize: vertical; }
     .empty-row td { color: var(--vscode-descriptionForeground); font-style: italic; }
+    .dynamic-heading td { padding: 6px 8px 2px; color: var(--vscode-descriptionForeground); font-style: italic; border-top: 1px solid var(--vscode-panel-border, transparent); }
+    .dynamic-row .cell-label { font-style: italic; }
     /* ── Bytes ───────────────────────────────── */
     /* The dump is column-aligned by spaces, so they have to survive. */
     .bytes {
@@ -1764,5 +1830,6 @@ function unreadableHeader(): ObjectHeader {
     addKind: '',
     removeKind: '',
     committed: false,
+    dynamicCount: 0,
   };
 }

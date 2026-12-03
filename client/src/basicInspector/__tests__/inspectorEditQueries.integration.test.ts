@@ -6,7 +6,7 @@ import { testActiveSession } from '../../__tests__/testActiveSession';
 import { GciLibrary } from '../../gciLibrary';
 import { executeFetchString, nbQueryExecutorUsing } from '../../browserQueries';
 import type { ActiveSession } from '../../sessionManager';
-import { fetchObjectHeader } from '../queries/basicInspectorQueries';
+import { fetchObjectHeader, fetchSlots } from '../queries/basicInspectorQueries';
 import {
   committedAmong,
   addElement,
@@ -50,6 +50,96 @@ describe('editing objects from the Inspector (integration)', () => {
 
   /** The printString of the object at `oop`. */
   const print = (oop: bigint) => run(`(Object _objectForOop: ${oop}) printString`);
+
+  describe('dynamic instance variables', () => {
+    /** An Association whose dynamic variables are a `key` beside its declared one, and `color`. */
+    const association = () =>
+      make(
+        "(5 -> 1) copy dynamicInstVarAt: #key put: 3; dynamicInstVarAt: #color put: 'red'; yourself",
+      );
+    const dynamicNames = (oop: bigint) =>
+      run(`(Object _objectForOop: ${oop}) dynamicInstanceVariables printString`);
+
+    it('counts them in the header, and lists them after the declared slots, marked dynamic', () => {
+      const oop = association();
+
+      expect(fetchObjectHeader(run, oop)).toMatchObject({ namedSize: 2, dynamicCount: 2 });
+      expect(fetchSlots(run, oop).map((r) => [r.label, r.value, !!r.dynamic])).toEqual([
+        ['key', '5', false],
+        ['value', '1', false],
+        ['key', '3', true],
+        ['color', "'red'", true],
+      ]);
+    });
+
+    it('gives an Array with only dynamic variables a row for each', () => {
+      const oop = make("#(1 2) copy dynamicInstVarAt: #note put: 'hi'; yourself");
+
+      expect(fetchObjectHeader(run, oop)).toMatchObject({ namedSize: 0, dynamicCount: 1 });
+      expect(fetchSlots(run, oop).map((r) => r.label)).toEqual(['note']);
+    });
+
+    it('writes and restores one by name, leaving the declared slot of the same name alone', async () => {
+      const oop = association();
+      const slot = { kind: 'dynamic' as const, index: 0, name: 'key' };
+
+      const result = await writeSlot(nb(), oop, slot, 'self value + 41', null);
+
+      expect(result.ok).toBe(true);
+      expect(run(`((Object _objectForOop: ${oop}) dynamicInstVarAt: #key) printString`)).toBe('42');
+      expect(run(`(Object _objectForOop: ${oop}) key printString`)).toBe('5');
+
+      await restoreSlot(nb(), oop, slot, result.ok ? result.previousOop : 0n);
+
+      expect(run(`((Object _objectForOop: ${oop}) dynamicInstVarAt: #key) printString`)).toBe('3');
+    });
+
+    it('removes them by name', async () => {
+      const oop = association();
+
+      const result = await removeRows(nb(), oop, { by: 'dynamic', names: ['key', 'color'] });
+
+      expect(result).toEqual({ ok: true, removed: 2 });
+      expect(dynamicNames(oop)).toBe('anArray( )');
+      expect(run(`(Object _objectForOop: ${oop}) key printString`)).toBe('5');
+    });
+
+    it('handles a name beyond Latin-1', async () => {
+      const oop = make('Object new');
+      const name = '\u6771\u4eac';
+      const slot = { kind: 'dynamic' as const, index: 0, name };
+
+      expect((await writeSlot(nb(), oop, slot, '7', null)).ok).toBe(true);
+      expect(fetchSlots(run, oop).map((r) => [r.label, r.value])).toEqual([[name, '7']]);
+      expect(await removeRows(nb(), oop, { by: 'dynamic', names: [name] })).toEqual({
+        ok: true,
+        removed: 1,
+      });
+    });
+
+    it.each([
+      ['a class', 'Object'],
+      ['a SmallInteger', '3'],
+    ])('reads %s, which holds no dynamic variables, without failing', (_n, expr) => {
+      const oop = make(expr);
+
+      expect(fetchObjectHeader(run, oop)).toMatchObject({ dynamicCount: 0 });
+      expect(fetchSlots(run, oop).filter((r) => r.dynamic)).toEqual([]);
+    });
+
+    it('handles a name that is not ASCII', async () => {
+      const oop = make('Object new');
+      const slot = { kind: 'dynamic' as const, index: 0, name: 'caf\u00e9' };
+
+      expect((await writeSlot(nb(), oop, slot, '7', null)).ok).toBe(true);
+      expect(fetchSlots(run, oop).map((r) => [r.label, r.value])).toEqual([['caf\u00e9', '7']]);
+
+      expect(await removeRows(nb(), oop, { by: 'dynamic', names: ['caf\u00e9'] })).toEqual({
+        ok: true,
+        removed: 1,
+      });
+    });
+  });
 
   describe('adding', () => {
     it.each([
