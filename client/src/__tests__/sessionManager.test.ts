@@ -767,6 +767,19 @@ describe('SessionManager', () => {
       expect(removed).not.toHaveBeenCalled();
     });
 
+    // The session is still open, so a later logout must not inherit this reason.
+    it('forgets the reason it was given when the logout is refused', async () => {
+      const session = manager.login({ ...DEFAULT_LOGIN, label: 'Busy' }, '/mock/lib');
+      gciLogout
+        .mockReturnValueOnce(refused)
+        .mockReturnValueOnce(freed)
+        .mockReturnValueOnce(refused);
+
+      await expect(manager.logout(session.id, false, 'its gem was ended')).rejects.toThrow();
+
+      expect(manager.whyEnded(session.id)).toBeUndefined();
+    });
+
     it('lets a second logout of the session join the first', async () => {
       const session = manager.login({ ...DEFAULT_LOGIN, label: 'Busy' }, '/mock/lib');
       gciLogout.mockReturnValueOnce(refused);
@@ -1462,6 +1475,74 @@ describe('SessionManager', () => {
 
       expect(seen).toEqual({ registered: undefined, call: 'The GemStone session is logged out.' });
       expect(gciTsAbort).not.toHaveBeenCalled();
+    });
+  });
+
+  // Whoever hears a removal may have to tell the user why their unsaved edits
+  // could not be offered for saving.
+  describe('saying why a session ended', () => {
+    it('gives the reason its logout was given, by the time the removal is heard', async () => {
+      const session = manager.login({ ...DEFAULT_LOGIN, label: 'Killed' }, '/mock/lib');
+      let heard: string | undefined;
+      manager.onDidRemoveSession((id) => (heard = manager.whyEnded(id)));
+
+      await manager.logout(session.id, false, 'its gem was ended');
+
+      expect(heard).toBe('its gem was ended');
+    });
+
+    it('gives each session logged out together the same reason', async () => {
+      configValues['sessionMode'] = 'multiple';
+      const a = manager.login({ ...DEFAULT_LOGIN, label: 'A' }, '/mock/lib');
+      const b = manager.login({ ...DEFAULT_LOGIN, label: 'B' }, '/mock/lib');
+      const heard: Record<number, string | undefined> = {};
+      manager.onDidRemoveSession((id) => (heard[id] = manager.whyEnded(id)));
+
+      await manager.logoutAll([a.id, b.id], 'its database is being stopped');
+
+      expect(heard).toEqual({
+        [a.id]: 'its database is being stopped',
+        [b.id]: 'its database is being stopped',
+      });
+    });
+
+    // The Logout command asked about everything first, so there is nothing to explain.
+    it('gives no reason for a logout given none', async () => {
+      const session = manager.login({ ...DEFAULT_LOGIN, label: 'Plain' }, '/mock/lib');
+      let heard: string | undefined = 'unset';
+      manager.onDidRemoveSession((id) => (heard = manager.whyEnded(id)));
+
+      await manager.logout(session.id);
+
+      expect(heard).toBeUndefined();
+    });
+
+    // Only the removal's listeners need it, and a window can log out many sessions.
+    it('forgets the reason once the removal has been heard', async () => {
+      const session = manager.login({ ...DEFAULT_LOGIN, label: 'Killed' }, '/mock/lib');
+
+      await manager.logout(session.id, false, 'its gem was ended');
+
+      expect(manager.whyEnded(session.id)).toBeUndefined();
+    });
+  });
+
+  // A tab VS Code restores after a reload names a session of the window before it,
+  // whose number a new login here can take.
+  describe('telling a session that ended here from one before a reload', () => {
+    it('says a session logged out in this window ended here', async () => {
+      const session = manager.login({ ...DEFAULT_LOGIN, label: 'Done' }, '/mock/lib');
+      expect(manager.endedHere(session.id)).toBe(false);
+
+      await manager.logout(session.id);
+
+      expect(manager.endedHere(session.id)).toBe(true);
+    });
+
+    it('does not claim a session number this window never gave out', () => {
+      const session = manager.login({ ...DEFAULT_LOGIN, label: 'Live' }, '/mock/lib');
+
+      expect(manager.endedHere(session.id + 1)).toBe(false);
     });
   });
 

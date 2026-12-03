@@ -16,8 +16,8 @@ import { forgetSessionAutoCommit } from './autoCommit/autoCommitState';
  *
  * The manager announces a removal only once the logout has freed the session
  * (or found it already gone), so whatever a closing panel still sends it fails
- * at once instead of waiting on the gem. Its `gemstone://` tabs are closed by
- * the stale-tab reaper, which listens for the same removal.
+ * at once instead of waiting on the gem. Its saved `gemstone://` tabs are closed
+ * by the stale-tab reaper, which listens for the same removal.
  */
 export function registerSessionTeardown(
   sessions: Pick<SessionManager, 'onDidRemoveSession'>,

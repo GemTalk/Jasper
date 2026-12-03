@@ -109,7 +109,7 @@ describe('the "stopped run is still running" notice', () => {
       { modal: true },
       LOG_OUT,
     );
-    expect(d.logout).toHaveBeenCalledWith(3);
+    expect(d.logout).toHaveBeenCalledWith(3, 'its run would not stop');
   });
 
   it('offers to log out when Force Stop itself fails, saying why', async () => {
@@ -124,6 +124,16 @@ describe('the "stopped run is still running" notice', () => {
       { modal: true },
       LOG_OUT,
     );
+  });
+
+  it('logs out, saying the run would not stop, when Force Stop itself fails', async () => {
+    pickForceStop(LOG_OUT);
+    const d = deps();
+    d.forceStop.mockRejectedValueOnce(new Error('login failed'));
+
+    await showStillRunning(session, d);
+
+    expect(d.logout).toHaveBeenCalledWith(3, 'its run would not stop');
   });
 
   it('logs nothing out when the logout question is dismissed', async () => {

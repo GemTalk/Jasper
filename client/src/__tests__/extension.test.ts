@@ -559,6 +559,23 @@ describe('deciding a logout', () => {
     expect(vscode.window.showWarningMessage).toHaveBeenCalledTimes(2);
   });
 
+  // Saving compiles on the session: before the stop it would be refused as busy.
+  it('looks for unsaved edits only once the run is stopped', async () => {
+    const m = manager(true);
+    answer(extension.STOP_AND_LOG_OUT, 'Logout Anyway');
+    const steps: string[] = [];
+    m.stopRun.mockImplementation(async () => (steps.push('stop'), false));
+    const unsavedOf = vi.fn(() => (steps.push('look'), { labels: ['Array>>at:'], save: vi.fn() }));
+
+    await extension.decideLogout(session, m, () => false, unsavedOf);
+
+    expect(steps).toEqual(['stop', 'look']);
+    expect(unsavedOf).toHaveBeenCalledWith(session);
+    expect(vi.mocked(vscode.window.showWarningMessage).mock.calls[1][0]).toContain(
+      '1 unsaved edit (Array>>at:)',
+    );
+  });
+
   it('asks nothing more of an idle session than about its changes', async () => {
     const m = manager(false);
 
@@ -566,6 +583,475 @@ describe('deciding a logout', () => {
 
     expect(decided.logOut).toBe(true);
     expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('the Logout command with unsaved edits', () => {
+  beforeEach(() => {
+    vi.mocked(vscode.window.showWarningMessage).mockReset();
+    vi.mocked(vscode.window.showErrorMessage).mockReset();
+  });
+
+  const session = fakeActiveSession({ id: 4, login: DEFAULT_LOGIN });
+  const edit = { document: {} as vscode.TextDocument, label: 'Array>>at:' };
+  function setUp({ runIgnoresStop = false, hasRun = false } = {}) {
+    const steps: string[] = [];
+    const manager = {
+      hasRun: vi.fn(() => hasRun),
+      stopRun: vi.fn(async () => runIgnoresStop),
+      commit: vi.fn(
+        () => (steps.push('commit'), { success: true, err: { number: 0, message: '' } }),
+      ),
+      logout: vi.fn(async () => (steps.push('logout'), true)),
+    };
+    // A saved editor is no longer dirty.
+    const edits = {
+      of: vi.fn(() => (steps.includes('save') ? [] : [edit])),
+      save: vi.fn(async () => (steps.push('save'), undefined)),
+      discard: vi.fn(async () => {
+        steps.push('discard');
+        return async () => void steps.push('restore');
+      }),
+    };
+    return { steps, manager, edits };
+  }
+  const answer = (...choices: (string | undefined)[]) =>
+    choices.forEach((c) =>
+      vi
+        .mocked(vscode.window.showWarningMessage)
+        .mockResolvedValueOnce(c as unknown as vscode.MessageItem),
+    );
+
+  it('saves and commits the edits before logging out, discarding nothing', async () => {
+    const { steps, manager, edits } = setUp();
+    answer(extension.SAVE_COMMIT_AND_LOG_OUT);
+
+    const loggedOut = await extension.logOutAsking(session, manager, () => false, edits);
+
+    expect(loggedOut).toBe(true);
+    expect(steps).toEqual(['save', 'commit', 'logout']);
+    // No reason: the user was asked, so no stranded-edits notice follows.
+    expect(manager.logout).toHaveBeenCalledWith(4, false);
+  });
+
+  // Reverted while the session can still serve the stored source, so the tabs
+  // then close without VS Code's "save?", whose Save could only fail.
+  it('discards the edits, before the logout, when the user logs out anyway', async () => {
+    const { steps, manager, edits } = setUp();
+    answer('Logout Anyway');
+
+    await extension.logOutAsking(session, manager, () => false, edits);
+
+    expect(steps).toEqual(['discard', 'logout']);
+    expect(edits.discard).toHaveBeenCalledWith([edit]);
+    expect(manager.logout).toHaveBeenCalledWith(4, false);
+  });
+
+  // A revert reads the stored source through the session, which the run holds;
+  // the question said the text stays in its tab.
+  it('leaves the edits in their tabs when a run that ignores every stop holds the session', async () => {
+    const { steps, manager, edits } = setUp({ hasRun: true, runIgnoresStop: true });
+    answer(extension.STOP_AND_LOG_OUT, 'Logout Anyway');
+
+    await extension.logOutAsking(session, manager, () => false, edits);
+
+    expect(steps).toEqual(['logout']);
+    expect(manager.logout).toHaveBeenCalledWith(4, true);
+  });
+
+  it('touches nothing when the user cancels', async () => {
+    const { steps, manager, edits } = setUp();
+    answer(undefined);
+
+    const loggedOut = await extension.logOutAsking(session, manager, () => false, edits);
+
+    expect(loggedOut).toBe(false);
+    expect(steps).toEqual([]);
+  });
+
+  it('says why, and keeps the session, when GemStone refuses the logout', async () => {
+    const { manager, edits } = setUp();
+    answer('Logout Anyway');
+    manager.logout.mockRejectedValueOnce(new Error('Session 4 could not be logged out'));
+
+    const loggedOut = await extension.logOutAsking(session, manager, () => false, edits);
+
+    expect(loggedOut).toBe(false);
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+      'Session 4 could not be logged out',
+    );
+  });
+
+  // The session is still open, so the user must not lose the text they chose to discard.
+  it('puts the discarded edits back when GemStone refuses the logout', async () => {
+    const { steps, manager, edits } = setUp();
+    answer('Logout Anyway');
+    manager.logout.mockRejectedValueOnce(new Error('Session 4 could not be logged out'));
+
+    await extension.logOutAsking(session, manager, () => false, edits);
+
+    expect(steps).toEqual(['discard', 'restore']);
+  });
+});
+
+describe('logging out with unsaved edits', () => {
+  beforeEach(() => {
+    vi.mocked(vscode.window.showWarningMessage).mockReset();
+    vi.mocked(vscode.window.showErrorMessage).mockReset();
+  });
+
+  const LABEL = 'DataCurator on gs64stone (localhost)';
+  const ok = () => ({ success: true, err: { number: 0, message: '' } });
+  const pick = (choice: string | undefined) =>
+    vi
+      .mocked(vscode.window.showWarningMessage)
+      .mockResolvedValue(choice as unknown as vscode.MessageItem);
+  const asked = () =>
+    vi.mocked(vscode.window.showWarningMessage).mock.calls[0] as unknown as [
+      string,
+      { detail: string },
+      ...string[],
+    ];
+  function unsaved(labels: string[], failsOn?: string) {
+    const steps: string[] = [];
+    return {
+      steps,
+      prompt: {
+        labels,
+        save: vi.fn(async () => {
+          steps.push('save');
+          return failsOn;
+        }),
+      },
+    };
+  }
+
+  // Saving only compiles into the session; the logout would discard it uncommitted.
+  it('asks even when the transaction is clean, naming the unsaved edits', async () => {
+    pick('Logout Anyway');
+    const { prompt } = unsaved(['Array>>at:', 'Account comment']);
+
+    await extension.confirmLogoutWithUncommittedChanges(
+      3,
+      LABEL,
+      false,
+      vi.fn(),
+      true,
+      false,
+      prompt,
+    );
+
+    const [title, options, ...buttons] = asked();
+    expect(title).toBe('Session 3 has 2 unsaved edits (Array>>at:, Account comment).');
+    expect(options.detail).toContain('Logging out discards them.');
+    expect(buttons).toEqual([extension.SAVE_COMMIT_AND_LOG_OUT, 'Logout Anyway']);
+  });
+
+  it('speaks of a single unsaved edit as "it"', async () => {
+    pick('Logout Anyway');
+    const { prompt } = unsaved(['Array>>at:']);
+
+    await extension.confirmLogoutWithUncommittedChanges(
+      3,
+      LABEL,
+      false,
+      vi.fn(),
+      true,
+      false,
+      prompt,
+    );
+
+    expect(asked()[1].detail).toBe(
+      'Logging out discards it. Save and commit first to keep your work.',
+    );
+  });
+
+  it('speaks of a single unsaved edit as "it" when a run holds the session', async () => {
+    pick('Logout Anyway');
+    const { prompt } = unsaved(['Array>>at:']);
+
+    await extension.confirmLogoutWithUncommittedChanges(
+      3,
+      LABEL,
+      undefined,
+      vi.fn(),
+      true,
+      true,
+      prompt,
+    );
+
+    expect(asked()[1].detail).toBe(
+      'Its run ignored every stop and still holds the session, so its edit cannot be saved ' +
+        'or committed. Its text stays in its tab after logging out, to copy if you want to ' +
+        'keep it; any uncommitted work is discarded.',
+    );
+  });
+
+  it('speaks of a single unsaved edit in the singular when the commit state is unknown', async () => {
+    pick(undefined);
+    const { prompt } = unsaved(['Array>>at:']);
+
+    await extension.confirmLogoutWithUncommittedChanges(
+      3,
+      LABEL,
+      undefined,
+      vi.fn(),
+      true,
+      false,
+      prompt,
+    );
+
+    expect(asked()[1].detail).toMatch(/^Logging out discards the unsaved edit, and may discard/);
+  });
+
+  it('names both losses when there are uncommitted changes as well', async () => {
+    pick(undefined);
+    const { prompt } = unsaved(['Array>>at:']);
+
+    await extension.confirmLogoutWithUncommittedChanges(
+      3,
+      LABEL,
+      true,
+      vi.fn(),
+      true,
+      false,
+      prompt,
+    );
+
+    expect(asked()[0]).toBe('Session 3 has uncommitted changes and 1 unsaved edit (Array>>at:).');
+  });
+
+  it('says the uncommitted changes are uncertain when the commit state could not be read', async () => {
+    pick(undefined);
+    const { prompt } = unsaved(['Array>>at:']);
+
+    await extension.confirmLogoutWithUncommittedChanges(
+      3,
+      LABEL,
+      undefined,
+      vi.fn(),
+      true,
+      false,
+      prompt,
+    );
+
+    const [title, options] = asked();
+    expect(title).toBe(
+      'Session 3 has 1 unsaved edit (Array>>at:) and may have uncommitted changes.',
+    );
+    expect(options.detail).toBe(
+      'Logging out discards the unsaved edit, and may discard uncommitted work: its commit ' +
+        'state could not be checked. Save and commit first to keep your work.',
+    );
+  });
+
+  it('saves, then commits, then logs out', async () => {
+    pick(extension.SAVE_COMMIT_AND_LOG_OUT);
+    const { prompt, steps } = unsaved(['Array>>at:']);
+    const commit = vi.fn(() => (steps.push('commit'), ok()));
+
+    const decision = await extension.confirmLogoutWithUncommittedChanges(
+      3,
+      LABEL,
+      false,
+      commit,
+      true,
+      false,
+      prompt,
+    );
+
+    expect(decision).toBe('proceed');
+    expect(steps).toEqual(['save', 'commit']);
+    expect(commit).toHaveBeenCalledWith(3);
+  });
+
+  it('stays logged in, and commits nothing, when an edit does not save', async () => {
+    pick(extension.SAVE_COMMIT_AND_LOG_OUT);
+    const { prompt } = unsaved(
+      ['Account class definition', 'Array>>at:'],
+      'Account class definition',
+    );
+    const commit = vi.fn(ok);
+
+    const decision = await extension.confirmLogoutWithUncommittedChanges(
+      3,
+      LABEL,
+      true,
+      commit,
+      true,
+      false,
+      prompt,
+    );
+
+    expect(decision).toBe('cancel');
+    expect(commit).not.toHaveBeenCalled();
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+      `Session 3 — ${LABEL}: Account class definition could not be saved, so nothing was ` +
+        'committed. Not logging out.',
+    );
+  });
+
+  // The edits before the failing one compiled, so their tabs look saved; only a commit keeps them.
+  it('names the edits that saved but were not committed when a later one does not compile', async () => {
+    pick(extension.SAVE_COMMIT_AND_LOG_OUT);
+    const { prompt } = unsaved(
+      ['Account class definition', 'Account comment', 'Array>>at:'],
+      'Array>>at:',
+    );
+
+    await extension.confirmLogoutWithUncommittedChanges(
+      3,
+      LABEL,
+      true,
+      vi.fn(ok),
+      true,
+      false,
+      prompt,
+    );
+
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+      `Session 3 — ${LABEL}: Array>>at: could not be saved, so nothing was committed. ` +
+        'Account class definition and Account comment did save, but are not committed. ' +
+        'Not logging out.',
+    );
+  });
+
+  it('stays logged in when the commit after saving is refused', async () => {
+    pick(extension.SAVE_COMMIT_AND_LOG_OUT);
+    const { prompt } = unsaved(['Array>>at:']);
+    const commit = vi.fn(() => ({
+      success: false,
+      err: { number: 4001, message: 'no privilege' },
+    }));
+
+    const decision = await extension.confirmLogoutWithUncommittedChanges(
+      3,
+      LABEL,
+      false,
+      commit,
+      true,
+      false,
+      prompt,
+    );
+
+    expect(decision).toBe('cancel');
+    expect(vi.mocked(vscode.window.showErrorMessage).mock.calls[0][0]).toContain(
+      'Not logging out.',
+    );
+  });
+
+  it('stays logged in, saying why, when the commit after saving throws', async () => {
+    pick(extension.SAVE_COMMIT_AND_LOG_OUT);
+    const { prompt } = unsaved(['Array>>at:']);
+    const commit = vi.fn(() => {
+      throw new Error('Session not found');
+    });
+
+    const decision = await extension.confirmLogoutWithUncommittedChanges(
+      3,
+      LABEL,
+      false,
+      commit,
+      true,
+      false,
+      prompt,
+    );
+
+    expect(decision).toBe('cancel');
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+      `Session 3 — ${LABEL}: Commit failed — Session not found. Not logging out.`,
+    );
+  });
+
+  it('neither saves nor commits when the user logs out anyway', async () => {
+    pick('Logout Anyway');
+    const { prompt } = unsaved(['Array>>at:']);
+    const commit = vi.fn(ok);
+
+    const decision = await extension.confirmLogoutWithUncommittedChanges(
+      3,
+      LABEL,
+      true,
+      commit,
+      true,
+      false,
+      prompt,
+    );
+
+    expect(decision).toBe('proceed');
+    expect(prompt.save).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  it('cancels, saving nothing, when the user dismisses the question', async () => {
+    pick(undefined);
+    const { prompt } = unsaved(['Array>>at:']);
+
+    const decision = await extension.confirmLogoutWithUncommittedChanges(
+      3,
+      LABEL,
+      false,
+      vi.fn(),
+      true,
+      false,
+      prompt,
+    );
+
+    expect(decision).toBe('cancel');
+    expect(prompt.save).not.toHaveBeenCalled();
+  });
+
+  // Saving compiles on the session, which the run still holds.
+  it('offers no save when a run that ignores every stop holds the session', async () => {
+    pick('Logout Anyway');
+    const { prompt } = unsaved(['Array>>at:']);
+
+    await extension.confirmLogoutWithUncommittedChanges(
+      3,
+      LABEL,
+      undefined,
+      vi.fn(),
+      true,
+      true,
+      prompt,
+    );
+
+    const [, options, ...buttons] = asked();
+    expect(buttons).toEqual(['Logout Anyway']);
+    expect(options.detail).toContain('cannot be saved or committed');
+    expect(options.detail).toContain('Its text stays in its tab');
+    expect(prompt.save).not.toHaveBeenCalled();
+  });
+
+  // Saved but uncommittable is still lost at logout, so Save would only mislead.
+  it('offers no save to a session that is not in a transaction', async () => {
+    pick('Logout Anyway');
+    const { prompt } = unsaved(['Array>>at:']);
+
+    await extension.confirmLogoutWithUncommittedChanges(
+      3,
+      LABEL,
+      false,
+      vi.fn(),
+      false,
+      false,
+      prompt,
+    );
+
+    const [, options, ...buttons] = asked();
+    expect(buttons).toEqual(['Logout Anyway']);
+    expect(options.detail).toContain('not in a transaction');
+  });
+
+  it('keeps the plain Commit & Logout button when nothing is unsaved', async () => {
+    pick(undefined);
+
+    await extension.confirmLogoutWithUncommittedChanges(3, LABEL, true, vi.fn(), true, false, {
+      labels: [],
+      save: vi.fn(),
+    });
+
+    expect(asked().slice(2)).toEqual(['Commit & Logout', 'Logout Anyway']);
   });
 });
 
