@@ -259,16 +259,6 @@ const setWorkspaceFolders = (paths: string[] | null) => {
 const MIRROR_SETTING_LINK =
   '[gemstone.mirrorFolder](command:workbench.action.openSettings?%5B%22gemstone.mirrorFolder%22%5D)';
 
-function fakeMemento() {
-  const values = new Map<string, unknown>();
-  return {
-    get: <T>(key: string): T | undefined => values.get(key) as T | undefined,
-    update: async (key: string, value: unknown) => {
-      values.set(key, value);
-    },
-  };
-}
-
 // Holds the first write of one class file until release(), so a sync stays mid-write while
 // a test asks for more work. `reached` settles once that write has begun.
 function holdFirstWriteOf(fileName: string) {
@@ -330,7 +320,7 @@ describe('ExportManager (incremental sync)', () => {
     workspaceDir = path.join(tmpDir, 'workspace');
     fs.mkdirSync(workspaceDir);
     setWorkspaceFolders([workspaceDir]);
-    manager = new ExportManager({ defaultMirrorDir: mirrorDir, memento: fakeMemento() });
+    manager = new ExportManager({ defaultMirrorDir: mirrorDir });
   });
 
   afterEach(() => {
@@ -438,13 +428,6 @@ describe('ExportManager (incremental sync)', () => {
       setConfig('mirrorFolder', custom);
       expect(root(createMockSession())).toBe(
         path.join(custom, 'localhost', 'gs64stone', 'DataCurator'),
-      );
-    });
-
-    it('no longer reads the retired exportPath setting', () => {
-      setConfig('exportPath', '{workspaceRoot}/smalltalk/{dictName}');
-      expect(root(createMockSession())).toBe(
-        path.join(mirrorDir, 'localhost', 'gs64stone', 'DataCurator'),
       );
     });
   });
@@ -685,27 +668,6 @@ describe('ExportManager (incremental sync)', () => {
       await manager.exportSession(createMockSession(), true);
       expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
       expect(fs.existsSync(path.join(workspaceDir, '.gemstone'))).toBe(true);
-    });
-  });
-
-  describe('retired exportPath setting', () => {
-    const retiredCalls = () =>
-      (
-        vscode.window.showInformationMessage as unknown as { mock: { calls: unknown[][] } }
-      ).mock.calls.filter((c) => String(c[0]).includes('gemstone.exportPath'));
-
-    it('says once that the old value is no longer used', async () => {
-      setConfig('exportPath', '{workspaceRoot}/smalltalk/{dictName}');
-      const session = createMockSession();
-      await manager.exportSession(session, true);
-      await manager.refreshSession(session);
-      expect(retiredCalls()).toHaveLength(1);
-      expect(retiredCalls()[0][0]).toContain(MIRROR_SETTING_LINK);
-    });
-
-    it('says nothing when exportPath was never set', async () => {
-      await manager.exportSession(createMockSession(), true);
-      expect(retiredCalls()).toHaveLength(0);
     });
   });
 
@@ -1448,12 +1410,6 @@ describe('ExportManager (incremental sync)', () => {
       const text = s.markdownDescription ?? s.description ?? '';
       expect(text).not.toMatch(/\{\w+\}/);
       expect(text).not.toContain('Go to Definition');
-    });
-
-    it('marks exportPath as no longer used, pointing at mirrorFolder', () => {
-      expect(settings()['gemstone.exportPath'].markdownDeprecationMessage).toContain(
-        'gemstone.mirrorFolder',
-      );
     });
   });
 });

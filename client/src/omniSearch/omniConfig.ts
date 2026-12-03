@@ -16,6 +16,14 @@ export interface ConfigLike {
 const MATCH_MODES: readonly MatchMode[] = ['fuzzy', 'substring', 'prefix'];
 const ALL_CATEGORY_IDS: readonly OmniCategoryId[] = OMNI_CATEGORIES.map((c) => c.id);
 
+/** Settings is not in the `categories` setting: it is always on. It costs nothing to run and never
+ *  joins All, and a `categories` list saved before it existed would otherwise hide it for good. */
+const SETTABLE_CATEGORY_IDS = ALL_CATEGORY_IDS.filter((id) => id !== 'settings');
+
+function withSettings(ids: readonly OmniCategoryId[]): OmniCategoryId[] {
+  return ALL_CATEGORY_IDS.filter((id) => id === 'settings' || ids.includes(id));
+}
+
 export const OMNI_DEFAULTS: OmniConfig = {
   matchMode: 'fuzzy',
   caseSensitive: false,
@@ -57,11 +65,12 @@ export function readOmniConfig(cfg: ConfigLike): OmniConfig {
     ? (rawMode as MatchMode)
     : OMNI_DEFAULTS.matchMode;
 
-  const rawCats = cfg.get<string[]>('categories', [...ALL_CATEGORY_IDS]);
+  const rawCats = cfg.get<string[]>('categories', [...SETTABLE_CATEGORY_IDS]);
   // Keep only known ids, preserve the canonical display order, and never end up empty.
-  const enabledCategories = ALL_CATEGORY_IDS.filter(
+  const chosen = SETTABLE_CATEGORY_IDS.filter(
     (id) => Array.isArray(rawCats) && rawCats.includes(id),
   );
+  const enabledCategories = withSettings(chosen.length > 0 ? chosen : [...SETTABLE_CATEGORY_IDS]);
 
   // Which categories start out held back from the "All" fan-out. Unknown ids are dropped, and an
   // `explicitOnly` id is ignored rather than honoured — those are never in "All" to begin with, so
@@ -76,8 +85,7 @@ export function readOmniConfig(cfg: ConfigLike): OmniConfig {
     matchMode,
     caseSensitive: cfg.get<boolean>('caseSensitive', OMNI_DEFAULTS.caseSensitive) === true,
     regex: cfg.get<boolean>('regex', OMNI_DEFAULTS.regex) === true,
-    enabledCategories:
-      enabledCategories.length > 0 ? enabledCategories : [...OMNI_DEFAULTS.enabledCategories],
+    enabledCategories,
     maxResultsPerCategory: clampInt(
       cfg.get<number>('maxResultsPerCategory', OMNI_DEFAULTS.maxResultsPerCategory),
       1,
