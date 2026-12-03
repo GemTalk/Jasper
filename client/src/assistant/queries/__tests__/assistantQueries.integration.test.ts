@@ -93,16 +93,19 @@ describe("the assistant's queries (integration)", () => {
   it('finds each step of a trail where it is defined, and leaves out one that is not there', () => {
     const steps = [
       { className: 'OrderedCollection', selector: 'add:', note: 'adds at the end' },
-      { className: 'Set', selector: 'printString', note: 'inherited from Object' },
+      { className: 'Set', selector: 'printString', note: 'inherited' },
       { className: 'Set', selector: 'noSuchSelectorHere', note: 'not there' },
     ];
+    // Where Set inherits printString from differs by release (Object, or Collection on 3.7.5).
+    const definer = execute(`(Set whichClassIncludesSelector: #printString) name asString`);
 
     const { found, missing } = matchTrail(steps, trailMethods(execute, steps));
 
     expect(found.map((s) => `${s.method.className}>>${s.method.selector}`)).toEqual([
       'OrderedCollection>>add:',
-      'Object>>printString',
+      `${definer}>>printString`,
     ]);
+    expect(definer).not.toBe('Set');
     expect(missing.map((s) => s.selector)).toEqual(['noSuchSelectorHere']);
   });
 

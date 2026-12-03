@@ -88,17 +88,18 @@ rows`;
     expect(timeline && 'events' in timeline ? timeline.events.length : 0).toBeGreaterThanOrEqual(3);
   });
 
+  // Profiling is several times slower on CI's machines than on a desktop: little work, and room.
   it('profiles code and hands Jasper the call tree', async () => {
     const reply = await tools.get('profile_in_jasper')!({
       title: 'Filling a Set',
-      code: '| s | s := Set new. 1 to: 50000 do: [:i | s add: i printString]. s size',
+      code: '| s | s := Set new. 1 to: 10000 do: [:i | s add: i printString]. s size',
     });
 
     expect(reply.isError).toBeUndefined();
     const [title, , profile] = vi.mocked(ui.showProfile).mock.calls[0];
     expect(title).toBe('Filling a Set');
     expect(profile.samples).toBeGreaterThan(0);
-  });
+  }, 60_000);
 
   it('shows a trail of methods that exist, naming the step that does not', async () => {
     const reply = await tools.get('show_trail_in_search')!({

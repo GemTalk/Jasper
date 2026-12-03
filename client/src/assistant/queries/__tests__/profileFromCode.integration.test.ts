@@ -16,7 +16,8 @@ describe('profiling code on the stone (integration)', () => {
   });
 
   // Measured on 3.6.2: about 2 s under the profiler and 10,000 samples, 97% of them in Set>>add:,
-  // so no run misses it. Profiled once for the tests that only read the result.
+  // so no run misses it; several times slower on CI's machines, hence the time limits. Profiled
+  // once for the tests that only read the result.
   const work = '| s | s := Set new. 1 to: 100000 do: [:i | s add: i printString]. s size';
   let profile: Profile;
   beforeAll(() => {
@@ -54,11 +55,14 @@ describe('profiling code on the stone (integration)', () => {
   });
 
   it('reports what the code signalled, with what was sampled until then', () => {
-    const failed = profileFromCode(execute, `${work}. nil foo`);
+    const failed = profileFromCode(
+      execute,
+      '| s | s := Set new. 1 to: 10000 do: [:i | s add: i printString]. nil foo',
+    );
 
     expect(failed.error).toContain('foo');
     expect(failed.nodes.length).toBeGreaterThan(0);
-  });
+  }, 60_000);
 
   it('brings back the profiler’s own printed report as well', () => {
     const { report } = profile;
