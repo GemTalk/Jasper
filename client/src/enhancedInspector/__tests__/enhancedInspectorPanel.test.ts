@@ -838,13 +838,13 @@ describe('a row you can drill into', () => {
     return Array.from(page.document.querySelectorAll('.ei-table tr[data-nodeid="1"] td'));
   }
 
-  it('shows a pointer over every cell, not a text caret', () => {
+  it('shows the arrow over every cell, not a text caret', () => {
     const page = servedPageShowingItems();
 
     const cells = cellsOfFirstRow(page);
 
     expect(cells).toHaveLength(2);
-    for (const td of cells) expect(page.window.getComputedStyle(td).cursor).toBe('pointer');
+    for (const td of cells) expect(page.window.getComputedStyle(td).cursor).toBe('default');
   });
 
   it('highlights under the mouse', () => {
@@ -863,7 +863,7 @@ describe('a row you can drill into', () => {
     expect(page.window.getComputedStyle(th).cursor).not.toBe('pointer');
   });
 
-  it('shows a pointer on the rows a tree view opens beneath a row', () => {
+  it('shows the arrow on the rows a tree view opens beneath a row', () => {
     vi.mocked(queries.fetchEnhancedInspectorTreeChildren).mockReturnValue(
       JSON.stringify([
         { nodeId: 7, nodeValue: { columnValues: [{ itemText: 'a' }, { itemText: 'b' }] } },
@@ -879,7 +879,7 @@ describe('a row you can drill into', () => {
 
     const child = page.document.querySelector('.ei-table tr[data-path="[1,7]"]')!;
     for (const td of Array.from(child.querySelectorAll('td'))) {
-      expect(page.window.getComputedStyle(td).cursor).toBe('pointer');
+      expect(page.window.getComputedStyle(td).cursor).toBe('default');
     }
   });
 });

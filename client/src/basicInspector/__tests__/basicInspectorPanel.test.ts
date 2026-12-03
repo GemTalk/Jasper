@@ -2132,13 +2132,13 @@ describe('a row you can drill into', () => {
     return Array.from(page.document.querySelectorAll('table.rows tr[data-row="0"] td'));
   }
 
-  it('shows a pointer over every cell, not a text caret', () => {
+  it('shows the arrow over every cell, not a text caret', () => {
     const page = servedPageShowingSlots();
 
     const cells = cellsOfFirstRow(page);
 
     expect(cells.length).toBeGreaterThan(0);
-    for (const td of cells) expect(page.window.getComputedStyle(td).cursor).toBe('pointer');
+    for (const td of cells) expect(page.window.getComputedStyle(td).cursor).toBe('default');
   });
 
   it('highlights under the mouse', () => {

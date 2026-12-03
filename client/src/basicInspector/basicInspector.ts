@@ -1499,8 +1499,9 @@ export class BasicInspector {
       padding: 2px 6px; border-bottom: 1px solid var(--vscode-list-hoverBackground);
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 0;
     }
-    /* Every row drills in on double-click; the pointer says so. */
-    table.rows tr[data-row] td { cursor: pointer; }
+    /* Rows drill in on double-click, so they read as list rows, not text: arrow plus hover
+       highlight. Not a hand, which would promise a single click. */
+    table.rows tr[data-row] td { cursor: default; }
     table.rows tr:hover td { background: var(--vscode-list-hoverBackground); }
     /* In several themes the hover and inactive-selection greys are near twins, so a row under the
        pointer passed for selected. Webviews get no High Contrast selection outline from VS Code,
@@ -1530,7 +1531,7 @@ export class BasicInspector {
     .load-more-row td { padding: 4px 8px; color: var(--vscode-textLink-foreground); cursor: pointer; font-style: italic; }
     .load-more-row:hover td { text-decoration: underline; }
     .row-editor {
-      /* It would otherwise inherit the row's pointer. */
+      /* It would otherwise inherit the row's arrow. */
       cursor: text;
       width: 100%; font-family: var(--vscode-editor-font-family);
       font-size: var(--vscode-editor-font-size);
