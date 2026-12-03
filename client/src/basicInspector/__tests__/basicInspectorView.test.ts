@@ -36,6 +36,10 @@ interface Header {
   isDictionary: boolean;
   printString: string;
   sizeUnit: string;
+  writable?: boolean;
+  addKind?: '' | 'element' | 'entry';
+  removeKind?: '' | 'index' | 'element' | 'key';
+  committed?: boolean;
 }
 
 interface Tab {
@@ -51,6 +55,7 @@ interface Row {
   index: number;
   keyOop?: string;
   revertible?: boolean;
+  revertsAdd?: boolean;
   definingClass?: string;
 }
 
@@ -222,6 +227,20 @@ describe('which tabs an object gets', () => {
   it('offers items only when the object holds elements', () => {
     expect(ids(header({ itemCount: 12 }))).toContain('items');
     expect(ids(header({ itemCount: 0 }))).not.toContain('items');
+  });
+
+  it('offers items on an empty collection that can grow, so there is somewhere to add', () => {
+    expect(ids(header({ itemCount: 0, addKind: 'element' }))).toContain('items');
+    expect(ids(header({ itemCount: 0, addKind: 'element', writable: false }))).not.toContain(
+      'items',
+    );
+  });
+
+  it('offers entries on an empty dictionary the user may change', () => {
+    const dict = { isDictionary: true, entryCount: 0, addKind: 'entry' as const };
+
+    expect(ids(header(dict))).toContain('entries');
+    expect(ids(header({ ...dict, writable: false }))).not.toContain('entries');
   });
 
   it('offers entries rather than items for a dictionary', () => {
@@ -400,7 +419,7 @@ describe('ordering the slots', () => {
     const col = openSlots();
 
     expect(col.el.contentPane.querySelector('th[data-slot-sort]')).not.toBeNull();
-    expect(col.el.contentPane.querySelector('.toolbar')).toBeNull();
+    expect(col.el.contentPane.querySelector('.toolbar [data-slot-sort]')).toBeNull();
   });
 });
 
@@ -928,6 +947,28 @@ describe('editing a value', () => {
     expect(sent('diveHere')).toHaveLength(0);
   });
 
+  it('prints the object again after an edit, rather than show its print from before', () => {
+    const col = openRoot({ namedSize: 1 });
+    sendRows(0, 'slots', [row()]);
+    openTab(col, 'print');
+    tabReply({ command: 'tabData', columnId: 0, tab: 'print', from: 1, text: 'an Account (42)' });
+    openTab(col, 'slots');
+    openEditor(col)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+
+    view.handleHostMessage({
+      command: 'setSlotResult',
+      oop: '100',
+      columnId: 0,
+      ok: true,
+      header: header({ namedSize: 1, printString: 'an Account (84)' }),
+    });
+    const printFetches = sent('fetchTab').filter((m) => m.tab === 'print').length;
+    openTab(col, 'print');
+
+    expect(sent('fetchTab').filter((m) => m.tab === 'print')).toHaveLength(printFetches + 1);
+    expect(col.el.root.querySelector<HTMLElement>('.obj-label')!.title).toBe('an Account (84)');
+  });
+
   it('shows the written value with a way back to the original', () => {
     const col = openRoot({ itemCount: 3 });
     sendRows(0, 'items', [row({ label: '[1]', value: '$a', className: 'Character' })]);
@@ -936,7 +977,7 @@ describe('editing a value', () => {
       .dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
     openEditor(col)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
 
-    view.handleHostMessage({ command: 'setSlotResult', columnId: 0, ok: true });
+    view.handleHostMessage({ command: 'setSlotResult', oop: '100', columnId: 0, ok: true });
     sendRows(0, 'items', [
       row({ label: '[1]', value: '$b', className: 'Character', revertible: true }),
     ]);
@@ -959,7 +1000,7 @@ describe('editing a value', () => {
     input.value = '42';
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
 
-    view.handleHostMessage({ command: 'setSlotResult', columnId: 0, ok: true });
+    view.handleHostMessage({ command: 'setSlotResult', oop: '100', columnId: 0, ok: true });
     sendRows(0, 'items', rows);
 
     expect((col.el.contentPane.querySelector('.table-wrap') as HTMLElement).scrollTop).toBe(900);
@@ -979,6 +1020,7 @@ describe('editing a value', () => {
 
     view.handleHostMessage({
       command: 'setSlotResult',
+      oop: '100',
       columnId: 0,
       ok: false,
       error: 'doesNotUnderstand',
@@ -1028,7 +1070,7 @@ describe('editing a value', () => {
     sendRows(0, 'slots', [row()]);
     const before = sent('fetchTab').length;
 
-    view.handleHostMessage({ command: 'setSlotResult', columnId: 0, ok: true });
+    view.handleHostMessage({ command: 'setSlotResult', oop: '100', columnId: 0, ok: true });
 
     expect(sent('fetchTab').length).toBe(before + 1);
   });
@@ -1050,7 +1092,7 @@ describe('editing a value', () => {
       2,
     );
 
-    view.handleHostMessage({ command: 'setSlotResult', columnId: 0, ok: true });
+    view.handleHostMessage({ command: 'setSlotResult', oop: '100', columnId: 0, ok: true });
 
     expect(sent('fetchTab').at(-1)).toMatchObject({ tab: 'items', from: 1, through: 300 });
   });
@@ -1059,7 +1101,7 @@ describe('editing a value', () => {
     openRoot({ itemCount: 500 });
     sendRows(0, 'items', [row({ label: '[1]' })]);
 
-    view.handleHostMessage({ command: 'setSlotResult', columnId: 0, ok: true });
+    view.handleHostMessage({ command: 'setSlotResult', oop: '100', columnId: 0, ok: true });
 
     expect(sent('fetchTab').at(-1)).toMatchObject({ tab: 'items', from: 1, through: 1 });
   });
@@ -1071,6 +1113,7 @@ describe('editing a value', () => {
 
     view.handleHostMessage({
       command: 'setSlotResult',
+      oop: '100',
       columnId: 0,
       ok: false,
       error: 'doesNotUnderstand',
@@ -2303,5 +2346,983 @@ describe('closing a column', () => {
 
     expect(sent('closePanel')).toHaveLength(0);
     expect(view.columns.columns.map((c) => c.id)).toEqual([1]);
+  });
+});
+
+describe('changing what a collection holds', () => {
+  const COLLECTION: Partial<Header> = {
+    className: 'OrderedCollection',
+    itemCount: 2,
+    addKind: 'element',
+    removeKind: 'index',
+    writable: true,
+  };
+  const DICTIONARY: Partial<Header> = {
+    className: 'Dictionary',
+    isDictionary: true,
+    entryCount: 1,
+    addKind: 'entry',
+    removeKind: 'key',
+    writable: true,
+  };
+  const items = [
+    row({ label: '[1]', value: '10', oop: '901', index: 1 }),
+    row({ label: '[2]', value: '20', oop: '902', index: 2 }),
+  ];
+
+  beforeEach(() => {
+    document
+      .getElementById('ctx')!
+      .insertAdjacentHTML(
+        'beforeend',
+        '<div class="ctx-item" data-action="edit"></div>' +
+          '<div class="ctx-item" data-action="remove"></div>',
+      );
+  });
+
+  function clickAdd(col: Column) {
+    col.el.contentPane.querySelector<HTMLElement>('[data-add]')!.click();
+  }
+
+  const valueBox = (col: Column) =>
+    col.el.contentPane.querySelector<HTMLTextAreaElement>('.add-value');
+  const keyBox = (col: Column) => col.el.contentPane.querySelector<HTMLInputElement>('.add-key');
+  const press = (el: HTMLElement, key: string, shiftKey = false) =>
+    el.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey, bubbles: true }));
+
+  function rightClickRow(col: Column, index: number) {
+    col.el.contentPane
+      .querySelector(`tr[data-row="${index}"]`)!
+      .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+  }
+
+  const menuItem = (action: string) =>
+    document.querySelector<HTMLElement>(`#ctx [data-action="${action}"]`)!;
+
+  it('offers Add on a collection that can grow', () => {
+    const col = openRoot(COLLECTION);
+    sendRows(0, 'items', items);
+
+    expect(col.el.contentPane.querySelector('[data-add]')).not.toBeNull();
+  });
+
+  it('offers Add on an empty collection, which has no rows to right-click', () => {
+    const col = openRoot({ ...COLLECTION, itemCount: 0 });
+    sendRows(0, 'items', []);
+
+    expect(col.el.contentPane.querySelector('[data-add]')).not.toBeNull();
+  });
+
+  it('sends the typed expression for the stone to evaluate and add', () => {
+    const col = openRoot(COLLECTION);
+    sendRows(0, 'items', items);
+    clickAdd(col);
+
+    valueBox(col)!.value = 'self size + 1';
+    press(valueBox(col)!, 'Enter');
+
+    expect(sent('addElement').at(-1)).toMatchObject({
+      columnId: 0,
+      oop: '100',
+      expression: 'self size + 1',
+    });
+  });
+
+  it('adds once, however often Enter is pressed while the add waits its turn', () => {
+    const col = openRoot(COLLECTION);
+    sendRows(0, 'items', items);
+    clickAdd(col);
+    valueBox(col)!.value = '1';
+
+    press(valueBox(col)!, 'Enter');
+    press(valueBox(col)!, 'Enter');
+
+    expect(sent('addElement')).toHaveLength(1);
+  });
+
+  it('lets an add the stone refused be sent again', () => {
+    const col = openRoot(COLLECTION);
+    sendRows(0, 'items', items);
+    clickAdd(col);
+    valueBox(col)!.value = '1';
+    press(valueBox(col)!, 'Enter');
+    view.handleHostMessage({
+      command: 'structureResult',
+      oop: '100',
+      columnId: 0,
+      ok: false,
+      error: 'Session is busy',
+    });
+
+    press(valueBox(col)!, 'Enter');
+
+    expect(sent('addElement')).toHaveLength(2);
+  });
+
+  it('ignores a change that lands after the column moved on to another object', () => {
+    const col = openRoot(COLLECTION);
+    sendRows(0, 'items', items);
+    view.handleHostMessage({
+      command: 'replaceColumn',
+      columnId: 0,
+      oop: '200',
+      label: 'anAccount',
+      remember: true,
+      header: header(),
+    });
+
+    view.handleHostMessage({
+      command: 'structureResult',
+      oop: '100',
+      columnId: 0,
+      ok: true,
+      header: header({ ...COLLECTION, itemCount: 9 }),
+    });
+    view.handleHostMessage({
+      command: 'setSlotResult',
+      oop: '100',
+      columnId: 0,
+      ok: true,
+      header: header({ ...COLLECTION, itemCount: 9 }),
+    });
+
+    expect(col.oop).toBe('200');
+    expect((col as unknown as { header: Header }).header.className).toBe('Account');
+  });
+
+  it('stays at the same place in the table once a Remove lands', () => {
+    const col = openRoot({ ...COLLECTION, itemCount: 500 });
+    const rows = Array.from({ length: 200 }, (_, i) => row({ label: `[${i + 1}]`, index: i + 1 }));
+    sendRows(0, 'items', rows);
+    (col.el.contentPane.querySelector('.table-wrap') as HTMLElement).scrollTop = 900;
+    rightClickRow(col, 5);
+    menuItem('remove').click();
+
+    view.handleHostMessage({
+      command: 'structureResult',
+      oop: '100',
+      columnId: 0,
+      ok: true,
+      header: header({ ...COLLECTION, itemCount: 499 }),
+    });
+    sendRows(0, 'items', rows.slice(1));
+
+    expect((col.el.contentPane.querySelector('.table-wrap') as HTMLElement).scrollTop).toBe(900);
+    expect(col.el.contentPane.querySelector('tr.selected')).toBeNull();
+  });
+
+  it('starts a later tab switch at the top when a Remove was cancelled', () => {
+    const col = openRoot({ ...COLLECTION, namedSize: 2, itemCount: 500 });
+    sendRows(0, 'slots', [row()]);
+    openTab(col, 'items');
+    sendRows(
+      0,
+      'items',
+      Array.from({ length: 200 }, (_, i) => row({ label: `[${i + 1}]`, index: i + 1 })),
+    );
+    (col.el.contentPane.querySelector('.table-wrap') as HTMLElement).scrollTop = 900;
+    rightClickRow(col, 5);
+    menuItem('remove').click();
+
+    // The Slots rows are already read, so the switch draws them straight away.
+    openTab(col, 'slots');
+
+    expect(sent('removeRow')).toHaveLength(1);
+    expect((col.el.contentPane.querySelector('.table-wrap') as HTMLElement).scrollTop).toBe(0);
+  });
+
+  it('starts a new line on Shift+Enter, so an expression can run over several lines', () => {
+    const col = openRoot(COLLECTION);
+    sendRows(0, 'items', items);
+    clickAdd(col);
+    valueBox(col)!.value = '| a |';
+    valueBox(col)!.dispatchEvent(new Event('input'));
+
+    press(valueBox(col)!, 'Enter', true);
+
+    expect(sent('addElement')).toHaveLength(0);
+    expect(valueBox(col)).not.toBeNull();
+  });
+
+  it('keeps the typed expression, and says why, when the stone rejects it', () => {
+    const col = openRoot(COLLECTION);
+    sendRows(0, 'items', items);
+    clickAdd(col);
+    valueBox(col)!.value = 'self +';
+    press(valueBox(col)!, 'Enter');
+
+    view.handleHostMessage({
+      command: 'structureResult',
+      oop: '100',
+      columnId: 0,
+      ok: false,
+      error: 'expected an expression',
+    });
+
+    expect(valueBox(col)!.value).toBe('self +');
+    expect(col.el.contentPane.querySelector('.edit-error')!.textContent).toContain(
+      'expected an expression',
+    );
+  });
+
+  it('closes the editor on Escape without adding anything', () => {
+    const col = openRoot(COLLECTION);
+    sendRows(0, 'items', items);
+    clickAdd(col);
+
+    press(valueBox(col)!, 'Escape');
+
+    expect(valueBox(col)).toBeNull();
+    expect(sent('addElement')).toHaveLength(0);
+  });
+
+  it('asks for a key and a value on a dictionary, and sends both', () => {
+    const col = openRoot(DICTIONARY);
+    sendRows(0, 'entries', [row({ label: '#a', keyOop: '4242', index: 0 })]);
+    clickAdd(col);
+
+    keyBox(col)!.value = '#rate';
+    valueBox(col)!.value = '0.5';
+    press(keyBox(col)!, 'Enter');
+
+    expect(sent('addEntry').at(-1)).toMatchObject({
+      oop: '100',
+      keyExpression: '#rate',
+      valueExpression: '0.5',
+    });
+  });
+
+  it('shows the new count and re-reads the tab once a change lands', () => {
+    const col = openRoot(COLLECTION);
+    sendRows(0, 'items', items);
+    clickAdd(col);
+    valueBox(col)!.value = '30';
+    press(valueBox(col)!, 'Enter');
+    const fetchesBefore = sent('fetchTab').length;
+
+    view.handleHostMessage({
+      command: 'structureResult',
+      oop: '100',
+      columnId: 0,
+      ok: true,
+      header: header({ ...COLLECTION, itemCount: 3 }),
+    });
+
+    expect(valueBox(col)).toBeNull();
+    expect(sent('fetchTab').slice(fetchesBefore)).toEqual([
+      expect.objectContaining({ tab: 'items', through: 2 }),
+    ]);
+  });
+
+  it("shows the object's new print in the header's hover once a change lands", () => {
+    const col = openRoot(COLLECTION);
+    sendRows(0, 'items', items);
+
+    view.handleHostMessage({
+      command: 'structureResult',
+      oop: '100',
+      columnId: 0,
+      ok: true,
+      header: header({
+        ...COLLECTION,
+        itemCount: 3,
+        printString: 'anOrderedCollection( 10, 20, 30)',
+      }),
+    });
+
+    expect(col.el.root.querySelector<HTMLElement>('.obj-label')!.title).toBe(
+      'anOrderedCollection( 10, 20, 30)',
+    );
+  });
+
+  it('shows the new count in the editor tab title once a change lands', () => {
+    openRoot({ ...COLLECTION, className: 'String', sizeUnit: 'characters', itemCount: 3 });
+    sendRows(0, 'items', items);
+    const titles = () => sent('setTitle').map((m) => m.title);
+
+    view.handleHostMessage({
+      command: 'structureResult',
+      oop: '100',
+      columnId: 0,
+      ok: true,
+      header: header({ ...COLLECTION, className: 'String', sizeUnit: 'characters', itemCount: 2 }),
+    });
+
+    expect(titles().at(-1)).toBe('String (2 characters)');
+  });
+
+  it('keeps the tab it was on when the change adds the first entry', () => {
+    const col = openRoot({ ...DICTIONARY, entryCount: 0 });
+    sendRows(0, 'entries', []);
+
+    view.handleHostMessage({
+      command: 'structureResult',
+      oop: '100',
+      columnId: 0,
+      ok: true,
+      header: header({ ...DICTIONARY, entryCount: 1 }),
+    });
+
+    expect(col.activeTab).toBe('entries');
+  });
+
+  it('removes a row by position from an ordered collection, describing it for the confirmation', () => {
+    const col = openRoot(COLLECTION);
+    sendRows(0, 'items', items);
+    rightClickRow(col, 1);
+
+    menuItem('remove').click();
+
+    expect(sent('removeRow').at(-1)).toMatchObject({
+      oop: '100',
+      by: 'index',
+      rows: [{ index: 2, rowOop: '902', description: 'element 2 (20)' }],
+      from: 'OrderedCollection',
+    });
+  });
+
+  it('says whether the collection is committed, so the confirmation can say what undoes it', () => {
+    const col = openRoot({ ...COLLECTION, committed: false });
+    sendRows(0, 'items', items);
+    rightClickRow(col, 0);
+
+    menuItem('remove').click();
+
+    expect(sent('removeRow').at(-1)).toMatchObject({ committed: false });
+  });
+
+  it('removes the element itself from an unordered collection', () => {
+    const col = openRoot({ ...COLLECTION, className: 'Set', removeKind: 'element' });
+    sendRows(0, 'items', [row({ label: '[1]', value: '10', oop: '901', index: 0 })]);
+    rightClickRow(col, 0);
+
+    menuItem('remove').click();
+
+    expect(sent('removeRow').at(-1)).toMatchObject({
+      by: 'element',
+      rows: [{ rowOop: '901', description: '10' }],
+    });
+  });
+
+  it('removes a dictionary entry by its key', () => {
+    const col = openRoot(DICTIONARY);
+    sendRows(0, 'entries', [row({ label: '#rate', keyOop: '4242', index: 0 })]);
+    rightClickRow(col, 0);
+
+    menuItem('remove').click();
+
+    expect(sent('removeRow').at(-1)).toMatchObject({
+      by: 'key',
+      rows: [{ keyOop: '4242', description: 'key #rate' }],
+    });
+  });
+
+  it('offers no Remove on an object with no elements to remove', () => {
+    const col = openRoot({ namedSize: 1 });
+    sendRows(0, 'slots', [row()]);
+    rightClickRow(col, 0);
+
+    expect(menuItem('remove').style.display).toBe('none');
+  });
+
+  it('offers no Add, Edit or Remove on an object the user may not change, and says so', () => {
+    const col = openRoot({ ...COLLECTION, writable: false });
+    sendRows(0, 'items', items);
+    rightClickRow(col, 0);
+
+    expect(col.el.contentPane.querySelector('[data-add]')).toBeNull();
+    expect(menuItem('edit').style.display).toBe('none');
+    expect(menuItem('remove').style.display).toBe('none');
+    expect(col.el.contentPane.querySelector('.read-only-note')!.textContent).toMatch(
+      /can't change this object/,
+    );
+  });
+
+  it('offers to take back an add on the row it added', () => {
+    const col = openRoot(COLLECTION);
+    sendRows(0, 'items', [items[0], { ...items[1], revertsAdd: true }]);
+
+    (col.el.contentPane.querySelector('[data-revert="1"]') as HTMLElement).click();
+
+    expect(sent('revertAdd').at(-1)).toMatchObject({ columnId: 0, oop: '100', rowOop: '902' });
+    expect(sent('revertSlot')).toHaveLength(0);
+  });
+
+  it('leaves nothing selected once an add is taken back', () => {
+    const third = row({ label: '[3]', value: '30', oop: '903', index: 3 });
+    const col = openRoot(COLLECTION);
+    sendRows(0, 'items', [items[0], { ...items[1], revertsAdd: true }, third]);
+
+    (col.el.contentPane.querySelector('[data-revert="1"]') as HTMLElement).click();
+    view.handleHostMessage({
+      command: 'structureResult',
+      oop: '100',
+      columnId: 0,
+      ok: true,
+      header: header({ ...COLLECTION, itemCount: 2 }),
+    });
+    sendRows(0, 'items', [items[0], { ...third, label: '[2]', index: 2 }]);
+
+    expect(col.el.contentPane.querySelector('tr.selected')).toBeNull();
+  });
+
+  it('offers to take back a new key on the entry it added', () => {
+    const col = openRoot(DICTIONARY);
+    sendRows(0, 'entries', [row({ label: '#rate', keyOop: '4242', index: 0, revertsAdd: true })]);
+
+    (col.el.contentPane.querySelector('[data-revert="0"]') as HTMLElement).click();
+
+    expect(sent('revertAdd').at(-1)).toMatchObject({ keyOop: '4242' });
+  });
+
+  it('reverts an edited value first when a row was both added and then edited', () => {
+    const col = openRoot(COLLECTION);
+    sendRows(0, 'items', [{ ...items[0], revertible: true, revertsAdd: true }]);
+
+    (col.el.contentPane.querySelector('[data-revert="0"]') as HTMLElement).click();
+
+    expect(sent('revertSlot')).toHaveLength(1);
+    expect(sent('revertAdd')).toHaveLength(0);
+  });
+});
+
+describe('reading every column again after an abort', () => {
+  it('lists each column with the tab it shows and the rows it has loaded', () => {
+    openRoot({ itemCount: 300 });
+    sendRows(
+      0,
+      'items',
+      Array.from({ length: 150 }, (_, i) => row({ label: `[${i + 1}]` })),
+    );
+
+    view.handleHostMessage({ command: 'rereadAll' });
+
+    expect(sent('rereadColumns').at(-1)).toEqual({
+      command: 'rereadColumns',
+      columns: [{ columnId: 0, oop: '100', tab: 'items', through: 150 }],
+    });
+  });
+
+  it("takes the column's new header and forgets every tab's old contents", () => {
+    const col = openRoot({ itemCount: 2, namedSize: 1 });
+    sendRows(0, 'items', [row()]);
+    openTab(col, 'print');
+    tabReply({ command: 'tabData', columnId: 0, tab: 'print', from: 1, text: 'old' });
+    openTab(col, 'items');
+
+    view.handleHostMessage({
+      command: 'columnReread',
+      columnId: 0,
+      oop: '100',
+      header: header({ itemCount: 1, namedSize: 1, printString: 'after the abort' }),
+    });
+
+    expect(col.el.root.querySelector<HTMLElement>('.obj-label')!.title).toBe('after the abort');
+    expect(col.tabData.print).toBeUndefined();
+    expect(col.tabData.items).toBeUndefined();
+  });
+
+  it('ignores a re-read for an object the column has since moved off', () => {
+    const col = openRoot({ itemCount: 2 });
+    sendRows(0, 'items', [row()]);
+
+    view.handleHostMessage({
+      command: 'columnReread',
+      columnId: 0,
+      oop: '555',
+      header: header({ printString: 'something else' }),
+    });
+
+    expect(col.tabData.items).toBeDefined();
+  });
+});
+
+describe('filtering a tab', () => {
+  const people = [
+    row({ label: '[1]', value: 'a Person (Smith)', oop: '901', index: 1 }),
+    row({ label: '[2]', value: 'a Person (Jones)', oop: '902', index: 2 }),
+    row({ label: '[3]', value: 'a Person (Smithers)', oop: '903', index: 3 }),
+  ];
+  const ITEMS: Partial<Header> = { className: 'Array', itemCount: 3 };
+
+  /** The host's answer to a keystroke in the filter box: the pattern, and the match it compiled. */
+  function setFilter(filter: string | undefined, tab = 'items', source = filter && filter) {
+    view.handleHostMessage({ command: 'setFilter', columnId: 0, tab, filter, source });
+  }
+
+  const shownLabels = (col: Column) =>
+    Array.from(col.el.contentPane.querySelectorAll('tr[data-row] .cell-label')).map(
+      (td) => td.textContent,
+    );
+  const note = (col: Column) => col.el.contentPane.querySelector('.filter-note')?.textContent;
+  const click = (col: Column, selector: string) =>
+    col.el.contentPane.querySelector<HTMLElement>(selector)!.click();
+
+  it('offers Filter on a tab with rows, which asks for the filter box for that tab', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+
+    click(col, '[data-filter]');
+
+    expect(sent('openFilter').at(-1)).toEqual({
+      command: 'openFilter',
+      columnId: 0,
+      tab: 'items',
+      filter: undefined,
+    });
+  });
+
+  it('shows only the rows whose shown value or label matches', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+
+    setFilter('smith');
+
+    expect(shownLabels(col)).toEqual(['[1]', '[3]']);
+  });
+
+  it('matches the label as well as the value', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+
+    setFilter('\\[2');
+
+    expect(shownLabels(col)).toEqual(['[2]']);
+  });
+
+  it('keeps each row pointing at its own element, so acting on a match acts on that element', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+    setFilter('jones');
+
+    col.el.contentPane
+      .querySelector('tr[data-row]')!
+      .dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+
+    expect(sent('inspectRow').at(-1)).toMatchObject({ oop: '902' });
+  });
+
+  it('says how many loaded rows match, and that only loaded rows were searched', () => {
+    const col = openRoot({ ...ITEMS, itemCount: 250 });
+    sendRows(0, 'items', people);
+
+    setFilter('smith');
+
+    expect(note(col)).toContain('smith');
+    expect(note(col)).toContain('2 of 3 loaded rows');
+    expect(note(col)).toMatch(/Load more to search further/);
+  });
+
+  it('says so when no loaded row matches', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+
+    setFilter('brown');
+
+    expect(shownLabels(col)).toEqual([]);
+    expect(col.el.contentPane.textContent).toContain('No loaded rows match.');
+  });
+
+  it('filters the rows a Load more brings in too', () => {
+    const col = openRoot({ ...ITEMS, itemCount: 4 });
+    sendRows(0, 'items', people);
+    setFilter('smith');
+
+    sendRows(
+      0,
+      'items',
+      [row({ label: '[4]', value: 'a Person (Smithson)', oop: '904', index: 4 })],
+      4,
+    );
+
+    expect(shownLabels(col)).toEqual(['[1]', '[3]', '[4]']);
+  });
+
+  it('clears the filter from its ✕, and tells the host so the box starts empty next time', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+    setFilter('smith');
+
+    click(col, '[data-clear-filter]');
+
+    expect(shownLabels(col)).toEqual(['[1]', '[2]', '[3]']);
+    expect(sent('filterCleared').at(-1)).toEqual({
+      command: 'filterCleared',
+      columnId: 0,
+      tab: 'items',
+    });
+  });
+
+  it('opens the box on the filter in force, to edit it', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+    setFilter('smith');
+
+    click(col, '[data-filter]');
+
+    expect(sent('openFilter').at(-1)).toMatchObject({ filter: 'smith' });
+  });
+
+  it('keeps a filter per tab', () => {
+    const col = openRoot({ ...ITEMS, namedSize: 1 });
+    sendRows(0, 'items', people);
+    setFilter('smith');
+
+    openTab(col, 'slots');
+    sendRows(0, 'slots', [row({ label: 'tally', value: '3' })]);
+
+    expect(shownLabels(col)).toEqual(['tally']);
+    expect(note(col)).toBeUndefined();
+  });
+
+  it('tells the host a row was clicked while filtered, so the open box keeps the filter', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+    setFilter('smith');
+
+    col.el.contentPane.querySelector<HTMLElement>('tr[data-row] .cell-value')!.click();
+
+    expect(sent('keepFilter')).toHaveLength(1);
+  });
+
+  it('drops the filter when the column dives to another object', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+    setFilter('smith');
+
+    view.handleHostMessage({
+      command: 'replaceColumn',
+      columnId: 0,
+      oop: '200',
+      label: 'other',
+      header: header(ITEMS),
+    });
+    sendRows(0, 'items', people);
+
+    expect(shownLabels(col)).toEqual(['[1]', '[2]', '[3]']);
+  });
+
+  const valueCell = (col: Column, index: number) =>
+    col.el.contentPane.querySelector(`tr[data-row="${index}"] .cell-value`)!;
+
+  it('shows the text around a match far into the value, so the row says why it matched', () => {
+    const long = 'anArray( ' + '1, '.repeat(60) + "'needle7')";
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', [row({ label: '[1]', value: long, oop: '901', index: 1 })]);
+
+    setFilter('needle7');
+
+    const cell = valueCell(col, 0);
+    expect(cell.textContent).toMatch(/^…/);
+    expect(cell.textContent).toContain("1, 1, 'needle7')");
+    expect(cell.querySelector('b')!.textContent).toBe('needle7');
+  });
+
+  it('shows a value from its start when the match is near the start, with the match in bold', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+
+    setFilter('person');
+
+    expect(valueCell(col, 0).textContent).toBe('a Person (Smith)');
+    expect(valueCell(col, 0).querySelector('b')!.textContent).toBe('Person');
+  });
+
+  it('bolds a match in the label', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+
+    setFilter('\\[2');
+
+    const label = col.el.contentPane.querySelector('tr[data-row="1"] .cell-label')!;
+    expect(label.querySelector('b')!.textContent).toBe('[2');
+  });
+
+  it('keeps the whole value in the hover while it shows a part of it', () => {
+    const long = 'x'.repeat(100) + 'needle';
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', [row({ label: '[1]', value: long, oop: '901', index: 1 })]);
+
+    setFilter('needle');
+
+    expect(valueCell(col, 0).getAttribute('title')).toBe(long);
+  });
+
+  it('marks nothing in bold with no filter on', () => {
+    const col = openRoot(ITEMS);
+    sendRows(0, 'items', people);
+
+    expect(col.el.contentPane.querySelector('tbody b')).toBeNull();
+  });
+
+  it('ignores a filter for a column that has gone', () => {
+    openRoot(ITEMS);
+    sendRows(0, 'items', people);
+
+    expect(() =>
+      view.handleHostMessage({
+        command: 'setFilter',
+        columnId: 9,
+        tab: 'items',
+        filter: 'x',
+        source: 'x',
+      }),
+    ).not.toThrow();
+  });
+});
+
+describe('selecting several rows', () => {
+  const COLLECTION: Partial<Header> = {
+    className: 'OrderedCollection',
+    itemCount: 5,
+    addKind: 'element',
+    removeKind: 'index',
+    writable: true,
+  };
+  const items = [1, 2, 3, 4, 5].map((i) =>
+    row({
+      label: `[${i}]`,
+      value: String(i * 10),
+      oop: String(900 + i),
+      index: i,
+      className: i === 5 ? 'String' : 'SmallInteger',
+    }),
+  );
+
+  beforeEach(() => {
+    document
+      .getElementById('ctx')!
+      .insertAdjacentHTML(
+        'beforeend',
+        ['dive', 'edit', 'remove', 'copyValue', 'copyOop', 'browse']
+          .map((a) => `<div class="ctx-item" data-action="${a}"></div>`)
+          .join(''),
+      );
+  });
+
+  const tr = (col: Column, i: number) =>
+    col.el.contentPane.querySelector<HTMLElement>(`tr[data-row="${i}"]`)!;
+  /** Press a mouse button on a row, as a click or the start of a right-click does. */
+  const press = (col: Column, i: number, opts: MouseEventInit = {}) =>
+    tr(col, i).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, ...opts }));
+  const rightClick = (col: Column, i: number) => {
+    press(col, i, { button: 2 });
+    tr(col, i).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+  };
+  const selected = (col: Column) =>
+    Array.from(col.el.contentPane.querySelectorAll('tr.selected[data-row]')).map((t) =>
+      Number((t as HTMLElement).dataset.row),
+    );
+  const menuItem = (action: string) =>
+    document.querySelector<HTMLElement>(`#ctx [data-action="${action}"]`)!;
+  const shown = (action: string) => menuItem(action).style.display !== 'none';
+
+  function openItems() {
+    const col = openRoot(COLLECTION);
+    sendRows(0, 'items', items);
+    return col;
+  }
+
+  it('selects only the row clicked', () => {
+    const col = openItems();
+
+    press(col, 0);
+    press(col, 2);
+
+    expect(selected(col)).toEqual([2]);
+  });
+
+  it('adds a row to the selection with Ctrl, and takes it out again', () => {
+    const col = openItems();
+
+    press(col, 0);
+    press(col, 2, { ctrlKey: true });
+    press(col, 3, { ctrlKey: true });
+    press(col, 2, { ctrlKey: true });
+
+    expect(selected(col)).toEqual([0, 3]);
+  });
+
+  it('treats Cmd as Ctrl, as macOS does', () => {
+    const col = openItems();
+
+    press(col, 0);
+    press(col, 2, { metaKey: true });
+
+    expect(selected(col)).toEqual([0, 2]);
+  });
+
+  it('selects the run of rows from the last one clicked with Shift', () => {
+    const col = openItems();
+
+    press(col, 1);
+    press(col, 3, { shiftKey: true });
+
+    expect(selected(col)).toEqual([1, 2, 3]);
+  });
+
+  it('runs a Shift selection from the row last Ctrl+clicked', () => {
+    const col = openItems();
+
+    press(col, 0);
+    press(col, 3, { ctrlKey: true });
+    press(col, 4, { shiftKey: true });
+
+    expect(selected(col)).toEqual([3, 4]);
+  });
+
+  it('selects only the rows a filter shows, with Shift', () => {
+    const col = openItems();
+    view.handleHostMessage({
+      command: 'setFilter',
+      columnId: 0,
+      tab: 'items',
+      filter: '0',
+      source: '^[135]0$',
+    });
+
+    press(col, 0);
+    press(col, 4, { shiftKey: true });
+
+    expect(selected(col)).toEqual([0, 2, 4]);
+  });
+
+  it('keeps the selection when a selected row is right-clicked', () => {
+    const col = openItems();
+    press(col, 0);
+    press(col, 2, { ctrlKey: true });
+
+    rightClick(col, 2);
+
+    expect(selected(col)).toEqual([0, 2]);
+  });
+
+  it('selects only the row right-clicked when it was not selected', () => {
+    const col = openItems();
+    press(col, 0);
+    press(col, 2, { ctrlKey: true });
+
+    rightClick(col, 3);
+
+    expect(selected(col)).toEqual([3]);
+  });
+
+  it('offers only what can act on several rows when several are selected', () => {
+    const col = openItems();
+    press(col, 0);
+    press(col, 1, { ctrlKey: true });
+
+    rightClick(col, 1);
+
+    expect(shown('inspect')).toBe(false);
+    expect(shown('dive')).toBe(false);
+    expect(shown('edit')).toBe(false);
+    expect(shown('remove')).toBe(true);
+    expect(shown('copyValue')).toBe(true);
+    expect(shown('copyOop')).toBe(true);
+  });
+
+  it('offers everything again on a single row', () => {
+    const col = openItems();
+    press(col, 0);
+    press(col, 1, { ctrlKey: true });
+    rightClick(col, 1);
+    menuItem('copyOop').click();
+
+    rightClick(col, 3);
+
+    expect(shown('inspect')).toBe(true);
+    expect(shown('dive')).toBe(true);
+    expect(shown('edit')).toBe(true);
+  });
+
+  it('removes every selected row, in one request, in row order', () => {
+    const col = openItems();
+    press(col, 3);
+    press(col, 0, { ctrlKey: true });
+
+    rightClick(col, 0);
+    menuItem('remove').click();
+
+    expect(sent('removeRow')).toHaveLength(1);
+    expect(sent('removeRow')[0]).toMatchObject({
+      by: 'index',
+      rows: [
+        { index: 1, rowOop: '901', description: 'element 1 (10)' },
+        { index: 4, rowOop: '904', description: 'element 4 (40)' },
+      ],
+    });
+  });
+
+  it('leaves nothing selected after a remove, though the rows below move up', () => {
+    const col = openItems();
+    press(col, 1);
+    press(col, 2, { shiftKey: true });
+    rightClick(col, 1);
+    menuItem('remove').click();
+
+    view.handleHostMessage({
+      command: 'structureResult',
+      oop: '100',
+      columnId: 0,
+      ok: true,
+      header: header({ ...COLLECTION, itemCount: 3 }),
+    });
+    sendRows(0, 'items', [items[0], items[3], items[4]]);
+
+    expect(selected(col)).toEqual([]);
+  });
+
+  it('shows why a removal stopped partway, once the collection is read again', () => {
+    const col = openItems();
+
+    view.handleHostMessage({
+      command: 'structureResult',
+      oop: '100',
+      columnId: 0,
+      ok: true,
+      header: header({ ...COLLECTION, itemCount: 4 }),
+      note: '1 of the 2 were removed before GemStone refused the rest: no.',
+    });
+    sendRows(0, 'items', items.slice(1));
+
+    expect(col.el.contentPane.querySelector('.edit-error')!.textContent).toBe(
+      '1 of the 2 were removed before GemStone refused the rest: no.',
+    );
+  });
+
+  it("copies every selected row's value, one per line", () => {
+    const col = openItems();
+    press(col, 0);
+    press(col, 2, { shiftKey: true });
+
+    rightClick(col, 1);
+    menuItem('copyValue').click();
+
+    expect(sent('copyText').at(-1)).toMatchObject({ text: '10\n20\n30', what: '3 printStrings' });
+  });
+
+  it("copies every selected row's OOP, one per line", () => {
+    const col = openItems();
+    press(col, 0);
+    press(col, 1, { ctrlKey: true });
+
+    rightClick(col, 1);
+    menuItem('copyOop').click();
+
+    expect(sent('copyText').at(-1)).toMatchObject({ text: '901\n902', what: '2 OOPs' });
+  });
+
+  it('offers Browse Class on several rows only when they share one class', () => {
+    const col = openItems();
+    press(col, 0);
+    press(col, 1, { ctrlKey: true });
+    rightClick(col, 1);
+    expect(shown('browse')).toBe(true);
+
+    press(col, 4, { ctrlKey: true });
+    rightClick(col, 4);
+
+    expect(shown('browse')).toBe(false);
   });
 });

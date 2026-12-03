@@ -476,15 +476,6 @@ describe('SessionManager', () => {
     expect(session2.id).toBe(2);
   });
 
-  // Each session gets its own mirror folder now, so the retired setting no longer gates logins.
-  it('ignores a retired exportPath without {session} in multiple mode', () => {
-    configValues['sessionMode'] = 'multiple';
-    configValues['exportPath'] = '{workspaceRoot}/gemstone/{dictName}';
-    manager.login({ ...DEFAULT_LOGIN, label: 'First' }, '/mock/lib');
-    const session2 = manager.login({ ...DEFAULT_LOGIN, label: 'Second' }, '/mock/lib');
-    expect(session2.id).toBe(2);
-  });
-
   it('allows login again after logging out', async () => {
     const session = manager.login({ ...DEFAULT_LOGIN, label: 'First' }, '/mock/lib');
     await manager.logout(session.id);

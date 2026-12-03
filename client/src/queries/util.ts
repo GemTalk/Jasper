@@ -2,6 +2,24 @@ export function escapeString(s: string): string {
   return s.replace(/'/g, "''");
 }
 
+/**
+ * `text` as a Smalltalk expression answering a string, for source that has to
+ * stay ASCII.
+ *
+ * Non-ASCII text is spelled out as code points: as a literal, `name = 'café'`
+ * broke the 3.6.x compiler on the WHOLE doit ("ComStrmSetCursor: new cursor
+ * out of range"). A Unicode string either way, so `evaluateInContext:`
+ * compiles it exactly as a workspace would.
+ */
+export function textExpression(text: string): string {
+  const codePoints = [...text].map((c) => c.codePointAt(0) as number);
+  if (codePoints.every((cp) => cp < 128)) return `'${escapeString(text)}'`;
+  return (
+    `((String withAll: (#(${codePoints.join(' ')}) collect: [:c | Character codePoint: c])) ` +
+    `asUnicodeString)`
+  );
+}
+
 // The GemStone binary-selector characters, the same set as the server lexer's
 // `SELECTOR_CHARS` (`server/src/lexer/lexer.ts`). The client can't import it, as
 // the two are separate workspaces; isValidSelector.test.ts checks they agree.

@@ -148,6 +148,7 @@ import { undoLastCommand } from './undo/undoLastCommand';
 import { FS_CHANGED_COMMAND, SEARCH_RESYNC_COMMAND } from './undo/afterUndo';
 import { resyncEditorsAfterAbort } from './afterAbort';
 import { GlobalsBrowser } from './globalsBrowser/globalsBrowser';
+import { BasicInspector } from './basicInspector/basicInspector';
 import { clearUndoStack, onUndoStackChanged } from './undo/undoStack';
 import {
   AUTO_COMMIT_NEEDS_AUTO_BEGIN,
@@ -324,6 +325,7 @@ import {
 } from './wslFs';
 import type { OutputChannel } from 'vscode';
 import { initializeExtensionFolder } from './extensionPath';
+import { JASPER_EXTENSION_ID } from './extensionId';
 import { initializeBundledGci } from './bundledGci';
 import {
   discardEdits,
@@ -750,7 +752,7 @@ export async function handleClassDefinitionCompiled(event: ClassDefinitionCompil
 // been shown. Clear it via the `gemstone.resetGettingStarted` command to make it
 // auto-open again on the next startup.
 const GETTING_STARTED_SEEN_KEY = 'gemstone.hasSeenGettingStarted';
-const GETTING_STARTED_WALKTHROUGH_ID = 'gemtalksystems.gemstone-ide#gemstoneGettingStarted';
+const GETTING_STARTED_WALKTHROUGH_ID = `${JASPER_EXTENSION_ID}#gemstoneGettingStarted`;
 
 // Open the Getting Started walkthrough on the first activation after install.
 // Keyed off activation (the extension declares onStartupFinished) rather than a
@@ -1267,7 +1269,6 @@ export function activate(context: vscode.ExtensionContext) {
   // Sessions tree (treeProvider above); there is no separate Sessions view.
   exportManager = new ExportManager({
     defaultMirrorDir: path.join(context.globalStorageUri.fsPath, 'mirror'),
-    memento: context.globalState,
   });
   context.subscriptions.push(
     sessionManager.onDidRemoveSession((id) => exportManager.releaseSession(id)),
@@ -2109,6 +2110,7 @@ export function activate(context: vscode.ExtensionContext) {
     await exportManager.refreshSession(session);
     SystemBrowser.refresh(session.id);
     void GlobalsBrowser.refreshForSession(session.id);
+    void BasicInspector.refreshForSession(session.id);
     // The new view can hold classes/globals/dicts committed by other sessions —
     // rebuild an open GemStone Search's cached corpora so they show up, and drop
     // the cached ClassOrganizer whose class list they would be searched against.

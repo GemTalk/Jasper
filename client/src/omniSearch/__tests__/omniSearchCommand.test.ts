@@ -19,15 +19,21 @@ vi.mock('../../gciLog', async () => {
   return { ...actual, logWarning: vi.fn() };
 });
 
+import * as fs from 'fs';
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { __resetConfig, __setConfig } from '../../__mocks__/vscode';
 import { logWarning } from '../../gciLog';
 import {
+  buildLoggedOutContext,
   buildOmniHandlers,
+  jasperSettings,
+  lookupSettingDetails,
   editorSelectionSeed,
   openWithEditorSelection,
   registerOmniSearch,
   SEED_MAX_LENGTH,
+  SETTINGS_SEARCH_SHOWN_KEY,
   revealPanelAfterLogin,
 } from '../omniSearchCommand';
 import { OMNI_VIEW_ID, OmniSearchViewProvider } from '../omniSearchViewProvider';
@@ -480,6 +486,161 @@ describe('Search in GemStone appears on the right-click menu only for text it ca
 
   it('hides it when nothing is selected', () => {
     expect(searchableAfterSelecting(() => select(0, 4, 0, 4))).toBe(false);
+  });
+});
+
+describe('finding and opening Jasper settings', () => {
+  beforeEach(() => vi.clearAllMocks());
+  afterEach(() => __resetConfig());
+
+  /** The callback the real registration gave `command`. */
+  const commandFor = (command: string): ((...args: unknown[]) => unknown) => {
+    registerOmniSearch({
+      getSessions: () => [],
+      getSelectedSession: () => undefined,
+      onDidChangeSelection: () => ({ dispose: () => {} }),
+    } as never);
+    const call = vi
+      .mocked(vscode.commands.registerCommand)
+      .mock.calls.find((c) => c[0] === command);
+    if (!call) throw new Error(`${command} is not registered`);
+    return call[1] as (...args: unknown[]) => unknown;
+  };
+
+  it("searches every one of Jasper's real settings before anyone logs in", async () => {
+    const declared = (
+      JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../../package.json'), 'utf8')) as {
+        contributes: { configuration: Array<{ properties: object }> };
+      }
+    ).contributes.configuration.flatMap((s) => Object.keys(s.properties));
+    const { deps } = buildLoggedOutContext();
+    const rows = (await deps.providers[0].search(
+      '',
+      { ...deps.config, maxResultsPerCategory: 1000 },
+      { isCancelled: false },
+    )) as Array<{ label: string }>;
+    expect(declared.length).toBeGreaterThan(0);
+    expect(rows.map((r) => r.label).sort()).toEqual([...declared].sort());
+  });
+
+  it("reads Jasper's manifest once, however many settings are previewed", () => {
+    jasperSettings();
+    vi.mocked(vscode.extensions.getExtension).mockClear();
+    lookupSettingDetails('gemstone.omniSearch.matchMode');
+    lookupSettingDetails('gemstone.omniSearch.previewPane');
+    expect(vscode.extensions.getExtension).not.toHaveBeenCalled();
+  });
+
+  it("previews a setting's live value and where it is set", () => {
+    const inspect = vi.fn(() => ({ globalValue: 'prefix' }));
+    const spy = vi
+      .spyOn(vscode.workspace, 'getConfiguration')
+      .mockReturnValue({ inspect } as never);
+    const d = lookupSettingDetails('gemstone.omniSearch.matchMode');
+    spy.mockRestore();
+    expect(inspect).toHaveBeenCalledWith('gemstone.omniSearch.matchMode');
+    expect(d).toMatchObject({ value: '"prefix"', source: 'User', modified: true });
+  });
+
+  it('previews nothing for a key that is not one of Jasper’s settings', () => {
+    expect(lookupSettingDetails('editor.fontSize')).toBeUndefined();
+  });
+
+  it('opens the Settings page narrowed to exactly the chosen setting', () => {
+    void buildOmniHandlers().openSetting({ kind: 'openSetting', key: 'gemstone.loginTimeout' });
+    expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
+      'workbench.action.openSettings',
+      '@id:gemstone.loginTimeout',
+    );
+  });
+
+  it('opens the docked panel on its Settings tab from the Databases view, with the box cleared', async () => {
+    const focus = vi.spyOn(OmniSearchViewProvider.prototype, 'focus').mockResolvedValue(true);
+    try {
+      await commandFor('gemstone.search.settings')();
+      expect(focus).toHaveBeenCalledWith('', 'settings');
+    } finally {
+      focus.mockRestore();
+    }
+  });
+
+  it('lets the panel exist before a login only once the gear asks for it, before revealing it', async () => {
+    let shownFirst = false;
+    const focus = vi.spyOn(OmniSearchViewProvider.prototype, 'focus').mockImplementation(() => {
+      shownFirst = vi
+        .mocked(vscode.commands.executeCommand)
+        .mock.calls.some(
+          (c) => c[0] === 'setContext' && c[1] === SETTINGS_SEARCH_SHOWN_KEY && c[2] === true,
+        );
+      return Promise.resolve(true);
+    });
+    try {
+      const run = commandFor('gemstone.search.settings');
+      expect(vscode.commands.executeCommand).not.toHaveBeenCalledWith(
+        'setContext',
+        SETTINGS_SEARCH_SHOWN_KEY,
+        true,
+      );
+      await run();
+      expect(shownFirst).toBe(true);
+    } finally {
+      focus.mockRestore();
+    }
+  });
+
+  it('keeps the panel out of sight until a login or the gear, as the manifest declares', () => {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, '../../../../package.json'), 'utf8'),
+    ) as { contributes: { views: Record<string, Array<{ id: string; when?: string }>> } };
+    const view = Object.values(pkg.contributes.views)
+      .flat()
+      .find((v) => v.id === OMNI_VIEW_ID);
+    expect(view?.when).toBe(`gemstone.hasActiveSession || ${SETTINGS_SEARCH_SHOWN_KEY}`);
+  });
+
+  it("copies a right-clicked setting row's ID", async () => {
+    await commandFor('gemstone.search.copySettingId')({ settingKey: 'gemstone.loginTimeout' });
+    expect(vscode.env.clipboard.writeText).toHaveBeenCalledWith('gemstone.loginTimeout');
+  });
+
+  it("opens the user's settings.json at a right-clicked setting not set in the workspace", async () => {
+    await commandFor('gemstone.search.openSettingJson')({ settingKey: 'gemstone.loginTimeout' });
+    expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
+      'workbench.action.openSettingsJson',
+      { revealSetting: { key: 'gemstone.loginTimeout' } },
+    );
+  });
+
+  it("opens the workspace's settings.json when the value in effect is set there", async () => {
+    const inspect = vi.fn(() => ({ globalValue: 'prefix', workspaceValue: 'substring' }));
+    const spy = vi
+      .spyOn(vscode.workspace, 'getConfiguration')
+      .mockReturnValue({ inspect } as never);
+    try {
+      await commandFor('gemstone.search.openSettingJson')({
+        settingKey: 'gemstone.omniSearch.matchMode',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
+      'workbench.action.openWorkspaceSettingsFile',
+      { revealSetting: { key: 'gemstone.omniSearch.matchMode' } },
+    );
+    expect(vscode.commands.executeCommand).not.toHaveBeenCalledWith(
+      'workbench.action.openSettingsJson',
+      expect.anything(),
+    );
+  });
+
+  it('does nothing from the row menu when no setting was right-clicked', async () => {
+    await commandFor('gemstone.search.copySettingId')(undefined);
+    await commandFor('gemstone.search.openSettingJson')({});
+    expect(vscode.env.clipboard.writeText).not.toHaveBeenCalled();
+    expect(vscode.commands.executeCommand).not.toHaveBeenCalledWith(
+      'workbench.action.openSettingsJson',
+      expect.anything(),
+    );
   });
 });
 

@@ -22,13 +22,15 @@ work on `main`.
 
 ## Made non-blocking since the hand-off
 
-| Feature                                                                           | Category | PR    |
-| --------------------------------------------------------------------------------- | -------- | ----- |
-| VS Code's Find All References on a selector in a Smalltalk editor                 | E        | #940  |
-| The **Class Hierarchy** command, once a class is picked                           | E        | #940  |
-| An Inspector's **Print** tab, and the Enhanced Inspector's **Show all…**          | D        | #957  |
-| Clicking a class in the GemStone Explorer's **Hierarchy** pane                    | D        | #1007 |
-| The **Globals** tab: Show Globals on a dictionary, and its re-read after an abort | E        | #1016 |
+| Feature                                                                                    | Category | PR    |
+| ------------------------------------------------------------------------------------------ | -------- | ----- |
+| VS Code's Find All References on a selector in a Smalltalk editor                          | E        | #940  |
+| The **Class Hierarchy** command, once a class is picked                                    | E        | #940  |
+| An Inspector's **Print** tab, and the Enhanced Inspector's **Show all…**                   | D        | #957  |
+| Clicking a class in the GemStone Explorer's **Hierarchy** pane                             | D        | #1007 |
+| The **Globals** tab: Show Globals on a dictionary, and its re-read after an abort          | E        | #1016 |
+| An Inspector's **Edit Value**, revert, **Add…** and **Remove…** (a run still refuses them) | B (part) | #1023 |
+| An Inspector's header, read again after an abort (its tab's rows still block)              | E        | #1023 |
 
 ## Still blocking, though it looks done
 
