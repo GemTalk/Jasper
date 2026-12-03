@@ -29,7 +29,7 @@ describe('readOmniConfig', () => {
     expect(cfg.matchMode).toBe('substring');
     expect(cfg.caseSensitive).toBe(true);
     // Canonical display order is preserved regardless of the order given.
-    expect(cfg.enabledCategories).toEqual(['classes', 'methods']);
+    expect(cfg.enabledCategories).toEqual(['classes', 'methods', 'settings']);
     expect(cfg.maxResultsPerCategory).toBe(50);
     expect(cfg.debounceMs).toBe(0);
     expect(cfg.methodMinQueryLength).toBe(2);
@@ -37,6 +37,25 @@ describe('readOmniConfig', () => {
 
   it('falls back to fuzzy on an unknown matchMode', () => {
     expect(readOmniConfig(fakeConfig({ matchMode: 'regex' })).matchMode).toBe('fuzzy');
+  });
+
+  it('always offers Settings, even from a scope list saved before Settings existed', () => {
+    const saved = [
+      'classes',
+      'dictionaries',
+      'globals',
+      'source',
+      'literals',
+      'categories',
+      'methods',
+    ];
+    expect(readOmniConfig(fakeConfig({ categories: saved })).enabledCategories).toContain(
+      'settings',
+    );
+    expect(readOmniConfig(fakeConfig({ categories: ['classes'] })).enabledCategories).toEqual([
+      'classes',
+      'settings',
+    ]);
   });
 
   it('drops unknown category ids and never ends up empty', () => {
