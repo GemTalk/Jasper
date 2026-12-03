@@ -305,16 +305,20 @@ another extension's settings or VS Code's, and needs no stone. The manifest is r
 
 - **Matching**: an empty box lists every setting (the engine's empty-term rule makes an exception for
   this scope). Otherwise every word of the term must appear, as a plain substring, somewhere in the
-  key, the Settings-page title, the description or the choice descriptions. The Match Mode setting is
-  ignored here, so typing more can only narrow the list. Matches list strictly A–Z by key, however
+  key, the Settings-page title, the description, the choices or their descriptions. The Match Mode
+  setting is ignored here, so typing more can only narrow the list. Matches list strictly A–Z by key, however
   well each matched, not by the engine's usual best-match-then-shortest order (`compareSettingRows`).
+  Every match is listed at once: the category is `uncapped`, so `maxResultsPerCategory` and Load more
+  don't apply to a list of a few dozen.
 - **Preview pane**: the Settings-page title and key, the value and where it is set (Default / User /
-  Workspace / Folder, from `inspect()`), the default when the value differs, the description with the
-  searched words marked, every fixed choice with the current one marked, and any deprecation. It travels
-  as its own `settingPreview` message, so the method-source preview is untouched.
+  Workspace, from `inspect()` with no resource, which is how Jasper reads them too), the default when
+  the value differs, the description with the searched words marked, every fixed choice with the
+  current one marked, and any deprecation. It travels as its own `settingPreview` message, so the
+  method-source preview is untouched.
 - **Opening**: Enter or double-click runs `workbench.action.openSettings` with `@id:<key>`, which shows
-  exactly that setting. Right-click offers **Copy Setting ID** and **Open in settings.json**, via the
-  row's `data-vscode-context` and `webview/context` menu entries; every other row still suppresses the
+  exactly that setting. Right-click offers **Copy Setting ID** and **Open in settings.json** (the
+  workspace file when the value in effect is set there, the user's otherwise), via the row's
+  `data-vscode-context` and `webview/context` menu entries; every other row still suppresses the
   webview's Cut/Copy/Paste menu.
 - **Before login**: the docked panel's `when` clause is `gemstone.hasActiveSession ||
   gemstone.settingsSearchShown`, and only the Databases gear sets the second key, so the panel never

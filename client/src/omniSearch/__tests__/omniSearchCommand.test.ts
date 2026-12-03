@@ -603,11 +603,33 @@ describe('finding and opening Jasper settings', () => {
     expect(vscode.env.clipboard.writeText).toHaveBeenCalledWith('gemstone.loginTimeout');
   });
 
-  it('opens settings.json at a right-clicked setting', async () => {
+  it("opens the user's settings.json at a right-clicked setting not set in the workspace", async () => {
     await commandFor('gemstone.search.openSettingJson')({ settingKey: 'gemstone.loginTimeout' });
     expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
       'workbench.action.openSettingsJson',
       { revealSetting: { key: 'gemstone.loginTimeout' } },
+    );
+  });
+
+  it("opens the workspace's settings.json when the value in effect is set there", async () => {
+    const inspect = vi.fn(() => ({ globalValue: 'prefix', workspaceValue: 'substring' }));
+    const spy = vi
+      .spyOn(vscode.workspace, 'getConfiguration')
+      .mockReturnValue({ inspect } as never);
+    try {
+      await commandFor('gemstone.search.openSettingJson')({
+        settingKey: 'gemstone.omniSearch.matchMode',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
+      'workbench.action.openWorkspaceSettingsFile',
+      { revealSetting: { key: 'gemstone.omniSearch.matchMode' } },
+    );
+    expect(vscode.commands.executeCommand).not.toHaveBeenCalledWith(
+      'workbench.action.openSettingsJson',
+      expect.anything(),
     );
   });
 

@@ -34,6 +34,8 @@ export interface OmniCategory {
   searchHint?: string;
   /** An explicitOnly scope that costs nothing to run, so its tab drops the ⌛ marker the others wear. */
   cheap?: boolean;
+  /** Small enough to list every match at once: the results cap and "Load more" don't apply. */
+  uncapped?: boolean;
 }
 
 /** Categories in display order. The order also drives the grouped result layout. */
@@ -77,6 +79,7 @@ export const OMNI_CATEGORIES: readonly OmniCategory[] = [
     icon: 'settings-gear',
     explicitOnly: true,
     cheap: true,
+    uncapped: true,
     searchHint:
       "Type words from a Jasper setting's name or description to narrow the list, e.g. auto " +
       'commit. Most names start with gemstone.',

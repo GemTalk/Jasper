@@ -574,6 +574,9 @@ const SEARCHABLE_SELECTION_KEY = 'gemstone.hasSearchableSelection';
 const SEARCH_TIP_SHOWN_KEY = 'gemstone.gemstoneSearchTipShown';
 
 /**
+ * Reveal the search panel after a login, waiting on the signals the view actually depends on instead of
+ * guessing how long the workbench needs.
+ *
  * Two things must have happened before the panel can appear, and each has a signal to wait on:
  *
  * 1. `gemstone.hasActiveSession` — which the view's `when` clause needs, unless the Databases gear has
@@ -756,10 +759,15 @@ export function registerOmniSearch(
     vscode.commands.registerCommand(
       'gemstone.search.openSettingJson',
       (ctx?: SettingRowContext) => {
-        if (ctx?.settingKey)
-          void vscode.commands.executeCommand('workbench.action.openSettingsJson', {
-            revealSetting: { key: ctx.settingKey },
-          });
+        if (!ctx?.settingKey) return;
+        // The file that holds the value in effect; both commands take `revealSetting`.
+        const inWorkspace = lookupSettingDetails(ctx.settingKey)?.source === 'Workspace';
+        void vscode.commands.executeCommand(
+          inWorkspace
+            ? 'workbench.action.openWorkspaceSettingsFile'
+            : 'workbench.action.openSettingsJson',
+          { revealSetting: { key: ctx.settingKey } },
+        );
       },
     ),
     // The ⟳ in the panel title bar, and a palette entry. Sent to BOTH hosts: only one is in use for a

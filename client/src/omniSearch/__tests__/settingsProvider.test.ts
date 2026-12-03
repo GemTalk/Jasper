@@ -102,8 +102,8 @@ describe('reading settings from the manifest', () => {
       fs.readFileSync(path.resolve(__dirname, '../../../../package.json'), 'utf8'),
     ) as unknown;
     const all = settingsFromManifest(pkg);
-    expect(searchIn(all, '', { maxResultsPerCategory: 1000 })).toHaveLength(all.length);
-    expect(searchIn(all, '   ', { maxResultsPerCategory: 1000 })).toHaveLength(all.length);
+    expect(searchIn(all, '')).toHaveLength(all.length);
+    expect(searchIn(all, '   ')).toHaveLength(all.length);
   });
 
   it('keeps underscores inside a name, removing only underscores that mark emphasis', () => {
@@ -151,11 +151,8 @@ describe('searching settings', () => {
       fs.readFileSync(path.resolve(__dirname, '../../../../package.json'), 'utf8'),
     ) as unknown;
     const all = settingsFromManifest(pkg);
-    const everything = { maxResultsPerCategory: 1000 };
     for (const word of ['jasper', 'gemstone', 'session', 'timeout', 'stone']) {
-      const counts = [...word].map(
-        (_, n) => searchIn(all, word.slice(0, n + 1), everything).length,
-      );
+      const counts = [...word].map((_, n) => searchIn(all, word.slice(0, n + 1)).length);
       expect(counts, word).toEqual([...counts].sort((a, b) => b - a));
     }
   });
@@ -185,8 +182,25 @@ describe('searching settings', () => {
     }
   });
 
-  it('matches the choices a setting offers', () => {
+  it('matches the descriptions of the choices a setting offers', () => {
     expect(search('contiguous')).toEqual(['gemstone.omniSearch.matchMode']);
+  });
+
+  it('matches a choice by its value when the choices have no descriptions', () => {
+    const list = settingsFromManifest({
+      contributes: {
+        configuration: {
+          properties: {
+            'gemstone.sessionMode': {
+              type: 'string',
+              enum: ['single', 'multiple'],
+              description: 'How many sessions may be open.',
+            },
+          },
+        },
+      },
+    });
+    expect(searchIn(list, 'multiple')).toEqual(['gemstone.sessionMode']);
   });
 
   it('respects case-sensitive matching', () => {
@@ -240,6 +254,20 @@ describe('searching settings', () => {
     expect((await engine.search(''))?.rows).toEqual([]);
     const view = await engine.setScope('settings');
     expect(view?.rows.map((r) => r.label)).toEqual(['gemstone.a', 'gemstone.b']);
+  });
+
+  it('lists all of Jasper’s settings at the default results cap, with no Load more', async () => {
+    const all = settingsFromManifest(
+      JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../../package.json'), 'utf8')),
+    );
+    expect(all.length).toBeGreaterThan(OMNI_DEFAULTS.maxResultsPerCategory);
+    const engine = createOmniEngine({
+      providers: [createSettingsProvider(() => all)],
+      config: cfg(),
+    });
+    const view = await engine.setScope('settings');
+    expect(view?.rows).toHaveLength(all.length);
+    expect(view?.hasMore).toBe(false);
   });
 
   it('never runs in a plain All search, only from its own tab', () => {
@@ -316,14 +344,13 @@ describe('what the preview pane shows for a setting', () => {
     ]);
   });
 
-  it('takes a folder value over every other place, as VS Code does', () => {
+  it('takes a workspace value over the user’s, as VS Code does', () => {
     const d = settingDetails(matchMode, {
       defaultValue: 'fuzzy',
       globalValue: 'substring',
       workspaceValue: 'prefix',
-      workspaceFolderValue: 'substring',
     });
-    expect([d.value, d.source, d.modified]).toEqual(['"substring"', 'Folder', true]);
+    expect([d.value, d.source, d.modified]).toEqual(['"prefix"', 'Workspace', true]);
   });
 
   it('does not call a value modified when the user set it to the default', () => {

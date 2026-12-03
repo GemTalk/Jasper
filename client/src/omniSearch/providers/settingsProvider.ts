@@ -32,15 +32,15 @@ export interface SettingEntry {
   deprecationMessage?: string;
 }
 
-/** Where a setting's effective value comes from, most specific first, as VS Code resolves it. */
-export type SettingSource = 'Folder' | 'Workspace' | 'User' | 'Default';
+/** Where a setting's effective value comes from, most specific first. No 'Folder': Jasper reads its
+ *  settings with no resource, so a folder's own value never applies, and `inspect` never reports it. */
+export type SettingSource = 'Workspace' | 'User' | 'Default';
 
 /** What VS Code's `inspect(key)` reports; a subset, so this file stays free of `vscode`. */
 export interface SettingInspection {
   defaultValue?: unknown;
   globalValue?: unknown;
   workspaceValue?: unknown;
-  workspaceFolderValue?: unknown;
 }
 
 /** Everything the preview pane shows for a selected setting. */
@@ -158,7 +158,13 @@ export function matchSetting(
   const fold = (s: string): string => (cfg.caseSensitive ? s : s.toLowerCase());
   const key = fold(entry.key);
   const text = fold(
-    [entry.key, entry.title, entry.description, ...(entry.enumDescriptions ?? [])].join(' '),
+    [
+      entry.key,
+      entry.title,
+      entry.description,
+      ...(entry.enumValues ?? []),
+      ...(entry.enumDescriptions ?? []),
+    ].join(' '),
   );
   const ranges: Array<[number, number]> = [];
   for (const word of fold(term)
@@ -209,13 +215,11 @@ export function settingDetails(
   const i = inspection ?? {};
   const defaultValue = i.defaultValue !== undefined ? i.defaultValue : entry.defaultValue;
   const [source, value]: [SettingSource, unknown] =
-    i.workspaceFolderValue !== undefined
-      ? ['Folder', i.workspaceFolderValue]
-      : i.workspaceValue !== undefined
-        ? ['Workspace', i.workspaceValue]
-        : i.globalValue !== undefined
-          ? ['User', i.globalValue]
-          : ['Default', defaultValue];
+    i.workspaceValue !== undefined
+      ? ['Workspace', i.workspaceValue]
+      : i.globalValue !== undefined
+        ? ['User', i.globalValue]
+        : ['Default', defaultValue];
   return {
     key: entry.key,
     title: entry.title,
@@ -258,8 +262,8 @@ export function createSettingsProvider(loadEntries: () => SettingEntry[]): OmniP
           action: { kind: 'openSetting', key: e.key },
         });
       }
-      out.sort(compareSettingRows);
-      return out.slice(0, cfg.maxResultsPerCategory);
+      // No `maxResultsPerCategory` cut: the Settings category is `uncapped`.
+      return out.sort(compareSettingRows);
     },
   };
 }
