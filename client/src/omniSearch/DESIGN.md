@@ -57,7 +57,8 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
 
 2. **Provider-per-category model** (mirrors Spotter processors). `OmniProvider` = `{ category,
    prime?, search(query, cfg, token) }`. Providers in the default fan-out: **Classes, Methods,
-   Dictionaries, Globals**; plus the **explicit-only** **Source, Literals, Class Categories** (see #3).
+   Dictionaries, Globals**; plus the **explicit-only** **Source, Literals, Class Categories, Settings**
+   (see #3).
    Adding a category is a new provider — no engine change. (An Open Editors provider shipped initially
    but was **dropped** — the open-tab list is tiny and VS Code's own Open Editors view covers it.)
 
@@ -146,6 +147,9 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
        `categories`, kept because it is a value in users' `settings.json`. The in-code
        `OMNI_CATEGORIES` array holds *all* scopes, not just this one — a known name collision left
        as-is rather than renamed, since the scope id is the part that cannot safely move.)
+     - _Settings_ — Jasper's own settings, read from the extension manifest, so it needs no stone and
+       is cheap. It is explicit-only so settings never crowd a code search, not for its cost. See
+       "Settings search" below.
 
      ⚠️ Being excluded from the all-scope fan-out has a UX cost that has to be paid for explicitly: an
      All-scope search silently returns nothing for a term only those scopes could find, so "no results"
@@ -283,13 +287,49 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
    put there (possibly pinned), and the tab, its pin and its loaded HTML are all session-independent.
    `show()` for a different session takes the same path, which removed its old dispose-and-recreate
    branch. Logging out of the last session is the same event with nothing to bind to: both hosts reset
-   and say "Log in to a GemStone session to search" instead of leaving the departed session's rows up —
-   and both DROP THE ENGINE as well. (The docked panel is always still there to see this; an UNPINNED
+   instead of leaving the departed session's rows up, and both DROP THE ENGINE as well. The docked panel
+   then rebuilds as the settings-only search (see "Settings search"); the Spotter says "Log in to a
+   GemStone session to search". (The docked panel is always still there to see this; an UNPINNED
    Spotter has already disposed itself on focus-out by the time you reach the logout, so only a pinned
    one takes this path.) Clearing the screen alone would leave the departed session's primed
    corpora (and an `activate` closed over its GCI handle) one keystroke away: the docked host's
    `ensureEngine` gate already refused to answer without one, and the Spotter now refuses the same way,
    showing the notice instead of searching. A later login rebinds both.
+
+## Settings search ([#754](https://github.com/GemTalk/Jasper/issues/754))
+
+The **Settings** scope finds Jasper's own settings, for the user who knows what a setting does but not
+what it is called. It reads `contributes.configuration` from Jasper's manifest, so it never lists
+another extension's settings or VS Code's, and needs no stone. The manifest is read once and cached
+(`jasperSettings` in `omniSearchCommand.ts`), since it cannot change while Jasper runs.
+
+- **Matching**: an empty box lists every setting (the engine's empty-term rule makes an exception for
+  this scope). Otherwise every word of the term must appear, as a plain substring, somewhere in the
+  key, the Settings-page title, the description, the choices or their descriptions. The Match Mode
+  setting is ignored here, so typing more can only narrow the list. Matches list strictly A–Z by
+  key, however well each matched, not by the engine's usual best-match-then-shortest order
+  (`compareSettingRows`). Every match is listed at once: the category is `uncapped`, so
+  `maxResultsPerCategory` and Load more don't apply to a list of a few dozen.
+- **Preview pane**: the Settings-page title and key, the value and where it is set (Default / User /
+  Workspace, from `inspect()` with no resource, which is how Jasper reads them too), the default when
+  the value differs, the description with the searched words marked, every fixed choice with the
+  current one marked, and any deprecation. It travels as its own `settingPreview` message, so the
+  method-source preview is untouched.
+- **Opening**: Enter or double-click runs `workbench.action.openSettings` with `@id:<key>`, which shows
+  exactly that setting. Right-click offers **Copy Setting ID** and **Open in settings.json** (the
+  workspace file when the value in effect is set there, the user's otherwise), via the row's
+  `data-vscode-context` and `webview/context` menu entries; every other row still suppresses the
+  webview's Cut/Copy/Paste menu.
+- **Before login**: the docked panel's `when` clause is `gemstone.hasActiveSession ||
+  gemstone.settingsSearchShown`, and only the Databases gear sets the second key, so the panel never
+  appears on its own before a login (a window reload clears the key again). With no session it builds a settings-only engine (`buildLoggedOutContext`, session id `LOGGED_OUT_SESSION_ID`)
+  and tells the webview `settingsOnly`, which hides All, the code-only buttons and their key hints. A
+  login rebuilds it as an ordinary session engine through the same `onSessionSelectionChanged` path as a
+  session switch.
+- **The Databases view's gear** (`gemstone.search.settings`) opens the docked panel on the Settings tab,
+  logged in or not, with the box cleared so it lists every setting. Picking the Settings tab (click or
+  Tab) with an empty box lists them too. It always uses the docked panel, since the Spotter needs a
+  session to open.
 
 ## Module map (`client/src/omniSearch/`)
 
@@ -314,6 +354,7 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
 | `providers/sourceProvider.ts`       | method-source substring (explicit-only, per-query)          | per-query | ✅                     |
 | `providers/literalsProvider.ts`     | symbol/string literal references (explicit-only)            | per-query | ✅                     |
 | `providers/categoriesProvider.ts`   | class-category names (explicit-only, lazy-loaded)           | lazy      | ✅                     |
+| `providers/settingsProvider.ts`     | Jasper's settings by name or description (explicit-only, from the manifest)| none      | ✅                     |
 
 New shared query (if needed) lives under `client/src/queries/` per repo convention.
 
@@ -324,7 +365,8 @@ New shared query (if needed) lives under `client/src/queries/` per repo conventi
 - `caseSensitive`: boolean (default `false`).
 - `regex`: boolean (default `false`) — the starting position of the `.*` button; see "Regex search".
 - `categories`: which providers are enabled (default: all seven —
-  `classes, methods, dictionaries, globals, source, literals, categories`).
+  `classes, methods, dictionaries, globals, source, literals, categories`). Settings is not listed: it is
+  always on, so a list saved before it existed cannot hide it.
 - `maxResultsPerCategory`: number (default `20`) — how many rows are **shown** per scope.
 - `maxServerScan`: number (default `200`, clamped 20–20 000) — the most matches a scope's
   **server-side scan** hands back. A different bound from `maxResultsPerCategory`; see

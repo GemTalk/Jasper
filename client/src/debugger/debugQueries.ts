@@ -1813,8 +1813,8 @@ export function getDictionaryValueOop(
  * The raw GCI call, which knows nothing about who else on this session wants
  * the object kept: the export set is not ref-counted, so a second save adds
  * nothing and the first release undoes both. Holders that can coexist on one
- * session — the debugger's and the basic Inspector's revert bookkeeping — pin
- * through `exportSetPins.ts` instead, which counts claims and calls this once.
+ * session — debugger panels' revert bookkeeping, Inspectors' root objects — pin through
+ * `exportSetPins.ts` instead, which counts claims and calls this once.
  */
 export function saveObjs(session: ActiveSession, oops: bigint[]): void {
   if (oops.length === 0) return;

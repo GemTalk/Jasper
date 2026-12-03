@@ -6,10 +6,12 @@
  * panel host is a docked tool with none of that).
  */
 import * as crypto from 'crypto';
+import { codePointMatchesToUtf16 } from '../matchOffsets';
 import { readWebviewScript } from '../webviewAssets';
-import { CATEGORY_BY_ID, OmniCategoryId, OmniConfig } from './omniTypes';
+import { CATEGORY_BY_ID, OmniCategoryId, OmniConfig, OmniResult } from './omniTypes';
 import { MatchMode } from './omniMatch';
 import { OmniEngine, OmniViewData } from './omniEngine';
+import type { OmniPanelDeps } from './omniSearchPanel';
 
 // The Alt+Enter (references) gesture, rendered per platform. On macOS the Alt key is Option, shown
 // as ⌥, with Return as ↩ — the same glyphs VS Code uses in its own keybinding UI; everywhere else
@@ -36,6 +38,39 @@ export const OMNI_OPEN_KEY_HINT = IS_MAC ? '⌘⇧A' : 'Ctrl+Shift+A';
  *  the last session logs out. Shared so the two hosts cannot drift into saying it differently. */
 export const NO_SESSION_MESSAGE = 'Log in to a GemStone session to search.';
 
+/** The preview pane's message for a row: a setting's details, or the source of anything else (a
+ *  method, a class definition). A source that cannot be read previews as nothing rather than failing. */
+export function previewMessageFor(
+  result: OmniResult,
+  id: number | undefined,
+  deps: Pick<OmniPanelDeps, 'previewSource' | 'settingDetails'>,
+): Record<string, unknown> {
+  if (result.action.kind === 'openSetting') {
+    return {
+      command: 'settingPreview',
+      id,
+      setting: deps.settingDetails?.(result.action.key) ?? null,
+    };
+  }
+  let source: string;
+  try {
+    source = deps.previewSource(result);
+  } catch {
+    source = '';
+  }
+  return {
+    command: 'preview',
+    id,
+    source,
+    title: result.label,
+    // Counted as the stone counts characters; the preview places them on a JS string.
+    matches:
+      result.action.kind === 'openMethod' && result.action.matches
+        ? codePointMatchesToUtf16(source, result.action.matches)
+        : undefined,
+  };
+}
+
 /** Scope-name lookup for the placeholder. */
 const SCOPE_LABEL: Record<string, string> = {
   all: 'everything',
@@ -46,12 +81,17 @@ const SCOPE_LABEL: Record<string, string> = {
   source: 'source',
   literals: 'literals',
   categories: 'class categories',
+  settings: 'settings',
 };
 
 /** The enabled categories shaped for the webview's tab row (label + explicit flag + search hint). */
-export function tabCategoriesFrom(
-  enabled: readonly OmniCategoryId[],
-): Array<{ id: string; label: string; explicitOnly: boolean; searchHint?: string }> {
+export function tabCategoriesFrom(enabled: readonly OmniCategoryId[]): Array<{
+  id: string;
+  label: string;
+  explicitOnly: boolean;
+  searchHint?: string;
+  cheap?: boolean;
+}> {
   return enabled.map((id) => {
     const cat = CATEGORY_BY_ID[id];
     return {
@@ -59,6 +99,7 @@ export function tabCategoriesFrom(
       label: cat.label,
       explicitOnly: cat.explicitOnly === true,
       searchHint: cat.searchHint,
+      cheap: cat.cheap,
     };
   });
 }
@@ -94,6 +135,8 @@ export function resultsMessage(
     regex: boolean;
     regexAvailable: boolean;
     term: string;
+    /** No session: only the Settings scope exists, so the webview hides everything else. */
+    settingsOnly?: boolean;
   },
 ): Record<string, unknown> {
   return {
@@ -131,6 +174,7 @@ export function resultsMessage(
     regexAvailable: chrome.regexAvailable,
     // Which search these rows answer: an Enter pressed before they arrived waits for them.
     term: chrome.term,
+    settingsOnly: chrome.settingsOnly === true,
     placeholder: placeholderFor(view.pivot ? null : chrome.scopeId),
   };
 }
@@ -147,6 +191,7 @@ export function configMessage(
     matchMode: MatchMode;
     excludedFromAll: OmniCategoryId[];
   },
+  settingsOnly = false,
 ): Record<string, unknown> {
   return {
     command: 'config',
@@ -170,6 +215,7 @@ export function configMessage(
     debounceMs: config.debounceMs,
     placeholder: placeholderFor(engineState.scopeId),
     keyHint: REFERENCES_KEY_HINT,
+    settingsOnly,
   };
 }
 
@@ -285,8 +331,9 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
     .tab.explicit { font-style: italic; border-style: dashed; }
     /* Heavy/slow scopes (Source/Literals/Categories) each run a full-image scan, so they carry a
        distinct hourglass marker rather than the plain magnifier the whole field otherwise reads as.
-       No backticks in this comment -- the stylesheet is a template literal. */
+       A cheap one (Settings) does not. No backticks in this comment -- the stylesheet is a template literal. */
     .tab.explicit::before { content: '\\231B\\00A0'; font-style: normal; font-size: 0.9em; }
+    .tab.explicit.cheap::before { content: none; }
     .tabsep {
       align-self: center;
       margin: 0 4px 0 8px;
@@ -419,8 +466,8 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
     @media (prefers-reduced-motion: reduce) {
       #refindicator { animation: none; }
     }
-    /* "Not searched here: Source - Literals - Class Categories" under the field while the All scope is
-       active. Those three are explicitOnly, so an All-scope search silently skips them and "no results"
+    /* "Not searched here: Source - Literals - Class Categories - Settings" under the field while the All
+       scope is active. Those are explicitOnly, so an All-scope search silently skips them and "no results"
        is indistinguishable from "not in the image". No display rule here on purpose: the
        element starts hidden via an inline style and the view sets explicit display values, because a
        rule here would beat the view clearing the inline style. Unlike the footer's cap note this one
@@ -725,6 +772,27 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
     /* Preview off: the results list gets the whole body width back. Beats the has-content rule on
        specificity, so a loaded preview stays hidden until the pane is switched back on. */
     body.no-preview #preview { display: none; }
+    /* Logged out, Settings is the only scope: the controls and key hints that only mean something for
+       code are hidden. */
+    body.settings-only #refresh, body.settings-only #regex, body.settings-only #scopeFilterWrap,
+    body.settings-only .code-hint { display: none; }
+    /* A setting's name is what identifies the row, so its description gives way first. */
+    .row.setting-row .label { flex: 0 0 auto; max-width: 75%; }
+    .row.setting-row .desc { min-width: 0; }
+    .setting-key { font-family: var(--vscode-editor-font-family, monospace); font-size: 0.9em; margin-bottom: 8px; word-break: break-all; }
+    .setting-line { display: flex; align-items: baseline; gap: 8px; margin: 2px 0; }
+    .setting-label { flex: 0 0 4.5em; color: var(--vscode-descriptionForeground); }
+    .setting-line code, .setting-options code { font-family: var(--vscode-editor-font-family, monospace); font-size: 0.9em; word-break: break-all; }
+    .setting-source { color: var(--vscode-descriptionForeground); font-size: 0.85em; }
+    .setting-desc { margin: 8px 0; }
+    .setting-options { margin: 4px 0 8px; padding-left: 1.4em; }
+    .setting-options li.current { font-weight: 600; }
+    .setting-deprecated { color: var(--vscode-editorWarning-foreground, var(--vscode-errorForeground)); margin-bottom: 6px; }
+    .setting-key mark, .setting-desc mark, .setting-options mark {
+      background: var(--vscode-editor-findMatchBackground, rgba(234,92,0,0.6));
+      color: inherit;
+      border-radius: 2px;
+    }
   </style>
 </head>
 <body${opts.resultsOnly ? ' class="results-only"' : ''}>
@@ -772,7 +840,7 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
       <div id="preview"></div>
     </div>
     <div id="footer">
-      <span id="hints"><kbd>Enter</kbd> open · ${REFERENCES_KEY_HINT_HTML} references · <kbd>&#8679;Enter</kbd> in tests · <kbd>Tab</kbd>/<kbd>&#8679;Tab</kbd> switch scope</span>
+      <span id="hints"><kbd>Enter</kbd> open<span class="code-hint"> · ${REFERENCES_KEY_HINT_HTML} references · <kbd>&#8679;Enter</kbd> in tests · <kbd>Tab</kbd>/<kbd>&#8679;Tab</kbd> switch scope</span></span>
       <span id="count"></span>
       <span id="capnote" role="status" style="visibility:hidden"></span>
       <button id="loadMore" title="Load more results" style="display:none">Load more</button>

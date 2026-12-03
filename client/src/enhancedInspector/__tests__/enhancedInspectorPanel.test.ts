@@ -17,6 +17,9 @@ vi.mock('../../debugger/debugQueries', () => ({
   getObjectClassName: vi.fn(),
   fetchFullPrintString: vi.fn(),
   FULL_PRINT_STRING_MAX_CHARS: 1_000_000,
+  isSpecialOop: vi.fn(() => false),
+  saveObjs: vi.fn(),
+  releaseObjs: vi.fn(),
 }));
 
 vi.mock('../../browserQueries', () => ({
@@ -49,7 +52,8 @@ import * as queries from '../queries/getEnhancedInspectorViewSpecs';
 import { SystemBrowser } from '../../systemBrowser';
 import { EnhancedInspector } from '../enhancedInspector';
 import { ActiveSession } from '../../sessionManager';
-import { fakeActiveSession } from '../../__tests__/fakeActiveSession';
+import { fakeActiveSession, startNonBlockingCall } from '../../__tests__/fakeActiveSession';
+import * as pins from '../../exportSetPins';
 
 // ── Mock panel factory ─────────────────────────────────────────────────────
 // Each panel is self-contained: its own postMessage, title, and sendMessage.
@@ -100,7 +104,8 @@ function makeMockPanel() {
 function createMockSession(): ActiveSession {
   return fakeActiveSession({
     id: 1,
-    gci: {},
+    // Lets a test start a non-blocking call, so the session is busy.
+    gci: { GciTsNbExecute: () => ({ success: true, err: { number: 0 } }) },
     handle: {},
     login: { label: 'Test' },
     stoneVersion: '3.7.5',
@@ -128,10 +133,12 @@ beforeEach(() => {
   vi.mocked(debug.getObjectClassName).mockReturnValue('Object');
   vi.mocked(queries.getEnhancedInspectorViewSpecs).mockReturnValue([]);
   vi.mocked(queries.fetchObjectMeta).mockReturnValue('{}');
+  vi.mocked(debug.isSpecialOop).mockReturnValue(false);
 });
 
 afterEach(() => {
   EnhancedInspector.disposeForSession(session.id);
+  pins.forgetSession(session.id);
 });
 
 // ── Tests ──────────────────────────────────────────────────────────────────
@@ -555,6 +562,64 @@ describe('EnhancedInspector', () => {
           data: '[{"label":"child"}]',
         }),
       );
+    });
+  });
+
+  describe('holding the inspected object', () => {
+    const settle = () => new Promise((r) => setTimeout(r, 0));
+
+    it('claims the inspected object, and releases it from the export set when the panel closes', () => {
+      setup(1000n).close();
+
+      expect(pins.pinCount(session.id, 1000n)).toBe(0);
+      expect(debug.saveObjs).toHaveBeenCalledWith(session, [1000n]);
+      expect(debug.releaseObjs).toHaveBeenCalledWith(session, [1000n]);
+    });
+
+    it('leaves an object in the export set while another holder, such as a tabbed Inspector, still claims it', () => {
+      pins.pinObject(session, 1000n);
+
+      setup(1000n).close();
+
+      expect(debug.releaseObjs).not.toHaveBeenCalled();
+      expect(pins.pinCount(session.id, 1000n)).toBe(1);
+    });
+
+    it('claims nothing for an immediate, which is never in the export set', () => {
+      vi.mocked(debug.isSpecialOop).mockReturnValue(true);
+
+      setup(34n).close();
+
+      expect(debug.saveObjs).not.toHaveBeenCalled();
+      expect(debug.releaseObjs).not.toHaveBeenCalled();
+    });
+
+    it('leaves the object held when the session is busy as it closes, rather than be refused', () => {
+      const m = setup(1000n);
+      startNonBlockingCall(session);
+
+      m.close();
+
+      expect(debug.releaseObjs).not.toHaveBeenCalled();
+    });
+
+    it('waits for a print still holding the session before letting go', async () => {
+      let answer!: (v: { text: string; cutShortAt: number }) => void;
+      vi.mocked(debug.fetchFullPrintString).mockReturnValueOnce(new Promise((r) => (answer = r)));
+      const m = setup(1000n);
+      m.sendMessage({
+        command: 'fetchFullPrintString',
+        columnId: 0,
+        oop: '1000',
+        methodSelector: 'gtPrintFor:',
+      });
+
+      m.close();
+      expect(debug.releaseObjs).not.toHaveBeenCalled();
+
+      answer({ text: 'x', cutShortAt: 0 });
+      await settle();
+      expect(debug.releaseObjs).toHaveBeenCalledWith(session, [1000n]);
     });
   });
 

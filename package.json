@@ -228,14 +228,14 @@
               "literals",
               "categories"
             ],
-            "markdownDescription": "Which search scopes GemStone Search includes. Narrow a single search on the fly with the scope tabs above the results; the Clear-filter button resets to searching everything. **Source** (full method-source search), **Literals** (methods referencing a compilable literal you type, e.g. `#at:put:`) and **Class Categories** (class-category names) are heavyweight, so they never run in the default search — pick their tab to use them."
+            "markdownDescription": "Which search scopes GemStone Search includes. Narrow a single search on the fly with the scope tabs above the results; the Clear-filter button resets to searching everything. **Source** (full method-source search), **Literals** (methods referencing a compilable literal you type, e.g. `#at:put:`) and **Class Categories** (class-category names) are heavyweight, so they never run in the default search — pick their tab to use them. The **Settings** tab (Jasper's own settings, matched by name or description) is always shown and isn't listed here; it also runs only from its tab, and it is the one scope available before you log in."
           },
           "gemstone.omniSearch.maxResultsPerCategory": {
             "type": "number",
             "default": 20,
             "minimum": 1,
             "maximum": 200,
-            "description": "Maximum results shown per category."
+            "description": "Maximum results shown per category before Load more. The Settings tab always lists every match."
           },
           "gemstone.omniSearch.debounceMs": {
             "type": "number",
@@ -367,11 +367,6 @@
             "default": "",
             "scope": "machine",
             "markdownDescription": "Folder for Jasper's read-only copy of each stone's classes as `.gs` files. Jasper adds a folder per host, stone and user below it, and keeps it across logout so a reconnect only fetches what changed. Leave empty to use Jasper's private storage. A path starting with `~`, or a relative one, is read from your home directory; the open workspace folder is not used."
-          },
-          "gemstone.exportPath": {
-            "type": "string",
-            "default": "",
-            "markdownDeprecationMessage": "No longer used. Set `#gemstone.mirrorFolder#` to choose where the class mirror goes."
           },
           "gemstone.classSync.readOnlyMirror": {
             "type": "boolean",
@@ -604,7 +599,7 @@
           "name": "GemStone Search",
           "contextualTitle": "GemStone Search",
           "type": "webview",
-          "when": "gemstone.hasActiveSession"
+          "when": "gemstone.hasActiveSession || gemstone.settingsSearchShown"
         }
       ],
       "jasperAssistantResultsPanel": [
@@ -1328,6 +1323,22 @@
       {
         "command": "gemstone.search.selection",
         "title": "Search in GemStone",
+        "category": "GemStone"
+      },
+      {
+        "command": "gemstone.search.settings",
+        "title": "Search GemStone Settings",
+        "category": "GemStone",
+        "icon": "$(settings-gear)"
+      },
+      {
+        "command": "gemstone.search.copySettingId",
+        "title": "Copy Setting ID",
+        "category": "GemStone"
+      },
+      {
+        "command": "gemstone.search.openSettingJson",
+        "title": "Open in settings.json",
         "category": "GemStone"
       },
       {
@@ -2359,6 +2370,16 @@
         {
           "command": "gemstone.globals.inspect",
           "when": "webviewId == 'gemstoneGlobalsBrowser' && webviewSection == 'globalRow'"
+        },
+        {
+          "command": "gemstone.search.copySettingId",
+          "when": "webviewId =~ /^gemstoneOmniSearch/ && webviewSection == 'settingRow'",
+          "group": "settings@1"
+        },
+        {
+          "command": "gemstone.search.openSettingJson",
+          "when": "webviewId =~ /^gemstoneOmniSearch/ && webviewSection == 'settingRow'",
+          "group": "settings@2"
         }
       ],
       "explorer/context": [
@@ -2382,6 +2403,14 @@
         },
         {
           "command": "gemstone.search.selection",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.search.copySettingId",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.search.openSettingJson",
           "when": "false"
         },
         {
@@ -3032,6 +3061,11 @@
           "command": "jasper.showMcpServer",
           "when": "view == gemstoneDatabases",
           "group": "navigation@4"
+        },
+        {
+          "command": "gemstone.search.settings",
+          "when": "view == gemstoneDatabases",
+          "group": "navigation@5"
         }
       ],
       "view/item/context": [

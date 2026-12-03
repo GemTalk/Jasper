@@ -14,6 +14,7 @@ export interface OmniActionHandlers {
   revealDictionary(action: ByKind<'revealDictionary'>): void | Promise<void>;
   revealGlobal(action: ByKind<'revealGlobal'>): void | Promise<void>;
   revealCategory(action: ByKind<'revealCategory'>): void | Promise<void>;
+  openSetting(action: ByKind<'openSetting'>): void | Promise<void>;
 }
 
 function assertNever(x: never): never {
@@ -41,6 +42,9 @@ export async function runOmniAction(
       await handlers.revealCategory(action);
       return;
     case 'none':
+      return;
+    case 'openSetting':
+      await handlers.openSetting(action);
       return;
     default:
       assertNever(action);

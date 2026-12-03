@@ -30,6 +30,7 @@ import {
 } from './debugger/conditionalBreakpoints';
 import { clearShowingTranscript } from './debugger/releaseStoppedProcess';
 import { DebuggerPanel } from './debugger/debuggerPanel';
+import { JASPER_EXTENSION_ID } from './extensionId';
 
 // GemStone Smalltalk as a Jupyter kernel — see gemstoneNotebookKernel.ts for
 // the Jupyter integration mechanics. Each cell is an independent doit: the
@@ -237,8 +238,6 @@ async function runCell(
   }
 }
 
-const EXTENSION_ID = 'gemtalksystems.gemstone-ide';
-
 /**
  * Build a notebook of Smalltalk cells that stays Smalltalk. VS Code round-trips
  * a new notebook through the built-in ipynb serializer, which reads the cell
@@ -266,7 +265,7 @@ export async function selectSmalltalkKernel(): Promise<void> {
   try {
     await vscode.commands.executeCommand('notebook.selectKernel', {
       id: SMALLTALK_CONTROLLER_ID,
-      extension: EXTENSION_ID,
+      extension: JASPER_EXTENSION_ID,
     });
   } catch {
     // The Preferred affinity SmalltalkNotebookController sets on open still

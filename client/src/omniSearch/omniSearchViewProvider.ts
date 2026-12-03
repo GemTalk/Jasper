@@ -7,7 +7,8 @@
  * The provider is registered once at activation, before any session exists, and the view can be shown
  * at any time — so it resolves the session + builds its (session-bound) engine LAZILY, rebuilding when
  * the session changes. `resolveContext` (built by the command layer) yields the current session's deps
- * or null when there's nothing to search.
+ * or null when there's nothing to search. With no session the panel still searches Jasper's settings
+ * (`loggedOutContext`): a user who cannot log in yet is the one most likely to need a setting.
  *
  * The cached engine also captures the `gemstone.omniSearch` settings that were live when it was built,
  * so the command layer calls `onConfigChanged()` (from an `onDidChangeConfiguration` listener) to drop
@@ -41,7 +42,6 @@ import {
 import { AssistantResultsView } from './assistantResultsView';
 import { ASSISTANT_RESULTS_MIN_HEIGHT, ViewGrower } from './viewGrower';
 import * as vscode from 'vscode';
-import { codePointMatchesToUtf16 } from '../matchOffsets';
 import {
   CarriedEngineState,
   carriedEngineState,
@@ -60,11 +60,16 @@ import {
   configMessage,
   dispatchEngineMessage,
   NO_SESSION_MESSAGE,
+  previewMessageFor,
   renderOmniHtml,
   resultsMessage,
 } from './omniSearchShared';
+import { OmniCategoryId } from './omniTypes';
 
 export const OMNI_VIEW_ID = 'gemstoneOmniSearchView';
+
+/** The `sessionId` of the logged-out, settings-only context. Real session ids are never negative. */
+export const LOGGED_OUT_SESSION_ID = -1;
 
 /** How long `focus()` waits for the workbench to instantiate the view before reporting that the reveal
  *  did not land. This is a give-up bound for REPORTING, not an estimate of how long a reveal takes: the
@@ -96,6 +101,9 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
   // replay once the webview signals `ready`, so the open shortcut always lands the cursor in the field.
   private focusPending = false;
   private pendingSeed: string | undefined;
+  // A scope a focus() asked for (the Databases view's settings button), applied once the page and the
+  // engine both exist — before then a setScope reply would be posted to a page that drops it.
+  private pendingScope: OmniCategoryId | undefined;
   // `resolveWebviewView` hands over the view before its page has loaded; until `ready`, a message is lost.
   private pageReady = false;
   // A session sync that landed while the view was hidden: the cached corpora are stale but we have NOT
@@ -133,9 +141,14 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
 
   constructor(
     private readonly resolveContext: () => Promise<OmniViewContext | null>,
+    private readonly loggedOutContext?: () => OmniViewContext,
     /** Where the lists the assistant shows go; without it they are refused. */
     private readonly results?: AssistantResultsView,
   ) {}
+
+  private get settingsOnly(): boolean {
+    return this.builtForSession === LOGGED_OUT_SESSION_ID;
+  }
 
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
@@ -180,14 +193,14 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
    *  showing nothing, because the rows still look live and activating one opens a document against the
    *  session that is now current. So the webview is reset as well as the engine.
    *
-   *  Logging out of the last session lands here too (there is no context to resolve): the panel resets
-   *  and, when visible, says to log in — rather than keeping the departed session's results.
+   *  Logging out of the last session lands here too: the panel resets to the settings-only search
+   *  rather than keeping the departed session's results.
    *
    *  A no-op when the selection lands back on the session we already built for — re-priming three
    *  image-wide GCI executes to arrive where we already are is exactly what `builtForSession` exists to
    *  avoid. */
   async onSessionSelectionChanged(): Promise<void> {
-    const ctx = await this.resolveContext();
+    const ctx = (await this.resolveContext()) ?? this.loggedOutContext?.() ?? null;
     if (this.builtForSession !== undefined && this.builtForSession !== ctx?.sessionId) {
       this.engine?.dispose();
       this.carryOver = undefined;
@@ -335,19 +348,32 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
   /** Reveal + focus the view and its search field (the `ui: "panel"` entry point).
    *
    *  Reports whether THIS reveal landed — i.e. whether the view is instantiated by the time we return.
-   *  A reveal can come back before the workbench has built the provider, and one attempted while the
-   *  view's `when` clause is still false shows nothing at all, so a caller revealing on a login needs
-   *  to know rather than assume (see `revealPanelAfterLogin`). The wait is on the resolve event, not a
+   *  A reveal can come back before the workbench has built the provider, so a caller revealing on a
+   *  login needs to know rather than assume (see `revealPanelAfterLogin`). The wait is on the resolve event, not a
    *  poll: `resolveWebviewView` is the only definitive signal that the view exists. */
-  async focus(seed?: string): Promise<boolean> {
+  async focus(seed?: string, scopeId?: OmniCategoryId): Promise<boolean> {
     this.focusPending = true;
     if (seed !== undefined) this.pendingSeed = seed; // a plain open must not wipe text still on its way
+    if (scopeId !== undefined) this.pendingScope = scopeId;
     // Reveal (and, if needed, create) the view; then ask the field to take the cursor. If the webview
     // is still loading, the message is lost — the `ready` handler replays it (see onMessage).
     await vscode.commands.executeCommand(`${OMNI_VIEW_ID}.focus`);
     const resolved = await this.whenResolved(REVEAL_DEADLINE_MS);
+    await this.applyPendingScope();
     this.deliverFocus();
     return resolved;
+  }
+
+  private async applyPendingScope(): Promise<void> {
+    if (this.pendingScope === undefined || !this.pageReady) return;
+    const scopeId = this.pendingScope;
+    this.pendingScope = undefined;
+    if (!(await this.ensureEngine()) || !this.engine) return;
+    if (this.engine.state().scopeId === scopeId) return;
+    // Regex holds the engine on Source, refusing any other scope.
+    if (this.engine.state().regex) await this.engine.toggleRegex();
+    const view = await this.engine.setScope(scopeId);
+    if (view) this.postView(view);
   }
 
   private deliverFocus(): void {
@@ -431,10 +457,11 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
     this.view?.webview.postMessage(msg);
   }
 
-  /** Ensure the engine matches the current session; (re)build + prime + push config when it changes.
-   *  Returns false (and shows an inline notice) when there's no session to search. */
+  /** Ensure the engine matches the current session (or the settings-only context when there is none);
+   *  (re)build + prime + push config when it changes. Returns false, with an inline notice, only when
+   *  there is neither. */
   private async ensureEngine(): Promise<boolean> {
-    const ctx = await this.resolveContext();
+    const ctx = (await this.resolveContext()) ?? this.loggedOutContext?.() ?? null;
     if (!ctx) {
       this.engine?.dispose();
       this.carryOver = undefined;
@@ -454,8 +481,12 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
     this.carryOver = undefined;
     this.builtForSession = ctx.sessionId;
     this.syncPending = false; // a brand-new engine primes below, so there is no stale corpus to catch up
+    // Settings is the only scope a logged-out engine has, and an engine starts on All. Its view lists
+    // every setting while the box is empty.
+    const settingsView = this.settingsOnly ? await this.engine.setScope('settings') : null;
     this.post({ command: 'error', message: '' }); // clear any prior "log in" notice
-    this.post(configMessage(ctx.deps.config, false, this.engine.state()));
+    this.post(configMessage(ctx.deps.config, false, this.engine.state(), this.settingsOnly));
+    if (settingsView) this.postView(settingsView);
     this.webviewNeedsConfig = false; // just pushed it
     const engine = this.engine;
     await engine.prime(ctx.deps.onError);
@@ -494,6 +525,7 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
         regex: st.regex,
         regexAvailable: st.regexAvailable,
         term: st.term,
+        settingsOnly: this.settingsOnly,
       }),
     );
   }
@@ -508,9 +540,10 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
         // empty tab row and a zero debounce until the first search happens to refill them.
         if (this.webviewNeedsConfig && this.deps && this.engine) {
           this.webviewNeedsConfig = false;
-          this.post(configMessage(this.deps.config, false, this.engine.state()));
+          this.post(configMessage(this.deps.config, false, this.engine.state(), this.settingsOnly));
         }
         await this.flushDeferred();
+        await this.applyPendingScope();
         this.webviewReady = true;
         if (this.replayOnReady) {
           const { pattern, view } = this.replayOnReady;
@@ -559,24 +592,7 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
         }
         case 'preview': {
           const result = engine.resultFor(m.id ?? -1);
-          if (!result) return;
-          let source = '';
-          try {
-            source = this.deps!.previewSource(result);
-          } catch {
-            source = '';
-          }
-          this.post({
-            command: 'preview',
-            id: m.id,
-            source,
-            title: result.label,
-            // Counted as the stone counts characters; the preview places them on a JS string.
-            matches:
-              result.action.kind === 'openMethod' && result.action.matches
-                ? codePointMatchesToUtf16(source, result.action.matches)
-                : undefined,
-          });
+          if (result) this.post(previewMessageFor(result, m.id, this.deps!));
           return;
         }
         case 'referencesInline': {
@@ -629,7 +645,7 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
       // The op may have changed the engine before it failed (.* turned off, then the search it ran
       // was refused): the buttons must show the engine as it is now.
       if (this.engine && this.deps)
-        this.post(configMessage(this.deps.config, false, this.engine.state()));
+        this.post(configMessage(this.deps.config, false, this.engine.state(), this.settingsOnly));
     }
   }
 }

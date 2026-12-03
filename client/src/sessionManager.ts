@@ -92,6 +92,8 @@ export class SessionManager {
   private sessions = new Map<number, ActiveSession>();
   private gciInstances = new Map<string, GciLibrary>();
   private nextId = 1;
+  // Kept from the logout until its removal has been heard.
+  private readonly endReasons = new Map<number, string>();
   // Logins started but not yet registered as sessions (the async window of
   // loginAsync). Counted alongside sessions for the single-session policy.
   private pendingLogins = 0;
@@ -488,6 +490,24 @@ export class SessionManager {
   }
 
   /**
+   * Whether session `id` was given out by this window and has since ended, as
+   * against one named by a tab restored from before a reload, whose number a
+   * login here can take.
+   */
+  endedHere(id: number): boolean {
+    return id < this.nextId && !this.sessions.has(id);
+  }
+
+  /**
+   * Why session `id` was logged out without the user being asked first ("its gem
+   * was ended"), or undefined when they were asked or it is still live. Known only
+   * to the listeners of {@link onDidRemoveSession}, while it fires.
+   */
+  whyEnded(id: number): string | undefined {
+    return this.endReasons.get(id);
+  }
+
+  /**
    * Log several sessions out together, as stopping their stone does.
    *
    * None of them is made current while they are going: the window moves
@@ -498,10 +518,10 @@ export class SessionManager {
    *
    * @returns each logout's outcome, in the order of `ids`.
    */
-  async logoutAll(ids: number[]): Promise<PromiseSettledResult<boolean>[]> {
+  async logoutAll(ids: number[], why?: string): Promise<PromiseSettledResult<boolean>[]> {
     for (const id of ids) this.leaving.add(id);
     try {
-      return await Promise.allSettled(ids.map((id) => this.logout(id)));
+      return await Promise.allSettled(ids.map((id) => this.logout(id, false, why)));
     } finally {
       for (const id of ids) this.leaving.delete(id);
       // Only leaving sessions were left to take over, and a refused logout kept one.
@@ -527,19 +547,26 @@ export class SessionManager {
    *
    * @param stopAlreadyTried - the caller's own {@link stopRun} has just answered
    *   that the run ignores every stop, so it is not stopped again.
+   * @param why - why the session is ending, for {@link whyEnded}: given by every
+   *   caller that ends a session without first asking the user about it.
    * @returns whether this call logged the session out: false when the session
    *   was already gone or another logout of it did the work.
    * @throws {Error} when the logout is refused (a call on a worker thread
    *   still owns the session); the session stays open and registered.
    */
-  async logout(id: number, stopAlreadyTried = false): Promise<boolean> {
+  async logout(id: number, stopAlreadyTried = false, why?: string): Promise<boolean> {
     const pending = this.loggingOut.get(id);
     if (pending) return await pending.then(() => false);
     const s = this.sessions.get(id);
     if (!s) return false;
-    const done = this.logOutAndDrop(id, s, stopAlreadyTried).finally(() =>
-      this.loggingOut.delete(id),
-    );
+    if (why !== undefined) this.endReasons.set(id, why);
+    const done = this.logOutAndDrop(id, s, stopAlreadyTried)
+      .catch((e: unknown) => {
+        // Still open: a later logout must not inherit this reason.
+        this.endReasons.delete(id);
+        throw e;
+      })
+      .finally(() => this.loggingOut.delete(id));
     this.loggingOut.set(id, done);
     return await done;
   }
@@ -587,6 +614,7 @@ export class SessionManager {
     // (non-selected) session is logged out — onDidChangeSelection below only
     // fires for the selected session.
     this._onDidRemoveSession.fire(id);
+    this.endReasons.delete(id);
 
     if (this._selectedId === id) {
       this._selectedId = null;
