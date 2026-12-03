@@ -107,9 +107,9 @@ describe('stopping a run while the gem is slow to answer (integration)', () => {
       if (process.env.PROBE_STRACE && process.env.PROBE_OUT) {
         fs.mkdirSync(process.env.PROBE_OUT, { recursive: true });
         spawn(
-          'sudo',
+          process.env.PROBE_STRACE_SUDO ? 'sudo' : 'strace',
           [
-            'strace',
+            ...(process.env.PROBE_STRACE_SUDO ? ['strace'] : []),
             '-f',
             '-tt',
             '-p',

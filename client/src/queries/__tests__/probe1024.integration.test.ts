@@ -36,7 +36,7 @@ const TEARDOWN = `tearDown
 const ATTEMPTS = Number(process.env.PROBE_ATTEMPTS ?? 30);
 const RECIPES = (process.env.PROBE_RECIPES ?? 'beforeStart,onePress,transcriptCell').split(',');
 const OUT = process.env.PROBE_OUT ?? '/tmp/probe1024';
-const LONG_MS = 12_000;
+const LONG_MS = Number(process.env.PROBE_LONG_MS ?? 12_000);
 const say = (s: string) => process.stderr.write(`PROBE ${new Date().toISOString()} ${s}\n`);
 
 describe.runIf(process.env.PROBE_RECIPES_ON)('probe 1024', () => {
@@ -58,7 +58,7 @@ describe.runIf(process.env.PROBE_RECIPES_ON)('probe 1024', () => {
           break;
         const recipe = RECIPES[(a - 1) % RECIPES.length];
         // A fresh gem for every try, as each CI file run has.
-        if (a > 1) {
+        if (a > 1 && !process.env.PROBE_REUSE) {
           t.logout();
           t.login();
         }
@@ -67,9 +67,10 @@ describe.runIf(process.env.PROBE_RECIPES_ON)('probe 1024', () => {
         const pid = Number(
           exec('((System descriptionOfSession: System session) at: 2) printString'),
         );
+        if (a === 1) say(`gem ${pid} cpus: ${execSync(`taskset -pc ${pid}`).toString().trim()}`);
         const traceFile = `${OUT}/try${a}-${recipe}-gem${pid}.strace`;
         let tracer: ChildProcess | undefined;
-        if (process.env.PROBE_STRACE) {
+        if (process.env.PROBE_STRACE && (a === 1 || !process.env.PROBE_REUSE)) {
           tracer = spawn(
             process.env.PROBE_STRACE_SUDO ? 'sudo' : 'strace',
             [
@@ -101,7 +102,116 @@ describe.runIf(process.env.PROBE_RECIPES_ON)('probe 1024', () => {
         const marks: string[] = [];
         const mark = (s: string) => marks.push(`${Math.round(performance.now() - t0)}ms ${s}`);
         let outcome: unknown;
-        if (recipe === 'beforeStart') {
+        if (process.env.PROBE_PIN) execSync(`taskset -a -p -c ${process.env.PROBE_PIN} ${pid}`);
+        if (process.env.PROBE_SLOW_HELPER) {
+          // Every gem thread but the main one, the stop watcher among them, at the lowest priority.
+          for (const tid of fs.readdirSync(`/proc/${pid}/task`)) {
+            if (Number(tid) !== pid)
+              execSync(
+                process.env.PROBE_SLOW_HELPER === 'idle'
+                  ? `chrt --idle -p 0 ${tid}`
+                  : `renice -n 19 -p ${tid} >/dev/null`,
+              );
+          }
+        }
+        if (recipe === 'resumeThenRun') {
+          // A run paused mid-way gets its stop while paused, then resumes: the
+          // gem's main thread can read the stop before its watcher signals it.
+          let c0: (() => void) | undefined;
+          const first = runTestMethodNb(
+            session,
+            SUNIT_PROBE_TEST_CLASS,
+            SEL,
+            undefined,
+            (c) => (c0 = c),
+          );
+          first.catch(() => {});
+          await vi.waitFor(() => {
+            if (!c0) throw new Error('not started');
+          });
+          await sleep(300);
+          process.kill(pid, 'SIGSTOP');
+          c0!();
+          await sleep(200);
+          process.kill(pid, 'SIGCONT');
+          await first.catch(() => {});
+          while (stoppedRunHolds(session)) await sleep(50);
+          mark('first run paused, stopped, resumed and collected');
+        }
+        if (recipe === 'stopThenRun') {
+          // A stop the gem takes, on a run before the one measured.
+          let c0: (() => void) | undefined;
+          const first = runTestMethodNb(
+            session,
+            SUNIT_PROBE_TEST_CLASS,
+            SEL,
+            undefined,
+            (c) => (c0 = c),
+          );
+          first.catch(() => {});
+          await vi.waitFor(() => {
+            if (!c0) throw new Error('not started');
+          });
+          await sleep(300);
+          c0!();
+          await first.catch(() => {});
+          while (stoppedRunHolds(session)) await sleep(50);
+          mark('first run stopped and collected');
+          await sleep(Number(process.env.PROBE_STRAY_WAIT_MS ?? 100));
+        }
+        if (recipe === 'strayStop') {
+          // A stop that reaches the gem while it is idle, as a late re-send does.
+          session.GciTsBreak(false);
+          mark('stray stop sent to the idle gem');
+          await sleep(Number(process.env.PROBE_STRAY_WAIT_MS ?? 200));
+        }
+        if (
+          recipe === 'plain' ||
+          recipe === 'strayStop' ||
+          recipe === 'stopThenRun' ||
+          recipe === 'resumeThenRun'
+        ) {
+          let cancel: (() => void) | undefined;
+          const run = runTestMethodNb(session, SUNIT_PROBE_TEST_CLASS, SEL, undefined, (c) => {
+            mark('started');
+            cancel = c;
+          });
+          run.catch(() => {});
+          await vi.waitFor(() => {
+            if (!cancel) throw new Error('not started');
+          });
+          await sleep(600);
+          mark('stop pressed');
+          cancel!();
+          outcome = await run.catch((e: unknown) => e);
+        } else if (recipe === 'pausedRequest' || recipe === 'pausedRequestAndStop') {
+          // The run request reaches a paused gem, so its two threads wake to it together.
+          process.kill(pid, 'SIGSTOP');
+          mark('gem paused');
+          let cancel: (() => void) | undefined;
+          const run = runTestMethodNb(session, SUNIT_PROBE_TEST_CLASS, SEL, undefined, (c) => {
+            mark('started');
+            cancel = c;
+          });
+          run.catch(() => {});
+          await vi.waitFor(() => {
+            if (!cancel) throw new Error('not started');
+          });
+          await sleep(250);
+          if (recipe === 'pausedRequestAndStop') {
+            mark('stop pressed');
+            cancel!();
+            await sleep(300);
+          }
+          process.kill(pid, 'SIGCONT');
+          mark('gem resumed');
+          if (recipe === 'pausedRequest') {
+            await sleep(600);
+            mark('stop pressed');
+            cancel!();
+          }
+          outcome = await run.catch((e: unknown) => e);
+        } else if (recipe === 'beforeStart') {
           let cancel: (() => void) | undefined;
           const run = runTestMethodNb(session, SUNIT_PROBE_TEST_CLASS, SEL, undefined, (c) => {
             process.kill(pid, 'SIGSTOP');
@@ -202,7 +312,7 @@ describe.runIf(process.env.PROBE_RECIPES_ON)('probe 1024', () => {
         );
         // Wait out a lost stop before logging out, so the logout isn't refused.
         while (stoppedRunHolds(session) && performance.now() - t0 < 180_000) await sleep(250);
-        if (tracer) {
+        if (tracer && !process.env.PROBE_REUSE) {
           tracer.kill('SIGINT');
           await sleep(200);
           if (!long && !process.env.PROBE_KEEP) fs.rmSync(traceFile, { force: true });
