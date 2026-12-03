@@ -692,6 +692,101 @@ describe('a timeline', () => {
     expect(events().map((g) => g.getAttribute('data-event'))).toEqual(['0', '3', '4']);
   });
 
+  it('draws a moment that falls within a span on top of it, not on a row of its own', () => {
+    mount({
+      ...locks,
+      lanes: ['Session 2'],
+      events: [
+        { lane: 0, label: 'logged in', start: 0, end: 10000, series: 0, details: [] },
+        { lane: 0, label: 'last commit', start: 5000, series: 2, details: [] },
+      ],
+    });
+    const [bar, moment] = events();
+
+    const barMiddle = top(bar) + Number(bar.firstElementChild!.getAttribute('height')) / 2;
+    const diamondTop = Number(
+      /^M[\d.]+,([\d.]+)/.exec(moment.firstElementChild!.getAttribute('d')!)![1],
+    );
+
+    expect(diamondTop + 7).toBe(barMiddle);
+  });
+
+  it('zooms into a stretch dragged across, and shows it all again from Show all or a double-click', () => {
+    const area = () => document.querySelector<SVGRectElement>('#plot .zoom-area')!;
+    const showAll = document.getElementById('zoomAll')!;
+    const drag = (fromX: number, toX: number) => {
+      const y = Number(area().getAttribute('y')) + 10;
+      area().dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, clientX: fromX, clientY: y }),
+      );
+      document.dispatchEvent(new MouseEvent('mousemove', { clientX: toX }));
+      document.dispatchEvent(new MouseEvent('mouseup'));
+    };
+    const x = Number(area().getAttribute('x'));
+    const w = Number(area().getAttribute('width'));
+    const hiddenAtFirst = showAll.hidden;
+
+    drag(x + w * 0.5, x + w);
+    const zoomed = events().map((g) => g.getAttribute('data-event'));
+    const showAllWhileZoomed = !showAll.hidden;
+    area().dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    const afterDoubleClick = events().length;
+    drag(x + w * 0.75, x + w);
+    showAll.click();
+
+    expect(hiddenAtFirst).toBe(true);
+    expect(zoomed).toEqual(['0', '2', '3', '4']);
+    expect(showAllWhileZoomed).toBe(true);
+    expect(afterDoubleClick).toBe(5);
+    expect(events()).toHaveLength(5);
+    expect(showAll.hidden).toBe(true);
+  });
+
+  it('zooms from a drag that starts on a bar, as well as between them', () => {
+    const bar = events()[0];
+    const area = document.querySelector<SVGRectElement>('#plot .zoom-area')!;
+    const y = Number(area.getAttribute('y')) + 30;
+    const x = Number(area.getAttribute('x'));
+
+    bar.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: x + 20, clientY: y }));
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: x + 120 }));
+    document.dispatchEvent(new MouseEvent('mouseup'));
+
+    expect(document.getElementById('zoomAll')!.hidden).toBe(false);
+  });
+
+  it('dates the ticks of a span of a day or two that are hours apart, so no two read the same', () => {
+    const start = Date.parse('2026-12-01T16:00:00');
+    mount({
+      ...locks,
+      lanes: ['Session 5'],
+      series: [],
+      events: [
+        { lane: 0, label: 'logged in', start, end: start + 40 * 3600e3, series: 0, details: [] },
+      ],
+    });
+
+    const ticks = [...document.querySelectorAll('#plot svg text[text-anchor="middle"]')].map(
+      (t) => t.textContent,
+    );
+
+    expect(ticks.length).toBeGreaterThan(1);
+    expect(ticks.every((t) => /^[A-Z][a-z]{2} \d+ \d\d:\d\d$/.test(t))).toBe(true);
+    expect(new Set(ticks).size).toBe(ticks.length);
+  });
+
+  it('treats a click on the plot as no zoom at all', () => {
+    const area = document.querySelector<SVGRectElement>('#plot .zoom-area')!;
+    const x = Number(area.getAttribute('x')) + 50;
+    const y = Number(area.getAttribute('y')) + 10;
+
+    area.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: x, clientY: y }));
+    document.dispatchEvent(new MouseEvent('mouseup'));
+
+    expect(document.getElementById('zoomAll')!.hidden).toBe(true);
+    expect(events()).toHaveLength(5);
+  });
+
   it('has none of the bar or line chart controls', () => {
     expect(document.getElementById('barTools')!.hidden).toBe(true);
     expect(document.getElementById('lineTools')!.hidden).toBe(true);

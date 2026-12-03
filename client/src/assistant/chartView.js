@@ -69,16 +69,20 @@
     return niceRange(0, max);
   }
 
-  /** A time as an axis label, as fine as the span it sits in needs. */
-  function timeLabel(ms, span) {
+  /** A time as an axis label, as fine as the span it sits in needs, and, given the `step` between
+   *  ticks, fine enough that no two ticks read the same. */
+  function timeLabel(ms, span, step) {
     var d = new Date(ms);
     var two = function (n) {
       return (n < 10 ? '0' : '') + n;
     };
     var hm = two(d.getHours()) + ':' + two(d.getMinutes());
     if (span <= 10 * 60 * 1000) return hm + ':' + two(d.getSeconds());
-    if (span <= 2 * 86400 * 1000) return hm;
     var month = d.toLocaleString('en-US', { month: 'short' });
+    if (span > 86400 * 1000 && step && step < 86400 * 1000) {
+      return month + ' ' + d.getDate() + ' ' + hm;
+    }
+    if (span <= 2 * 86400 * 1000) return hm;
     if (span <= 400 * 86400 * 1000) return month + ' ' + d.getDate();
     return month + ' ' + d.getFullYear();
   }
@@ -126,6 +130,9 @@
     var flameView = 'graph';
     // A timeline's lane-name column, once the user drags its edge: null sizes it to the names.
     var laneWidth = null;
+    // The stretch of a timeline zoomed into, as { lo, hi } in its own time; null shows it all.
+    var zoom = null;
+    var zoomAllEl = doc.getElementById('zoomAll');
     var reportEl = doc.getElementById('report');
     var codeBox = doc.getElementById('codeBox');
 
@@ -769,6 +776,11 @@
         hi = Math.max(hi, e.end === undefined ? e.start : e.end);
       });
       if (!(hi > lo)) hi = lo + (chart.timeKind === 'time' ? 1000 : 1);
+      if (zoom) {
+        lo = Math.max(lo, zoom.lo);
+        hi = Math.min(hi, zoom.hi);
+      }
+      zoomAllEl.hidden = !zoom;
       var widest = Math.max(120, c.width - legendW - 176);
       var laneW =
         laneWidth === null
@@ -783,27 +795,62 @@
         return plotX + pad + ((t - lo) / (hi - lo)) * (plotW - 2 * pad);
       };
 
-      // Pack each lane's events into rows: an event goes on the first row it does not overlap.
+      var left = plotX;
+      var right = plotX + plotW;
+      var tOf = function (x) {
+        return lo + ((x - plotX - pad) / (plotW - 2 * pad)) * (hi - lo);
+      };
+
+      // Pack each lane's events into rows: a span goes on the first row it does not overlap, and a
+      // moment on the row of a span it falls within, drawn over it, else on the first free row.
+      // Only what is in view counts, cut at the plot's edges.
       var rowH = 22;
       var barH = 16;
-      var slot = [];
-      var ends = [];
-      var firsts = [];
+      var placed = [];
       var laneRows = chart.lanes.map(function () {
         return [];
       });
+      // Touching is not overlapping: a lock taken as the wait for it ends stays on one row.
+      var overlaps = function (row, x0, x1) {
+        return row.some(function (iv) {
+          return iv.x0 < x1 - 0.5 && x0 < iv.x1 - 0.5;
+        });
+      };
+      var spansFirst = [];
       events.forEach(function (e, i) {
-        if (!shownEvent(e)) return;
-        var x0 = xOf(e.start) - (e.end === undefined ? 6 : 0);
-        var x1 = e.end === undefined ? xOf(e.start) + 6 : Math.max(xOf(e.end), xOf(e.start) + 2);
+        if (shownEvent(e) && e.end !== undefined) spansFirst.push(i);
+      });
+      events.forEach(function (e, i) {
+        if (shownEvent(e) && e.end === undefined) spansFirst.push(i);
+      });
+      spansFirst.forEach(function (i) {
+        var e = events[i];
         var rows = laneRows[e.lane];
         var k = 0;
-        // Touching is not overlapping: a lock taken as the wait for it ends stays on one row.
-        while (k < rows.length && rows[k] > x0 + 0.5) k++;
-        firsts[i] = rows[k] === undefined;
-        rows[k] = x1;
-        slot[i] = k;
-        ends[i] = x1;
+        var at = xOf(e.start);
+        if (e.end !== undefined) {
+          var to = Math.max(xOf(e.end), at + 2);
+          if (to < left || at > right) return;
+          var x0 = Math.max(left, at);
+          var x1 = Math.min(right, to);
+          while (k < rows.length && overlaps(rows[k], x0, x1)) k++;
+          rows[k] = (rows[k] || []).concat([{ x0: x0, x1: x1, span: true }]);
+          placed[i] = { k: k, x0: x0, x1: x1 };
+          return;
+        }
+        if (at < left - 1 || at > right + 1) return;
+        k = rows.findIndex(function (row) {
+          return row.some(function (iv) {
+            return iv.span && iv.x0 <= at && at <= iv.x1;
+          });
+        });
+        if (k < 0) {
+          k = 0;
+          while (k < rows.length && overlaps(rows[k], at - 6, at + 6)) k++;
+        }
+        // Kept on its row, over a span or not, so a span's time written beside it goes elsewhere.
+        rows[k] = (rows[k] || []).concat([{ x0: at - 6, x1: at + 6 }]);
+        placed[i] = { k: k, x0: at - 6, x1: at + 6 };
       });
       var laneTop = [];
       var y = plotTop + 24;
@@ -845,7 +892,7 @@
             ? fmt(t) + (chart.unit && k === ticks.length - 1 ? ' ' + chart.unit : '')
             : relative && k > 0
               ? '+' + fmt((t - lo) / 1000) + ' s'
-              : timeLabel(t, relative ? 0 : hi - lo);
+              : timeLabel(t, relative ? 0 : hi - lo, step);
         text(axis, x, plotTop + 8, label, { 'text-anchor': 'middle', fill: c.muted });
       });
 
@@ -898,19 +945,86 @@
         doc.addEventListener('mousemove', move);
         doc.addEventListener('mouseup', up);
       });
-      edge.addEventListener('dblclick', function () {
+      edge.addEventListener('dblclick', function (ev) {
+        ev.stopPropagation();
         laneWidth = null;
         render();
       });
 
+      // Drag across the plot to zoom into that stretch; a double-click shows it all again.
+      var zoomArea = el(
+        'rect',
+        {
+          class: 'zoom-area',
+          x: left,
+          y: plotTop,
+          width: plotW,
+          height: plotBottom - plotTop,
+          fill: 'transparent',
+          style: 'cursor: crosshair',
+        },
+        svg,
+      );
+      el('title', {}, zoomArea).textContent =
+        'Drag across to zoom in on a stretch of time; double-click to see it all';
+      // Over the bars too, which fill most of a busy plot; a click without a drag still opens one.
+      svg.addEventListener('mousedown', function (down) {
+        var box = svg.getBoundingClientRect();
+        var downX = down.clientX - box.left;
+        var downY = down.clientY - box.top;
+        if (down.button !== 0 || downX < left || downX > right) return;
+        if (downY < plotTop || downY > plotBottom) return;
+        down.preventDefault();
+        var origin = box.left;
+        var from = Math.max(left, Math.min(right, downX));
+        var band = el(
+          'rect',
+          {
+            class: 'zoom-band',
+            x: from,
+            y: plotTop,
+            width: 0,
+            height: plotBottom - plotTop,
+            fill: c.colors[0],
+            'fill-opacity': 0.15,
+            'pointer-events': 'none',
+          },
+          svg,
+        );
+        var to = from;
+        var move = function (ev) {
+          to = Math.max(left, Math.min(right, ev.clientX - origin));
+          band.setAttribute('x', Math.min(from, to));
+          band.setAttribute('width', Math.abs(to - from));
+        };
+        var up = function () {
+          doc.removeEventListener('mousemove', move);
+          doc.removeEventListener('mouseup', up);
+          band.remove();
+          if (Math.abs(to - from) < 6) return;
+          zoom = { lo: tOf(Math.min(from, to)), hi: tOf(Math.max(from, to)) };
+          render();
+        };
+        doc.addEventListener('mousemove', move);
+        doc.addEventListener('mouseup', up);
+      });
+      svg.addEventListener('dblclick', function () {
+        if (!zoom) return;
+        zoom = null;
+        render();
+      });
+
+      // Spans first, so a moment drawn on a span's row sits on top of it.
       var marks = el('g', {}, svg);
-      events.forEach(function (e, i) {
-        if (!shownEvent(e)) return;
+      spansFirst.forEach(function (i) {
+        var e = events[i];
+        var at = placed[i];
+        if (!at) return;
         var color = chart.series.length === 0 ? c.colors[0] : c.colors[e.series % c.colors.length];
-        var top = laneTop[e.lane] + slot[i] * rowH + (rowH - barH) / 2;
+        var top = laneTop[e.lane] + at.k * rowH + (rowH - barH) / 2;
         var g = el('g', { class: 'event' + (e.opens ? ' opens' : ''), 'data-event': i }, marks);
-        var x = xOf(e.start);
         if (e.end === undefined) {
+          var x = xOf(e.start);
           var cy = top + barH / 2;
           el(
             'path',
@@ -941,7 +1055,8 @@
           );
           el('rect', { x: x - 9, y: top - 2, width: 18, height: barH + 4, fill: 'transparent' }, g);
         } else {
-          var full = xOf(e.end) - x;
+          x = at.x0;
+          var full = at.x1 - at.x0;
           // A surface gap at the end keeps it apart from a span that starts as it stops.
           var w = Math.max(2, full > 4 ? full - GAP : full);
           el(
@@ -958,13 +1073,45 @@
           } else {
             // Too short to hold it: the time goes just past either end, where nothing else on its
             // row is in the way.
-            var last = laneRows[e.lane][slot[i]] === ends[i];
-            var outside = Math.floor((plotX + plotW - (x + w) - 6) / CHAR);
-            var before = Math.floor((x - plotX - 6) / CHAR);
-            if (last && outside >= took.length) {
-              text(g, x + w + 4, top + 12, took, { fill: c.muted, 'font-size': 11.5 });
-            } else if (firsts[i] && before >= took.length) {
-              text(g, x - 4, top + 12, took, {
+            var others = laneRows[e.lane][at.k].filter(function (iv) {
+              return !(iv.span && iv.x0 === at.x0 && iv.x1 === at.x1);
+            });
+            var tw = took.length * CHAR;
+            // Past the end: stepping over a moment drawn at the very end, until something blocks.
+            var after = x + w + 4;
+            others
+              .slice()
+              .sort(function (p, q) {
+                return p.x0 - q.x0;
+              })
+              .forEach(function (iv) {
+                if (iv.x1 > at.x1 + 0.5 && iv.x0 < after + tw && iv.x0 <= after) after = iv.x1 + 3;
+              });
+            var afterFits =
+              after + tw <= right &&
+              !others.some(function (iv) {
+                return iv.x0 < after + tw && iv.x1 > after;
+              });
+            var beforeEnd = x - 4;
+            others
+              .slice()
+              .sort(function (p, q) {
+                return q.x1 - p.x1;
+              })
+              .forEach(function (iv) {
+                if (iv.x0 < at.x0 - 0.5 && iv.x1 > beforeEnd - tw && iv.x1 >= beforeEnd) {
+                  beforeEnd = iv.x0 - 3;
+                }
+              });
+            var beforeFits =
+              beforeEnd - tw >= left &&
+              !others.some(function (iv) {
+                return iv.x1 > beforeEnd - tw && iv.x0 < beforeEnd;
+              });
+            if (afterFits) {
+              text(g, after, top + 12, took, { fill: c.muted, 'font-size': 11.5 });
+            } else if (beforeFits) {
+              text(g, beforeEnd, top + 12, took, {
                 fill: c.muted,
                 'font-size': 11.5,
                 'text-anchor': 'end',
@@ -1641,6 +1788,11 @@
       render();
     });
 
+    zoomAllEl.addEventListener('click', function () {
+      zoom = null;
+      render();
+    });
+
     function showPrompt(on) {
       promptBox.hidden = !on;
       showPromptEl.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -1772,6 +1924,8 @@
       doc.getElementById('promptText').textContent = prompt;
       if (!prompt) showPrompt(false);
       var flame = chart.type === 'flame';
+      zoom = null;
+      zoomAllEl.hidden = true;
       doc.getElementById('flameTools').hidden = !flame;
       if (flame) {
         doc.getElementById('barTools').hidden = true;
@@ -1791,6 +1945,7 @@
         doc.getElementById('lineTools').hidden = true;
         hidden = {};
         laneWidth = null;
+        zoom = null;
         render();
         return;
       }

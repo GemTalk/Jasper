@@ -27,7 +27,7 @@ export function chartHtml(): string {
     select { background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); border: 1px solid var(--vscode-dropdown-border, transparent); padding: 2px 4px; font: inherit; }
     .spacer { flex: 1; }
     #promptBox { margin: 0 0 12px; border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); border-radius: 4px; }
-    #promptBox[hidden], #showPrompt[hidden] { display: none; }
+    #promptBox[hidden], #showPrompt[hidden], #zoomAll[hidden] { display: none; }
     #promptBox .prompt-head { display: flex; align-items: center; gap: 8px; padding: 4px 8px; color: var(--vscode-descriptionForeground); }
     #promptBox .prompt-head span { flex: 1; }
     #promptBox button { background: transparent; color: var(--vscode-foreground); border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); border-radius: 4px; padding: 2px 10px; font: inherit; cursor: pointer; }
@@ -91,6 +91,7 @@ export function chartHtml(): string {
       </span>
     </span>
     <span class="spacer"></span>
+    <button type="button" id="zoomAll" hidden title="Zoom back out to the whole timeline">Show all</button>
     <button type="button" id="showPrompt" aria-pressed="false" hidden title="Show the prompt to the Jasper Assistant that made this chart">Prompt</button>
     <button type="button" id="savePng" title="Save the chart as a PNG image">Save PNG</button>
     <button type="button" id="saveSvg" title="Save the chart as an SVG image">Save SVG</button>
