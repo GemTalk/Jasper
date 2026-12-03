@@ -15,7 +15,8 @@ import { describe, it, expect, vi, beforeEach, afterEach, type TestContext } fro
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
 import * as os from 'node:os';
-import { execSync } from 'node:child_process';
+import { execSync, spawn } from 'node:child_process';
+import * as fs from 'node:fs';
 import * as vscode from 'vscode';
 import { useIntegrationTest } from '../../__tests__/useIntegrationTest';
 import { GciLibrary } from '../../gciLibrary';
@@ -99,9 +100,30 @@ describe('stopping a run while the gem is slow to answer (integration)', () => {
   };
 
   beforeEach((ctx) => {
-    probeGemPid ??= Number(
-      exec('((System descriptionOfSession: System session) at: 2) printString'),
-    );
+    if (probeGemPid === undefined) {
+      probeGemPid = Number(
+        exec('((System descriptionOfSession: System session) at: 2) printString'),
+      );
+      if (process.env.PROBE_STRACE && process.env.PROBE_OUT) {
+        fs.mkdirSync(process.env.PROBE_OUT, { recursive: true });
+        spawn(
+          'sudo',
+          [
+            'strace',
+            '-f',
+            '-tt',
+            '-p',
+            String(probeGemPid),
+            '-o',
+            `${process.env.PROBE_OUT}/stopSlowGem-gem${probeGemPid}.strace`,
+            '-e',
+            'trace=recvfrom,recvmsg,read,sendto,poll,ppoll,tgkill,rt_sigqueueinfo,rt_tgsigqueueinfo,epoll_wait,epoll_pwait,select,pselect6,rt_sigreturn',
+          ],
+          { stdio: 'ignore', detached: true },
+        ).unref();
+        execSync('sleep 0.4');
+      }
+    }
     const t0 = Date.now();
     probeSay(`TEST START ${ctx.task.name} gem ${probeGemPid}`);
     probeTimer = setInterval(() => {

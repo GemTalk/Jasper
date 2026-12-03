@@ -466,25 +466,60 @@ jobs:
         env:
           GEMSTONE_VERSION: ${{ matrix.gemstone-version }}
         run: npm run test:server:start -- "$GEMSTONE_VERSION"
-      - name: PROBE repeat the stop tests with the Force Stop files (issue 1024)
-        timeout-minutes: 30
+      - name: PROBE allow tracing the gem (issue 1024)
+        if: runner.os == 'Linux'
+        run: |
+          sudo sysctl -w kernel.yama.ptrace_scope=0
+          command -v strace || (sudo apt-get update -q && sudo apt-get install -y -q strace)
+      - name: PROBE repeat (issue 1024)
+        timeout-minutes: 32
         working-directory: client
         env:
           PROBE_GCI_LOG: '1'
         run: |
-          end=$((SECONDS + 1500)); runs=0; failed=0
+          mode=$(cat probe-mode.txt)
+          echo "probe mode: $mode"
+          if [ "$RUNNER_OS" = "Linux" ]; then export PROBE_STRACE=1 PROBE_STRACE_SUDO=1; fi
+          keep="$PWD/probe-keep"; mkdir -p "$keep"
+          SET8="src/__tests__/forceStop.integration.test.ts src/__tests__/forceStopSurfaces.integration.test.ts src/__tests__/forceStopLogout.integration.test.ts src/__tests__/activeSession.integration.test.ts src/__tests__/logoutDuringCall.integration.test.ts src/stoneSessions/__tests__/stoneSessions.integration.test.ts src/queries/__tests__/sunitRunNb.integration.test.ts src/queries/__tests__/stopSlowGem.integration.test.ts"
+          if [ "$mode" = recipes ]; then
+            PROBE_RECIPES_ON=1 PROBE_OUT="$keep" PROBE_ATTEMPTS=100000 PROBE_DEADLINE_MS=1650000 \
+              npx vitest run --project default src/queries/__tests__/probe1024.integration.test.ts > repeat.txt 2>&1 || true
+            grep -a -E "PROBE (try|TALLY)" repeat.txt | grep -a -E "LONG|TALLY" || true
+            grep -a -E "FAIL|Error" repeat.txt | head -20 || true
+            exit 0
+          fi
+          if [ "$mode" = set8 ]; then
+            for h in 1 2 3 4; do timeout 1800 sh -c 'while :; do :; done' & done
+            files="$SET8"
+          else
+            files=""
+          fi
+          end=$((SECONDS + 1560)); runs=0; failed=0
           while [ $SECONDS -lt $end ]; do
             runs=$((runs + 1))
-            if ! npx vitest run --project default src/__tests__/forceStop.integration.test.ts src/__tests__/forceStopSurfaces.integration.test.ts src/__tests__/forceStopLogout.integration.test.ts src/__tests__/activeSession.integration.test.ts src/__tests__/logoutDuringCall.integration.test.ts src/stoneSessions/__tests__/stoneSessions.integration.test.ts src/queries/__tests__/sunitRunNb.integration.test.ts src/queries/__tests__/stopSlowGem.integration.test.ts > repeat.txt 2>&1; then
-              if grep -a -qE 'Tests .*failed' repeat.txt; then
-                failed=$((failed + 1)); echo "::warning title=REPEAT failure::run $runs failed"
-                echo "===== FAILED RUN $runs ====="
-                grep -a -E 'seed|PROBE|FAIL|Error|expected|✓|×' repeat.txt
-                echo "===== END RUN $runs ====="
-              fi
+            rm -rf probe-out; export PROBE_OUT="$PWD/probe-out"
+            # shellcheck disable=SC2086
+            npx vitest run --project default $files > repeat.txt 2>&1 || true
+            if grep -a -qE 'FAIL .*stopSlowGem' repeat.txt; then
+              failed=$((failed + 1)); echo "::warning title=REPEAT failure::run $runs failed"
+              echo "===== FAILED RUN $runs ====="
+              grep -a -E 'seed|stopSlowGem|PROBE|FAIL|Error|expected' repeat.txt | grep -a -v '^PROBE \[.*\] \[Session -\?[0-9]*\] ERROR' | head -600
+              echo "===== END RUN $runs ====="
+              mkdir -p "$keep/run$runs"; cp -r probe-out/. "$keep/run$runs/" 2>/dev/null || true
+              cp repeat.txt "$keep/run$runs/repeat.txt"
+            elif grep -a -qE 'Tests .*failed' repeat.txt; then
+              echo "run $runs: other failure: $(grep -a -E '^ FAIL ' repeat.txt | head -3)"
             fi
           done
           echo "REPEAT SUMMARY: $runs runs, $failed failed"
+      - name: PROBE upload kept traces (issue 1024)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: probe1024-${{ matrix.platform }}-${{ matrix.gemstone-version }}
+          path: client/probe-keep
+          if-no-files-found: ignore
       - name: Run tests (without server plugin)
         if: false
         env:
