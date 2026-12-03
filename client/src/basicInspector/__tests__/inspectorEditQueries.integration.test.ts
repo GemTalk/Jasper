@@ -6,7 +6,7 @@ import { testActiveSession } from '../../__tests__/testActiveSession';
 import { GciLibrary } from '../../gciLibrary';
 import { executeFetchString, nbQueryExecutorUsing } from '../../browserQueries';
 import type { ActiveSession } from '../../sessionManager';
-import { fetchObjectHeader, fetchSlots } from '../queries/basicInspectorQueries';
+import { fetchEntries, fetchObjectHeader, fetchSlots } from '../queries/basicInspectorQueries';
 import {
   committedAmong,
   addElement,
@@ -50,6 +50,26 @@ describe('editing objects from the Inspector (integration)', () => {
 
   /** The printString of the object at `oop`. */
   const print = (oop: bigint) => run(`(Object _objectForOop: ${oop}) printString`);
+
+  describe("a dictionary key's OOP", () => {
+    it("opens that row's own key, whatever kind of object it is", () => {
+      const oop = make(
+        "Dictionary new at: #(1 2) put: 'pair'; at: Object new put: 7; at: 42 put: nil; yourself",
+      );
+      const rows = fetchEntries(run, oop, 1, 10);
+      const keyClasses = rows.map((r) => fetchObjectHeader(run, BigInt(r.keyOop!))!.className);
+
+      expect([...keyClasses].sort()).toEqual(['Array', 'Object', 'SmallInteger']);
+      for (const r of rows) {
+        const valueOop = run(
+          `| d k | d := Object _objectForOop: ${oop}. k := Object _objectForOop: ${r.keyOop}.
+(d keys detect: [:each | each == k] ifNone: [^'not a key']) == k
+  ifTrue: [(d at: k) asOop printString]`,
+        );
+        expect(valueOop).toBe(r.oop);
+      }
+    });
+  });
 
   describe('dynamic instance variables', () => {
     /** An Association whose dynamic variables are a `key` beside its declared one, and `color`. */

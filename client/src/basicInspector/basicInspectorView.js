@@ -1508,6 +1508,8 @@
     var one = rows.length === 1;
     showCtxItem('inspect', one);
     showCtxItem('dive', one);
+    showCtxItem('inspectKey', one && !!target.keyOop);
+    showCtxItem('diveKey', one && !!target.keyOop);
     showCtxItem('edit', one && target.editable);
     showCtxItem(
       'remove',
@@ -1689,6 +1691,15 @@
       post({ command: 'inspectRow', sourceColumnId: t.columnId, oop: t.oop, label: t.label });
     } else if (action === 'dive') {
       if (col) dive(col, t.oop, t.label);
+    } else if (action === 'inspectKey') {
+      post({
+        command: 'inspectRow',
+        sourceColumnId: t.columnId,
+        oop: t.keyOop,
+        label: keyLabel(t),
+      });
+    } else if (action === 'diveKey') {
+      if (col) dive(col, t.keyOop, keyLabel(t));
     } else if (action === 'edit') {
       if (col) beginEdit(col, t.rowIndex);
     } else if (action === 'remove') {
@@ -1717,6 +1728,11 @@
     } else if (action === 'browse') {
       post({ command: 'browseClass', oop: t.oop });
     }
+  }
+
+  /** An entry's label is its key's printString; this names the key itself. */
+  function keyLabel(t) {
+    return 'key ' + t.label;
   }
 
   /** Copy one field of each row, one per line. */

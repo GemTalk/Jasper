@@ -271,6 +271,24 @@ describe('opening the panel', () => {
     expect(actions).toEqual(['copy']);
   });
 
+  it('offers both the value and, for an entry, its key on the row menu', () => {
+    open();
+
+    const html = panel.webview.html;
+    const id = /ctxMenu:\s*document\.getElementById\('([^']+)'\)/.exec(html)?.[1];
+    const menu = new RegExp(`<div id="${id}"[^>]*>([\\s\\S]*?)</div>\\s*</div>`).exec(html)?.[1];
+    const items = Array.from(
+      menu!.matchAll(/data-action="([^"]+)">([^<]*)</g),
+      (m) => `${m[1]}: ${m[2]}`,
+    );
+    expect(items.slice(0, 4)).toEqual([
+      'inspect: Inspect',
+      'dive: Dive Here',
+      'inspectKey: Inspect Key',
+      'diveKey: Dive into Key',
+    ]);
+  });
+
   it('sends the inspected object once the webview says it is ready', () => {
     open(100n, 'anAccount');
 

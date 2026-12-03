@@ -1769,6 +1769,8 @@ export class BasicInspector {
   <div id="rowCtxMenu" class="ctx-menu">
     <div class="ctx-item" data-action="inspect">Inspect</div>
     <div class="ctx-item" data-action="dive">Dive Here</div>
+    <div class="ctx-item" data-action="inspectKey">Inspect Key</div>
+    <div class="ctx-item" data-action="diveKey">Dive into Key</div>
     <div class="ctx-sep"></div>
     <div class="ctx-item" data-action="edit">Edit Value…</div>
     <div class="ctx-item" data-action="remove">Remove…</div>

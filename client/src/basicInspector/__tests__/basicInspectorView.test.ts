@@ -3589,3 +3589,149 @@ describe('dynamic instance variables on the Slots tab', () => {
     ]);
   });
 });
+
+describe('inspecting a dictionary key', () => {
+  const DICTIONARY: Partial<Header> = {
+    className: 'Dictionary',
+    isDictionary: true,
+    entryCount: 2,
+    addKind: 'entry',
+    removeKind: 'key',
+    writable: true,
+  };
+  const entries = [
+    row({ label: '#apple', value: '3', oop: '901', keyOop: '801', className: 'SmallInteger' }),
+    row({ label: '#pear', value: '5', oop: '902', keyOop: '802', className: 'SmallInteger' }),
+  ];
+
+  beforeEach(() => {
+    document
+      .getElementById('ctx')!
+      .insertAdjacentHTML(
+        'beforeend',
+        '<div class="ctx-item" data-action="dive"></div>' +
+          '<div class="ctx-item" data-action="inspectKey"></div>' +
+          '<div class="ctx-item" data-action="diveKey"></div>',
+      );
+  });
+
+  const menuItem = (action: string) =>
+    document.querySelector<HTMLElement>(`#ctx [data-action="${action}"]`)!;
+  const shown = (action: string) => menuItem(action).style.display !== 'none';
+
+  function openEntries(over: Partial<Header> = {}): Column {
+    const col = openRoot({ ...DICTIONARY, ...over });
+    sendRows(0, 'entries', entries);
+    return col;
+  }
+
+  function ctrlClickRow(col: Column, index: number) {
+    col.el.contentPane
+      .querySelector(`tr[data-row="${index}"]`)!
+      .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, ctrlKey: true }));
+  }
+
+  it('opens the key, not its value, in a new column from Inspect Key', () => {
+    const col = openEntries();
+
+    openCtxMenu(col, 1);
+    menuItem('inspectKey').click();
+
+    expect(sent('inspectRow').at(-1)).toEqual({
+      command: 'inspectRow',
+      sourceColumnId: 0,
+      oop: '802',
+      label: 'key #pear',
+    });
+  });
+
+  it('replaces the column with the key, remembering where it was, from Dive into Key', () => {
+    const col = openEntries();
+
+    openCtxMenu(col, 0);
+    menuItem('diveKey').click();
+
+    expect(sent('diveHere').at(-1)).toEqual({
+      command: 'diveHere',
+      columnId: 0,
+      oop: '801',
+      label: 'key #apple',
+      remember: true,
+    });
+    expect(sent('inspectRow')).toHaveLength(0);
+  });
+
+  it('still opens the value from the plain Inspect and Dive Here', () => {
+    const col = openEntries();
+
+    openCtxMenu(col, 0);
+    menuItem('inspect').click();
+    openCtxMenu(col, 0);
+    menuItem('dive').click();
+
+    expect(sent('inspectRow').at(-1)).toMatchObject({ oop: '901', label: '#apple' });
+    expect(sent('diveHere').at(-1)).toMatchObject({ oop: '901', label: '#apple' });
+  });
+
+  it('offers the key items on an entry, even on a dictionary you may not change', () => {
+    const col = openEntries({ writable: false });
+
+    openCtxMenu(col, 0);
+
+    expect(shown('inspectKey')).toBe(true);
+    expect(shown('diveKey')).toBe(true);
+  });
+
+  it('offers no key items on a row that has no key', () => {
+    const col = openRoot({ namedSize: 1 });
+    sendRows(0, 'slots', [row({ oop: '900' })]);
+
+    openCtxMenu(col, 0);
+
+    expect(shown('inspect')).toBe(true);
+    expect(shown('inspectKey')).toBe(false);
+    expect(shown('diveKey')).toBe(false);
+  });
+
+  it('offers no key items when several entries are selected', () => {
+    const col = openEntries();
+    selectRow(col, 0);
+    ctrlClickRow(col, 1);
+
+    openCtxMenu(col, 1);
+
+    expect(shown('inspectKey')).toBe(false);
+    expect(shown('diveKey')).toBe(false);
+  });
+
+  it('offers the key items again once the selection is back to one entry', () => {
+    const col = openEntries();
+    selectRow(col, 0);
+    ctrlClickRow(col, 1);
+    openCtxMenu(col, 1);
+
+    selectRow(col, 0);
+    openCtxMenu(col, 0);
+
+    expect(shown('inspectKey')).toBe(true);
+    expect(shown('diveKey')).toBe(true);
+  });
+
+  it('opens the key of the row that was right-clicked when the tab is filtered', () => {
+    const col = openEntries();
+    view.handleHostMessage({
+      command: 'setFilter',
+      columnId: 0,
+      tab: 'entries',
+      filter: 'pear',
+      source: 'pear',
+    });
+    const shownRows = col.el.contentPane.querySelectorAll('tr[data-row]');
+    expect(shownRows).toHaveLength(1);
+
+    shownRows[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    menuItem('inspectKey').click();
+
+    expect(sent('inspectRow').at(-1)).toMatchObject({ oop: '802', label: 'key #pear' });
+  });
+});
