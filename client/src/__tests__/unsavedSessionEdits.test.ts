@@ -119,14 +119,22 @@ describe('saving unsaved edits in order', () => {
 
   // A failed compile leaves VS Code's own error on screen; going on would commit a
   // half-saved set of edits.
-  it('stops at the first edit that does not save, and names it', async () => {
+  it('stops at the first edit that does not save, and says where it is', async () => {
     const bad = doc('gemstone://1/Globals/Account/definition/Account', true, false);
     const later = method();
 
-    const failed = await saveEdits(unsavedEditsOn(1, [later, bad]));
+    const failedAt = await saveEdits(unsavedEditsOn(1, [later, bad]));
 
-    expect(failed?.label).toBe('Account class definition');
+    expect(failedAt).toBe(0);
     expect(later.save).not.toHaveBeenCalled();
+  });
+
+  // Two new methods in one class share a label, so only the place tells them apart.
+  it('says where the failed edit is, not just which label it has', async () => {
+    const first = newMethod();
+    const second = doc('gemstone://1/Globals/Array/class/accessing/new-method', true, false);
+
+    expect(await saveEdits(unsavedEditsOn(1, [first, second]))).toBe(1);
   });
 });
 
@@ -137,9 +145,9 @@ describe('saving unsaved edits when a save throws', () => {
     vi.mocked(bad.save).mockRejectedValueOnce(new Error('session busy'));
     const later = method(1, 'size');
 
-    const failed = await saveEdits(unsavedEditsOn(1, [bad, later]));
+    const failedAt = await saveEdits(unsavedEditsOn(1, [bad, later]));
 
-    expect(failed?.document).toBe(bad);
+    expect(failedAt).toBe(0);
     expect(later.save).not.toHaveBeenCalled();
   });
 });

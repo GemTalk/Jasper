@@ -95,7 +95,7 @@ describe('logging out with unsaved edits (integration)', () => {
       commit,
       true,
       false,
-      { labels: edits.map((e) => e.label), save: async () => (await saveEdits(edits))?.label },
+      { labels: edits.map((e) => e.label), save: () => saveEdits(edits) },
     );
 
     expect(decision).toBe('cancel');

@@ -433,11 +433,12 @@ export async function confirmLogoutWithUncommittedChanges(
 
   if (choice === keepLabel && commitIsPossible) {
     if (edits) {
-      const failed = await unsaved!.save();
-      if (failed !== undefined) {
+      const failedAt = await unsaved!.save();
+      if (failedAt !== undefined) {
+        const failed = unsaved!.labels[failedAt];
         // Saved in order, so those before it compiled: their tabs look saved, but
         // only a commit keeps them.
-        const saved = unsaved!.labels.slice(0, unsaved!.labels.indexOf(failed));
+        const saved = unsaved!.labels.slice(0, failedAt);
         const savedNote =
           saved.length === 0
             ? ''
@@ -479,8 +480,11 @@ export const SAVE_COMMIT_AND_LOG_OUT = 'Save, Commit & Log Out';
 /** A session's unsaved editors, as the logout question needs them: their names, and how to save them. */
 export interface UnsavedEditsPrompt {
   labels: string[];
-  /** Saves every edit in order; answers the label of the first that would not save. */
-  save(): Promise<string | undefined>;
+  /**
+   * Saves every edit in order; answers where in `labels` the first that would not
+   * save is, since two edits can share a label.
+   */
+  save(): Promise<number | undefined>;
 }
 
 /**
@@ -522,13 +526,14 @@ export async function decideLogout(
 /** How the Logout command finds, saves and discards a session's unsaved editors. */
 export interface SessionEdits {
   of(sessionId: number): UnsavedEdit[];
-  save(edits: readonly UnsavedEdit[]): Promise<string | undefined>;
+  /** Answers where in `edits` the first that would not save is. */
+  save(edits: readonly UnsavedEdit[]): Promise<number | undefined>;
   discard(edits: readonly UnsavedEdit[]): Promise<PutBack>;
 }
 
 const sessionEdits: SessionEdits = {
   of: (id) => unsavedEditsOn(id),
-  save: async (edits) => (await saveEdits(edits))?.label,
+  save: saveEdits,
   discard: discardEdits,
 };
 

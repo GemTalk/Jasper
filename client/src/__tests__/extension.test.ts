@@ -712,7 +712,8 @@ describe('logging out with unsaved edits', () => {
       { detail: string },
       ...string[],
     ];
-  function unsaved(labels: string[], failsOn?: string) {
+  /** `labels` to save, the one at `failsAt` not compiling. */
+  function unsaved(labels: string[], failsAt?: number) {
     const steps: string[] = [];
     return {
       steps,
@@ -720,7 +721,7 @@ describe('logging out with unsaved edits', () => {
         labels,
         save: vi.fn(async () => {
           steps.push('save');
-          return failsOn;
+          return failsAt;
         }),
       },
     };
@@ -867,10 +868,7 @@ describe('logging out with unsaved edits', () => {
 
   it('stays logged in, and commits nothing, when an edit does not save', async () => {
     pick(extension.SAVE_COMMIT_AND_LOG_OUT);
-    const { prompt } = unsaved(
-      ['Account class definition', 'Array>>at:'],
-      'Account class definition',
-    );
+    const { prompt } = unsaved(['Account class definition', 'Array>>at:'], 0);
     const commit = vi.fn(ok);
 
     const decision = await extension.confirmLogoutWithUncommittedChanges(
@@ -894,10 +892,7 @@ describe('logging out with unsaved edits', () => {
   // The edits before the failing one compiled, so their tabs look saved; only a commit keeps them.
   it('names the edits that saved but were not committed when a later one does not compile', async () => {
     pick(extension.SAVE_COMMIT_AND_LOG_OUT);
-    const { prompt } = unsaved(
-      ['Account class definition', 'Account comment', 'Array>>at:'],
-      'Array>>at:',
-    );
+    const { prompt } = unsaved(['Account class definition', 'Account comment', 'Array>>at:'], 2);
 
     await extension.confirmLogoutWithUncommittedChanges(
       3,
@@ -913,6 +908,27 @@ describe('logging out with unsaved edits', () => {
       `Session 3 — ${LABEL}: Array>>at: could not be saved, so nothing was committed. ` +
         'Account class definition and Account comment did save, but are not committed. ' +
         'Not logging out.',
+    );
+  });
+
+  // Two new methods in one class share a label; the one that saved must still be named.
+  it('names an edit that saved even when the one that failed has the same label', async () => {
+    pick(extension.SAVE_COMMIT_AND_LOG_OUT);
+    const { prompt } = unsaved(['new method in Foo', 'new method in Foo'], 1);
+
+    await extension.confirmLogoutWithUncommittedChanges(
+      3,
+      LABEL,
+      true,
+      vi.fn(ok),
+      true,
+      false,
+      prompt,
+    );
+
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+      `Session 3 — ${LABEL}: new method in Foo could not be saved, so nothing was committed. ` +
+        'new method in Foo did save, but is not committed. Not logging out.',
     );
   });
 

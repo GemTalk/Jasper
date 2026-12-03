@@ -55,17 +55,18 @@ export function unsavedEditsSummary(labels: readonly string[]): string {
 }
 
 /**
- * Save `edits` one at a time, in order. Answers the first that would not save
- * (a compile error fails the save), leaving the rest unsaved.
+ * Save `edits` one at a time, in order. Answers where in `edits` the first that
+ * would not save is (a compile error fails the save), leaving the rest unsaved.
+ * Its place, not its label: two new methods in one class share a label.
  */
-export async function saveEdits(edits: readonly UnsavedEdit[]): Promise<UnsavedEdit | undefined> {
-  for (const edit of edits) {
+export async function saveEdits(edits: readonly UnsavedEdit[]): Promise<number | undefined> {
+  for (const [at, edit] of edits.entries()) {
     // A save that throws stops the logout just as one that answers false does.
     const saved = await edit.document.save().then(
       (ok) => ok,
       () => false,
     );
-    if (!saved) return edit;
+    if (!saved) return at;
   }
   return undefined;
 }
