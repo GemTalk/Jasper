@@ -53,11 +53,15 @@ describe('the formats an answer is offered in', () => {
   });
 
   it('offers every format for every kind of answer, between its buttons and More…', () => {
+    const { methodHistory, configuration, ...ordinary } = formatMenu();
+
+    const counts = Object.values(ordinary).map((m) => m.suggested.length + m.more.length);
     const menu = formatMenu();
 
-    const counts = Object.values(menu).map((m) => m.suggested.length + m.more.length);
-
     expect(new Set(counts)).toEqual(new Set([10]));
+    expect([methodHistory, configuration].map((m) => m.suggested.length + m.more.length)).toEqual([
+      11, 11,
+    ]);
     expect(menu.methods.more.map((f) => f.label)).toEqual([
       'Steps',
       'Table',
@@ -66,6 +70,76 @@ describe('the formats an answer is offered in', () => {
       'Flame Graph',
       'Timeline',
     ]);
+  });
+});
+
+describe('an answer read from a Jasper panel', () => {
+  const history: AnswerData = {
+    kind: 'table',
+    title: 'History of OrderLine>>total',
+    columns: ['Version', 'When', 'By', 'Category', 'Current'],
+    rows: [
+      { cells: ['2', '2026-12-02T10:11:12', 'Ann', 'accessing', 'yes'] },
+      { cells: ['1', '2026-11-30T09:00:00', 'Bo', 'accessing', ''] },
+    ],
+    panel: {
+      kind: 'methodHistory',
+      className: 'OrderLine',
+      selector: 'total',
+      isMeta: false,
+      sources: ['total\n  ^ 2', 'total\n  ^ 1'],
+    },
+  };
+  const settings: AnswerData = {
+    kind: 'table',
+    title: 'Configuration: Cache',
+    columns: ['Scope', 'Parameter', 'Value'],
+    rows: [{ cells: ['Stone', 'SHR_PAGE_CACHE_SIZE_KB', '75000'] }],
+    panel: { kind: 'configuration', filter: 'Cache' },
+  };
+
+  it('opens in its panel first, with Text in Chat and Table beside it', () => {
+    const menu = formatMenu();
+
+    expect([defaultFormat(history), defaultFormat(settings)]).toEqual([
+      'historyPanel',
+      'configPanel',
+    ]);
+    expect(menu.methodHistory.suggested.map((f) => f.label)).toEqual([
+      'Method History',
+      'Text in Chat',
+      'Table',
+    ]);
+    expect(menu.configuration.suggested.map((f) => f.label)).toEqual([
+      'Configuration',
+      'Table',
+      'Text in Chat',
+    ]);
+  });
+
+  it('offers a panel only to an answer read from it', () => {
+    const offered = Object.values(formatMenu()).flatMap((m) =>
+      [...m.suggested, ...m.more].map((f) => f.id),
+    );
+
+    expect(offered.filter((f) => f === 'historyPanel')).toHaveLength(1);
+    expect(needsAssistant(history, 'historyPanel')).toBe(false);
+    expect(needsAssistant(history, 'configPanel')).toBe(true);
+    expect(needsAssistant(settings, 'configPanel')).toBe(false);
+  });
+
+  it("writes a method's versions into the chat, each with its source", () => {
+    const text = answerText(history);
+
+    expect(text).toContain(
+      '**Version: 2 · When: 2026-12-02T10:11:12 · By: Ann · Category: accessing · Current: yes**\n' +
+        '```smalltalk\ntotal\n  ^ 2\n```',
+    );
+    expect(text).toContain('```smalltalk\ntotal\n  ^ 1\n```');
+  });
+
+  it('writes settings into the chat as a table', () => {
+    expect(answerText(settings)).toContain('| Stone | SHR_PAGE_CACHE_SIZE_KB | 75000 |');
   });
 });
 

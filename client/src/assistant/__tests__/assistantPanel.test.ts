@@ -147,6 +147,20 @@ describe('a prompt to change and send again', () => {
   });
 });
 
+describe("the assistant's instructions about history and settings", () => {
+  it('send a question about how a method changed to its Method History', () => {
+    const line = SYSTEM_PROMPT.split('\n').find((l) => l.includes('show_method_history_in_jasper'));
+
+    expect(line).toMatch(/how a method changed, who changed it or what it used to be/);
+  });
+
+  it('send a question about stone or gem settings to the configuration, filtered', () => {
+    const line = SYSTEM_PROMPT.split('\n').find((l) => l.includes('show_configuration_in_jasper'));
+
+    expect(line).toMatch(/stone or gem configuration settings.*filtered/);
+  });
+});
+
 describe("the assistant's instructions about speed", () => {
   it('send a question about how long something takes to the profiler, unasked', () => {
     const line = SYSTEM_PROMPT.split('\n').find((l) => l.includes('profile_in_jasper'));

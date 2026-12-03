@@ -81,6 +81,15 @@ export interface McpUiHooks {
     code: string,
   ): Promise<string>;
   showClass(className: string, dictName?: string): Promise<string>;
+  /** Open Jasper's Method History panel on one method; answers the versions it shows. */
+  showMethodHistory(
+    className: string,
+    selector: string,
+    isMeta: boolean,
+    dictName?: string,
+  ): Promise<string>;
+  /** Open the Session Configuration panel, its parameters filtered to those naming `filter`. */
+  showConfiguration(filter?: string): Promise<string>;
   /** Open a new Workspace holding `code`, an example of using `className`. */
   showExample(className: string, code: string): Promise<string>;
   /** The most methods a method list shows: GemStone Search's `maxServerScan` setting. */
@@ -1308,6 +1317,55 @@ export function registerMcpTools(
           .describe('Its symbol dictionary, when the name may be defined in more than one'),
       },
       async (args) => await uiTool(() => ui.showClass(args.className, args.dictionary))(),
+    );
+
+    server.tool(
+      'show_method_history_in_jasper',
+      "Open Jasper's Method History panel on one method: every version recorded in this stone, " +
+        'newest first, with when and by whom it was compiled, a diff of each against the current ' +
+        'one, and a button to restore it. Use it when the user asks how a method changed, who ' +
+        'changed it, what it used to be, or to undo an edit to it. The answer lists the versions, ' +
+        'so you can say what changed when; the user can also see them, with their source, in the ' +
+        'chat. History is recorded as methods are edited in Jasper, so a method may have none.',
+      {
+        className: z.string().min(1).describe('The class, e.g. "OrderLine"'),
+        selector: z.string().min(1).describe('The selector, e.g. "total" or "at:put:"'),
+        classSide: z
+          .boolean()
+          .optional()
+          .describe('True for a class-side method (OrderLine class>>new)'),
+        dictionary: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Its symbol dictionary, when the class name may be defined in more than one'),
+      },
+      async (args) =>
+        await uiTool(() =>
+          ui.showMethodHistory(
+            args.className,
+            args.selector,
+            args.classSide === true,
+            args.dictionary,
+          ),
+        )(),
+    );
+
+    server.tool(
+      'show_configuration_in_jasper',
+      "Open Jasper's Session Configuration panel: the stone's and this gem's configuration " +
+        'parameters, each with its value, what it is for, and, where allowed, a way to change it. ' +
+        'Use it when the user asks about stone or gem settings (cache sizes, timeouts, ' +
+        'checkpoint intervals, what a parameter does or is set to). Give a filter to show only ' +
+        'the parameters whose names contain it, e.g. "Cache" or "Timeout". The answer lists ' +
+        'those parameters and their values, which the user can also see as a table or in the chat.',
+      {
+        filter: z
+          .string()
+          .optional()
+          .describe('Part of the parameter names to show, e.g. "Cache"; none shows them all'),
+      },
+      async (args) => await uiTool(() => ui.showConfiguration(args.filter))(),
     );
 
     server.tool(

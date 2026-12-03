@@ -576,6 +576,16 @@ describe('filtering', () => {
     box.dispatchEvent(new Event('input', { bubbles: true }));
   };
 
+  it('filters to what the host asks for, even before the values arrive', () => {
+    const { root } = open();
+
+    sendMessage({ command: 'setFilter', value: 'cache' });
+    sendMessage({ command: 'configuration', config: configPayload() });
+
+    expect(visibleKeys(root)).toEqual(['SHR_PAGE_CACHE_SIZE_KB']);
+    expect(root.querySelector<HTMLInputElement>('[data-config-filter]')!.value).toBe('cache');
+  });
+
   it('matches keys case-insensitively', () => {
     const { root } = open();
     sendMessage({ command: 'configuration', config: configPayload() });

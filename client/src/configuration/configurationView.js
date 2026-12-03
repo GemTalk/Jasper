@@ -657,6 +657,12 @@
       clearNotices();
       configEditing.clear();
       render();
+    } else if (msg.command === 'setFilter') {
+      // Asked for from outside, e.g. the Jasper Assistant showing the settings a question is
+      // about: its groups open, so a match is not hidden in a collapsed one.
+      configFilter = String(msg.value || '');
+      configGroupsOpen.forEach((_, key) => configGroupsOpen.set(key, true));
+      render();
     } else if (msg.command === 'setResult') {
       // The banner renders inside the row's own group. A hand-typed change is
       // made with that group open by definition, but Undo reaches from the

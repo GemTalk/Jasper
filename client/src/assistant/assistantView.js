@@ -17,6 +17,8 @@
     'show_timeline_in_jasper',
     'profile_in_jasper',
     'show_class_in_explorer',
+    'show_method_history_in_jasper',
+    'show_configuration_in_jasper',
     'show_example_in_workspace',
   ]);
   // The list tools, by the kind of answer each finds. Their card offers Show Answer As, whose
@@ -32,6 +34,18 @@
     show_line_chart_in_jasper: () => 'lineChart',
     show_timeline_in_jasper: () => 'timeline',
     profile_in_jasper: () => 'profile',
+    show_method_history_in_jasper: () => 'methodHistory',
+    show_configuration_in_jasper: () => 'configuration',
+  };
+  // The answers whose tools take no title, named as Jasper names them (methodHistoryTitle and
+  // configurationTitle in answerFormats.ts), so Show Answer As finds the answer by its card.
+  const ANSWER_TITLE = {
+    show_method_history_in_jasper: (input) =>
+      'History of ' + input.className + (input.classSide ? ' class' : '') + '>>' + input.selector,
+    show_configuration_in_jasper: (input) =>
+      input.filter && input.filter.trim()
+        ? 'Configuration: ' + input.filter.trim()
+        : 'Configuration',
   };
   const REVEAL_BUTTON = {
     show_regex_source_search: { label: 'Show GemStone Search', command: 'revealSearch' },
@@ -50,19 +64,23 @@
     '- **Clear** starts a fresh conversation; the assistant forgets the earlier questions. Until then, closing this panel and opening it again keeps the conversation.',
     '- **Stop** cancels the answer in progress; your next message continues the same conversation.',
     '### Results in Jasper',
-    "- With **Show results in Jasper (if possible)** ticked, lists open in the **Assistant Results** panel, one tab each, instead of in the chat, with the question it answers. The **Clear Assistant Results** button in the panel's title bar closes them all. Your GemStone Search is left alone.",
-    '- To ask about rows of a list, select them (Ctrl+click or Shift+click for several; Cmd+click on a Mac) and press **Ask about this** beside the filter box. The chat opens with them named over the box.',
+    "- With **Show results in Jasper (if possible)** ticked, lists open in the **Assistant Results** panel, one tab each, instead of in the chat. The **Clear Assistant Results** button in the panel's title bar closes them all. Your GemStone Search is left alone.",
+    '- To ask about rows of a list, select them (Ctrl+click or Shift+click for several; Cmd+click on a Mac) and press **Ask about this** beside the filter box, or right-click one. The chat opens with them named over the box; type your question without naming them. Right-click also offers **Copy name**, which copies a method as `Class>>selector`.',
+    '- Every list and chart remembers the prompt that made it. Its **Prompt** button shows it in full, with **Copy**, and **Edit in Assistant**, which puts it back in this box to change and send again. A Workspace the assistant opens starts with the prompt as a comment.',
     '- A regular-expression search opens in GemStone Search instead.',
     '- A blue card under the answer names each list and its size.',
     '- On that card, **Show Answer As** shows the list another way: **List**, **By Class**, **By Hierarchy** (each class under its superclass), **Steps**, **Table**, **Bar Chart**, **Line Chart**, **Flame Graph**, **Timeline**, or **Text in Chat** to write it out here. The pressed button is the way its tab shows it now; click it to bring that tab up. **More…** offers the ways that fit it less well. When Jasper does not have what one needs (steps from a list of classes alone), it asks the assistant to do its best.',
-    '- Lists, the Explorer and example Workspaces change when the answer is finished, all at once. A regular-expression search shows straight away.',
+    '- Lists, charts, the Explorer and example Workspaces change when the answer is finished, all at once. A regular-expression search shows straight away.',
     '- A class the assistant creates, or one you ask to see, opens in the GemStone Explorer with its definition; the methods it created follow in Assistant Results.',
     '- When it creates several classes at once, they are listed in Assistant Results instead, each with its methods under it, and the Explorer opens on the one you would use first.',
     '- Ask about a hierarchy ("the hierarchy of Collection", "the superclasses of Dictionary") and it opens as a tree in Assistant Results, each class under its superclass, from Object down.',
-    '- Ask for data with several things to compare ("instances per class", "who is logged in") and it opens as a table in Assistant Results. Click a heading to sort by it; a second click sorts the other way. Ask to compare sizes ("chart the instances per class") and it opens as a bar chart in an editor tab of its own: hover a bar for its numbers, click it to open its class, click a legend entry to hide that part, and switch between columns and bars, stacked, side by side and 100% above it. Ask how something changes ("time Set>>add: at sizes from 1,000 to 100,000", "sample the sessions every second for 20 seconds") and it opens as a line chart: hover for the values at a point, and switch on Log scale for numbers that grow fast. Ask why something is slow ("profile adding 100,000 strings to a Set") and it opens as a flame graph: each method as wide as its share of the time, under what called it. Click a method to zoom into it, double-click to open it. Ask what happened when ("watch the locks for 20 seconds", "run the tests of SetTest and show when each ran") and it opens as a timeline: a lane for each session or test class, each event a bar from its start to its end, or a diamond for a moment. Hover an event for its times and details; click one that names a class or method to open it.',
+    '- Ask for data with several things to compare ("instances per class", "who is logged in") and it opens as a table in Assistant Results. Click a heading to sort by it; a second click sorts the other way. Ask to compare sizes ("chart the instances per class") and it opens as a bar chart in an editor tab of its own: hover a bar for its numbers, click it to open its class, click a legend entry to hide that part, and switch between columns and bars, stacked, side by side and 100% above it. Ask how something changes ("time Set>>add: at sizes from 1,000 to 100,000", "sample the sessions every second for 20 seconds") and it opens as a line chart: hover for the values at a point, and switch on Log scale for numbers that grow fast. Ask how long something takes, how fast it is or why it is slow ("how long does adding 100,000 strings to a Set take?") and the assistant profiles it, opening a flame graph: each method as wide as its share of the time, under what called it. Click a method to zoom into it, double-click to open it. Ask what happened when ("watch the locks for 20 seconds", "time each step of this and show it as a timeline") and it opens as a timeline: a lane for each session or step, each event a bar from its start to its end showing how long it took, or a diamond for a moment. Hover an event for its times and details; click one that names a class or method to open it. Drag across the timeline to zoom into a stretch of time, and double-click or press **Show all** to zoom back out; drag the edge of the names column to widen it.',
+    '- On any chart, right-click a bar, frame or event for **Copy name** or **Ask about this**, and save the chart with **Save PNG** or **Save SVG**.',
     '- Ask how something works, and the assistant lists the methods to read, in order, in Assistant Results, each with a note on its part. A card under the first step explains it; **Next** and **Back** walk the steps, **Open** opens one in an editor, and **Ask about this** brings you back here to ask about that step; asking how it works as a whole also brings a new trail into it.',
     '- A method written like `Class>>selector` in an answer is a link: click it to open the method. After creating a class, the assistant lists where to start reading it.',
     '- After creating classes, the assistant also opens a new Workspace with a short example of using them. Put the cursor on an expression and Display It or Inspect It to see what it answers. Jasper compiles the example first, without running it, so it will not hold a typo or a message nothing implements. It cannot tell what an expression does when run, so read each one before running it.',
+    '- Ask how a method changed or who changed it ("how has OrderLine>>total changed?") and it opens in the **Method History** panel: each version recorded in this stone, when and by whom, a diff against the current one, and Restore.',
+    '- Ask about stone or gem settings ("what are the cache settings?") and the **Session Configuration** panel opens, filtered to those parameters, with what each is for and, where allowed, a way to change it.',
     '- A method list stops at the `gemstone.omniSearch.maxServerScan` setting; the answer says when more match.',
     '- Untick the box to get every answer as text in the chat.',
     '### If it cannot reach GemStone',
@@ -76,7 +94,7 @@
     );
   }
 
-  // Deliberately small: fenced code, inline code, bold, headings and bullet lists.
+  // Deliberately small: fenced code, inline code, bold, headings, bullet lists and tables.
   // Everything is escaped first, so model output can never inject markup.
   function renderMarkdown(text) {
     const parts = String(text).split(/```[^\n]*\n?/);
@@ -112,11 +130,47 @@
       .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   }
 
+  /** A markdown table's cells: split on the bars no backslash escapes. */
+  function tableCells(line) {
+    return line
+      .replace(/^\|/, '')
+      .replace(/\|$/, '')
+      .split(/(?<!\\)\|/)
+      .map((c) => c.trim().replace(/\\\|/g, '|'));
+  }
+
+  function renderTable(lines) {
+    const rows = lines.filter((l) => !/^\|[\s:|-]+\|$/.test(l));
+    const [head, ...body] = rows.map(tableCells);
+    const cells = (tag, row) =>
+      row.map((c) => '<' + tag + '>' + renderInline(c) + '</' + tag + '>');
+    return (
+      '<table><thead><tr>' +
+      cells('th', head).join('') +
+      '</tr></thead><tbody>' +
+      body.map((r) => '<tr>' + cells('td', r).join('') + '</tr>').join('') +
+      '</tbody></table>'
+    );
+  }
+
   function renderProse(text) {
     const out = [];
     let list = null;
+    let table = null;
     for (const raw of text.split('\n')) {
       const line = raw.trimEnd();
+      if (/^\|.*\|$/.test(line.trim())) {
+        if (list) {
+          out.push('<ul>' + list.join('') + '</ul>');
+          list = null;
+        }
+        (table = table || []).push(line.trim());
+        continue;
+      }
+      if (table) {
+        out.push(renderTable(table));
+        table = null;
+      }
       const item = /^\s*(?:[-*]|\d+\.)\s+(.*)$/.exec(line);
       if (item) {
         if (!list) {
@@ -139,6 +193,7 @@
     if (list) {
       out.push('<ul>' + list.join('') + '</ul>');
     }
+    if (table) out.push(renderTable(table));
     return out.join('');
   }
 
@@ -278,23 +333,28 @@
       banner.className = 'gui-result';
       const kind = ANSWER_KIND[card.dataset.tool] && ANSWER_KIND[card.dataset.tool](input);
       const menu = kind && formatMenu[kind];
-      if (menu && input.title) {
+      const named = ANSWER_TITLE[card.dataset.tool];
+      const title = input.title || (named && named(input));
+      // A history or a configuration that found nothing is told as such, and offers no formats.
+      const found = !named || /\d+ (versions?|parameters?)/.test(text);
+      if (menu && title && found) {
         // "Will show 40 classes… when your answer is finished" stops being true once it is, so the
         // card names the list and its size instead.
-        const count = /(\d+) (classes|methods|steps|rows|samples)/.exec(text);
+        const count = /(\d+) (classes|methods|steps|rows|samples|versions?|parameters?)/.exec(text);
         banner.classList.add('answer-card');
         banner.innerHTML =
           '<span>🔎</span><span class="headline">' +
-          escapeHtml(input.title) +
+          escapeHtml(title) +
           '</span>' +
           (count ? '<span class="count">' + escapeHtml(count[0]) + '</span>' : '');
         banner.title = text;
-        banner.appendChild(showAsButtons(input.title, menu));
+        banner.appendChild(showAsButtons(title, menu));
       } else {
         const reveal = REVEAL_BUTTON[card.dataset.tool];
+        // A result can go on to list what it opened (a method's versions); the card names it.
         banner.innerHTML =
           '<span>🔎</span><span class="headline">' +
-          escapeHtml(text) +
+          escapeHtml(text.split('\n')[0]) +
           '</span>' +
           (reveal ? '<button type="button">' + reveal.label + '</button>' : '') +
           (input.pattern

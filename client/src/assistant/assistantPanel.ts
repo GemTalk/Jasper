@@ -49,6 +49,8 @@ const GUI_TOOLS = [
   'mcp__jasper__show_timeline_in_jasper',
   'mcp__jasper__profile_in_jasper',
   'mcp__jasper__show_class_in_explorer',
+  'mcp__jasper__show_method_history_in_jasper',
+  'mcp__jasper__show_configuration_in_jasper',
   'mcp__jasper__show_example_in_workspace',
 ];
 
@@ -66,6 +68,8 @@ When the user asks about a class hierarchy, superclasses or subclasses, show it 
 When the answer is rows of data to compare (counts, sizes, sessions, settings), show it with show_table_in_jasper rather than a table in chat; when the point is how big things are next to each other, use show_bar_chart_in_jasper, with the parts of a whole as separate columns; when it is how a number changes over time or with size, use show_line_chart_in_jasper.
 When the answer is things that happen over time, each starting and maybe ending (which session held which lock when, sessions and their transactions, the phases of a run, tests in the order they ran), show it with show_timeline_in_jasper rather than listing times in chat.
 For any question about time or speed (how long something takes, how fast it is, timing or benchmarking it, why it is slow, which way is faster) or what an operation really does, profile it with profile_in_jasper rather than guessing or timing it by hand; the user need not ask for a profile. When a question asks both about time and what something finds, profile it for the time and show what it finds as well. When you have timed code some other way, offer to profile it to show where the time goes.
+When the user asks how a method changed, who changed it or what it used to be, open its history with show_method_history_in_jasper.
+When the user asks about stone or gem configuration settings, open them with show_configuration_in_jasper, filtered to the ones the question is about.
 When the user asks how something works or where something happens, trace the real sends and show them with show_trail_in_search, titled for example "How an order is priced", one note per step.
 Keep answers short. When you show Smalltalk, use fenced code blocks.`;
 
@@ -512,7 +516,7 @@ export class AssistantPanel {
   <label class="option"><input type="checkbox" id="guiUpdates" checked> Show results in Jasper (if possible)</label>
   <div id="about" class="about" hidden><span>About:</span><span id="aboutLabel"></span><button type="button" id="aboutClear" title="Ask without it" aria-label="Ask without it">×</button></div>
   <form id="composer" class="composer">
-    <textarea id="input" rows="3" placeholder="Ask about your GemStone code, or ask for new classes. Enter sends, Shift+Enter for a new line, /help for more."></textarea>
+    <textarea id="input" rows="3" placeholder="Ask about your GemStone code or data, ask for new classes, or ask how long something takes. Enter sends, Shift+Enter for a new line, /help for more."></textarea>
     <div class="buttons">
       <button type="button" id="newConversation" class="secondary">Clear</button>
       <button type="button" id="stop" class="secondary" hidden>Stop</button>
@@ -566,6 +570,9 @@ body {
   background: var(--vscode-textCodeBlock-background); padding: .5rem .75rem; border-radius: 3px;
   overflow-x: auto; font-family: var(--vscode-editor-font-family); font-size: var(--vscode-editor-font-size);
 }
+.msg.assistant table { border-collapse: collapse; margin: .4rem 0; display: block; overflow-x: auto; }
+.msg.assistant th, .msg.assistant td { border: 1px solid var(--line); padding: .2rem .5rem; text-align: left; vertical-align: top; }
+.msg.assistant th { background: var(--vscode-textCodeBlock-background); }
 code { font-family: var(--vscode-editor-font-family); }
 code.mlink { color: var(--vscode-textLink-foreground); cursor: pointer; text-decoration: underline; }
 .msg.error { color: var(--bad); white-space: pre-wrap; }

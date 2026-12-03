@@ -177,13 +177,12 @@ import { showClassHistoryPanel } from './refactoring/classHistoryPanel';
 import { dictionaryNameFor, qualifiedClassName } from './refactoring/dictionaryLabel';
 import { resolveDictionaryIndex } from './dictionaryIndex';
 import { parseMethodHistory, MethodVersion } from './methodHistory/methodHistoryModel';
+import { readMethodHistory } from './methodHistory/readMethodHistory';
 import {
   showMethodHistoryPanel,
   refreshMethodHistoryPanel,
 } from './methodHistory/methodHistoryPanel';
 import { openMethodVersionDiff } from './methodHistory/methodHistoryDiff';
-import { installMethodHistory } from './methodHistory/methodHistoryServer';
-import { isHelperMissingError } from './methodHistory/queries/methodHistory';
 import { moveMethod } from './refactoring/moveMethodCommand';
 import {
   armRefactoringUndo,
@@ -5476,14 +5475,16 @@ export class ExplorerController {
   }
 
   // Open (or reveal) the method-history viewer for one method. Shared by the
-  // Explorer method-row command and the in-editor entry point.
+  // Explorer method-row command, the in-editor entry point and the Jasper Assistant,
+  // which passes `tell: false` and reads what happened from the answer instead.
   async openMethodHistory(
     session: ActiveSession,
     className: string,
     selector: string,
     isMeta: boolean,
     dict: number | string | undefined,
-  ): Promise<void> {
+    tell = true,
+  ): Promise<MethodHistoryOutcome> {
     // One tab per method: if a viewer for this exact method is already open, reveal
     // it instead of opening a duplicate.
     const already = this.methodHistoryPanels.find(
@@ -5496,44 +5497,29 @@ export class ExplorerController {
     );
     if (already) {
       already.panel.reveal();
-      return;
+      return { revealed: true };
     }
 
     const label = `${className}${isMeta ? ' class' : ''}>>${selector}`;
+    const problem = (message: string): MethodHistoryOutcome => {
+      if (tell) void vscode.window.showErrorMessage(message);
+      return { problem: message };
+    };
 
-    // The method-history helper is installed at login (SessionTemps, no plugin), so
-    // the overwhelmingly common path already has it. Read first and only pay the
-    // ~14-method install compile if the read comes back with the helper-missing
-    // envelope (a login bootstrap that was skipped or failed) — installing ahead of
-    // every open cost a full GCI round trip just to hit the server's already-installed
-    // short-circuit.
-    const readHistory = (): MethodVersion[] =>
-      parseMethodHistory(queries.getMethodHistory(session, className, selector, isMeta, dict));
-
+    // Reads first and installs the helper only if the read says it is missing; see
+    // readMethodHistory for why not install ahead of every open.
     let versions: MethodVersion[];
     try {
-      versions = readHistory();
+      versions = readMethodHistory(session, className, selector, isMeta, dict);
     } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : String(e);
-      if (!isHelperMissingError(msg)) {
-        void vscode.window.showErrorMessage(`Method history failed: ${msg}`);
-        return;
-      }
-      installMethodHistory(session);
-      try {
-        versions = readHistory();
-      } catch (e2: unknown) {
-        const msg2 = e2 instanceof Error ? e2.message : String(e2);
-        void vscode.window.showErrorMessage(`Method history failed: ${msg2}`);
-        return;
-      }
+      return problem(`Method history failed: ${e instanceof Error ? e.message : String(e)}`);
     }
     if (versions.length === 0) {
-      void vscode.window.showInformationMessage(
+      const none =
         `No recorded history for ${label} yet. History is captured in this stone as you edit ` +
-          'methods in Jasper.',
-      );
-      return;
+        'methods in Jasper.';
+      if (tell) void vscode.window.showInformationMessage(none);
+      return { problem: none };
     }
 
     // The latest list drives index→source lookup for restore/diff; a restore
@@ -5611,6 +5597,31 @@ export class ExplorerController {
     panel.onDidDispose(() => {
       this.methodHistoryPanels = this.methodHistoryPanels.filter((e) => e !== entry);
     });
+    return { versions };
+  }
+
+  /** Open the history of a method the Jasper Assistant names, in the selected session. Answers
+   *  what to tell the assistant: that it opened, or why it did not. */
+  async showMethodHistoryForAssistant(
+    className: string,
+    selector: string,
+    isMeta: boolean,
+    dictName?: string,
+  ): Promise<string> {
+    const session = this.session();
+    if (!session) return 'No GemStone session is selected.';
+    const label = `${className}${isMeta ? ' class' : ''}>>${selector}`;
+    const outcome = await this.openMethodHistory(
+      session,
+      className,
+      selector,
+      isMeta,
+      dictName,
+      false,
+    );
+    if ('problem' in outcome) return outcome.problem;
+    if ('revealed' in outcome) return `Brought the open Method History of ${label} to the front.`;
+    return `Opened the Method History of ${label}.`;
   }
 
   // Open the method-history viewer for the method a gemstone:// editor URI names —
@@ -9874,6 +9885,11 @@ export interface ExplorerHandle {
   openMethodHistoryForUri(uri: vscode.Uri): Promise<void>;
 }
 
+/** What opening a method's history came to: the versions shown, a panel already open for it,
+ *  or why there is nothing to show. */
+type MethodHistoryOutcome =
+  { versions: MethodVersion[] } | { revealed: true } | { problem: string };
+
 /** How a multi-method removal names what it removes: `Array (#at:, #size) and Array class
  *  (#new)`. Each side lists at most a handful and counts the rest. */
 function methodsBySide(className: string, rows: MethodItem[]): string {
@@ -10267,6 +10283,12 @@ export function registerGemStoneExplorer(
     vscode.commands.registerCommand(
       'gemstone.explorer.showClassForAssistant',
       (className: string, dictName?: string) => ctl.showClassForAssistant(className, dictName),
+    ),
+    // The Jasper Assistant's "show me that method's history": answers what to tell it.
+    vscode.commands.registerCommand(
+      'gemstone.explorer.showMethodHistoryForAssistant',
+      (className: string, selector: string, isMeta: boolean, dictName?: string) =>
+        ctl.showMethodHistoryForAssistant(className, selector, isMeta, dictName),
     ),
     // Reveal+select a method row by class + selector (used by Undo, #434).
     vscode.commands.registerCommand(

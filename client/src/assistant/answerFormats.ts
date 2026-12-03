@@ -36,7 +36,22 @@ export type AnswerData =
       subtitle?: string;
       /** How the assistant wants a chart laid out. */
       orientation?: 'vertical' | 'horizontal';
+      /** The Jasper panel the table was read from, which Show Answer As can open again. */
+      panel?: AnswerPanel;
     };
+
+/** A Jasper panel an answer was read from: a method's Method History (with each version's
+ *  source, in the order of the rows), or the Session Configuration, filtered. */
+export type AnswerPanel =
+  | {
+      kind: 'methodHistory';
+      className: string;
+      selector: string;
+      isMeta: boolean;
+      dictName?: string;
+      sources: readonly string[];
+    }
+  | { kind: 'configuration'; filter?: string };
 
 /** A row of a table, and the class or method it opens, when it stands for one. */
 export interface TableRow {
@@ -54,6 +69,8 @@ export type AnswerFormat =
   | 'lineChart'
   | 'flameGraph'
   | 'timeline'
+  | 'historyPanel'
+  | 'configPanel'
   | 'text';
 
 export const FORMAT_LABELS: Record<AnswerFormat, string> = {
@@ -66,10 +83,28 @@ export const FORMAT_LABELS: Record<AnswerFormat, string> = {
   lineChart: 'Line Chart',
   flameGraph: 'Flame Graph',
   timeline: 'Timeline',
+  historyPanel: 'Method History',
+  configPanel: 'Configuration',
   text: 'Text in Chat',
 };
 
-const ALL_FORMATS = Object.keys(FORMAT_LABELS) as AnswerFormat[];
+/** The title of a method's history as an answer; the chat names its card the same way
+ *  (assistantView.js), knowing only what the tool was asked. */
+export function methodHistoryTitle(method: string): string {
+  return `History of ${method}`;
+}
+
+/** The title of configuration parameters as an answer, named in the chat the same way. */
+export function configurationTitle(filter?: string): string {
+  return filter?.trim() ? `Configuration: ${filter.trim()}` : 'Configuration';
+}
+
+/** The formats that reopen a panel, offered only for an answer read from that panel. */
+const PANEL_FORMATS: AnswerFormat[] = ['historyPanel', 'configPanel'];
+
+const ALL_FORMATS = (Object.keys(FORMAT_LABELS) as AnswerFormat[]).filter(
+  (f) => !PANEL_FORMATS.includes(f),
+);
 
 /** The chat tells kinds of answer apart by tool, before it has the data: see answerKind. */
 export type AnswerKind =
@@ -82,13 +117,16 @@ export type AnswerKind =
   | 'barChart'
   | 'lineChart'
   | 'timeline'
-  | 'profile';
+  | 'profile'
+  | 'methodHistory'
+  | 'configuration';
 
 export function answerKind(data: AnswerData): AnswerKind {
   if (data.kind === 'classes') {
     if (data.chains) return 'hierarchy';
     return data.methods ? 'classesWithMethods' : 'classes';
   }
+  if (data.kind === 'table' && data.panel) return data.panel.kind;
   if (data.kind === 'table' && data.chart) return CHART_KIND[data.chart];
   return data.kind;
 }
@@ -108,6 +146,8 @@ export const SUGGESTED_FORMATS: Record<AnswerKind, AnswerFormat[]> = {
   lineChart: ['lineChart', 'table', 'barChart', 'text'],
   timeline: ['timeline', 'table', 'text'],
   profile: ['flameGraph', 'table', 'barChart', 'text'],
+  methodHistory: ['historyPanel', 'text', 'table'],
+  configuration: ['configPanel', 'table', 'text'],
 };
 
 export function defaultFormat(data: AnswerData): AnswerFormat {
@@ -135,6 +175,10 @@ export function formatMenu(): Record<
  *  or classes with their methods, from classes found without them, a list from a table whose
  *  rows open nothing, or a bar chart from an answer with nothing to count. */
 export function needsAssistant(data: AnswerData, format: AnswerFormat): boolean {
+  if (format === 'historyPanel' || format === 'configPanel') {
+    const panel = data.kind === 'table' ? data.panel?.kind : undefined;
+    return panel !== (format === 'historyPanel' ? 'methodHistory' : 'configuration');
+  }
   if (format === 'barChart') return answerBars(data) === undefined;
   if (format === 'lineChart') return answerLine(data) === undefined;
   if (format === 'timeline') return answerTimeline(data) === undefined;
@@ -736,6 +780,12 @@ export function answerText(data: AnswerData): string {
       );
     });
     if (hot.length > 15) lines.push('', `…and ${hot.length - 15} more methods.`);
+  } else if (data.kind === 'table' && data.panel?.kind === 'methodHistory') {
+    const { sources } = data.panel;
+    data.rows.forEach((r, i) => {
+      lines.push(`**${data.columns.map((c, k) => `${c}: ${r.cells[k] ?? ''}`).join(' · ')}**`);
+      lines.push('```smalltalk', sources[i] ?? '', '```', '');
+    });
   } else if (data.kind === 'table') {
     lines.push(...markdownTable(data.columns, data.rows));
   } else if (data.kind === 'trail') {

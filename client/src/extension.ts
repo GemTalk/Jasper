@@ -198,8 +198,12 @@ import {
   AnswerStore,
   answerChart,
   answerClasses,
+  configurationTitle,
   defaultFormat,
+  methodHistoryTitle,
 } from './assistant/answerFormats';
+import { methodHistoryLines, readMethodHistory } from './methodHistory/readMethodHistory';
+import { gemConfiguration, stoneConfiguration } from './configuration/queries/configurationReport';
 import { ChartPanels } from './assistant/chartPanel';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
 import { openScratchNotebook } from './scratchNotebook';
@@ -2874,7 +2878,7 @@ export function activate(context: vscode.ExtensionContext) {
     // command palette works too.
     vscode.commands.registerCommand(
       'gemstone.showSessionConfiguration',
-      (item?: GemStoneSessionItem) =>
+      (item?: GemStoneSessionItem | { sessionId: number; filter?: string }) =>
         showConfigurationCommand({ sessionManager, sysadminStorage }, item),
     ),
 
@@ -3858,6 +3862,27 @@ export function activate(context: vscode.ExtensionContext) {
         ),
       editPrompt: (prompt) => AssistantPanel.draft(assistantDeps(), prompt),
     });
+    const openMethodHistoryPanel = async (
+      className: string,
+      selector: string,
+      isMeta: boolean,
+      dictName?: string,
+    ): Promise<string> =>
+      (await vscode.commands.executeCommand<string>(
+        'gemstone.explorer.showMethodHistoryForAssistant',
+        className,
+        selector,
+        isMeta,
+        dictName,
+      )) ?? 'Could not open the Method History.';
+    const openConfigurationPanel = async (filter?: string): Promise<void> => {
+      const session = sessionManager.getSelectedSession();
+      if (!session) throw new Error('Log in to GemStone to see its configuration.');
+      await vscode.commands.executeCommand('gemstone.showSessionConfiguration', {
+        sessionId: session.id,
+        filter,
+      });
+    };
     const chartSource = () => {
       const session = sessionManager.getSelectedSession();
       return session ? loginLabel(session.login) : '';
@@ -3874,6 +3899,21 @@ export function activate(context: vscode.ExtensionContext) {
       revealChart: (title) => charts.reveal(title),
       showAnswerAs: async (data, format) => {
         const prompt = answers.promptFor(data.title);
+        const panel = data.kind === 'table' ? data.panel : undefined;
+        if (format === 'historyPanel' && panel?.kind === 'methodHistory') {
+          const opened = await openMethodHistoryPanel(
+            panel.className,
+            panel.selector,
+            panel.isMeta,
+            panel.dictName,
+          );
+          if (!opened.startsWith('Opened') && !opened.startsWith('Brought'))
+            throw new Error(opened);
+          return;
+        }
+        if (format === 'configPanel' && panel?.kind === 'configuration') {
+          return await openConfigurationPanel(panel.filter);
+        }
         const chart = answerChart(data, format);
         if (chart) return charts.show(chart, chartSource(), prompt);
         let chains: ClassChain[] | undefined;
@@ -3995,6 +4035,79 @@ export function activate(context: vscode.ExtensionContext) {
           if (error) throw new Error(error);
           return `Showing ${where}.`;
         }, `Will show ${where}, ${whenAnswered}.`);
+      },
+      showMethodHistory: async (className, selector, isMeta, dictName) => {
+        const session = sessionManager.getSelectedSession();
+        if (!session) throw new Error('Log in to GemStone to see a method history.');
+        const label = `${className}${isMeta ? ' class' : ''}>>${selector}`;
+        // Read now, so the answer can say what changed; only the panel waits for the answer.
+        const versions = readMethodHistory(session, className, selector, isMeta, dictName);
+        if (versions.length === 0) {
+          return (
+            `No recorded history for ${label} yet: history is recorded in this stone as ` +
+            'methods are edited in Jasper.'
+          );
+        }
+        const data: AnswerData = {
+          kind: 'table',
+          title: methodHistoryTitle(label),
+          columns: ['Version', 'When', 'By', 'Category', 'Current'],
+          rows: versions.map((v) => ({
+            cells: [
+              String(v.index),
+              v.timeStamp,
+              v.userId,
+              v.category,
+              v.notInHistory ? 'yes, changed outside Jasper' : v.isCurrent ? 'yes' : '',
+            ],
+          })),
+          panel: {
+            kind: 'methodHistory',
+            className,
+            selector,
+            isMeta,
+            dictName,
+            sources: versions.map((v) => v.source),
+          },
+        };
+        answers.remember(data, heldDisplay.question);
+        const found = [
+          `${versions.length} version${versions.length === 1 ? '' : 's'} of ${label}, newest first:`,
+          ...methodHistoryLines(versions),
+        ].join('\n');
+        return await heldDisplay.show(
+          async () =>
+            `${await openMethodHistoryPanel(className, selector, isMeta, dictName)} ${found}`,
+          `Will open the Method History of ${label} ${whenAnswered}. ${found}`,
+        );
+      },
+      showConfiguration: async (filter) => {
+        const session = sessionManager.getSelectedSession();
+        if (!session) throw new Error('Log in to GemStone to see its configuration.');
+        const execute = queries.defaultQueryExecutorUsing(session);
+        const needle = filter?.trim().toLowerCase() ?? '';
+        const params = [
+          ...stoneConfiguration(execute).map((e) => ({ scope: 'Stone', ...e })),
+          ...gemConfiguration(execute).map((e) => ({ scope: 'Gem', ...e })),
+        ].filter((p) => p.key.toLowerCase().includes(needle));
+        if (params.length === 0) return `No stone or gem parameter's name contains "${filter}".`;
+        const data: AnswerData = {
+          kind: 'table',
+          title: configurationTitle(filter),
+          columns: ['Scope', 'Parameter', 'Value'],
+          rows: params.map((p) => ({ cells: [p.scope, p.key, p.value] })),
+          panel: { kind: 'configuration', filter },
+        };
+        answers.remember(data, heldDisplay.question);
+        const found = [
+          `${params.length} parameter${params.length === 1 ? '' : 's'}:`,
+          ...params.map((p) => `- ${p.scope} ${p.key} = ${p.value}`),
+        ].join('\n');
+        const which = filter ? `, showing the parameters named like "${filter}"` : '';
+        return await heldDisplay.show(async () => {
+          await openConfigurationPanel(filter);
+          return `Opened the Session Configuration panel${which}. ${found}`;
+        }, `Will open the Session Configuration panel${which} ${whenAnswered}. ${found}`);
       },
       showExample: async (className, code) => {
         const where = `a new Workspace, "${className} example"`;

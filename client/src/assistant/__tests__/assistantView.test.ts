@@ -308,6 +308,89 @@ describe('Show Answer As, under a list shown in Jasper', () => {
   });
 });
 
+describe('a method history or configuration the assistant opened', () => {
+  const menu = {
+    methodHistory: {
+      suggested: [
+        { id: 'historyPanel', label: 'Method History' },
+        { id: 'text', label: 'Text in Chat' },
+        { id: 'table', label: 'Table' },
+      ],
+      more: [],
+    },
+  };
+  function opened(input: Record<string, unknown>, result: string): void {
+    post({ command: 'answerFormats', menu });
+    post({
+      command: 'event',
+      event: {
+        type: 'assistant',
+        message: {
+          content: [
+            {
+              type: 'tool_use',
+              id: 'h1',
+              name: 'mcp__jasper__show_method_history_in_jasper',
+              input,
+            },
+          ],
+        },
+      },
+    });
+    post({
+      command: 'event',
+      event: {
+        type: 'user',
+        message: { content: [{ type: 'tool_result', tool_use_id: 'h1', content: result }] },
+      },
+    });
+  }
+
+  it('gets a card named as Jasper names the answer, its panel pressed, Text in Chat beside it', () => {
+    const vscode = mount();
+    opened(
+      { className: 'OrderLine', selector: 'new', classSide: true },
+      'Will open the Method History of OrderLine class>>new when your answer is finished. 3 versions of OrderLine class>>new, newest first:\n- [3] …',
+    );
+
+    const card = document.querySelector('.answer-card')!;
+    [...card.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent === 'Text in Chat')!
+      .click();
+
+    expect(card.querySelector('.headline')!.textContent).toBe('History of OrderLine class>>new');
+    expect(card.querySelector('.count')!.textContent).toBe('3 versions');
+    expect(card.querySelector('button[aria-pressed="true"]')!.textContent).toBe('Method History');
+    expect(vscode.postMessage).toHaveBeenCalledWith({
+      command: 'showAs',
+      title: 'History of OrderLine class>>new',
+      format: 'text',
+    });
+  });
+
+  it('offers no formats when there was nothing to show', () => {
+    mount();
+    opened(
+      { className: 'OrderLine', selector: 'total' },
+      'No recorded history for OrderLine>>total yet.',
+    );
+
+    expect(document.querySelector('.answer-card')).toBeNull();
+  });
+});
+
+describe('a table in the chat', () => {
+  it('is drawn as a table, its bars escaped where a cell holds one', () => {
+    mount();
+
+    post({ command: 'shown', text: '| Scope | Value |\n| --- | --- |\n| Stone | a \\| b |' });
+
+    const table = document.querySelector('#log table')!;
+    expect([...table.querySelectorAll('th')].map((c) => c.textContent)).toEqual(['Scope', 'Value']);
+    expect([...table.querySelectorAll('td')].map((c) => c.textContent)).toEqual(['Stone', 'a | b']);
+  });
+});
+
 describe('a prompt brought back from a chart', () => {
   it('waits in the message box, unsent, for the user to change it', () => {
     const { postMessage } = mount();
@@ -373,6 +456,25 @@ describe('asking about a row of Assistant Results', () => {
 
     expect(about().hidden).toBe(true);
     expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'clearAbout' });
+  });
+});
+
+describe('/help', () => {
+  it('describes the prompt behind each answer, right-click and zooming a timeline', () => {
+    const vscode = mount();
+    const input = document.getElementById('input') as HTMLTextAreaElement;
+    input.value = '/help';
+
+    document.getElementById('send')!.click();
+
+    const help = document.querySelector('#log .msg.assistant')!.textContent;
+    expect(help).toMatch(/Prompt.*Edit in Assistant/s);
+    expect(help).toMatch(/right-click.*Copy name/s);
+    expect(help).toMatch(/zoom.*Show all/s);
+    expect(help).toMatch(/Method History.*Session Configuration/s);
+    expect(vscode.postMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ command: 'send' }),
+    );
   });
 });
 

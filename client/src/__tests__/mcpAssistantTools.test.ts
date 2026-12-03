@@ -39,6 +39,8 @@ function fakeUi(): McpUiHooks {
     showTable: vi.fn(async () => 'table shown.'),
     showProfile: vi.fn(async () => 'profile shown.'),
     showClass: vi.fn(async () => 'class shown'),
+    showMethodHistory: vi.fn(async () => 'history shown'),
+    showConfiguration: vi.fn(async () => 'configuration shown'),
     showExample: vi.fn(async () => 'example shown'),
     maxMethods: () => 200,
   };
@@ -62,9 +64,11 @@ const UI_TOOLS = [
   'profile_in_jasper',
   'show_bar_chart_in_jasper',
   'show_classes_in_search',
+  'show_configuration_in_jasper',
   'show_example_in_workspace',
   'show_hierarchy_in_search',
   'show_line_chart_in_jasper',
+  'show_method_history_in_jasper',
   'show_methods_in_search',
   'show_regex_source_search',
   'show_table_in_jasper',
@@ -87,6 +91,23 @@ describe("the assistant's tools that show answers in Jasper", () => {
 
     expect(UI_TOOLS.filter((t) => tools.has(t))).toEqual(UI_TOOLS);
     expect(UI_TOOLS.filter((t) => without.includes(t))).toEqual([]);
+  });
+
+  it("open a method's history, on the class side when asked, and answer what it shows", async () => {
+    const reply = await tools.get('show_method_history_in_jasper')!({
+      className: 'OrderLine',
+      selector: 'new',
+      classSide: true,
+    });
+
+    expect(ui.showMethodHistory).toHaveBeenCalledWith('OrderLine', 'new', true, undefined);
+    expect(reply.content[0].text).toBe('history shown');
+  });
+
+  it('open the session configuration, filtered to the parameters asked about', async () => {
+    await tools.get('show_configuration_in_jasper')!({ filter: 'Cache' });
+
+    expect(ui.showConfiguration).toHaveBeenCalledWith('Cache');
   });
 
   it('show a method list under its title, in the shared method order', async () => {
