@@ -16,7 +16,7 @@
  * Exposed as the global `BasicInspectorView`.
  */
 (function () {
-  var strip, ctxMenu, methodCtxMenu, headerCtxMenu, vscode, PAGE_SIZE, Columns;
+  var strip, ctxMenu, methodCtxMenu, headerCtxMenu, statusLine, vscode, PAGE_SIZE, Columns;
   var ctxTarget = null; // rowContext() of the row right-clicked, plus `selection`: the rows it acts on
   var methodCtxTarget = null; // { oop, selector, isMeta } — the Meta tab's selector rows
   var headerCtxTarget = null; // { text, what } — what the header menu's Copy copies
@@ -295,6 +295,8 @@
     // makeState below.
     col.tabData = Object.create(null);
     col.loadedRows = Object.create(null);
+    col.quietLoad = null;
+    col.pendingEvent = null;
     col.evalText = '';
     col.evalOut = null;
     col.metaSubTab = 'instanceMethods';
@@ -398,6 +400,7 @@
     }
     if (tab === 'eval') {
       renderEval(col);
+      showSelection();
       return;
     }
     if (col.tabData[tab] !== undefined) {
@@ -405,6 +408,7 @@
       return;
     }
     col.el.contentPane.innerHTML = '<div class="placeholder">Loading&#8230;</div>';
+    showSelection();
     // A print holds the session until it answers, so a second request would
     // only be refused as busy; the first one's reply fills the tab.
     if (tab === 'print') {
@@ -427,12 +431,11 @@
     var data = col.tabData[tab];
     if (data === undefined || data === null) {
       pane.innerHTML = '<div class="placeholder">Nothing to show.</div>';
-      return;
-    }
-    if (tab === 'print') renderPrint(col, pane, data);
+    } else if (tab === 'print') renderPrint(col, pane, data);
     else if (tab === 'meta') renderMeta(col, pane, data);
     else if (tab === 'bytes') renderBytes(col, pane, data);
     else renderRows(col, pane, data);
+    showSelection();
   }
 
   /** The Print tab, with a note when the host's fetch stopped at its cap. */
@@ -736,6 +739,13 @@
     if (col.activeTab === 'entries' && !adding.key.trim()) return;
     adding.pending = true;
     col.editError = null;
+    expectEvent(
+      col,
+      col.activeTab === 'entries'
+        ? 'Added key ' + briefly(adding.key.trim())
+        : 'Added ' + briefly(adding.value.trim()),
+      "Couldn't add",
+    );
     if (col.activeTab === 'entries') {
       post({
         command: 'addEntry',
@@ -761,9 +771,11 @@
     col.editError = null;
     if (header && !applyHeader(col, header)) {
       col.tabData = Object.create(null);
-      activateTab(col, tabsFor(header)[0].id);
+      col.quietLoad = tabsFor(header)[0].id;
+      activateTab(col, col.quietLoad);
       return;
     }
+    col.quietLoad = col.activeTab;
     for (var tab in col.tabData) {
       if (tab !== col.activeTab) delete col.tabData[tab];
     }
@@ -858,6 +870,8 @@
     col.editing = null;
     col.editError = null;
     rememberRowView(col, edit.rowIndex);
+    var label = rowLabel(col, edit.rowIndex);
+    expectEvent(col, 'Changed ' + label, "Couldn't change " + label);
     post({
       command: 'setSlot',
       columnId: col.id,
@@ -1686,6 +1700,13 @@
       if (col) beginEdit(col, t.rowIndex);
     } else if (action === 'remove') {
       if (!col || !t.removeBy) return;
+      expectEvent(
+        col,
+        t.selection.length === 1
+          ? 'Removed ' + removeDescription(t.selection[0])
+          : 'Removed ' + t.selection.length + ' rows',
+        "Couldn't remove",
+      );
       post({
         command: 'removeRow',
         columnId: col.id,
@@ -1767,6 +1788,7 @@
         // An added row that was then edited reverts the edit first; its add is
         // still offered afterwards.
         if (row.revertible) {
+          expectEvent(col, 'Reverted ' + row.label, "Couldn't revert " + row.label);
           post({
             command: 'revertSlot',
             columnId: col.id,
@@ -1777,6 +1799,7 @@
             name: dynamicName(row),
           });
         } else if (row.revertsAdd) {
+          expectEvent(col, 'Took back the added ' + row.label, "Couldn't take back " + row.label);
           post(
             col.activeTab === 'entries'
               ? { command: 'revertAdd', columnId: col.id, oop: col.oop, keyOop: row.keyOop }
@@ -1991,6 +2014,7 @@
       var tr = ev.target.closest ? ev.target.closest('tr[data-row]') : null;
       var col = tr && Columns.columnOf(tr);
       if (col) selectRow(col, tr, ev);
+      showSelection();
     });
   }
 
@@ -2044,7 +2068,10 @@
         return;
       case 'tabFailed':
         col = acceptTabReply(msg);
-        if (!col || col.activeTab !== msg.tab) return;
+        if (!col) return;
+        if (col.quietLoad === msg.tab) col.quietLoad = null;
+        showEvent("Couldn't read the " + tabLabel(msg.tab) + ' tab: ' + msg.error, true);
+        if (col.activeTab !== msg.tab) return;
         // A later page that failed keeps the rows already read.
         if (col.tabData[msg.tab] !== undefined) renderTab(col);
         else renderTabFailed(col, msg.error);
@@ -2053,6 +2080,7 @@
         col = Columns.get(msg.columnId);
         if (!col) return;
         col.evalOut = { ok: msg.ok, text: msg.text };
+        showEvent(msg.ok ? 'Evaluated.' : 'Evaluation failed: ' + msg.text, !msg.ok);
         // Update the OUTPUT only. Re-rendering the whole pane here swapped the textarea out from
         // under the user on every run, taking the caret and the focus with it — so after
         // Shift+Enter the keyboard was nowhere and the next keystroke went to the panel rather than
@@ -2063,6 +2091,7 @@
       case 'setSlotResult':
         col = Columns.get(msg.columnId);
         if (!col || col.oop !== msg.oop) return;
+        reportResult(col, msg);
         // A failure changed nothing on the stone — just redraw, which closes the
         // inline editor and surfaces the error.
         if (msg.ok) applyChange(col, msg.header);
@@ -2074,6 +2103,7 @@
       case 'rereadAll':
         // The transaction view was replaced (an abort, say): every column may be
         // stale. The host reads each one again, header and open tab.
+        showEvent('Read every column again: the transaction changed.', false);
         post({
           command: 'rereadColumns',
           columns: Columns.columns.map(function (c) {
@@ -2094,6 +2124,7 @@
         if (msg.header) applyHeader(col, msg.header);
         col.tabData = Object.create(null);
         col.loadedRows = Object.create(null);
+        col.quietLoad = PAGED_NOUNS[col.activeTab] ? col.activeTab : null;
         return;
       case 'setFilter':
         col = Columns.get(msg.columnId);
@@ -2111,6 +2142,10 @@
         // Noted now, not when the change was asked for: a cancelled Remove sends nothing back.
         // Rows came or went, so whatever sits where the selection was was never picked.
         rememberRowView(col, null);
+        if (msg.ok && msg.note) {
+          col.pendingEvent = null;
+          showEvent('Removal stopped partway: ' + msg.note, true);
+        } else reportResult(col, msg);
         if (msg.ok) {
           applyChange(col, msg.header);
           // A removal the stone stopped partway: the rows read again show what went, this says why.
@@ -2167,10 +2202,100 @@
       col.tabData[msg.tab] = rows;
       col.loadedRows[msg.tab] = rows.length;
     }
+    reportLoad(col, msg.tab);
     if (col.activeTab === msg.tab) renderTab(col);
     // The evaluation pane builds its variables list out of the Slots rows, so
     // a page that lands while it is open fills that list in.
     else if (col.activeTab === 'eval' && msg.tab === 'slots') refreshEvalVariables(col);
+  }
+
+  // ── Status line ───────────────────────────
+  //
+  // One line under the columns: on the left what is selected in the column you
+  // are working in, on the right the last thing that happened. Errors also show
+  // where they happened; this puts them where the eye already is.
+
+  var PAGED_NOUNS = { items: 'items', entries: 'entries', bytes: 'bytes' };
+
+  var COMMIT_TEXT = {
+    committed: ' Committed.',
+    skipped: ' Not committed yet.',
+    deferred: ' It commits when the running code finishes.',
+    failed: ' Auto-commit failed.',
+  };
+
+  function buildStatusLine(el) {
+    if (!el) return null;
+    el.innerHTML = '<span class="status-selection"></span><span class="status-event"></span>';
+    el.setAttribute('role', 'status');
+    return {
+      selection: el.querySelector('.status-selection'),
+      event: el.querySelector('.status-event'),
+    };
+  }
+
+  function showEvent(text, isError) {
+    if (!statusLine) return;
+    statusLine.event.textContent = text;
+    statusLine.event.classList.toggle('error', !!isError);
+  }
+
+  function showSelection() {
+    if (!statusLine) return;
+    var col = Columns.get(Columns.focusedId());
+    statusLine.selection.textContent = col ? selectionText(col) : '';
+  }
+
+  function selectionText(col) {
+    var picked = col.el.contentPane.querySelectorAll('tr.selected[data-row]');
+    if (picked.length > 1) return picked.length + ' rows selected';
+    var t = picked.length === 1 ? rowContext(col, Number(picked[0].dataset.row)) : null;
+    return t ? 'Selected ' + t.label + ' \u2014 ' + briefly(t.value) : '';
+  }
+
+  /** What to say when the answer to a write the column just sent comes back. */
+  function expectEvent(col, done, failed) {
+    col.pendingEvent = { done: done, failed: failed };
+  }
+
+  function reportResult(col, msg) {
+    var expected = col.pendingEvent || { done: 'Done', failed: 'Failed' };
+    col.pendingEvent = null;
+    if (msg.ok) {
+      showEvent(expected.done + '.' + (COMMIT_TEXT[msg.commit] || ''), msg.commit === 'failed');
+    } else showEvent(expected.failed + ': ' + msg.error, true);
+  }
+
+  /**
+   * How much of a paged tab is loaded, after a read the user asked for. A tab
+   * read again after a change or an abort stays quiet, so the line keeps saying
+   * what changed.
+   */
+  function reportLoad(col, tab) {
+    if (col.quietLoad === tab) {
+      col.quietLoad = null;
+      return;
+    }
+    if (!PAGED_NOUNS[tab]) return;
+    showEvent(
+      'Loaded ' +
+        (col.loadedRows[tab] || 0).toLocaleString('en-US') +
+        ' of ' +
+        totalFor(col, tab).toLocaleString('en-US') +
+        ' ' +
+        PAGED_NOUNS[tab] +
+        '.',
+      false,
+    );
+  }
+
+  function rowLabel(col, rowIndex) {
+    var rows = col.tabData[col.activeTab];
+    return rows && rows[rowIndex] ? rows[rowIndex].label : 'the value';
+  }
+
+  function tabLabel(tab) {
+    return tab.charAt(0).toUpperCase() + tab.slice(1);
   }
 
   // ── Init ──────────────────────────────────
@@ -2184,6 +2309,7 @@
     methodCtxMenu = opts.methodCtxMenu;
     // Optional so a harness that only drives the rows need not build it.
     headerCtxMenu = opts.headerCtxMenu || null;
+    statusLine = buildStatusLine(opts.statusLine);
     vscode = opts.vscode;
     PAGE_SIZE = opts.pageSize;
 
@@ -2194,6 +2320,7 @@
       minWidth: opts.minColumnWidth,
       buildColumnDom: createColumnDom,
       populate: populateColumn,
+      onFocus: showSelection,
       makeState: function () {
         return {
           header: null,

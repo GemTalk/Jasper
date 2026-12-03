@@ -32,11 +32,12 @@
  */
 (function () {
   // opts: { strip, postMessage, defaultWidth, minWidth, buildColumnDom, populate,
-  //         makeState }
+  //         makeState, onFocus }
   //  - buildColumnDom(col) -> rootEl, and sets col.el (at least { root }).
   //  - populate(col, msg)  -> fills the column's content (no-op-able in tests).
   //  - makeState()         -> the renderer's own per-column fields, merged into
   //                           the descriptor. Optional; omit for a bare column.
+  //  - onFocus(col)        -> called when another column takes the focus. Optional.
   function createColumnStrip(opts) {
     var strip = opts.strip;
     var postMessage = opts.postMessage;
@@ -45,6 +46,7 @@
     var buildColumnDom = opts.buildColumnDom;
     var populate = opts.populate;
     var makeState = opts.makeState;
+    var onFocus = opts.onFocus || function () {};
 
     var columns = []; // ordered array of column descriptors (left→right)
     // Prototype-less: ids reach `get`/`columnOf` from webview messages and from a
@@ -155,6 +157,7 @@
         if (c.el && c.el.root) c.el.root.classList.toggle('focused', c === col);
       });
       postMessage({ command: 'setTitle', title: col.title || col.className || '' });
+      onFocus(col);
     }
 
     // Pin a column to an exact width (stop it growing/shrinking) so a manual

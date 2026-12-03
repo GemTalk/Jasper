@@ -289,6 +289,18 @@ describe('opening the panel', () => {
     ]);
   });
 
+  it('builds the status line under the columns and hands it to the view', () => {
+    open();
+
+    const html = panel.webview.html;
+    const id = /statusLine:\s*document\.getElementById\('([^']+)'\)/.exec(html)?.[1];
+    expect(id).toBeDefined();
+    const strip = html.indexOf('<div id="columnStrip">');
+    const line = html.indexOf(`<div id="${id}"`);
+    expect(strip).toBeGreaterThan(-1);
+    expect(line).toBeGreaterThan(strip);
+  });
+
   it('sends the inspected object once the webview says it is ready', () => {
     open(100n, 'anAccount');
 
@@ -2398,5 +2410,84 @@ describe('filtering a tab', () => {
     lastBox().apply('late');
 
     expect(panel.webview.postMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('telling the page whether a change was committed', () => {
+  const COLLECTION = {
+    ...HEADER,
+    className: 'OrderedCollection',
+    namedSize: 0,
+    itemCount: 3,
+    addKind: 'element' as const,
+    removeKind: 'index' as const,
+  };
+  const EDIT = {
+    command: 'setSlot',
+    columnId: 0,
+    oop: '100',
+    kind: 'instvar',
+    index: 2,
+    expression: '5',
+  };
+
+  beforeEach(() => {
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValue('Remove' as never);
+    open();
+    send({ command: 'ready' });
+  });
+
+  it.each(['committed', 'skipped', 'deferred', 'failed'])(
+    'sends what auto-commit did with an edit (%s)',
+    async (outcome) => {
+      vi.mocked(autoCommitAfterWrite).mockReturnValueOnce(outcome as never);
+
+      send(EDIT);
+      await settle();
+
+      expect(postsOf('setSlotResult').at(-1)).toMatchObject({ ok: true, commit: outcome });
+    },
+  );
+
+  it('sends what auto-commit did with a revert', async () => {
+    send(EDIT);
+    await settle();
+    vi.mocked(autoCommitAfterWrite).mockReturnValueOnce('deferred');
+
+    send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'instvar', index: 2 });
+    await settle();
+
+    expect(postsOf('setSlotResult').at(-1)).toMatchObject({ ok: true, commit: 'deferred' });
+  });
+
+  it('sends what auto-commit did with an add and a removal', async () => {
+    vi.mocked(queries.fetchObjectHeader).mockReturnValue(COLLECTION);
+    vi.mocked(autoCommitAfterWrite).mockReturnValueOnce('committed').mockReturnValueOnce('skipped');
+
+    send({ command: 'addElement', columnId: 0, oop: '100', expression: '4' });
+    await settle();
+    const added = postsOf('structureResult').at(-1);
+    send({
+      command: 'removeRow',
+      columnId: 0,
+      oop: '100',
+      by: 'index',
+      rows: [{ index: 2, rowOop: '902', description: 'element 2 (42)' }],
+      from: 'OrderedCollection',
+      committed: true,
+    });
+    await settle();
+
+    expect(added).toMatchObject({ ok: true, commit: 'committed' });
+    expect(postsOf('structureResult').at(-1)).toMatchObject({ ok: true, commit: 'skipped' });
+  });
+
+  it('sends no commit outcome with a change that failed, since nothing was committed', async () => {
+    vi.mocked(edits.writeSlot).mockResolvedValueOnce({ ok: false, error: 'nope' });
+
+    send(EDIT);
+    await settle();
+
+    expect(postsOf('setSlotResult').at(-1)).not.toHaveProperty('commit');
   });
 });

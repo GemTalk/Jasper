@@ -127,7 +127,8 @@ function setup() {
     '</div>' +
     // The column header and the Meta tab's header are read-only labels: their
     // menu offers Copy and nothing else.
-    '<div id="headerCtx" class="ctx-menu"><div class="ctx-item" data-action="copy"></div></div>';
+    '<div id="headerCtx" class="ctx-menu"><div class="ctx-item" data-action="copy"></div></div>' +
+    '<div id="status"></div>';
   posted = [];
   // jsdom implements neither layout nor scrolling; the strip asks for both, and
   // the Meta tab's scroll preservation can only be observed if scrollTop is a
@@ -147,6 +148,7 @@ function setup() {
     ctxMenu: document.getElementById('ctx'),
     methodCtxMenu: document.getElementById('methodCtx'),
     headerCtxMenu: document.getElementById('headerCtx'),
+    statusLine: document.getElementById('status'),
     vscode: { postMessage: (m: Record<string, unknown>) => posted.push(m) },
     pageSize: 100,
     defaultColumnWidth: 340,
@@ -3766,5 +3768,526 @@ describe('inspecting a dictionary key', () => {
     menuItem('inspectKey').click();
 
     expect(sent('inspectRow').at(-1)).toMatchObject({ oop: '802', label: 'key #pear' });
+  });
+});
+
+describe('the status line', () => {
+  const selection = () => document.querySelector('#status .status-selection')!.textContent;
+  const event = () => document.querySelector('#status .status-event')!.textContent;
+  const isError = () =>
+    document.querySelector('#status .status-event')!.classList.contains('error');
+  const menuItem = (action: string) =>
+    document.querySelector<HTMLElement>(`#ctx [data-action="${action}"]`)!;
+
+  const DICTIONARY: Partial<Header> = {
+    className: 'Dictionary',
+    isDictionary: true,
+    entryCount: 2,
+    addKind: 'entry',
+    removeKind: 'key',
+    writable: true,
+  };
+  const COLLECTION: Partial<Header> = {
+    className: 'OrderedCollection',
+    itemCount: 250,
+    addKind: 'element',
+    removeKind: 'index',
+    writable: true,
+  };
+
+  beforeEach(() => {
+    document
+      .getElementById('ctx')!
+      .insertAdjacentHTML(
+        'beforeend',
+        '<div class="ctx-item" data-action="edit"></div>' +
+          '<div class="ctx-item" data-action="remove"></div>',
+      );
+  });
+
+  function slotsColumn(): Column {
+    const col = openRoot({ namedSize: 2 });
+    sendRows(0, 'slots', [
+      row({ label: 'balance', value: '42', index: 1 }),
+      row({ label: 'owner', value: "'Ann'", oop: '901', index: 2 }),
+    ]);
+    return col;
+  }
+
+  function clickRow(col: Column, index: number, mods: MouseEventInit = {}) {
+    col.el.contentPane
+      .querySelector(`tr[data-row="${index}"]`)!
+      .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, ...mods }));
+  }
+
+  function editRow(col: Column, index: number, expression: string) {
+    openCtxMenu(col, index);
+    menuItem('edit').click();
+    const input = col.el.contentPane.querySelector<HTMLInputElement>('.row-editor')!;
+    input.value = expression;
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  }
+
+  const slotResult = (over: Record<string, unknown>) =>
+    view.handleHostMessage({ command: 'setSlotResult', columnId: 0, oop: '100', ...over });
+  const structureResult = (over: Record<string, unknown>) =>
+    view.handleHostMessage({ command: 'structureResult', columnId: 0, oop: '100', ...over });
+
+  describe('what is selected', () => {
+    it('is empty until a row is selected', () => {
+      slotsColumn();
+
+      expect(selection()).toBe('');
+    });
+
+    it('names the selected row and its value', () => {
+      const col = slotsColumn();
+
+      clickRow(col, 1);
+
+      expect(selection()).toBe("Selected owner \u2014 'Ann'");
+    });
+
+    it('counts the rows when several are selected', () => {
+      const col = slotsColumn();
+      clickRow(col, 0);
+      clickRow(col, 1, { ctrlKey: true });
+
+      expect(selection()).toBe('2 rows selected');
+    });
+
+    it('goes back to one row when the others are taken out of the selection', () => {
+      const col = slotsColumn();
+      clickRow(col, 0);
+      clickRow(col, 1, { ctrlKey: true });
+
+      clickRow(col, 1, { ctrlKey: true });
+
+      expect(selection()).toBe('Selected balance \u2014 42');
+    });
+
+    it.each(['print', 'eval'])(
+      'is empty again when the column switches to the %s tab, which has no rows',
+      (tab) => {
+        const col = slotsColumn();
+        clickRow(col, 0);
+
+        openTab(col, tab);
+
+        expect(selection()).toBe('');
+      },
+    );
+
+    it('shows the new value of a row that stays selected after its edit is read again', () => {
+      const col = slotsColumn();
+      clickRow(col, 0);
+      editRow(col, 0, '5');
+      slotResult({ ok: true, header: header({ namedSize: 2 }), commit: 'committed' });
+
+      sendRows(0, 'slots', [
+        row({ label: 'balance', value: '5', index: 1 }),
+        row({ label: 'owner', value: "'Ann'", oop: '901', index: 2 }),
+      ]);
+
+      expect(selection()).toBe('Selected balance \u2014 5');
+    });
+
+    it('follows the column you are working in', () => {
+      const col = slotsColumn();
+      clickRow(col, 0);
+      view.handleHostMessage({
+        command: 'addChild',
+        columnId: 1,
+        sourceColumnId: 0,
+        oop: '200',
+        label: 'other',
+        header: header({ namedSize: 1 }),
+      });
+      sendRows(1, 'slots', [row({ label: 'zeta', value: '7' })]);
+      const second = view.columns.get(1)!;
+
+      second.el.contentPane.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      expect(selection()).toBe('');
+
+      col.el.contentPane.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      expect(selection()).toBe('Selected balance \u2014 42');
+    });
+  });
+
+  describe('what just happened', () => {
+    it('is empty when the Inspector opens, and is announced to screen readers as a status', () => {
+      slotsColumn();
+
+      expect(event()).toBe('');
+      expect(document.getElementById('status')!.getAttribute('role')).toBe('status');
+    });
+
+    it.each([
+      ['committed', 'Changed balance. Committed.'],
+      ['skipped', 'Changed balance. Not committed yet.'],
+      ['deferred', 'Changed balance. It commits when the running code finishes.'],
+    ])('says a value changed, and whether it was committed (%s)', (commit, text) => {
+      const col = slotsColumn();
+      editRow(col, 0, '5');
+
+      slotResult({ ok: true, header: header({ namedSize: 2 }), commit });
+
+      expect(event()).toBe(text);
+      expect(isError()).toBe(false);
+    });
+
+    it('marks a change whose auto-commit failed as an error', () => {
+      const col = slotsColumn();
+      editRow(col, 0, '5');
+
+      slotResult({ ok: true, header: header({ namedSize: 2 }), commit: 'failed' });
+
+      expect(event()).toBe('Changed balance. Auto-commit failed.');
+      expect(isError()).toBe(true);
+    });
+
+    it("says why a value couldn't be changed, as an error", () => {
+      const col = slotsColumn();
+      editRow(col, 1, 'self bogus');
+
+      slotResult({ ok: false, error: 'a MessageNotUnderstood' });
+
+      expect(event()).toBe("Couldn't change owner: a MessageNotUnderstood");
+      expect(isError()).toBe(true);
+    });
+
+    it('says an edited value was reverted', () => {
+      const col = slotsColumn();
+      sendRows(0, 'slots', [row({ label: 'balance', revertible: true })]);
+
+      col.el.contentPane.querySelector<HTMLElement>('[data-revert="0"]')!.click();
+      slotResult({ ok: true, header: header({ namedSize: 2 }), commit: 'skipped' });
+
+      expect(event()).toBe('Reverted balance. Not committed yet.');
+    });
+
+    it('says an added row was taken back', () => {
+      const col = openRoot(COLLECTION);
+      sendRows(0, 'items', [row({ label: '[1]', value: '10', index: 1, revertsAdd: true })]);
+
+      col.el.contentPane.querySelector<HTMLElement>('[data-revert="0"]')!.click();
+      structureResult({ ok: true, header: header(COLLECTION), commit: 'committed' });
+
+      expect(event()).toBe('Took back the added [1]. Committed.');
+    });
+
+    it('says what was added to a collection', () => {
+      const col = openRoot(COLLECTION);
+      sendRows(0, 'items', [row({ label: '[1]', value: '10', index: 1 })]);
+      col.el.contentPane.querySelector<HTMLElement>('[data-add]')!.click();
+      const box = col.el.contentPane.querySelector<HTMLTextAreaElement>('.add-value')!;
+      box.value = '3 + 4';
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      expect(sent('addElement')).toHaveLength(1);
+
+      structureResult({ ok: true, header: header(COLLECTION), commit: 'skipped' });
+
+      expect(event()).toBe('Added 3 + 4. Not committed yet.');
+    });
+
+    it('says what was added to a dictionary, by its key', () => {
+      const col = openRoot(DICTIONARY);
+      sendRows(0, 'entries', [row({ label: '#a', keyOop: '801' })]);
+      col.el.contentPane.querySelector<HTMLElement>('[data-add]')!.click();
+      const key = col.el.contentPane.querySelector<HTMLInputElement>('.add-key')!;
+      const value = col.el.contentPane.querySelector<HTMLTextAreaElement>('.add-value')!;
+      key.value = '#b';
+      key.dispatchEvent(new Event('input', { bubbles: true }));
+      value.value = '2';
+      value.dispatchEvent(new Event('input', { bubbles: true }));
+      value.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      expect(sent('addEntry')).toHaveLength(1);
+
+      structureResult({ ok: true, header: header(DICTIONARY), commit: 'committed' });
+
+      expect(event()).toBe('Added key #b. Committed.');
+    });
+
+    it("says why something couldn't be added, as an error", () => {
+      const col = openRoot(COLLECTION);
+      sendRows(0, 'items', [row({ label: '[1]', value: '10', index: 1 })]);
+      col.el.contentPane.querySelector<HTMLElement>('[data-add]')!.click();
+      const box = col.el.contentPane.querySelector<HTMLTextAreaElement>('.add-value')!;
+      box.value = 'nope';
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+
+      structureResult({ ok: false, error: 'undefined symbol nope' });
+
+      expect(event()).toBe("Couldn't add: undefined symbol nope");
+      expect(isError()).toBe(true);
+    });
+
+    it('names the one row that was removed', () => {
+      const col = openRoot(DICTIONARY);
+      sendRows(0, 'entries', [row({ label: '#a', keyOop: '801' })]);
+      openCtxMenu(col, 0);
+      menuItem('remove').click();
+
+      structureResult({ ok: true, header: header(DICTIONARY), commit: 'committed' });
+
+      expect(event()).toBe('Removed key #a. Committed.');
+    });
+
+    it('counts the rows when several were removed', () => {
+      const col = openRoot(DICTIONARY);
+      sendRows(0, 'entries', [
+        row({ label: '#a', keyOop: '801' }),
+        row({ label: '#b', oop: '902', keyOop: '802' }),
+      ]);
+      clickRow(col, 0);
+      clickRow(col, 1, { ctrlKey: true });
+      openCtxMenu(col, 1);
+      menuItem('remove').click();
+
+      structureResult({ ok: true, header: header(DICTIONARY), commit: 'skipped' });
+
+      expect(event()).toBe('Removed 2 rows. Not committed yet.');
+    });
+
+    it('says a removal stopped partway, as an error', () => {
+      const col = openRoot(DICTIONARY);
+      sendRows(0, 'entries', [
+        row({ label: '#a', keyOop: '801' }),
+        row({ label: '#b', oop: '902', keyOop: '802' }),
+      ]);
+      clickRow(col, 0);
+      clickRow(col, 1, { ctrlKey: true });
+      openCtxMenu(col, 1);
+      menuItem('remove').click();
+
+      structureResult({
+        ok: true,
+        header: header(DICTIONARY),
+        commit: 'committed',
+        note: 'Removed 1 of 2: key not found',
+      });
+
+      expect(event()).toBe('Removal stopped partway: Removed 1 of 2: key not found');
+      expect(isError()).toBe(true);
+    });
+
+    it('says why nothing was removed, as an error', () => {
+      const col = openRoot(DICTIONARY);
+      sendRows(0, 'entries', [row({ label: '#a', keyOop: '801' })]);
+      openCtxMenu(col, 0);
+      menuItem('remove').click();
+
+      structureResult({ ok: false, error: 'object is invariant' });
+
+      expect(event()).toBe("Couldn't remove: object is invariant");
+      expect(isError()).toBe(true);
+    });
+
+    it('says how much of a paged tab is loaded', () => {
+      const col = openRoot(COLLECTION);
+      openTab(col, 'items');
+      sendRows(
+        0,
+        'items',
+        Array.from({ length: 100 }, (_, i) => row({ label: `[${i + 1}]`, index: i + 1 })),
+      );
+
+      expect(event()).toBe('Loaded 100 of 250 items.');
+
+      sendRows(
+        0,
+        'items',
+        Array.from({ length: 100 }, (_, i) => row({ label: `[${i + 101}]`, index: i + 101 })),
+        101,
+      );
+
+      expect(event()).toBe('Loaded 200 of 250 items.');
+    });
+
+    it('counts loaded bytes and entries in their own words, with thousands separated', () => {
+      openRoot({ isBytes: true, byteSize: 5000, className: 'ByteArray' });
+      sendBytes(
+        0,
+        Array.from({ length: 1600 }, () => 1),
+      );
+      expect(event()).toBe('Loaded 1,600 of 5,000 bytes.');
+
+      view.handleHostMessage({
+        command: 'addChild',
+        columnId: 1,
+        sourceColumnId: 0,
+        oop: '200',
+        label: 'd',
+        header: header(DICTIONARY),
+      });
+      sendRows(1, 'entries', [row({ label: '#a', keyOop: '801' })]);
+      expect(event()).toBe('Loaded 1 of 2 entries.');
+    });
+
+    it("leaves what just happened alone when a tab that doesn't page is read", () => {
+      const col = slotsColumn();
+      editRow(col, 0, '5');
+      slotResult({ ok: true, header: header({ namedSize: 2 }), commit: 'committed' });
+
+      sendRows(0, 'slots', [row()]);
+
+      expect(event()).toBe('Changed balance. Committed.');
+    });
+
+    it('keeps saying what changed when a paged tab is read again after the change', () => {
+      const col = openRoot(COLLECTION);
+      openTab(col, 'items');
+      sendRows(0, 'items', [row({ label: '[1]', value: '10', index: 1 })]);
+      editRow(col, 0, '11');
+      slotResult({ ok: true, header: header(COLLECTION), commit: 'committed' });
+      expect(sent('fetchTab').at(-1)).toMatchObject({ tab: 'items', through: 1 });
+
+      sendRows(0, 'items', [row({ label: '[1]', value: '11', index: 1 })]);
+
+      expect(event()).toBe('Changed [1]. Committed.');
+    });
+
+    it('keeps saying what was removed when the tab set changes and the new first tab is read', () => {
+      const ARRAY: Partial<Header> = {
+        className: 'Array',
+        namedSize: 0,
+        dynamicCount: 1,
+        itemCount: 3,
+        writable: true,
+      };
+      const col = openRoot(ARRAY);
+      sendRows(0, 'slots', [
+        row({ label: 'note', index: 0, definingClass: '', dynamic: true, readExpression: 'x' }),
+      ]);
+      openCtxMenu(col, 0);
+      menuItem('remove').click();
+      expect(sent('removeRow')).toHaveLength(1);
+
+      structureResult({
+        ok: true,
+        header: header({ ...ARRAY, dynamicCount: 0 }),
+        commit: 'committed',
+      });
+      expect(sent('fetchTab').at(-1)).toMatchObject({ tab: 'items' });
+      sendRows(0, 'items', [row({ label: '[1]', index: 1 })]);
+
+      expect(event()).toBe('Removed dynamic instance variable note. Committed.');
+    });
+
+    it('keeps saying the columns were read again while their rows arrive', () => {
+      const col = openRoot(COLLECTION);
+      openTab(col, 'items');
+      sendRows(0, 'items', [row({ label: '[1]', value: '10', index: 1 })]);
+      view.handleHostMessage({ command: 'rereadAll' });
+
+      view.handleHostMessage({
+        command: 'columnReread',
+        columnId: 0,
+        oop: '100',
+        header: header(COLLECTION),
+      });
+      sendRows(0, 'items', [row({ label: '[1]', value: '10', index: 1 })]);
+
+      expect(event()).toBe('Read every column again: the transaction changed.');
+    });
+
+    it('reports the next load you ask for after a re-read failed', () => {
+      const col = openRoot(COLLECTION);
+      openTab(col, 'items');
+      sendRows(0, 'items', [row({ label: '[1]', value: '10', index: 1 })]);
+      editRow(col, 0, '11');
+      slotResult({ ok: true, header: header(COLLECTION), commit: 'committed' });
+      view.handleHostMessage({
+        command: 'tabFailed',
+        columnId: 0,
+        oop: '100',
+        tab: 'items',
+        error: 'busy',
+      });
+
+      sendRows(0, 'items', [row({ label: '[1]', value: '11', index: 1 })]);
+
+      expect(event()).toBe('Loaded 1 of 250 items.');
+    });
+
+    it('reports a later page again once a re-read has landed', () => {
+      const col = openRoot(COLLECTION);
+      openTab(col, 'items');
+      sendRows(0, 'items', [row({ label: '[1]', value: '10', index: 1 })]);
+      editRow(col, 0, '11');
+      slotResult({ ok: true, header: header(COLLECTION), commit: 'committed' });
+      sendRows(0, 'items', [row({ label: '[1]', value: '11', index: 1 })]);
+
+      sendRows(0, 'items', [row({ label: '[2]', value: '12', index: 2 })], 2);
+
+      expect(event()).toBe('Loaded 2 of 250 items.');
+    });
+
+    it("says a tab couldn't be read, as an error", () => {
+      const col = openRoot(COLLECTION);
+      openTab(col, 'items');
+
+      view.handleHostMessage({
+        command: 'tabFailed',
+        columnId: 0,
+        oop: '100',
+        tab: 'items',
+        error: 'the session is busy',
+      });
+
+      expect(event()).toBe("Couldn't read the Items tab: the session is busy");
+      expect(isError()).toBe(true);
+    });
+
+    it('says an evaluation ran, or why it failed', () => {
+      slotsColumn();
+
+      view.handleHostMessage({ command: 'evalResult', columnId: 0, ok: true, text: '3' });
+      expect(event()).toBe('Evaluated.');
+      expect(isError()).toBe(false);
+
+      view.handleHostMessage({
+        command: 'evalResult',
+        columnId: 0,
+        ok: false,
+        text: 'a ZeroDivide',
+      });
+      expect(event()).toBe('Evaluation failed: a ZeroDivide');
+      expect(isError()).toBe(true);
+    });
+
+    it('says every column is read again after the transaction changed', () => {
+      slotsColumn();
+
+      view.handleHostMessage({ command: 'rereadAll' });
+
+      expect(event()).toBe('Read every column again: the transaction changed.');
+    });
+
+    it('stops showing an error once the next thing succeeds', () => {
+      slotsColumn();
+      view.handleHostMessage({ command: 'evalResult', columnId: 0, ok: false, text: 'boom' });
+
+      view.handleHostMessage({ command: 'evalResult', columnId: 0, ok: true, text: '3' });
+
+      expect(isError()).toBe(false);
+    });
+
+    it('ignores a result for a column that has moved on to another object', () => {
+      const col = slotsColumn();
+      editRow(col, 0, '5');
+
+      view.handleHostMessage({
+        command: 'setSlotResult',
+        columnId: 0,
+        oop: '999',
+        ok: false,
+        error: 'stale',
+      });
+
+      expect(event()).toBe('');
+    });
   });
 });

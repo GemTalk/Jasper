@@ -21,7 +21,7 @@ import * as crypto from 'crypto';
 import { ActiveSession } from '../sessionManager';
 import * as debug from '../debugger/debugQueries';
 import * as pins from '../exportSetPins';
-import { autoCommitAfterWrite } from '../autoCommit/autoCommitRunner';
+import { autoCommitAfterWrite, type AutoCommitOutcome } from '../autoCommit/autoCommitRunner';
 import { getAutoCommitStatus } from '../autoCommit/autoCommitState';
 import { executeFetchString, queuedNbQueryExecutorUsing } from '../browserQueries';
 import { logError } from '../gciLog';
@@ -843,6 +843,7 @@ export class BasicInspector {
     }
     const key = this.slotKey(oop, msg.kind, msg.index, msg.keyOop, msg.name);
     const first = !this.undoOriginals.has(key);
+    let commit: AutoCommitOutcome | undefined;
     const result = await edits.writeSlot(
       this.editExecutor(),
       oop,
@@ -856,9 +857,9 @@ export class BasicInspector {
       // and the original is what the earlier of the two found there.
       if (!this.undoOriginals.has(key)) this.undoOriginals.set(key, result.previousOop);
       this.undoDirty.add(key);
-      autoCommitAfterWrite(this.session, 'Inspector value edit');
+      commit = autoCommitAfterWrite(this.session, 'Inspector value edit');
     }
-    await this.postSlotResult(msg.columnId, oop, result);
+    await this.postSlotResult(msg.columnId, oop, result, commit);
   }
 
   private async revertSlot(msg: {
@@ -885,6 +886,7 @@ export class BasicInspector {
     }
     // The original object itself goes back — nothing is re-evaluated. It stays
     // held: the user can edit and revert the same slot again.
+    let commit: AutoCommitOutcome | undefined;
     const result = await edits.restoreSlot(
       this.editExecutor(),
       oop,
@@ -893,9 +895,9 @@ export class BasicInspector {
     );
     if (result.ok) {
       this.undoDirty.delete(key);
-      autoCommitAfterWrite(this.session, 'Inspector value revert');
+      commit = autoCommitAfterWrite(this.session, 'Inspector value revert');
     }
-    await this.postSlotResult(msg.columnId, oop, result);
+    await this.postSlotResult(msg.columnId, oop, result, commit);
   }
 
   /**
@@ -904,7 +906,12 @@ export class BasicInspector {
    * them, so it carries the header, re-read, and the webview re-fetches rather
    * than patching the one row.
    */
-  private async postSlotResult(columnId: number, oop: bigint, result: EditResult): Promise<void> {
+  private async postSlotResult(
+    columnId: number,
+    oop: bigint,
+    result: EditResult,
+    commit?: AutoCommitOutcome,
+  ): Promise<void> {
     const header = result.ok ? await fetchObjectHeaderAsync(this.editExecutor(), oop) : null;
     if (this.disposed) return;
     this.panel.webview.postMessage({
@@ -914,6 +921,7 @@ export class BasicInspector {
       ok: result.ok,
       error: result.ok ? undefined : result.error,
       header: header ?? undefined,
+      ...(commit ? { commit } : {}),
     });
   }
 
@@ -1168,7 +1176,7 @@ export class BasicInspector {
       }
       return;
     }
-    autoCommitAfterWrite(this.session, what);
+    const commit = autoCommitAfterWrite(this.session, what);
     const header = await fetchObjectHeaderAsync(this.editExecutor(), oop);
     if (this.disposed) return;
     this.panel.webview.postMessage({
@@ -1177,6 +1185,7 @@ export class BasicInspector {
       oop: String(oop),
       ok: true,
       header: header ?? undefined,
+      commit,
       ...(result.ok ? {} : { note: result.error }),
     });
   }
@@ -1461,11 +1470,14 @@ export class BasicInspector {
       background: var(--vscode-editor-background);
       height: 100vh;
       overflow: hidden;
+      display: flex;
+      flex-direction: column;
     }
     /* ── Column strip (miller columns) ─────────── */
     #columnStrip {
       display: flex;
-      height: 100%;
+      flex: 1;
+      min-height: 0;
       overflow-x: auto;
       overflow-y: hidden;
       scrollbar-width: thin;
@@ -1586,6 +1598,22 @@ export class BasicInspector {
       border: 1px solid var(--vscode-focusBorder); padding: 1px 3px;
     }
     .edit-error { color: var(--vscode-errorForeground); font-size: 0.85em; padding: 3px 8px; }
+    /* ── Status line ─────────── */
+    #statusLine {
+      display: flex;
+      gap: 16px;
+      flex: 0 0 auto;
+      padding: 2px 8px;
+      font-size: 0.85em;
+      border-top: 1px solid var(--vscode-panel-border);
+      color: var(--vscode-descriptionForeground);
+      white-space: nowrap;
+      overflow: hidden;
+    }
+    #statusLine span { overflow: hidden; text-overflow: ellipsis; min-height: 1.3em; }
+    #statusLine .status-selection { flex: 0 1 auto; max-width: 45%; }
+    #statusLine .status-event { flex: 1 1 auto; text-align: right; }
+    #statusLine .status-event.error { color: var(--vscode-errorForeground); }
     .add-row td { white-space: normal; max-width: none; padding: 4px 6px; }
     .add-row .row-editor { display: block; margin-bottom: 3px; }
     textarea.row-editor { resize: vertical; }
@@ -1766,6 +1794,7 @@ export class BasicInspector {
 </head>
 <body>
   <div id="columnStrip"></div>
+  <div id="statusLine"></div>
   <div id="rowCtxMenu" class="ctx-menu">
     <div class="ctx-item" data-action="inspect">Inspect</div>
     <div class="ctx-item" data-action="dive">Dive Here</div>
@@ -1801,6 +1830,7 @@ export class BasicInspector {
       ctxMenu: document.getElementById('rowCtxMenu'),
       methodCtxMenu: document.getElementById('methodCtxMenu'),
       headerCtxMenu: document.getElementById('headerCtxMenu'),
+      statusLine: document.getElementById('statusLine'),
       vscode: acquireVsCodeApi(),
       pageSize: ${PAGE_SIZE},
       defaultColumnWidth: ${DEFAULT_COLUMN_WIDTH},
