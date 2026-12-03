@@ -70,3 +70,4 @@ From the hand-off's "Open issues from this work" list.
 | #812  | The Explorer's Dictionaries pane read during a run says why it is empty, keeps what it showed, and fills in once the run ends                                                                   | #1018 |
 | #863  | Class rows' arrows and version tags, and the Hierarchy pane, stay as they were when a run refuses their reload, and are read again once it ends; a Refresh pressed during a run runs again then | #1018 |
 | #841  | GemStone Search loads its classes, globals and dictionaries again once a run that refused them ends, in the bottom panel and the editor tab                                                     | #1018 |
+| #770  | Logging out with unsaved method or class tabs asks about them first, offering Save, Commit & Log Out, and a logout that cannot ask says why and leaves the tabs open                            | #1029 |

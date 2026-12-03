@@ -30,7 +30,7 @@ export interface StoneSessionsDeps {
   stop(target: StoneSession, login: TransientLogin): Promise<StopSessionOutcome>;
   kill(target: StoneSession, login: TransientLogin): Promise<StopSessionOutcome>;
   /** Drop this window's Jasper session whose gem was ended. */
-  logout(jasperId: number): Promise<unknown>;
+  logout(jasperId: number, why: string): Promise<unknown>;
 }
 
 /** One session as the Databases & Versions panel draws it. */
@@ -385,7 +385,7 @@ export interface StoneSessionCommandDeps {
   kill(target: StoneSession, login: TransientLogin): Promise<StopSessionOutcome>;
   transientLogin: (through: ActiveSession) => TransientLogin;
   /** Drop this window's Jasper session whose gem was ended. */
-  logout(jasperId: number): Promise<unknown>;
+  logout(jasperId: number, why: string): Promise<unknown>;
   /**
    * Have the list read again once the stone has let go of the gems of the
    * short-lived login and any session that ended; `left` drops the row meanwhile.
@@ -444,7 +444,9 @@ export async function stopStoneSessionCommand(
     deps.refresh(false);
     return;
   }
-  if (jasperSession && outcome !== 'stuck') await logOutAfter(jasperSession, deps);
+  if (jasperSession && outcome !== 'stuck') {
+    await logOutAfter(jasperSession, 'its gem was stopped from Session Processes', deps);
+  }
   deps.refresh(outcome !== 'stuck');
   switch (outcome) {
     case 'ended':
@@ -503,7 +505,9 @@ export async function killStoneSessionCommand(
     deps.refresh(false);
     return;
   }
-  if (jasperSession && outcome !== 'stuck') await logOutAfter(jasperSession, deps);
+  if (jasperSession && outcome !== 'stuck') {
+    await logOutAfter(jasperSession, 'its gem was killed from Session Processes', deps);
+  }
   deps.refresh(outcome !== 'stuck');
   switch (outcome) {
     case 'ended':
@@ -523,10 +527,11 @@ export async function killStoneSessionCommand(
 /** Log out this window's Jasper session whose gem has just been ended. */
 async function logOutAfter(
   session: ActiveSession,
-  deps: { logout(jasperId: number): Promise<unknown> },
+  why: string,
+  deps: { logout(jasperId: number, why: string): Promise<unknown> },
 ): Promise<void> {
   try {
-    await deps.logout(session.id);
+    await deps.logout(session.id, why);
   } catch (e) {
     void vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
   }

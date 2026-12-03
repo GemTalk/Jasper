@@ -718,19 +718,19 @@ describe('GemStoneFileSystemProvider', () => {
       });
 
       it('commits nothing when the compile fails', () => {
-        // The provider turns a BrowserQueryError into an inline diagnostic rather than
-        // rethrowing, so the deferred region exits normally — but nothing wrote, so there
-        // is nothing owed and nothing to commit.
+        // Nothing wrote, so there is nothing owed and nothing to commit.
         registerSessionAutoCommit(1, true);
         vi.mocked(queries.compileMethod).mockImplementation(() => {
           throw new queries.BrowserQueryError('does not compile (line 2)');
         });
 
-        provider.writeFile(
-          Uri.parse('gemstone://1/Globals/Array/instance/accessing/at%3A'),
-          encode('at: index\n  ^'),
-          { create: false, overwrite: true },
-        );
+        expect(() =>
+          provider.writeFile(
+            Uri.parse('gemstone://1/Globals/Array/instance/accessing/at%3A'),
+            encode('at: index\n  ^'),
+            { create: false, overwrite: true },
+          ),
+        ).toThrow('does not compile');
 
         expect(commit).not.toHaveBeenCalled();
       });
@@ -956,7 +956,7 @@ describe('GemStoneFileSystemProvider', () => {
 
       expect(() =>
         provider.writeFile(newClassUri, encode(source), { create: true, overwrite: true }),
-      ).not.toThrow();
+      ).toThrow();
       await new Promise((resolve) => setImmediate(resolve));
 
       expect(listener).not.toHaveBeenCalled();
@@ -1127,10 +1127,16 @@ describe('GemStoneFileSystemProvider', () => {
       const listener = vi.fn();
       provider.onClassDefinitionCompiled(listener);
 
-      provider.writeFile(uri, encode("Object subclass: 'Existing'\n  inDictionary: UserGlobals"), {
-        create: true,
-        overwrite: true,
-      });
+      expect(() =>
+        provider.writeFile(
+          uri,
+          encode("Object subclass: 'Existing'\n  inDictionary: UserGlobals"),
+          {
+            create: true,
+            overwrite: true,
+          },
+        ),
+      ).toThrow('already exists');
       await new Promise((resolve) => setImmediate(resolve));
 
       expect(queries.compileClassDefinition).not.toHaveBeenCalled();
@@ -1148,10 +1154,12 @@ describe('GemStoneFileSystemProvider', () => {
       const uri = Uri.parse('gemstone://1/UserGlobals/new-class');
       vi.mocked(queries.classExistsInDictionary).mockReturnValueOnce(true);
 
-      provider.writeFile(uri, encode('Object subclass: #Existing\n  inDictionary: UserGlobals'), {
-        create: true,
-        overwrite: true,
-      });
+      expect(() =>
+        provider.writeFile(uri, encode('Object subclass: #Existing\n  inDictionary: UserGlobals'), {
+          create: true,
+          overwrite: true,
+        }),
+      ).toThrow('already exists');
       await new Promise((resolve) => setImmediate(resolve));
 
       expect(queries.classExistsInDictionary).toHaveBeenCalledWith(
@@ -1231,7 +1239,7 @@ describe('GemStoneFileSystemProvider', () => {
           create: false,
           overwrite: true,
         }),
-      ).not.toThrow();
+      ).toThrow();
       await new Promise((resolve) => setImmediate(resolve));
 
       expect(listener).not.toHaveBeenCalled();
@@ -1354,7 +1362,7 @@ describe('GemStoneFileSystemProvider', () => {
             encode("Object subclass: 'MyClass'\n  inDictionary: UserGlobals"),
             { create: true, overwrite: true },
           ),
-        ).not.toThrow();
+        ).toThrow();
         expect(em.syncClass).not.toHaveBeenCalled();
       });
 
@@ -1519,7 +1527,7 @@ describe('GemStoneFileSystemProvider', () => {
       expect(listener).not.toHaveBeenCalled();
     });
 
-    it('sets diagnostic (no throw) when new-method compile result cannot extract selector', () => {
+    it('fails the save and sets a diagnostic when a new-method compile result names no selector', () => {
       const uri = Uri.parse('gemstone://1/Globals/Array/instance/accessing/new-method');
       const source = 'foo\n  ^42';
       const listener = vi.fn();
@@ -1528,7 +1536,7 @@ describe('GemStoneFileSystemProvider', () => {
 
       expect(() =>
         provider.writeFile(uri, encode(source), { create: true, overwrite: true }),
-      ).not.toThrow();
+      ).toThrow();
       expect(listener).not.toHaveBeenCalled();
       const collection = vi.mocked(languages.createDiagnosticCollection).mock.results[0].value;
       expect(collection.set).toHaveBeenCalledWith(
@@ -1590,14 +1598,16 @@ describe('GemStoneFileSystemProvider', () => {
       return vi.mocked(languages.createDiagnosticCollection).mock.results[0].value;
     }
 
-    it('does not throw on BrowserQueryError — shows diagnostic instead', () => {
+    // A save that pretended to work left the tab clean while its text was not in the
+    // stone, and VS Code then reloaded the old method over it, or closed it unasked.
+    it('fails the save, so VS Code keeps the edit unsaved', () => {
       vi.mocked(queries.compileMethod).mockImplementationOnce(() => {
         throw new BrowserQueryError('Syntax error near line 3, column 5', 100);
       });
       const uri = Uri.parse('gemstone://1/Globals/Array/instance/accessing/at%3A');
       expect(() => {
         provider.writeFile(uri, encode('bad code'), { create: false, overwrite: true });
-      }).not.toThrow();
+      }).toThrow('Syntax error near line 3, column 5');
     });
 
     it('sets a diagnostic on compile failure', () => {
@@ -1605,7 +1615,9 @@ describe('GemStoneFileSystemProvider', () => {
         throw new BrowserQueryError('Syntax error near line 3, column 5', 100);
       });
       const uri = Uri.parse('gemstone://1/Globals/Array/instance/accessing/at%3A');
-      provider.writeFile(uri, encode('bad code'), { create: false, overwrite: true });
+      expect(() =>
+        provider.writeFile(uri, encode('bad code'), { create: false, overwrite: true }),
+      ).toThrow();
 
       const collection = getDiagCollection();
       expect(collection.set).toHaveBeenCalledWith(
@@ -1621,7 +1633,9 @@ describe('GemStoneFileSystemProvider', () => {
         throw new BrowserQueryError('Error at line 5: unexpected token', 0);
       });
       const uri = Uri.parse('gemstone://1/Globals/Array/instance/accessing/at%3A');
-      provider.writeFile(uri, encode('bad code'), { create: false, overwrite: true });
+      expect(() =>
+        provider.writeFile(uri, encode('bad code'), { create: false, overwrite: true }),
+      ).toThrow();
 
       const collection = getDiagCollection();
       const [[, diags]] = (collection.set as ReturnType<typeof vi.fn>).mock.calls;
@@ -1633,7 +1647,9 @@ describe('GemStoneFileSystemProvider', () => {
         throw new BrowserQueryError('Generic compile error', 0);
       });
       const uri = Uri.parse('gemstone://1/Globals/Array/instance/accessing/at%3A');
-      provider.writeFile(uri, encode('bad code'), { create: false, overwrite: true });
+      expect(() =>
+        provider.writeFile(uri, encode('bad code'), { create: false, overwrite: true }),
+      ).toThrow();
 
       const collection = getDiagCollection();
       const [[, diags]] = (collection.set as ReturnType<typeof vi.fn>).mock.calls;
@@ -1709,6 +1725,49 @@ describe('GemStoneFileSystemProvider', () => {
       const p = new GemStoneFileSystemProvider(mgr);
       const uri = Uri.parse('gemstone://99/Globals/Array/definition');
       await expect(p.readFile(uri)).rejects.toThrow();
+    });
+
+    // The tab asking is the user's only copy of its edit once the session is gone.
+    it("closes the ended session's tabs, but not one holding unsaved text", async () => {
+      vi.mocked(window.tabGroups.close).mockClear();
+      const clean = {
+        input: new TabInputText(Uri.parse('gemstone://99/Globals/Array/definition')),
+      };
+      const dirty = {
+        input: new TabInputText(Uri.parse('gemstone://99/Globals/Array/instance/accessing/at%3A')),
+        isDirty: true,
+      };
+      window.tabGroups.all = [{ tabs: [clean, dirty] }];
+      const mgr = {
+        getSessions: vi.fn(() => []),
+        getSession: vi.fn(() => undefined),
+      } as unknown as SessionManager;
+      const p = new GemStoneFileSystemProvider(mgr);
+
+      await expect(
+        p.readFile(Uri.parse('gemstone://99/Globals/Array/definition')),
+      ).rejects.toThrow();
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(window.tabGroups.close).toHaveBeenCalledWith([clean]);
+      window.tabGroups.all = [];
+    });
+
+    // VS Code shows this inside "Failed to save …": it must say what to do.
+    it('says an editor of an ended session cannot be saved, and how to keep its text', () => {
+      const mgr = {
+        getSessions: vi.fn(() => []),
+        getSession: vi.fn(() => undefined),
+      } as unknown as SessionManager;
+      const p = new GemStoneFileSystemProvider(mgr);
+      const uri = Uri.parse('gemstone://99/Globals/Array/definition');
+
+      expect(() =>
+        p.writeFile(uri, new TextEncoder().encode('x'), { create: false, overwrite: true }),
+      ).toThrow(
+        'GemStone session 99 has ended, so this editor can no longer be saved or reloaded. ' +
+          'Copy its text if you want to keep it.',
+      );
     });
   });
 
@@ -2306,6 +2365,22 @@ describe('closeGemstoneTabsForSession', () => {
     window.tabGroups.all = [];
   });
 
+  // Closing a dirty tab asks to save it, and the session behind it has gone.
+  it('can leave the tabs holding unsaved text open', async () => {
+    vi.mocked(window.tabGroups.close).mockClear();
+    const clean = { input: new TabInputText(Uri.parse('gemstone://1/Globals/Array/definition')) };
+    const dirty = {
+      input: new TabInputText(Uri.parse('gemstone://1/Globals/Array/instance/accessing/at%3A')),
+      isDirty: true,
+    };
+    window.tabGroups.all = [{ tabs: [clean, dirty] }];
+
+    await closeGemstoneTabsForSession(1, { keepUnsaved: true });
+
+    expect(window.tabGroups.close).toHaveBeenCalledWith([clean]);
+    window.tabGroups.all = [];
+  });
+
   it('does nothing when no gemstone tab belongs to the session', async () => {
     vi.mocked(window.tabGroups.close).mockClear();
     window.tabGroups.all = [
@@ -2332,6 +2407,69 @@ describe('installStaleGemstoneTabReaper', () => {
     installStaleGemstoneTabReaper(noSessions);
 
     expect(window.tabGroups.close).toHaveBeenCalledWith([staleMethod]);
+    window.tabGroups.all = [];
+  });
+
+  // Its session is gone, so VS Code's "save?" could only fail; the text is the
+  // user's only copy, and the stranded-edits notice tells them it is there.
+  it('leaves the stale tab of a session that ended here open while it holds unsaved text', () => {
+    vi.mocked(window.tabGroups.close).mockClear();
+    const noSessions = {
+      getSession: vi.fn(() => undefined),
+      endedHere: vi.fn((id: number) => id === 7),
+    } as unknown as SessionManager;
+    const clean = { input: new TabInputText(Uri.parse('gemstone://7/Globals/Array/definition')) };
+    const dirty = {
+      input: new TabInputText(Uri.parse('gemstone://7/Globals/Array/instance/accessing/at%3A')),
+      isDirty: true,
+    };
+    window.tabGroups.all = [{ tabs: [clean, dirty] }];
+
+    installStaleGemstoneTabReaper(noSessions);
+
+    expect(window.tabGroups.close).toHaveBeenCalledWith([clean]);
+    window.tabGroups.all = [];
+  });
+
+  // Restored after a reload, it names a session of the window before; a login here
+  // could take that number, and its Save would then compile into another stone.
+  it('closes an unsaved tab restored from before a reload, letting VS Code ask to save', () => {
+    vi.mocked(window.tabGroups.close).mockClear();
+    const noSessions = {
+      getSession: vi.fn(() => undefined),
+      endedHere: vi.fn(() => false),
+    } as unknown as SessionManager;
+    const restored = {
+      input: new TabInputText(Uri.parse('gemstone://1/Globals/Array/instance/accessing/at%3A')),
+      isDirty: true,
+    };
+    window.tabGroups.all = [{ tabs: [restored] }];
+
+    installStaleGemstoneTabReaper(noSessions);
+
+    expect(window.tabGroups.close).toHaveBeenCalledWith([restored]);
+    window.tabGroups.all = [];
+  });
+
+  // Its save left it looking saved, but the stone still has the old source.
+  it("reaps a session's tabs as soon as the session is removed", () => {
+    vi.mocked(window.tabGroups.close).mockClear();
+    let removedCb: () => void = () => {};
+    const noSessions = {
+      getSession: vi.fn(() => undefined),
+      onDidRemoveSession: vi.fn((cb: () => void) => {
+        removedCb = cb;
+        return { dispose() {} };
+      }),
+    } as unknown as SessionManager;
+    window.tabGroups.all = [];
+    installStaleGemstoneTabReaper(noSessions);
+    const stale = { input: new TabInputText(Uri.parse('gemstone://7/Globals/Array/definition')) };
+    window.tabGroups.all = [{ tabs: [stale] }];
+
+    removedCb();
+
+    expect(window.tabGroups.close).toHaveBeenCalledWith([stale]);
     window.tabGroups.all = [];
   });
 
