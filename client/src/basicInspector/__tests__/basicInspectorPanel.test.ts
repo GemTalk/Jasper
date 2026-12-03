@@ -2172,6 +2172,35 @@ describe('a row you can drill into', () => {
     expect(page.window.getComputedStyle(td).cursor).not.toBe('pointer');
   });
 
+  it('does not highlight the row that says a tab has nothing in it', () => {
+    vi.mocked(queries.fetchSlots).mockReturnValue([]);
+    open();
+    const page = loadServedPage(panel.webview.html);
+
+    exchangeUntilQuiet(page, send, panel.webview.postMessage);
+
+    const td = page.document.querySelector('table.rows tr.empty-row td')!;
+    expect(
+      hoverRulesFor(page, td)
+        .filter((r) => r.style.background !== '')
+        .map((r) => r.selectorText),
+    ).toEqual([]);
+  });
+
+  it('does not highlight the row that says no loaded row matches the filter', () => {
+    const page = servedPageShowingSlots();
+
+    page.deliver({ command: 'setFilter', columnId: 0, tab: 'slots', filter: 'zz', source: 'zz' });
+
+    const td = page.document.querySelector('table.rows tr.empty-row td')!;
+    expect(td.textContent).toMatch(/no loaded rows match/i);
+    expect(
+      hoverRulesFor(page, td)
+        .filter((r) => r.style.background !== '')
+        .map((r) => r.selectorText),
+    ).toEqual([]);
+  });
+
   it('leaves column titles that do not sort without a pointer', () => {
     const page = servedPageShowingSlots();
 

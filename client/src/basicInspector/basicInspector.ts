@@ -1502,7 +1502,7 @@ export class BasicInspector {
     /* Rows drill in on double-click, so they read as list rows, not text: arrow plus hover
        highlight. Not a hand, which would promise a single click. */
     table.rows tr[data-row] td { cursor: default; }
-    table.rows tr:hover td { background: var(--vscode-list-hoverBackground); }
+    table.rows tr[data-row]:hover td { background: var(--vscode-list-hoverBackground); }
     /* In several themes the hover and inactive-selection greys are near twins, so a row under the
        pointer passed for selected. Webviews get no High Contrast selection outline from VS Code,
        hence the focus-colour bar, as GemStone Search draws. The text colour is forced so grey and
