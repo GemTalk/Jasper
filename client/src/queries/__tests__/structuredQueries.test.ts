@@ -729,12 +729,12 @@ describe('python (Grail) queries', () => {
   // The dispatcher is reused across both tools — they should produce
   // identical detection scaffolding, only differing in the Grail
   // expression that runs in the ifFalse branch.
-  it('eval_python uses ModuleAst evaluateSource: (returns the printed result)', () => {
+  it('eval_python uses ModuleAst evaluateSource:, printing the result up to the shown cap', () => {
     const exec = vi.fn<QueryExecutor>(() => '');
     evalPython(exec, 'print(1+2)');
     const code = exec.mock.calls[0][0];
     expect(code).toContain('dispatcher evaluateSource: src');
-    expect(code).toContain('printString');
+    expect(code).toContain('PrintStream printingOn: String new maxSize: 1000001');
   });
 
   it('compile_python uses (ModuleAst parseSource: src) smalltalkSource', () => {
@@ -872,6 +872,7 @@ describe('python (Grail) scoped queries — notebook kernel', () => {
     evalPythonInScope(exec, 'x = 1', 'file:///nb/a.ipynb');
     const code = exec.mock.calls[0][0];
     expect(code).toContain('dispatcher evaluateSource: src usingModuleScope: scope');
+    expect(code).toContain('PrintStream printingOn: String new maxSize: 1000001');
     expect(code).toContain("SessionTemps current at: #'__vscGrailScopes'");
     expect(code).toContain("at: 'file:///nb/a.ipynb' ifAbsentPut: [SymbolDictionary new]");
   });

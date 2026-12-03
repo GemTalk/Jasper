@@ -146,8 +146,8 @@ describe('SmalltalkNotebookController', () => {
   });
 
   // Each cell is an independent doit through wrapCellCode: block-wrapped,
-  // stack-guarded, printString of the last statement's value.
-  it('executes a cell as a guarded doit and shows the printString result', async () => {
+  // stack-guarded, the print of the last statement's value.
+  it('executes a cell as a guarded doit and shows the printed result', async () => {
     const gci = makeGci();
     const ctrl = new SmalltalkNotebookController(makeSessionManager(makeSession(gci)));
 
@@ -155,7 +155,8 @@ describe('SmalltalkNotebookController', () => {
 
     expect(gci.GciTsNbExecute).toHaveBeenCalledTimes(1);
     const code = gci.GciTsNbExecute.mock.calls[0][1] as string;
-    expect(code).toContain('[[[3 + 4] value printString]');
+    expect(code).toContain('([3 + 4] value)');
+    expect(code).toContain('PrintStream printingOn: String new maxSize: 1000001');
     expect(code).toContain('on: AlmostOutOfStack');
     expect(code).toContain('on: AbstractException');
 

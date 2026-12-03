@@ -24,7 +24,7 @@ import {
   unescapeDumpField,
 } from '../queries/dumpPayload';
 import { homeDictionaryNameExpr } from '../queries/util';
-import { executeFetchStringAsync } from '../browserQueries';
+import { executeFetchStringAsync, executeFetchStringWithLimit } from '../browserQueries';
 
 const MAX_RESULT = 256 * 1024;
 
@@ -702,35 +702,33 @@ export function getStepPoint(
 // ── Variables ───────────────────────────────────────────
 
 /**
- * Returns the printString of an object limited to maxBytes display characters,
- * together with a truncation flag.
+ * An object's print, up to `maxChars` characters, and whether it was cut. It is
+ * built by {@link fullPrintStringCode}, so a huge print stops at the cap rather
+ * than being built whole.
  *
- * Truncation can happen two ways:
- *  1. GemStone's own collection limit fires first (ends with '...' or ', ...)').
- *  2. The GCI byte limit fires (data.length or bytesReturned exceeds maxBytes).
- * We detect both.
+ * A print is cut when the stream fills, or when GemStone's own collection limit
+ * stops it first, which ends it in `...` or `...)`. That limit is inside a
+ * collection's `printOn:` on 3.6.2, so its stream never fills.
  */
 export function fetchPrintString(
   session: ActiveSession,
   oop: bigint,
-  maxBytes: number,
+  maxChars: number,
 ): { value: string; truncated: boolean } {
   try {
-    const { bytesReturned, data, err } = session.GciTsPerformFetchBytes(
-      oop,
+    const raw = executeFetchStringWithLimit(
+      session,
       'printString',
-      [],
-      maxBytes + 2,
+      `[${fullPrintStringCode(oop, maxChars)}] value encodeAsUTF8`,
+      // UTF-8 takes up to 4 bytes a character; the margin covers the stream's
+      // ellipsis and a collection's overshoot of the cap.
+      (maxChars + 64) * 4,
     );
-    if (err.number !== 0) return { value: `<error: ${err.message}>`, truncated: false };
-    const gciTruncated = data.length > maxBytes || bytesReturned > maxBytes;
-    // GemStone appends '...' (optionally followed by ')') when printString hits
-    // its own internal collection size cap.
-    const gemstoneTruncated = /\.\.\.\s*\)?\s*$/.test(data);
-    const truncated = gciTruncated || gemstoneTruncated;
-    return { value: gciTruncated ? data.slice(0, maxBytes) : data, truncated };
-  } catch {
-    return { value: '<error getting printString>', truncated: false };
+    const { text, cutShortAt } = parseFullPrintString(raw, maxChars);
+    const truncated = cutShortAt > 0 || /\.\.\.\s*\)?\s*$/.test(text);
+    return { value: text.slice(0, maxChars), truncated };
+  } catch (e) {
+    return { value: `<error: ${e instanceof Error ? e.message : String(e)}>`, truncated: false };
   }
 }
 
@@ -805,15 +803,13 @@ export async function fetchFullPrintString(
   }
 }
 
-/**
- * Returns a printString representation of an object (truncated to maxBytes).
- */
+/** An object's print, up to `maxChars` characters; see {@link fetchPrintString}. */
 export function getObjectPrintString(
   session: ActiveSession,
   oop: bigint,
-  maxBytes: number = 1024,
+  maxChars: number = 1024,
 ): string {
-  return fetchPrintString(session, oop, maxBytes).value;
+  return fetchPrintString(session, oop, maxChars).value;
 }
 
 /** One variable row of a whole-stack dump (#10/#11): which frame, which group. */

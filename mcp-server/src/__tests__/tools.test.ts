@@ -97,7 +97,7 @@ describe('tools', () => {
 
       const code = vi.mocked(session.executeFetchString).mock.calls[0][0];
       expect(code).toContain('3 + 4');
-      expect(code).toContain('printString');
+      expect(code).toContain('PrintStream printingOn: String new maxSize: 1000001');
       expect(result.content[0].text).toBe('7');
       expect(result.isError).toBeUndefined();
     });
@@ -113,7 +113,7 @@ describe('tools', () => {
       const result = await tool.handler({ code: '| x | x := 42. x + 1' });
 
       const code = vi.mocked(session.executeFetchString).mock.calls[0][0];
-      expect(code).toContain('[| x | x := 42. x + 1] value printString');
+      expect(code).toContain('([| x | x := 42. x + 1] value)');
       expect(result.content[0].text).toBe('43');
     });
 

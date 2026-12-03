@@ -28,8 +28,11 @@ export const DUMP_PAYLOAD_TEMPS = 'tab esc psOf';
  *  - `esc`  — one-arg block: cap a string at `maxFieldChars` then escape
  *             backslash, tab, lf and cr. Backslash goes FIRST so an escape it
  *             introduces isn't re-escaped by a later replacement.
- *  - `psOf` — one-arg block: an object's escaped printString, or `<unprintable>`
- *             if printing raises.
+ *  - `psOf` — one-arg block: an object's escaped print, or `<unprintable>`
+ *             if printing raises. It prints into a `PrintStream` one character
+ *             longer than `maxFieldChars`, so a huge print stops there rather than
+ *             being built whole for `esc` to cut, and `esc` still sees that it
+ *             runs past the cap and marks it.
  *
  * Emitted with a trailing newline, so a caller can concatenate its own
  * statements straight after. Read back with {@link unescapeDumpField}.
@@ -44,7 +47,9 @@ esc := [:str | | s |
   s := s copyReplaceAll: (String with: Character lf) with: '\\n'.
   s := s copyReplaceAll: (String with: Character cr) with: '\\r'.
   s].
-psOf := [:obj | esc value: ([obj printString] on: Error do: [:e | '<unprintable>'])].
+psOf := [:obj | | ws |
+  ws := PrintStream printingOn: String new maxSize: ${maxFieldChars + 1}.
+  [obj printOn: ws. esc value: ws _collection] on: Error do: [:e | '<unprintable>']].
 `;
 }
 

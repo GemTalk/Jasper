@@ -9,6 +9,11 @@ import * as q from '../../browserQueries';
 import { globalLookup } from '../queries/getGlobalsForDictionary';
 import type { ActiveSession } from '../../sessionManager';
 import { testActiveSession } from '../../__tests__/testActiveSession';
+import {
+  definePrintRecorder,
+  largestPrintLanded,
+  PRINT_RECORDER_CLASS,
+} from '../../__tests__/printRecorderFixture';
 
 /**
  * The Globals tab's reads against a live stone: the list of a dictionary's globals,
@@ -102,6 +107,16 @@ describe('Globals tab queries (integration)', () => {
       const value = (await rowNamed('UserGlobals', 'JasperLong'))!.value;
 
       expect(value).toBe(`'${'a'.repeat(119)}...`);
+    });
+
+    it('prints a global only as far as the list shows', async () => {
+      definePrintRecorder(exec);
+      exec(`UserGlobals at: #JasperBigPrint put: ${PRINT_RECORDER_CLASS} new. 'ok'`);
+
+      const value = (await rowNamed('UserGlobals', 'JasperBigPrint'))!.value;
+
+      expect(value).toBe(`${'x'.repeat(120)}...`);
+      expect(largestPrintLanded(exec)).toBeLessThan(130);
     });
 
     it('shows a printString that fails as an error, and still lists the rest', async () => {

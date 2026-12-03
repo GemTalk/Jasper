@@ -389,7 +389,7 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
   server.tool(
     'eval_python',
     'Compile and execute Python source via Grail (GemStone-Python) and return the result ' +
-      'as a printString. Closes the diagnostic-snippet gap for Python-heavy projects: ' +
+      'as its printString, cut at 1,000,000 characters. Closes the diagnostic-snippet gap for Python-heavy projects: ' +
       'one tool call instead of writing a /tmp/diag*.gs script that drives the codegen ' +
       'pipeline manually. Returns a "Grail not detected" hint if Grail (class ModuleAst) ' +
       'is not loaded in the current session. Grail-side compile and runtime errors are ' +
@@ -412,7 +412,7 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
 
   server.tool(
     'execute_code',
-    'Execute GemStone Smalltalk code and return the result as a string (via printString). ' +
+    'Execute GemStone Smalltalk code and return the result as a string (its printString, cut at 1,000,000 characters). ' +
       'Accepts both single expressions ("3 + 4") and multi-statement bodies with temp ' +
       'declarations ("| x | x := 42. x + 1") — the body is evaluated as a block, so any ' +
       'sequence of statements is fine. The value of the last statement is returned. ' +
