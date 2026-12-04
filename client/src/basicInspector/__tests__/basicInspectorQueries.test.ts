@@ -52,6 +52,7 @@ describe('object header', () => {
       addKind: '',
       removeKind: '',
       committed: false,
+      dynamicCount: 0,
     });
   });
 
@@ -248,6 +249,12 @@ describe('row payloads', () => {
     expect(rows.map((r) => r.definingClass)).toEqual(['Object', 'Account']);
   });
 
+  it('restores a slot name and declaring class that contained the separators', () => {
+    const rows = bi.parseSlotRows('a\\tb\t42\t1\tSmallInteger\t0\tMy\\nClass\tdynamic\n');
+
+    expect([rows[0].label, rows[0].definingClass]).toEqual(['a\tb', 'My\nClass']);
+  });
+
   it('reads a slot row as label, value, oop, class and write index', () => {
     const rows = bi.parseRows('balance\t42\t1234\tSmallInteger\t2\n');
 
@@ -270,6 +277,21 @@ describe('row payloads', () => {
     expect(rows[0].value).toBe("'a\tb\nc'");
   });
 
+  it('restores a class name that contained the separators', () => {
+    const rows = bi.parseRows('[1]\t1\t10\tOdd\\tClass\t1\n');
+
+    expect(rows[0].className).toBe('Odd\tClass');
+  });
+
+  it("skips a record cut off before a tab's own fields", () => {
+    const cut = 'x\t1\t10\tSmallInteger\n';
+
+    expect(bi.parseRows(cut)).toEqual([]);
+    expect(bi.parseEntries(cut)).toEqual([]);
+    expect(bi.parseSlotRows(cut)).toEqual([]);
+    expect(bi.parseSlotRows('x\t1\t10\tSmallInteger\t1\n')).toEqual([]);
+  });
+
   it('marks a row unwritable when the stone reports no index for it', () => {
     const rows = bi.parseRows('[1]\t42\t10\tSmallInteger\tnot-a-number\n');
 
@@ -287,6 +309,84 @@ describe('row payloads', () => {
       index: 0,
       keyOop: '800',
     });
+  });
+});
+
+describe('dynamic instance variables', () => {
+  it('counts the dynamic instance variables an object holds', () => {
+    const header = bi.parseObjectHeader([HEADER, 'false', '2'].join('\t'));
+
+    expect(header!.dynamicCount).toBe(2);
+  });
+
+  it('marks a dynamic row, and gives it no slot number to write by', () => {
+    const rows = bi.parseSlotRows('color\t#red\t77\tSymbol\t0\t\tdynamic\n');
+
+    expect(rows).toEqual([
+      {
+        label: 'color',
+        value: '#red',
+        oop: '77',
+        className: 'Symbol',
+        index: 0,
+        definingClass: '',
+        dynamic: true,
+        readExpression: '(self dynamicInstVarAt: #color)',
+      },
+    ]);
+  });
+
+  it('gives a dynamic row the Smalltalk that reads it, in a form every supported compiler accepts', () => {
+    const read = (name: string) =>
+      bi.parseSlotRows(`${name}\tnil\t20\tUndefinedObject\t0\t\tdynamic\n`)[0].readExpression;
+
+    expect(read('color')).toBe('(self dynamicInstVarAt: #color)');
+    expect(read('_x2')).toBe('(self dynamicInstVarAt: #_x2)');
+    expect(read('odd name')).toBe("(self dynamicInstVarAt: #'odd name')");
+    expect(read("it's")).toBe("(self dynamicInstVarAt: #'it''s')");
+    expect(read('2nd')).toBe("(self dynamicInstVarAt: #'2nd')");
+    expect(read('caf\u00e9')).toBe(
+      '(self dynamicInstVarAt: (((String withAll: (#(99 97 102 233) collect: [:c | Character codePoint: c])) asUnicodeString) asSymbol))',
+    );
+  });
+
+  it('gives a declared slot no read expression, since it is in scope by name', () => {
+    const rows = bi.parseSlotRows('balance\t5\t42\tSmallInteger\t1\tAccount\t\n');
+
+    expect(rows[0]).not.toHaveProperty('readExpression');
+  });
+
+  it('keeps a dynamic variable apart from a declared slot of the same name', () => {
+    const rows = bi.parseSlotRows(
+      ['key\t#a\t1\tSymbol\t1\tAssociation\t', 'key\t3\t2\tSmallInteger\t0\t\tdynamic', ''].join(
+        '\n',
+      ),
+    );
+
+    expect(rows.map((r) => [r.label, r.index, !!r.dynamic])).toEqual([
+      ['key', 1, false],
+      ['key', 0, true],
+    ]);
+  });
+
+  it('asks the stone for dynamic instance variables as well as the declared ones, marking their rows', () => {
+    const execute = executorAnswering('');
+    bi.fetchSlots(execute, 100n);
+    const code = execute.mock.calls[0][0];
+
+    expect(code).toMatch(/dynamicInstanceVariables\][^]*with: 'dynamic'\)\]/);
+    expect(code.match(/with: ''\)\]/g)).toHaveLength(1);
+  });
+
+  it("asks for the dynamic count as the header's last field, guarded like the rest", () => {
+    const execute = executorAnswering('');
+    bi.fetchObjectHeader(execute, 100n);
+    const code = execute.mock.calls[0][0];
+
+    expect(code).toContain(
+      'dynamic := [obj dynamicInstanceVariables size] on: Error do: [:e | 0].',
+    );
+    expect(code).toMatch(/nextPutAll: tab;\s+nextPutAll: dynamic printString\.\s+out contents/);
   });
 });
 

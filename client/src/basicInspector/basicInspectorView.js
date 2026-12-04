@@ -16,8 +16,8 @@
  * Exposed as the global `BasicInspectorView`.
  */
 (function () {
-  var strip, ctxMenu, methodCtxMenu, headerCtxMenu, vscode, PAGE_SIZE, Columns;
-  var ctxTarget = null; // { columnId, oop, label, value, kind, index, keyOop, editable }
+  var strip, ctxMenu, methodCtxMenu, headerCtxMenu, statusLine, vscode, PAGE_SIZE, Columns;
+  var ctxTarget = null; // rowContext() of the row right-clicked, plus `selection`: the rows it acts on
   var methodCtxTarget = null; // { oop, selector, isMeta } — the Meta tab's selector rows
   var headerCtxTarget = null; // { text, what } — what the header menu's Copy copies
 
@@ -49,7 +49,7 @@
     // An empty collection the user can add to still gets its tab: that is
     // where Add is.
     var growable = header.writable !== false;
-    if (header.namedSize > 0) tabs.push({ id: 'slots', label: 'Slots' });
+    if (header.namedSize > 0 || header.dynamicCount > 0) tabs.push({ id: 'slots', label: 'Slots' });
     if (header.isDictionary && (header.entryCount > 0 || (growable && header.addKind === 'entry')))
       tabs.push({ id: 'entries', label: 'Entries' });
     if (
@@ -64,6 +64,13 @@
     return tabs;
   }
 
+  /** The tabs read a page at a time, each with the header field that counts its rows. */
+  var PAGED_TABS = {
+    items: { total: 'itemCount' },
+    entries: { total: 'entryCount' },
+    bytes: { total: 'byteSize' },
+  };
+
   /**
    * Total rows behind a paged tab, so the toolbar can say "N of M".
    *
@@ -75,11 +82,8 @@
    * character count, leaving the rest of the object unreachable.
    */
   function totalFor(col, tab) {
-    if (!col.header) return 0;
-    if (tab === 'items') return col.header.itemCount;
-    if (tab === 'entries') return col.header.entryCount;
-    if (tab === 'bytes') return col.header.byteSize;
-    return 0;
+    var paged = PAGED_TABS[tab];
+    return col.header && paged ? col.header[paged.total] : 0;
   }
 
   /**
@@ -164,19 +168,23 @@
    * matters when you are reading the class rather than a value. Nothing is lost
    * by sorting: each row carries the `instVarAt:` index it was read at, so
    * writes are unaffected and definition order is just that index ascending.
+   *
+   * Dynamic instance variables come after the declared ones in either order, as
+   * a group of their own: one may share its name with a declared slot. They
+   * have no index, so their definition order is the order the stone answered
+   * them in, the order they were added, kept in `arrived` before the first sort.
    */
   var slotSort = 'name';
 
   function sortSlots(rows) {
-    return rows.sort(
-      slotSort === 'name'
-        ? function (a, b) {
-            return String(a.label).localeCompare(String(b.label));
-          }
-        : function (a, b) {
-            return a.index - b.index;
-          },
-    );
+    rows.forEach(function (r, i) {
+      if (r.arrived === undefined) r.arrived = i;
+    });
+    return rows.sort(function (a, b) {
+      if (!!a.dynamic !== !!b.dynamic) return a.dynamic ? 1 : -1;
+      if (slotSort === 'name') return String(a.label).localeCompare(String(b.label));
+      return a.dynamic ? a.arrived - b.arrived : a.index - b.index;
+    });
   }
 
   /**
@@ -201,6 +209,22 @@
     if (tab === 'items') return 'indexed';
     if (tab === 'entries') return 'entry';
     return null;
+  }
+
+  /** The write-kind for one row: a dynamic instance variable goes by its name. */
+  function rowKindFor(tab, row) {
+    return row.dynamic ? 'dynamic' : slotKindFor(tab);
+  }
+
+  /** A row can be written: by its key, by name, or at the slot number it was read at. */
+  function writableRow(kind, row) {
+    if (kind === 'entry') return !!row.keyOop;
+    return kind === 'dynamic' || !!row.index;
+  }
+
+  /** A dynamic instance variable's name, which it is written and removed by; undefined on other rows. */
+  function dynamicName(row) {
+    return row.dynamic ? row.label : undefined;
   }
 
   // ── Column DOM ────────────────────────────
@@ -275,6 +299,7 @@
     // makeState below.
     col.tabData = Object.create(null);
     col.loadedRows = Object.create(null);
+    col.quietLoad = null;
     col.evalText = '';
     col.evalOut = null;
     col.metaSubTab = 'instanceMethods';
@@ -378,6 +403,7 @@
     }
     if (tab === 'eval') {
       renderEval(col);
+      showSelection();
       return;
     }
     if (col.tabData[tab] !== undefined) {
@@ -385,6 +411,7 @@
       return;
     }
     col.el.contentPane.innerHTML = '<div class="placeholder">Loading&#8230;</div>';
+    showSelection();
     // A print holds the session until it answers, so a second request would
     // only be refused as busy; the first one's reply fills the tab.
     if (tab === 'print') {
@@ -407,12 +434,11 @@
     var data = col.tabData[tab];
     if (data === undefined || data === null) {
       pane.innerHTML = '<div class="placeholder">Nothing to show.</div>';
-      return;
-    }
-    if (tab === 'print') renderPrint(col, pane, data);
+    } else if (tab === 'print') renderPrint(col, pane, data);
     else if (tab === 'meta') renderMeta(col, pane, data);
     else if (tab === 'bytes') renderBytes(col, pane, data);
     else renderRows(col, pane, data);
+    showSelection();
   }
 
   /** The Print tab, with a note when the host's fetch stopped at its cap. */
@@ -504,13 +530,23 @@
         : '') +
       '</th><th>Value</th><th class="cell-class">Class</th></tr></thead><tbody>';
 
+    var headed = false;
     for (var i = 0; i < rows.length; i++) {
       var r = rows[i];
       if (filter && !matchesFilter(filter, r)) continue;
+      if (r.dynamic && !headed) {
+        headed = true;
+        html +=
+          '<tr class="dynamic-heading" title="Added to this one object with ' +
+          'dynamicInstVarAt:put:, not declared by its class">' +
+          '<td colspan="3">Dynamic instance variables</td></tr>';
+      }
       html +=
         '<tr data-row="' +
         i +
-        '">' +
+        '"' +
+        (r.dynamic ? ' class="dynamic-row"' : '') +
+        '>' +
         '<td class="cell-label" title="' +
         esc(r.label) +
         '">' +
@@ -707,7 +743,7 @@
     adding.pending = true;
     col.editError = null;
     if (col.activeTab === 'entries') {
-      post({
+      postWrite('Added key ' + briefly(adding.key.trim()), "Couldn't add", {
         command: 'addEntry',
         columnId: col.id,
         oop: col.oop,
@@ -715,7 +751,12 @@
         valueExpression: adding.value,
       });
     } else {
-      post({ command: 'addElement', columnId: col.id, oop: col.oop, expression: adding.value });
+      postWrite('Added ' + briefly(adding.value.trim()), "Couldn't add", {
+        command: 'addElement',
+        columnId: col.id,
+        oop: col.oop,
+        expression: adding.value,
+      });
     }
   }
 
@@ -731,9 +772,11 @@
     col.editError = null;
     if (header && !applyHeader(col, header)) {
       col.tabData = Object.create(null);
-      activateTab(col, tabsFor(header)[0].id);
+      col.quietLoad = tabsFor(header)[0].id;
+      activateTab(col, col.quietLoad);
       return;
     }
+    col.quietLoad = col.activeTab;
     for (var tab in col.tabData) {
       if (tab !== col.activeTab) delete col.tabData[tab];
     }
@@ -782,15 +825,21 @@
    * variables are all in scope.
    */
   function beginEdit(col, rowIndex) {
-    var kind = slotKindFor(col.activeTab);
     var rows = col.tabData[col.activeTab];
-    if (!kind || !rows || !rows[rowIndex]) return;
+    if (!rows || !rows[rowIndex]) return;
     var row = rows[rowIndex];
-    if (kind !== 'entry' && !row.index) return; // unwritable slot
+    var kind = rowKindFor(col.activeTab, row);
+    if (!kind || !writableRow(kind, row)) return;
 
     var cell = col.el.contentPane.querySelector('tr[data-row="' + rowIndex + '"] .cell-value');
     if (!cell) return;
-    col.editing = { rowIndex: rowIndex, kind: kind, index: row.index, keyOop: row.keyOop };
+    col.editing = {
+      rowIndex: rowIndex,
+      kind: kind,
+      index: row.index,
+      keyOop: row.keyOop,
+      name: dynamicName(row),
+    };
     cell.innerHTML = '<input class="row-editor" type="text">';
     var input = cell.querySelector('.row-editor');
     input.value = row.value;
@@ -822,13 +871,15 @@
     col.editing = null;
     col.editError = null;
     rememberRowView(col, edit.rowIndex);
-    post({
+    var label = rowLabel(col, edit.rowIndex);
+    postWrite('Changed ' + label, "Couldn't change " + label, {
       command: 'setSlot',
       columnId: col.id,
       oop: col.oop,
       kind: edit.kind,
       index: edit.index,
       keyOop: edit.keyOop,
+      name: edit.name,
       expression: expression,
     });
   }
@@ -1163,11 +1214,12 @@
    * The names the pane will type for you, grouped by the class that declares
    * them.
    *
-   * Every one of these is in scope: `allInstVarNames` is the whole chain, so an
+   * Every declared one is in scope: `allInstVarNames` is the whole chain, so an
    * inherited instance variable is as writable here as one the class declares
    * itself — grouping under the declaring class is what makes that visible
    * rather than something you have to already know. The receiver comes first,
-   * on its own, because `self` is the one name that is always there.
+   * on its own, because `self` is the one name that is always there. Dynamic
+   * instance variables come last, under Dynamic.
    *
    * Each row carries the class of the value currently in the slot, which is the
    * other half of what you need before sending it anything.
@@ -1178,9 +1230,13 @@
     if (!rows) return groups;
     // Declaration order, root class first, so the groups read down the chain
     // however the Slots tab itself happens to be sorted.
-    var ordered = rows.slice().sort(function (a, b) {
-      return a.index - b.index;
-    });
+    var ordered = rows
+      .filter(function (r) {
+        return !r.dynamic;
+      })
+      .sort(function (a, b) {
+        return a.index - b.index;
+      });
     for (var i = 0; i < ordered.length; i++) {
       var owner = ordered[i].definingClass || col.className || '';
       var group = groups[groups.length - 1];
@@ -1189,6 +1245,24 @@
         groups.push(group);
       }
       group.vars.push({ name: ordered[i].label, className: ordered[i].className });
+    }
+    // A dynamic variable isn't in scope by name, so its entry is the expression that reads it.
+    // In the order they were added, whatever sortSlots has done to the shared rows in place:
+    // until it first runs, `arrived` is unset and the rows are still in that order.
+    var dynamic = rows
+      .filter(function (r) {
+        return r.dynamic;
+      })
+      .sort(function (a, b) {
+        return (a.arrived || 0) - (b.arrived || 0);
+      });
+    if (dynamic.length) {
+      groups.push({
+        owner: 'Dynamic instance variables',
+        vars: dynamic.map(function (r) {
+          return { name: r.readExpression, className: r.className, isExpression: true };
+        }),
+      });
     }
     return groups;
   }
@@ -1220,11 +1294,11 @@
 
   /**
    * Ask for the slot names the variables list is built from, once per column.
-   * Only worth doing for an object that has named instance variables.
+   * Only worth doing for an object that has instance variables, named or dynamic.
    */
   function ensureEvalVariables(col) {
     if (col.tabData.slots !== undefined) return;
-    if (!col.header || !col.header.namedSize) return;
+    if (!col.header || !(col.header.namedSize || col.header.dynamicCount)) return;
     if (col.evalVarsRequested) return;
     col.evalVarsRequested = true;
     post({ command: 'fetchTab', columnId: col.id, oop: col.oop, tab: 'slots', from: 1 });
@@ -1251,7 +1325,10 @@
           '</span>' +
           '<button class="eval-var-copy" data-copy-var="' +
           esc(item.name) +
-          '" title="Copy this name">&#128203;</button>' +
+          (item.isExpression ? '" data-copy-what="Expression' : '') +
+          '" title="Copy this ' +
+          (item.isExpression ? 'expression' : 'name') +
+          '">&#128203;</button>' +
           '</div>';
       }
     }
@@ -1367,7 +1444,7 @@
     var rows = col.tabData[col.activeTab];
     if (!rows || !rows[rowIndex]) return null;
     var row = rows[rowIndex];
-    var kind = slotKindFor(col.activeTab);
+    var kind = rowKindFor(col.activeTab, row);
     return {
       columnId: col.id,
       rowIndex: rowIndex,
@@ -1377,17 +1454,22 @@
       kind: kind,
       index: row.index,
       keyOop: row.keyOop,
+      name: dynamicName(row),
       className: row.className,
-      editable: canChange(col) && !!kind && (kind === 'entry' ? !!row.keyOop : !!row.index),
+      editable: canChange(col) && !!kind && writableRow(kind, row),
       removeBy: removeByFor(col, row),
     };
   }
 
-  /** How Remove would take this row out — `index`, `element` or `key` — or null when it can't. */
+  /**
+   * How Remove would take this row out — `index`, `element`, `key`, or
+   * `dynamic` for a dynamic instance variable — or null when it can't.
+   */
   function removeByFor(col, row) {
     if (!canChange(col)) return null;
     var by = col.header.removeKind;
     var tab = col.activeTab;
+    if (tab === 'slots') return row.dynamic ? 'dynamic' : null;
     if (by === 'index') return tab === 'items' && row.index > 0 ? by : null;
     if (by === 'element') return tab === 'items' ? by : null;
     if (by === 'key') return tab === 'entries' && row.keyOop ? by : null;
@@ -1403,6 +1485,7 @@
   function removeDescription(t) {
     if (t.removeBy === 'index') return 'element ' + t.index + ' (' + briefly(t.value) + ')';
     if (t.removeBy === 'key') return 'key ' + briefly(t.label);
+    if (t.removeBy === 'dynamic') return 'dynamic instance variable ' + briefly(t.label);
     return briefly(t.value);
   }
 
@@ -1422,6 +1505,8 @@
     var one = rows.length === 1;
     showCtxItem('inspect', one);
     showCtxItem('dive', one);
+    showCtxItem('inspectKey', one && !!target.keyOop);
+    showCtxItem('diveKey', one && !!target.keyOop);
     showCtxItem('edit', one && target.editable);
     showCtxItem(
       'remove',
@@ -1603,11 +1688,24 @@
       post({ command: 'inspectRow', sourceColumnId: t.columnId, oop: t.oop, label: t.label });
     } else if (action === 'dive') {
       if (col) dive(col, t.oop, t.label);
+    } else if (action === 'inspectKey') {
+      post({
+        command: 'inspectRow',
+        sourceColumnId: t.columnId,
+        oop: t.keyOop,
+        label: keyLabel(t),
+      });
+    } else if (action === 'diveKey') {
+      if (col) dive(col, t.keyOop, keyLabel(t));
     } else if (action === 'edit') {
       if (col) beginEdit(col, t.rowIndex);
     } else if (action === 'remove') {
       if (!col || !t.removeBy) return;
-      post({
+      var removed =
+        t.selection.length === 1
+          ? 'Removed ' + removeDescription(t.selection[0])
+          : 'Removed ' + t.selection.length + ' rows';
+      postWrite(removed, "Couldn't remove", {
         command: 'removeRow',
         columnId: col.id,
         oop: col.oop,
@@ -1617,6 +1715,7 @@
             index: r.index,
             rowOop: r.oop,
             keyOop: r.keyOop,
+            name: r.name,
             description: removeDescription(r),
           };
         }),
@@ -1630,6 +1729,11 @@
     } else if (action === 'browse') {
       post({ command: 'browseClass', oop: t.oop });
     }
+  }
+
+  /** An entry's label is its key's printString; this names the key itself. */
+  function keyLabel(t) {
+    return 'key ' + t.label;
   }
 
   /** Copy one field of each row, one per line. */
@@ -1682,16 +1786,19 @@
         // An added row that was then edited reverts the edit first; its add is
         // still offered afterwards.
         if (row.revertible) {
-          post({
+          postWrite('Reverted ' + row.label, "Couldn't revert " + row.label, {
             command: 'revertSlot',
             columnId: col.id,
             oop: col.oop,
-            kind: slotKindFor(col.activeTab),
+            kind: rowKindFor(col.activeTab, row),
             index: row.index,
             keyOop: row.keyOop,
+            name: dynamicName(row),
           });
         } else if (row.revertsAdd) {
-          post(
+          postWrite(
+            'Took back the added ' + row.label,
+            "Couldn't take back " + row.label,
             col.activeTab === 'entries'
               ? { command: 'revertAdd', columnId: col.id, oop: col.oop, keyOop: row.keyOop }
               : {
@@ -1775,7 +1882,11 @@
       }
       var copyVar = ev.target.closest('[data-copy-var]');
       if (copyVar) {
-        post({ command: 'copyText', text: copyVar.dataset.copyVar, what: 'Variable name' });
+        post({
+          command: 'copyText',
+          text: copyVar.dataset.copyVar,
+          what: copyVar.dataset.copyWhat || 'Variable name',
+        });
         return;
       }
       var useVar = ev.target.closest('[data-var]');
@@ -1905,6 +2016,7 @@
       var tr = ev.target.closest ? ev.target.closest('tr[data-row]') : null;
       var col = tr && Columns.columnOf(tr);
       if (col) selectRow(col, tr, ev);
+      showSelection();
     });
   }
 
@@ -1958,7 +2070,11 @@
         return;
       case 'tabFailed':
         col = acceptTabReply(msg);
-        if (!col || col.activeTab !== msg.tab) return;
+        if (!col) return;
+        if (col.quietLoad === msg.tab) col.quietLoad = null;
+        if (msg.tab === 'slots') col.evalVarsRequested = false;
+        showEvent("Couldn't read the " + tabLabel(col, msg.tab) + ' tab: ' + msg.error, true);
+        if (col.activeTab !== msg.tab) return;
         // A later page that failed keeps the rows already read.
         if (col.tabData[msg.tab] !== undefined) renderTab(col);
         else renderTabFailed(col, msg.error);
@@ -1967,6 +2083,7 @@
         col = Columns.get(msg.columnId);
         if (!col) return;
         col.evalOut = { ok: msg.ok, text: msg.text };
+        showEvent(msg.ok ? 'Evaluated.' : 'Evaluation failed: ' + msg.text, !msg.ok);
         // Update the OUTPUT only. Re-rendering the whole pane here swapped the textarea out from
         // under the user on every run, taking the caret and the focus with it — so after
         // Shift+Enter the keyboard was nowhere and the next keystroke went to the panel rather than
@@ -1977,6 +2094,7 @@
       case 'setSlotResult':
         col = Columns.get(msg.columnId);
         if (!col || col.oop !== msg.oop) return;
+        reportResult(msg);
         // A failure changed nothing on the stone — just redraw, which closes the
         // inline editor and surfaces the error.
         if (msg.ok) applyChange(col, msg.header);
@@ -1988,6 +2106,7 @@
       case 'rereadAll':
         // The transaction view was replaced (an abort, say): every column may be
         // stale. The host reads each one again, header and open tab.
+        showEvent('Read every column again: the transaction changed.', false);
         post({
           command: 'rereadColumns',
           columns: Columns.columns.map(function (c) {
@@ -2008,6 +2127,7 @@
         if (msg.header) applyHeader(col, msg.header);
         col.tabData = Object.create(null);
         col.loadedRows = Object.create(null);
+        col.quietLoad = PAGED_TABS[col.activeTab] ? col.activeTab : null;
         return;
       case 'setFilter':
         col = Columns.get(msg.columnId);
@@ -2025,6 +2145,13 @@
         // Noted now, not when the change was asked for: a cancelled Remove sends nothing back.
         // Rows came or went, so whatever sits where the selection was was never picked.
         rememberRowView(col, null);
+        if (msg.ok && msg.note) {
+          takeWrite(msg.requestId);
+          showEvent(
+            'Removal stopped partway.' + (COMMIT_TEXT[msg.commit] || '') + ' ' + msg.note,
+            true,
+          );
+        } else reportResult(msg);
         if (msg.ok) {
           applyChange(col, msg.header);
           // A removal the stone stopped partway: the rows read again show what went, this says why.
@@ -2081,10 +2208,118 @@
       col.tabData[msg.tab] = rows;
       col.loadedRows[msg.tab] = rows.length;
     }
+    reportLoad(col, msg.tab);
+    // Asked for once per read: a change or an abort may throw these rows away again.
+    if (msg.tab === 'slots') col.evalVarsRequested = false;
     if (col.activeTab === msg.tab) renderTab(col);
     // The evaluation pane builds its variables list out of the Slots rows, so
     // a page that lands while it is open fills that list in.
     else if (col.activeTab === 'eval' && msg.tab === 'slots') refreshEvalVariables(col);
+  }
+
+  // ── Status line ───────────────────────────
+  //
+  // One line under the columns: on the left what is selected in the column you
+  // are working in, on the right the last thing that happened. Errors also show
+  // where they happened; this puts them where the eye already is.
+
+  var COMMIT_TEXT = {
+    committed: ' Committed.',
+    skipped: ' Not committed yet.',
+    deferred: ' It commits when the running code finishes.',
+    failed: ' Auto-commit failed.',
+  };
+
+  function buildStatusLine(el) {
+    if (!el) return null;
+    el.innerHTML = '<span class="status-selection"></span><span class="status-event"></span>';
+    el.setAttribute('role', 'status');
+    return {
+      selection: el.querySelector('.status-selection'),
+      event: el.querySelector('.status-event'),
+    };
+  }
+
+  function showEvent(text, isError) {
+    if (!statusLine) return;
+    statusLine.event.textContent = text;
+    statusLine.event.classList.toggle('error', !!isError);
+  }
+
+  function showSelection() {
+    if (!statusLine) return;
+    var col = Columns.get(Columns.focusedId());
+    statusLine.selection.textContent = col ? selectionText(col) : '';
+  }
+
+  function selectionText(col) {
+    var picked = col.el.contentPane.querySelectorAll('tr.selected[data-row]');
+    if (picked.length > 1) return picked.length + ' rows selected';
+    var t = picked.length === 1 ? rowContext(col, Number(picked[0].dataset.row)) : null;
+    return t ? 'Selected ' + t.label + ' \u2014 ' + briefly(t.value) : '';
+  }
+
+  /**
+   * Send a write, keeping what to say when its answer comes back. Writes don't
+   * wait for each other, so answers can arrive in any order: each carries an id
+   * the panel echoes, and the answer is matched to its own write by that.
+   */
+  var nextRequestId = 1;
+  var pendingWrites = Object.create(null);
+
+  function postWrite(done, failed, msg) {
+    var id = nextRequestId++;
+    pendingWrites[id] = { done: done, failed: failed };
+    msg.requestId = id;
+    post(msg);
+  }
+
+  function takeWrite(id) {
+    var expected = pendingWrites[id] || { done: 'Done', failed: 'Failed' };
+    delete pendingWrites[id];
+    return expected;
+  }
+
+  function reportResult(msg) {
+    var expected = takeWrite(msg.requestId);
+    if (msg.ok) {
+      showEvent(expected.done + '.' + (COMMIT_TEXT[msg.commit] || ''), msg.commit === 'failed');
+    } else showEvent(expected.failed + ': ' + msg.error, true);
+  }
+
+  /**
+   * How much of a paged tab is loaded, after a read the user asked for. A tab
+   * read again after a change or an abort stays quiet, so the line keeps saying
+   * what changed.
+   */
+  function reportLoad(col, tab) {
+    if (col.quietLoad === tab) {
+      col.quietLoad = null;
+      return;
+    }
+    if (!PAGED_TABS[tab]) return;
+    showEvent(
+      'Loaded ' +
+        (col.loadedRows[tab] || 0).toLocaleString('en-US') +
+        ' of ' +
+        totalFor(col, tab).toLocaleString('en-US') +
+        ' ' +
+        tab + // each paged tab's id is also the noun for its rows
+        '.',
+      false,
+    );
+  }
+
+  function rowLabel(col, rowIndex) {
+    var rows = col.tabData[col.activeTab];
+    return rows && rows[rowIndex] ? rows[rowIndex].label : 'the value';
+  }
+
+  function tabLabel(col, tab) {
+    var shown = tabsFor(col.header).filter(function (t) {
+      return t.id === tab;
+    })[0];
+    return shown ? shown.label : tab;
   }
 
   // ── Init ──────────────────────────────────
@@ -2098,6 +2333,7 @@
     methodCtxMenu = opts.methodCtxMenu;
     // Optional so a harness that only drives the rows need not build it.
     headerCtxMenu = opts.headerCtxMenu || null;
+    statusLine = buildStatusLine(opts.statusLine);
     vscode = opts.vscode;
     PAGE_SIZE = opts.pageSize;
 
@@ -2108,6 +2344,7 @@
       minWidth: opts.minColumnWidth,
       buildColumnDom: createColumnDom,
       populate: populateColumn,
+      onFocus: showSelection,
       makeState: function () {
         return {
           header: null,

@@ -40,6 +40,7 @@ interface Header {
   addKind?: '' | 'element' | 'entry';
   removeKind?: '' | 'index' | 'element' | 'key';
   committed?: boolean;
+  dynamicCount?: number;
 }
 
 interface Tab {
@@ -57,6 +58,8 @@ interface Row {
   revertible?: boolean;
   revertsAdd?: boolean;
   definingClass?: string;
+  dynamic?: true;
+  readExpression?: string;
 }
 
 interface Column {
@@ -124,7 +127,8 @@ function setup() {
     '</div>' +
     // The column header and the Meta tab's header are read-only labels: their
     // menu offers Copy and nothing else.
-    '<div id="headerCtx" class="ctx-menu"><div class="ctx-item" data-action="copy"></div></div>';
+    '<div id="headerCtx" class="ctx-menu"><div class="ctx-item" data-action="copy"></div></div>' +
+    '<div id="status"></div>';
   posted = [];
   // jsdom implements neither layout nor scrolling; the strip asks for both, and
   // the Meta tab's scroll preservation can only be observed if scrollTop is a
@@ -144,6 +148,7 @@ function setup() {
     ctxMenu: document.getElementById('ctx'),
     methodCtxMenu: document.getElementById('methodCtx'),
     headerCtxMenu: document.getElementById('headerCtx'),
+    statusLine: document.getElementById('status'),
     vscode: { postMessage: (m: Record<string, unknown>) => posted.push(m) },
     pageSize: 100,
     defaultColumnWidth: 340,
@@ -222,6 +227,10 @@ describe('which tabs an object gets', () => {
   it('offers slots only when the object has named instance variables', () => {
     expect(ids(header({ namedSize: 3 }))).toContain('slots');
     expect(ids(header({ namedSize: 0 }))).not.toContain('slots');
+  });
+
+  it('offers slots for an object whose only instance variables are dynamic', () => {
+    expect(ids(header({ namedSize: 0, dynamicCount: 2 }))).toContain('slots');
   });
 
   it('offers items only when the object holds elements', () => {
@@ -1382,7 +1391,7 @@ describe('the evaluation pane’s variables list', () => {
 
     (col.el.contentPane.querySelector('[data-copy-var="balance"]') as HTMLElement).click();
 
-    expect(sent('copyText').at(-1)).toMatchObject({ text: 'balance' });
+    expect(sent('copyText').at(-1)).toMatchObject({ text: 'balance', what: 'Variable name' });
     expect((col.el.contentPane.querySelector('.eval-input') as HTMLTextAreaElement).value).toBe('');
   });
 
@@ -3324,5 +3333,1102 @@ describe('selecting several rows', () => {
     rightClick(col, 4);
 
     expect(shown('browse')).toBe(false);
+  });
+});
+
+describe('dynamic instance variables on the Slots tab', () => {
+  const names = (col: Column) =>
+    Array.from(col.el.contentPane.querySelectorAll('tbody tr[data-row] .cell-label')).map(
+      (c) => c.textContent,
+    );
+  const heading = (col: Column) => col.el.contentPane.querySelector('tbody .dynamic-heading');
+  const sortByName = (col: Column) =>
+    (col.el.contentPane.querySelector('th[data-slot-sort]') as HTMLElement).click();
+  const dyn = (label: string, over: Partial<Row> = {}) =>
+    row({
+      label,
+      index: 0,
+      definingClass: '',
+      dynamic: true,
+      readExpression: `(self dynamicInstVarAt: #${label})`,
+      ...over,
+    });
+
+  beforeEach(() => {
+    document
+      .getElementById('ctx')!
+      .insertAdjacentHTML(
+        'beforeend',
+        '<div class="ctx-item" data-action="edit"></div>' +
+          '<div class="ctx-item" data-action="remove"></div>',
+      );
+  });
+
+  /** An Association with a dynamic `key` beside its declared one, and a dynamic `color`. */
+  function openAssociation(over: Partial<Header> = {}): Column {
+    const col = openRoot({ className: 'Association', namedSize: 2, dynamicCount: 2, ...over });
+    sendRows(0, 'slots', [
+      row({ label: 'key', index: 1, definingClass: 'Association' }),
+      row({ label: 'value', index: 2, definingClass: 'Association' }),
+      dyn('key'),
+      dyn('color'),
+    ]);
+    return col;
+  }
+
+  function rightClickRowLabelled(col: Column, label: string, dynamic: boolean) {
+    const rows = Array.from(col.el.contentPane.querySelectorAll('tbody tr[data-row]'));
+    const tr = rows.find(
+      (r) =>
+        r.querySelector('.cell-label')!.textContent === label &&
+        r.classList.contains('dynamic-row') === dynamic,
+    )!;
+    tr.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+  }
+  const menuItem = (action: string) =>
+    document.querySelector<HTMLElement>(`#ctx [data-action="${action}"]`)!;
+
+  it('lists dynamic variables under their own heading, after the declared ones', () => {
+    const col = openAssociation();
+
+    expect(heading(col)!.textContent).toBe('Dynamic instance variables');
+    expect(names(col)).toEqual(['key', 'value', 'color', 'key']);
+  });
+
+  it('keeps the dynamic variables below the heading in either sort order', () => {
+    const col = openAssociation();
+
+    sortByName(col);
+
+    // Definition order: the class's slots as declared, then the dynamic ones as added.
+    expect(names(col)).toEqual(['key', 'value', 'key', 'color']);
+  });
+
+  it('shows no dynamic heading on an object without dynamic variables', () => {
+    const col = openRoot({ namedSize: 1 });
+    sendRows(0, 'slots', [row()]);
+
+    expect(heading(col)).toBeNull();
+  });
+
+  it('shows the heading for an object whose only instance variables are dynamic', () => {
+    const col = openRoot({ namedSize: 0, dynamicCount: 1 });
+    sendRows(0, 'slots', [dyn('color')]);
+
+    expect(heading(col)).not.toBeNull();
+    expect(names(col)).toEqual(['color']);
+  });
+
+  it('hides the heading while a filter matches none of the dynamic variables', () => {
+    const col = openAssociation();
+
+    view.handleHostMessage({
+      command: 'setFilter',
+      columnId: 0,
+      tab: 'slots',
+      filter: 'value',
+      source: 'value',
+    });
+
+    expect(heading(col)).toBeNull();
+  });
+
+  it('keeps the heading above the dynamic variables a filter matches', () => {
+    const col = openAssociation();
+
+    view.handleHostMessage({
+      command: 'setFilter',
+      columnId: 0,
+      tab: 'slots',
+      filter: 'key',
+      source: 'key',
+    });
+
+    expect(heading(col)).not.toBeNull();
+    expect(names(col)).toEqual(['key', 'key']);
+  });
+
+  it('edits a dynamic variable by its name, not the declared slot of the same name', () => {
+    const col = openAssociation();
+    rightClickRowLabelled(col, 'key', true);
+    menuItem('edit').click();
+    const editor = col.el.contentPane.querySelector('.row-editor') as HTMLInputElement;
+    editor.value = '99';
+    editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+
+    expect(sent('setSlot').at(-1)).toMatchObject({
+      kind: 'dynamic',
+      name: 'key',
+      expression: '99',
+    });
+  });
+
+  it('restores a dynamic variable by its name', () => {
+    const col = openRoot({ namedSize: 0, dynamicCount: 1 });
+    sendRows(0, 'slots', [dyn('color', { revertible: true })]);
+
+    (col.el.contentPane.querySelector('.revert-btn') as HTMLElement).click();
+
+    expect(sent('revertSlot').at(-1)).toMatchObject({ kind: 'dynamic', name: 'color' });
+  });
+
+  it('removes a dynamic variable by name, describing it for the confirmation', () => {
+    const col = openAssociation();
+    rightClickRowLabelled(col, 'color', true);
+
+    menuItem('remove').click();
+
+    expect(sent('removeRow').at(-1)).toMatchObject({
+      by: 'dynamic',
+      rows: [{ name: 'color', description: 'dynamic instance variable color' }],
+      from: 'Association',
+    });
+  });
+
+  it('offers no Remove on a declared slot', () => {
+    const col = openAssociation();
+    rightClickRowLabelled(col, 'value', false);
+
+    expect(menuItem('remove').style.display).toBe('none');
+  });
+
+  it('offers no Remove on an object the user may not change', () => {
+    const col = openAssociation({ writable: false });
+    rightClickRowLabelled(col, 'color', true);
+
+    expect(menuItem('remove').style.display).toBe('none');
+  });
+
+  it('leaves the Slots tab once its last dynamic variable is removed from an object with no declared slots', () => {
+    const col = openRoot({ className: 'Array', itemCount: 2, dynamicCount: 1 });
+    sendRows(0, 'slots', [dyn('note')]);
+
+    view.handleHostMessage({
+      command: 'structureResult',
+      oop: '100',
+      columnId: 0,
+      ok: true,
+      header: header({ className: 'Array', itemCount: 2, dynamicCount: 0 }),
+    });
+
+    expect(tabIds(col)).not.toContain('slots');
+    expect(col.activeTab).toBe('items');
+  });
+
+  describe('selecting across the heading', () => {
+    const press = (col: Column, i: number, opts: MouseEventInit = {}) =>
+      col.el.contentPane
+        .querySelector(`tr[data-row="${i}"]`)!
+        .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, ...opts }));
+    const rightClick = (col: Column, i: number) => {
+      press(col, i, { button: 2 });
+      col.el.contentPane
+        .querySelector(`tr[data-row="${i}"]`)!
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    };
+    const selectedLabels = (col: Column) =>
+      Array.from(col.el.contentPane.querySelectorAll('tr.selected')).map((t) =>
+        t.classList.contains('dynamic-heading')
+          ? 'heading'
+          : t.querySelector('.cell-label')!.textContent,
+      );
+
+    // Sorted by name, the rows are: key, value, the heading, color, key.
+    it('never selects the heading, and offers no Remove for a declared slot and a dynamic one together', () => {
+      const col = openAssociation();
+
+      press(col, 1);
+      press(col, 2, { shiftKey: true });
+      rightClick(col, 2);
+
+      expect(selectedLabels(col)).toEqual(['value', 'color']);
+      expect(menuItem('remove').style.display).toBe('none');
+    });
+
+    it('offers no Remove for a Ctrl+click selection of a declared slot and a dynamic one', () => {
+      const col = openAssociation();
+
+      press(col, 0);
+      press(col, 3, { ctrlKey: true });
+      rightClick(col, 3);
+
+      expect(menuItem('remove').style.display).toBe('none');
+    });
+
+    it('removes several dynamic variables by name in one step', () => {
+      const col = openAssociation();
+
+      press(col, 2);
+      press(col, 3, { shiftKey: true });
+      rightClick(col, 3);
+      menuItem('remove').click();
+
+      expect(sent('removeRow').at(-1)).toMatchObject({
+        by: 'dynamic',
+        rows: [{ name: 'color' }, { name: 'key' }],
+      });
+    });
+  });
+
+  it('lists each dynamic variable in the evaluation pane as the expression the panel sent', () => {
+    const col = openRoot({ namedSize: 0, dynamicCount: 2 });
+    openTab(col, 'eval');
+    sendRows(0, 'slots', [
+      dyn('color'),
+      dyn('caf\u00e9', { readExpression: '(self dynamicInstVarAt: (codePoints asSymbol))' }),
+    ]);
+
+    const owners = Array.from(col.el.contentPane.querySelectorAll('.eval-var-owner')).map(
+      (v) => v.textContent,
+    );
+    const vars = Array.from(col.el.contentPane.querySelectorAll('.eval-var-name')).map(
+      (v) => v.textContent,
+    );
+    expect(owners).toEqual(['Receiver', 'Dynamic instance variables']);
+    expect(vars).toEqual([
+      'self',
+      '(self dynamicInstVarAt: #color)',
+      '(self dynamicInstVarAt: (codePoints asSymbol))',
+    ]);
+  });
+
+  it('offers to copy a dynamic variable as an expression, and a declared one as a name', () => {
+    const col = openRoot({ namedSize: 1, dynamicCount: 1 });
+    openTab(col, 'eval');
+    sendRows(0, 'slots', [row({ label: 'balance' }), dyn('color')]);
+
+    const titles = Array.from(
+      col.el.contentPane.querySelectorAll<HTMLElement>('.eval-var-copy'),
+      (b) => `${b.dataset.copyVar}: ${b.title}`,
+    );
+    expect(titles).toEqual([
+      'self: Copy this name',
+      'balance: Copy this name',
+      '(self dynamicInstVarAt: #color): Copy this expression',
+    ]);
+  });
+
+  it('says it copied an expression, not a name, for a dynamic variable', () => {
+    const col = openRoot({ namedSize: 0, dynamicCount: 1 });
+    openTab(col, 'eval');
+    sendRows(0, 'slots', [dyn('color')]);
+
+    col.el.contentPane
+      .querySelector<HTMLElement>('.eval-var-copy[data-copy-var^="(self"]')!
+      .click();
+
+    expect(sent('copyText').at(-1)).toMatchObject({
+      text: '(self dynamicInstVarAt: #color)',
+      what: 'Expression',
+    });
+  });
+
+  it('reads the variables again for the Evaluate tab after a change elsewhere threw them away', () => {
+    const COLL: Partial<Header> = {
+      namedSize: 1,
+      itemCount: 1,
+      className: 'OrderedCollection',
+      addKind: 'element',
+      removeKind: 'index',
+      writable: true,
+    };
+    const col = openRoot(COLL);
+    openTab(col, 'eval');
+    sendRows(0, 'slots', [row({ label: 'tally' })]);
+    openTab(col, 'items');
+    sendRows(0, 'items', [row({ label: '[1]', index: 1 })]);
+    view.handleHostMessage({
+      command: 'structureResult',
+      columnId: 0,
+      oop: '100',
+      ok: true,
+      header: header({ ...COLL, itemCount: 2 }),
+    });
+    const before = sent('fetchTab').filter((m) => m.tab === 'slots').length;
+
+    openTab(col, 'eval');
+
+    expect(sent('fetchTab').filter((m) => m.tab === 'slots')).toHaveLength(before + 1);
+  });
+
+  it('tries again to read the variables for the Evaluate tab after a read of them failed', () => {
+    const col = openRoot({ namedSize: 1 });
+    openTab(col, 'eval');
+    view.handleHostMessage({
+      command: 'tabFailed',
+      columnId: 0,
+      oop: '100',
+      tab: 'slots',
+      error: 'busy',
+    });
+    const before = sent('fetchTab').filter((m) => m.tab === 'slots').length;
+
+    openTab(col, 'print');
+    openTab(col, 'eval');
+
+    expect(sent('fetchTab').filter((m) => m.tab === 'slots')).toHaveLength(before + 1);
+  });
+
+  it('reads the variables again for the Evaluate tab after an abort', () => {
+    const col = openRoot({ namedSize: 1 });
+    openTab(col, 'eval');
+    sendRows(0, 'slots', [row({ label: 'tally' })]);
+    view.handleHostMessage({
+      command: 'columnReread',
+      columnId: 0,
+      oop: '100',
+      header: header({ namedSize: 1 }),
+    });
+    const before = sent('fetchTab').filter((m) => m.tab === 'slots').length;
+
+    openTab(col, 'print');
+    openTab(col, 'eval');
+
+    expect(sent('fetchTab').filter((m) => m.tab === 'slots')).toHaveLength(before + 1);
+  });
+
+  it('lists dynamic variables in the evaluation pane in the order they were added, however Slots is sorted', () => {
+    const col = openRoot({ namedSize: 0, dynamicCount: 2 });
+    sendRows(0, 'slots', [dyn('zeta'), dyn('alpha')]);
+
+    openTab(col, 'eval');
+
+    const vars = Array.from(col.el.contentPane.querySelectorAll('.eval-var-name')).map(
+      (v) => v.textContent,
+    );
+    expect(vars).toEqual([
+      'self',
+      '(self dynamicInstVarAt: #zeta)',
+      '(self dynamicInstVarAt: #alpha)',
+    ]);
+  });
+});
+
+describe('inspecting a dictionary key', () => {
+  const DICTIONARY: Partial<Header> = {
+    className: 'Dictionary',
+    isDictionary: true,
+    entryCount: 2,
+    addKind: 'entry',
+    removeKind: 'key',
+    writable: true,
+  };
+  const entries = [
+    row({ label: '#apple', value: '3', oop: '901', keyOop: '801', className: 'SmallInteger' }),
+    row({ label: '#pear', value: '5', oop: '902', keyOop: '802', className: 'SmallInteger' }),
+  ];
+
+  beforeEach(() => {
+    document
+      .getElementById('ctx')!
+      .insertAdjacentHTML(
+        'beforeend',
+        '<div class="ctx-item" data-action="dive"></div>' +
+          '<div class="ctx-item" data-action="inspectKey"></div>' +
+          '<div class="ctx-item" data-action="diveKey"></div>',
+      );
+  });
+
+  const menuItem = (action: string) =>
+    document.querySelector<HTMLElement>(`#ctx [data-action="${action}"]`)!;
+  const shown = (action: string) => menuItem(action).style.display !== 'none';
+
+  function openEntries(over: Partial<Header> = {}): Column {
+    const col = openRoot({ ...DICTIONARY, ...over });
+    sendRows(0, 'entries', entries);
+    return col;
+  }
+
+  function ctrlClickRow(col: Column, index: number) {
+    col.el.contentPane
+      .querySelector(`tr[data-row="${index}"]`)!
+      .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, ctrlKey: true }));
+  }
+
+  it('opens the key, not its value, in a new column from Inspect Key', () => {
+    const col = openEntries();
+
+    openCtxMenu(col, 1);
+    menuItem('inspectKey').click();
+
+    expect(sent('inspectRow').at(-1)).toEqual({
+      command: 'inspectRow',
+      sourceColumnId: 0,
+      oop: '802',
+      label: 'key #pear',
+    });
+  });
+
+  it('replaces the column with the key, remembering where it was, from Dive into Key', () => {
+    const col = openEntries();
+
+    openCtxMenu(col, 0);
+    menuItem('diveKey').click();
+
+    expect(sent('diveHere').at(-1)).toEqual({
+      command: 'diveHere',
+      columnId: 0,
+      oop: '801',
+      label: 'key #apple',
+      remember: true,
+    });
+    expect(sent('inspectRow')).toHaveLength(0);
+  });
+
+  it('still opens the value from the plain Inspect and Dive Here', () => {
+    const col = openEntries();
+
+    openCtxMenu(col, 0);
+    menuItem('inspect').click();
+    openCtxMenu(col, 0);
+    menuItem('dive').click();
+
+    expect(sent('inspectRow').at(-1)).toMatchObject({ oop: '901', label: '#apple' });
+    expect(sent('diveHere').at(-1)).toMatchObject({ oop: '901', label: '#apple' });
+  });
+
+  it('offers the key items on an entry, even on a dictionary you may not change', () => {
+    const col = openEntries({ writable: false });
+
+    openCtxMenu(col, 0);
+
+    expect(shown('inspectKey')).toBe(true);
+    expect(shown('diveKey')).toBe(true);
+  });
+
+  it('offers no key items on a row that has no key', () => {
+    const col = openRoot({ namedSize: 1 });
+    sendRows(0, 'slots', [row({ oop: '900' })]);
+
+    openCtxMenu(col, 0);
+
+    expect(shown('inspect')).toBe(true);
+    expect(shown('inspectKey')).toBe(false);
+    expect(shown('diveKey')).toBe(false);
+  });
+
+  it('offers no key items when several entries are selected', () => {
+    const col = openEntries();
+    selectRow(col, 0);
+    ctrlClickRow(col, 1);
+
+    openCtxMenu(col, 1);
+
+    expect(shown('inspectKey')).toBe(false);
+    expect(shown('diveKey')).toBe(false);
+  });
+
+  it('offers the key items again once the selection is back to one entry', () => {
+    const col = openEntries();
+    selectRow(col, 0);
+    ctrlClickRow(col, 1);
+    openCtxMenu(col, 1);
+
+    selectRow(col, 0);
+    openCtxMenu(col, 0);
+
+    expect(shown('inspectKey')).toBe(true);
+    expect(shown('diveKey')).toBe(true);
+  });
+
+  it('opens the key of the row that was right-clicked when the tab is filtered', () => {
+    const col = openEntries();
+    view.handleHostMessage({
+      command: 'setFilter',
+      columnId: 0,
+      tab: 'entries',
+      filter: 'pear',
+      source: 'pear',
+    });
+    const shownRows = col.el.contentPane.querySelectorAll('tr[data-row]');
+    expect(shownRows).toHaveLength(1);
+
+    shownRows[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    menuItem('inspectKey').click();
+
+    expect(sent('inspectRow').at(-1)).toMatchObject({ oop: '802', label: 'key #pear' });
+  });
+});
+
+describe('the status line', () => {
+  const selection = () => document.querySelector('#status .status-selection')!.textContent;
+  const event = () => document.querySelector('#status .status-event')!.textContent;
+  const isError = () =>
+    document.querySelector('#status .status-event')!.classList.contains('error');
+  const menuItem = (action: string) =>
+    document.querySelector<HTMLElement>(`#ctx [data-action="${action}"]`)!;
+
+  const DICTIONARY: Partial<Header> = {
+    className: 'Dictionary',
+    isDictionary: true,
+    entryCount: 2,
+    addKind: 'entry',
+    removeKind: 'key',
+    writable: true,
+  };
+  const COLLECTION: Partial<Header> = {
+    className: 'OrderedCollection',
+    itemCount: 250,
+    addKind: 'element',
+    removeKind: 'index',
+    writable: true,
+  };
+
+  beforeEach(() => {
+    document
+      .getElementById('ctx')!
+      .insertAdjacentHTML(
+        'beforeend',
+        '<div class="ctx-item" data-action="edit"></div>' +
+          '<div class="ctx-item" data-action="remove"></div>',
+      );
+  });
+
+  function slotsColumn(): Column {
+    const col = openRoot({ namedSize: 2 });
+    sendRows(0, 'slots', [
+      row({ label: 'balance', value: '42', index: 1 }),
+      row({ label: 'owner', value: "'Ann'", oop: '901', index: 2 }),
+    ]);
+    return col;
+  }
+
+  function clickRow(col: Column, index: number, mods: MouseEventInit = {}) {
+    col.el.contentPane
+      .querySelector(`tr[data-row="${index}"]`)!
+      .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, ...mods }));
+  }
+
+  function editRow(col: Column, index: number, expression: string) {
+    openCtxMenu(col, index);
+    menuItem('edit').click();
+    const input = col.el.contentPane.querySelector<HTMLInputElement>('.row-editor')!;
+    input.value = expression;
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  }
+
+  /** The id the page gave the last write it sent, which the panel echoes with the answer. */
+  const lastRequestId = () =>
+    [...posted].reverse().find((m) => m.requestId !== undefined)?.requestId;
+  const slotResult = (over: Record<string, unknown>) =>
+    view.handleHostMessage({
+      command: 'setSlotResult',
+      columnId: 0,
+      oop: '100',
+      requestId: lastRequestId(),
+      ...over,
+    });
+  const structureResult = (over: Record<string, unknown>) =>
+    view.handleHostMessage({
+      command: 'structureResult',
+      columnId: 0,
+      oop: '100',
+      requestId: lastRequestId(),
+      ...over,
+    });
+
+  describe('what is selected', () => {
+    it('is empty until a row is selected', () => {
+      slotsColumn();
+
+      expect(selection()).toBe('');
+    });
+
+    it('names the selected row and its value', () => {
+      const col = slotsColumn();
+
+      clickRow(col, 1);
+
+      expect(selection()).toBe("Selected owner \u2014 'Ann'");
+    });
+
+    it('counts the rows when several are selected', () => {
+      const col = slotsColumn();
+      clickRow(col, 0);
+      clickRow(col, 1, { ctrlKey: true });
+
+      expect(selection()).toBe('2 rows selected');
+    });
+
+    it('goes back to one row when the others are taken out of the selection', () => {
+      const col = slotsColumn();
+      clickRow(col, 0);
+      clickRow(col, 1, { ctrlKey: true });
+
+      clickRow(col, 1, { ctrlKey: true });
+
+      expect(selection()).toBe('Selected balance \u2014 42');
+    });
+
+    it.each(['print', 'eval'])(
+      'is empty again when the column switches to the %s tab, which has no rows',
+      (tab) => {
+        const col = slotsColumn();
+        clickRow(col, 0);
+
+        openTab(col, tab);
+
+        expect(selection()).toBe('');
+      },
+    );
+
+    it('shows the new value of a row that stays selected after its edit is read again', () => {
+      const col = slotsColumn();
+      clickRow(col, 0);
+      editRow(col, 0, '5');
+      slotResult({ ok: true, header: header({ namedSize: 2 }), commit: 'committed' });
+
+      sendRows(0, 'slots', [
+        row({ label: 'balance', value: '5', index: 1 }),
+        row({ label: 'owner', value: "'Ann'", oop: '901', index: 2 }),
+      ]);
+
+      expect(selection()).toBe('Selected balance \u2014 5');
+    });
+
+    it('follows the column you are working in', () => {
+      const col = slotsColumn();
+      clickRow(col, 0);
+      view.handleHostMessage({
+        command: 'addChild',
+        columnId: 1,
+        sourceColumnId: 0,
+        oop: '200',
+        label: 'other',
+        header: header({ namedSize: 1 }),
+      });
+      sendRows(1, 'slots', [row({ label: 'zeta', value: '7' })]);
+      const second = view.columns.get(1)!;
+
+      second.el.contentPane.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      expect(selection()).toBe('');
+
+      col.el.contentPane.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      expect(selection()).toBe('Selected balance \u2014 42');
+    });
+  });
+
+  describe('what just happened', () => {
+    it('is empty when the Inspector opens, and is announced to screen readers as a status', () => {
+      slotsColumn();
+
+      expect(event()).toBe('');
+      expect(document.getElementById('status')!.getAttribute('role')).toBe('status');
+    });
+
+    it.each([
+      ['committed', 'Changed balance. Committed.'],
+      ['skipped', 'Changed balance. Not committed yet.'],
+      ['deferred', 'Changed balance. It commits when the running code finishes.'],
+    ])('says a value changed, and whether it was committed (%s)', (commit, text) => {
+      const col = slotsColumn();
+      editRow(col, 0, '5');
+
+      slotResult({ ok: true, header: header({ namedSize: 2 }), commit });
+
+      expect(event()).toBe(text);
+      expect(isError()).toBe(false);
+    });
+
+    it('marks a change whose auto-commit failed as an error', () => {
+      const col = slotsColumn();
+      editRow(col, 0, '5');
+
+      slotResult({ ok: true, header: header({ namedSize: 2 }), commit: 'failed' });
+
+      expect(event()).toBe('Changed balance. Auto-commit failed.');
+      expect(isError()).toBe(true);
+    });
+
+    it("says why a value couldn't be changed, as an error", () => {
+      const col = slotsColumn();
+      editRow(col, 1, 'self bogus');
+
+      slotResult({ ok: false, error: 'a MessageNotUnderstood' });
+
+      expect(event()).toBe("Couldn't change owner: a MessageNotUnderstood");
+      expect(isError()).toBe(true);
+    });
+
+    it('says an edited value was reverted', () => {
+      const col = slotsColumn();
+      sendRows(0, 'slots', [row({ label: 'balance', revertible: true })]);
+
+      col.el.contentPane.querySelector<HTMLElement>('[data-revert="0"]')!.click();
+      slotResult({ ok: true, header: header({ namedSize: 2 }), commit: 'skipped' });
+
+      expect(event()).toBe('Reverted balance. Not committed yet.');
+    });
+
+    it('says an added row was taken back', () => {
+      const col = openRoot(COLLECTION);
+      sendRows(0, 'items', [row({ label: '[1]', value: '10', index: 1, revertsAdd: true })]);
+
+      col.el.contentPane.querySelector<HTMLElement>('[data-revert="0"]')!.click();
+      structureResult({ ok: true, header: header(COLLECTION), commit: 'committed' });
+
+      expect(event()).toBe('Took back the added [1]. Committed.');
+    });
+
+    it('says what was added to a collection', () => {
+      const col = openRoot(COLLECTION);
+      sendRows(0, 'items', [row({ label: '[1]', value: '10', index: 1 })]);
+      col.el.contentPane.querySelector<HTMLElement>('[data-add]')!.click();
+      const box = col.el.contentPane.querySelector<HTMLTextAreaElement>('.add-value')!;
+      box.value = '3 + 4';
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      expect(sent('addElement')).toHaveLength(1);
+
+      structureResult({ ok: true, header: header(COLLECTION), commit: 'skipped' });
+
+      expect(event()).toBe('Added 3 + 4. Not committed yet.');
+    });
+
+    it('says what was added to a dictionary, by its key', () => {
+      const col = openRoot(DICTIONARY);
+      sendRows(0, 'entries', [row({ label: '#a', keyOop: '801' })]);
+      col.el.contentPane.querySelector<HTMLElement>('[data-add]')!.click();
+      const key = col.el.contentPane.querySelector<HTMLInputElement>('.add-key')!;
+      const value = col.el.contentPane.querySelector<HTMLTextAreaElement>('.add-value')!;
+      key.value = '#b';
+      key.dispatchEvent(new Event('input', { bubbles: true }));
+      value.value = '2';
+      value.dispatchEvent(new Event('input', { bubbles: true }));
+      value.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      expect(sent('addEntry')).toHaveLength(1);
+
+      structureResult({ ok: true, header: header(DICTIONARY), commit: 'committed' });
+
+      expect(event()).toBe('Added key #b. Committed.');
+    });
+
+    it("says why something couldn't be added, as an error", () => {
+      const col = openRoot(COLLECTION);
+      sendRows(0, 'items', [row({ label: '[1]', value: '10', index: 1 })]);
+      col.el.contentPane.querySelector<HTMLElement>('[data-add]')!.click();
+      const box = col.el.contentPane.querySelector<HTMLTextAreaElement>('.add-value')!;
+      box.value = 'nope';
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+
+      structureResult({ ok: false, error: 'undefined symbol nope' });
+
+      expect(event()).toBe("Couldn't add: undefined symbol nope");
+      expect(isError()).toBe(true);
+    });
+
+    it('names the one row that was removed', () => {
+      const col = openRoot(DICTIONARY);
+      sendRows(0, 'entries', [row({ label: '#a', keyOop: '801' })]);
+      openCtxMenu(col, 0);
+      menuItem('remove').click();
+
+      structureResult({ ok: true, header: header(DICTIONARY), commit: 'committed' });
+
+      expect(event()).toBe('Removed key #a. Committed.');
+    });
+
+    it('counts the rows when several were removed', () => {
+      const col = openRoot(DICTIONARY);
+      sendRows(0, 'entries', [
+        row({ label: '#a', keyOop: '801' }),
+        row({ label: '#b', oop: '902', keyOop: '802' }),
+      ]);
+      clickRow(col, 0);
+      clickRow(col, 1, { ctrlKey: true });
+      openCtxMenu(col, 1);
+      menuItem('remove').click();
+
+      structureResult({ ok: true, header: header(DICTIONARY), commit: 'skipped' });
+
+      expect(event()).toBe('Removed 2 rows. Not committed yet.');
+    });
+
+    it('says a removal stopped partway, as an error', () => {
+      const col = openRoot(DICTIONARY);
+      sendRows(0, 'entries', [
+        row({ label: '#a', keyOop: '801' }),
+        row({ label: '#b', oop: '902', keyOop: '802' }),
+      ]);
+      clickRow(col, 0);
+      clickRow(col, 1, { ctrlKey: true });
+      openCtxMenu(col, 1);
+      menuItem('remove').click();
+
+      structureResult({
+        ok: true,
+        header: header(DICTIONARY),
+        commit: 'committed',
+        note: 'Removed 1 of 2: key not found',
+      });
+
+      expect(event()).toBe('Removal stopped partway. Committed. Removed 1 of 2: key not found');
+      expect(isError()).toBe(true);
+    });
+
+    it('gives every write its own id, so each answer can be matched to it', () => {
+      const col = slotsColumn();
+      editRow(col, 0, '5');
+      editRow(col, 1, '6');
+
+      const ids = sent('setSlot').map((m) => m.requestId);
+      expect(ids).toHaveLength(2);
+      expect(typeof ids[0]).toBe('number');
+      expect(ids[0]).not.toBe(ids[1]);
+    });
+
+    it('reports each answer as the action it belongs to when two writes are in flight', () => {
+      const col = openRoot(DICTIONARY);
+      sendRows(0, 'entries', [
+        row({ label: '#a', value: '1', keyOop: '801' }),
+        row({ label: '#b', value: '2', oop: '902', keyOop: '802' }),
+      ]);
+      editRow(col, 0, '5');
+      const edit = sent('setSlot').at(-1)!.requestId;
+      openCtxMenu(col, 1);
+      menuItem('remove').click();
+      const removal = sent('removeRow').at(-1)!.requestId;
+
+      slotResult({ ok: true, header: header(DICTIONARY), commit: 'committed', requestId: edit });
+      expect(event()).toBe('Changed #a. Committed.');
+
+      structureResult({
+        ok: true,
+        header: header(DICTIONARY),
+        commit: 'skipped',
+        requestId: removal,
+      });
+      expect(event()).toBe('Removed key #b. Not committed yet.');
+    });
+
+    it('still reports a late answer once the column has had a newer one', () => {
+      const col = slotsColumn();
+      editRow(col, 0, '5');
+      const first = sent('setSlot').at(-1)!.requestId;
+      editRow(col, 1, '6');
+
+      slotResult({ ok: true, header: header({ namedSize: 2 }), commit: 'committed' });
+      slotResult({ ok: false, error: 'late', requestId: first });
+
+      expect(event()).toBe("Couldn't change balance: late");
+    });
+
+    it('says why nothing was removed, as an error', () => {
+      const col = openRoot(DICTIONARY);
+      sendRows(0, 'entries', [row({ label: '#a', keyOop: '801' })]);
+      openCtxMenu(col, 0);
+      menuItem('remove').click();
+
+      structureResult({ ok: false, error: 'object is invariant' });
+
+      expect(event()).toBe("Couldn't remove: object is invariant");
+      expect(isError()).toBe(true);
+    });
+
+    it('says how much of a paged tab is loaded', () => {
+      const col = openRoot(COLLECTION);
+      openTab(col, 'items');
+      sendRows(
+        0,
+        'items',
+        Array.from({ length: 100 }, (_, i) => row({ label: `[${i + 1}]`, index: i + 1 })),
+      );
+
+      expect(event()).toBe('Loaded 100 of 250 items.');
+
+      sendRows(
+        0,
+        'items',
+        Array.from({ length: 100 }, (_, i) => row({ label: `[${i + 101}]`, index: i + 101 })),
+        101,
+      );
+
+      expect(event()).toBe('Loaded 200 of 250 items.');
+    });
+
+    it('counts loaded bytes and entries in their own words, with thousands separated', () => {
+      openRoot({ isBytes: true, byteSize: 5000, className: 'ByteArray' });
+      sendBytes(
+        0,
+        Array.from({ length: 1600 }, () => 1),
+      );
+      expect(event()).toBe('Loaded 1,600 of 5,000 bytes.');
+
+      view.handleHostMessage({
+        command: 'addChild',
+        columnId: 1,
+        sourceColumnId: 0,
+        oop: '200',
+        label: 'd',
+        header: header(DICTIONARY),
+      });
+      sendRows(1, 'entries', [row({ label: '#a', keyOop: '801' })]);
+      expect(event()).toBe('Loaded 1 of 2 entries.');
+    });
+
+    it("leaves what just happened alone when a tab that doesn't page is read", () => {
+      const col = slotsColumn();
+      editRow(col, 0, '5');
+      slotResult({ ok: true, header: header({ namedSize: 2 }), commit: 'committed' });
+
+      sendRows(0, 'slots', [row()]);
+
+      expect(event()).toBe('Changed balance. Committed.');
+    });
+
+    it('keeps saying what changed when a paged tab is read again after the change', () => {
+      const col = openRoot(COLLECTION);
+      openTab(col, 'items');
+      sendRows(0, 'items', [row({ label: '[1]', value: '10', index: 1 })]);
+      editRow(col, 0, '11');
+      slotResult({ ok: true, header: header(COLLECTION), commit: 'committed' });
+      expect(sent('fetchTab').at(-1)).toMatchObject({ tab: 'items', through: 1 });
+
+      sendRows(0, 'items', [row({ label: '[1]', value: '11', index: 1 })]);
+
+      expect(event()).toBe('Changed [1]. Committed.');
+    });
+
+    it('keeps saying what was removed when the tab set changes and the new first tab is read', () => {
+      const ARRAY: Partial<Header> = {
+        className: 'Array',
+        namedSize: 0,
+        dynamicCount: 1,
+        itemCount: 3,
+        writable: true,
+      };
+      const col = openRoot(ARRAY);
+      sendRows(0, 'slots', [
+        row({ label: 'note', index: 0, definingClass: '', dynamic: true, readExpression: 'x' }),
+      ]);
+      openCtxMenu(col, 0);
+      menuItem('remove').click();
+      expect(sent('removeRow')).toHaveLength(1);
+
+      structureResult({
+        ok: true,
+        header: header({ ...ARRAY, dynamicCount: 0 }),
+        commit: 'committed',
+      });
+      expect(sent('fetchTab').at(-1)).toMatchObject({ tab: 'items' });
+      sendRows(0, 'items', [row({ label: '[1]', index: 1 })]);
+
+      expect(event()).toBe('Removed dynamic instance variable note. Committed.');
+    });
+
+    it('keeps saying the columns were read again while their rows arrive', () => {
+      const col = openRoot(COLLECTION);
+      openTab(col, 'items');
+      sendRows(0, 'items', [row({ label: '[1]', value: '10', index: 1 })]);
+      view.handleHostMessage({ command: 'rereadAll' });
+
+      view.handleHostMessage({
+        command: 'columnReread',
+        columnId: 0,
+        oop: '100',
+        header: header(COLLECTION),
+      });
+      sendRows(0, 'items', [row({ label: '[1]', value: '10', index: 1 })]);
+
+      expect(event()).toBe('Read every column again: the transaction changed.');
+    });
+
+    it('reports the next load you ask for after a re-read failed', () => {
+      const col = openRoot(COLLECTION);
+      openTab(col, 'items');
+      sendRows(0, 'items', [row({ label: '[1]', value: '10', index: 1 })]);
+      editRow(col, 0, '11');
+      slotResult({ ok: true, header: header(COLLECTION), commit: 'committed' });
+      view.handleHostMessage({
+        command: 'tabFailed',
+        columnId: 0,
+        oop: '100',
+        tab: 'items',
+        error: 'busy',
+      });
+
+      sendRows(0, 'items', [row({ label: '[1]', value: '11', index: 1 })]);
+
+      expect(event()).toBe('Loaded 1 of 250 items.');
+    });
+
+    it('reports a later page again once a re-read has landed', () => {
+      const col = openRoot(COLLECTION);
+      openTab(col, 'items');
+      sendRows(0, 'items', [row({ label: '[1]', value: '10', index: 1 })]);
+      editRow(col, 0, '11');
+      slotResult({ ok: true, header: header(COLLECTION), commit: 'committed' });
+      sendRows(0, 'items', [row({ label: '[1]', value: '11', index: 1 })]);
+
+      sendRows(0, 'items', [row({ label: '[2]', value: '12', index: 2 })], 2);
+
+      expect(event()).toBe('Loaded 2 of 250 items.');
+    });
+
+    it("says a tab couldn't be read, as an error", () => {
+      const col = openRoot(COLLECTION);
+      openTab(col, 'items');
+
+      view.handleHostMessage({
+        command: 'tabFailed',
+        columnId: 0,
+        oop: '100',
+        tab: 'items',
+        error: 'the session is busy',
+      });
+
+      expect(event()).toBe("Couldn't read the Items tab: the session is busy");
+      expect(isError()).toBe(true);
+    });
+
+    it('says an evaluation ran, or why it failed', () => {
+      slotsColumn();
+
+      view.handleHostMessage({ command: 'evalResult', columnId: 0, ok: true, text: '3' });
+      expect(event()).toBe('Evaluated.');
+      expect(isError()).toBe(false);
+
+      view.handleHostMessage({
+        command: 'evalResult',
+        columnId: 0,
+        ok: false,
+        text: 'a ZeroDivide',
+      });
+      expect(event()).toBe('Evaluation failed: a ZeroDivide');
+      expect(isError()).toBe(true);
+    });
+
+    it('says every column is read again after the transaction changed', () => {
+      slotsColumn();
+
+      view.handleHostMessage({ command: 'rereadAll' });
+
+      expect(event()).toBe('Read every column again: the transaction changed.');
+    });
+
+    it('stops showing an error once the next thing succeeds', () => {
+      slotsColumn();
+      view.handleHostMessage({ command: 'evalResult', columnId: 0, ok: false, text: 'boom' });
+
+      view.handleHostMessage({ command: 'evalResult', columnId: 0, ok: true, text: '3' });
+
+      expect(isError()).toBe(false);
+    });
+
+    it('ignores a result for a column that has moved on to another object', () => {
+      const col = slotsColumn();
+      editRow(col, 0, '5');
+
+      view.handleHostMessage({
+        command: 'setSlotResult',
+        columnId: 0,
+        oop: '999',
+        ok: false,
+        error: 'stale',
+      });
+
+      expect(event()).toBe('');
+    });
   });
 });

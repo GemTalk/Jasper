@@ -8,6 +8,7 @@ import { routeInspect } from '../inspectRouter';
 import { BasicInspector } from '../basicInspector/basicInspector';
 import { EnhancedInspector } from '../enhancedInspector/enhancedInspector';
 import { fakeActiveSession } from './fakeActiveSession';
+import { SessionPanelRegistry } from '../sessionPanelRegistry';
 
 /**
  * Which editor tab an Inspect actually raises — the real panel classes, not
@@ -31,8 +32,8 @@ beforeEach(() => {
   __setConfig('gemstone', 'inspector.preferred', undefined);
   // Panels register themselves per session until disposed; start each test with
   // an empty registry so a leftover cannot answer for the one under test.
-  (BasicInspector as unknown as { panels: Map<number, unknown> }).panels = new Map();
-  (EnhancedInspector as unknown as { panels: Map<number, unknown> }).panels = new Map();
+  (BasicInspector as unknown as { panels: unknown }).panels = new SessionPanelRegistry();
+  (EnhancedInspector as unknown as { panels: unknown }).panels = new SessionPanelRegistry();
 });
 
 describe('the inspector an Inspect raises', () => {

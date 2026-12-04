@@ -24,9 +24,16 @@
  */
 import { compareNames } from '../../methodOrder';
 import { NbQueryExecutor, QueryExecutor } from '../../queries/types';
-import { escapeString, homeDictionaryNameExpr, isValidSelector } from '../../queries/util';
-import { hold } from './inspectorEditQueries';
 import {
+  escapeString,
+  homeDictionaryNameExpr,
+  isValidSelector,
+  symbolExpression,
+} from '../../queries/util';
+import { hold } from './inspectorEditQueries';
+import { cappedPrintExpr } from '../../queries/resultPrint';
+import {
+  DEFAULT_MAX_FIELD_CHARS,
   DUMP_PAYLOAD_TEMPS,
   dumpPayloadPrelude,
   splitDumpRows,
@@ -61,7 +68,7 @@ function guarded(code: string): string {
 export interface ObjectHeader {
   className: string;
   superclassName: string;
-  /** Number of named instance variables — drives the Slots tab. */
+  /** Number of named instance variables — drives the Slots tab, with {@link dynamicCount}. */
   namedSize: number;
   /**
    * Element count — drives the Items tab. Semantic where it can be: a
@@ -108,6 +115,11 @@ export interface ObjectHeader {
    * state. One that never was keeps every change through an abort.
    */
   committed: boolean;
+  /**
+   * Instance variables added to this one object with `dynamicInstVarAt:put:`,
+   * which `allInstVarNames` leaves out. They show on the Slots tab too.
+   */
+  dynamicCount: number;
 }
 
 /**
@@ -171,7 +183,7 @@ committed := [obj isCommitted] on: Error do: [:e | false].
 `;
 
 function objectHeaderCode(oop: bigint, holdIn: string | null = null): string {
-  return `| obj cls dictCls out ${DUMP_PAYLOAD_TEMPS} isDict named items entries bytes bsize unit intervalCls coll addKind removeKind writable committed |
+  return `| obj cls dictCls out ${DUMP_PAYLOAD_TEMPS} isDict named items entries bytes bsize unit intervalCls coll addKind removeKind writable committed dynamic |
 obj := Object _objectForOop: ${oop}.
 ${hold(holdIn, 'obj')}cls := obj class.
 dictCls := Globals at: #AbstractDictionary otherwise: nil.
@@ -190,6 +202,7 @@ unit := [(obj isKindOf: CharacterCollection)
   ifTrue: ['characters']
   ifFalse: [(obj isKindOf: ByteArray) ifTrue: ['bytes'] ifFalse: ['']]]
     on: Error do: [:e | ''].
+dynamic := [obj dynamicInstanceVariables size] on: Error do: [:e | 0].
 ${EDIT_KINDS}out nextPutAll: (esc value: cls name asString); nextPutAll: tab;
     nextPutAll: (esc value: (cls superclass ifNil: [''] ifNotNil: [:s | s name asString])); nextPutAll: tab;
     nextPutAll: named printString; nextPutAll: tab;
@@ -203,7 +216,8 @@ ${EDIT_KINDS}out nextPutAll: (esc value: cls name asString); nextPutAll: tab;
     nextPutAll: writable printString; nextPutAll: tab;
     nextPutAll: addKind; nextPutAll: tab;
     nextPutAll: removeKind; nextPutAll: tab;
-    nextPutAll: committed printString.
+    nextPutAll: committed printString; nextPutAll: tab;
+    nextPutAll: dynamic printString.
 out contents`;
 }
 
@@ -228,11 +242,12 @@ export function parseObjectHeader(data: string): ObjectHeader | null {
     addKind,
     removeKind,
     committed: f[13] === 'true',
+    dynamicCount: toCount(f[14]),
   };
 }
 
-function toCount(s: string): number {
-  const n = parseInt(s, 10);
+function toCount(s: string | undefined): number {
+  const n = parseInt(s ?? '', 10);
   return Number.isNaN(n) || n < 0 ? 0 : n;
 }
 
@@ -260,6 +275,16 @@ export interface InspectorRow {
    * a superclass for most of them on any real class. Absent on other tabs.
    */
   definingClass?: string;
+  /**
+   * A Slots row for a dynamic instance variable: `label` is its name, and it is
+   * read and written by that name, so `index` is 0.
+   */
+  dynamic?: true;
+  /**
+   * For a dynamic row, the Smalltalk that reads it with the object as `self`,
+   * which the Evaluate tab lists since the variable isn't in scope by name.
+   */
+  readExpression?: string;
   /**
    * The user has edited this slot and its original value is still recorded, so
    * the row offers a revert. Stamped by the panel on the way out, not by the
@@ -320,25 +345,18 @@ const PAGE_SNAPSHOT = `snapshot := [:key :obj2 :isFirstPage :build | | memo sz |
       arr]].
 `;
 
-/** Emits one `label \t value \t oop \t class \t index` record. Needs `out`, `tab`, `esc`, `psOf`. */
-const ROW_BLOCK = `row := [:lbl :obj2 :idx |
-  out nextPutAll: (esc value: lbl); nextPutAll: tab;
-      nextPutAll: (psOf value: obj2); nextPutAll: tab;
-      nextPutAll: obj2 asOop printString; nextPutAll: tab;
-      nextPutAll: (esc value: ([obj2 class name asString] on: Error do: [:e | '?'])); nextPutAll: tab;
-      nextPutAll: idx printString; nextPut: Character lf].
-`;
-
 /**
- * A Slots row: the shared five fields plus the class that declares the slot.
+ * Every tab's row: `label \t value \t oop \t class`, then each string in `more`,
+ * the tab's own fields. Read back by {@link parseRowsOf}. Needs `out`, `tab`,
+ * `esc`, `psOf`.
  */
-const SLOT_ROW_BLOCK = `row := [:lbl :obj2 :idx :owner |
+const ROW_BLOCK = `row := [:lbl :obj2 :more |
   out nextPutAll: (esc value: lbl); nextPutAll: tab;
       nextPutAll: (psOf value: obj2); nextPutAll: tab;
       nextPutAll: obj2 asOop printString; nextPutAll: tab;
-      nextPutAll: (esc value: ([obj2 class name asString] on: Error do: [:e | '?'])); nextPutAll: tab;
-      nextPutAll: idx printString; nextPutAll: tab;
-      nextPutAll: (esc value: owner); nextPut: Character lf].
+      nextPutAll: (esc value: ([obj2 class name asString] on: Error do: [:e | '?'])).
+  more do: [:f | out nextPutAll: tab; nextPutAll: (esc value: f)].
+  out nextPut: Character lf].
 `;
 
 /**
@@ -363,43 +381,68 @@ chain do: [:c |
       i := i + 1]]].
 `;
 
-/** Exported for unit testing. */
+/**
+ * Rows as {@link ROW_BLOCK} writes them. `own` turns a row's extra fields (at
+ * least `minExtra` of them) into the tab's own part of the row.
+ */
+function parseRowsOf(
+  data: string,
+  minExtra: number,
+  own: (
+    more: string[],
+    label: string,
+  ) => Pick<InspectorRow, 'index'> &
+    Omit<Partial<InspectorRow>, 'label' | 'value' | 'oop' | 'className'>,
+): InspectorRow[] {
+  return splitDumpRows(data, 4 + minExtra).map((f) => {
+    const label = unescapeDumpField(f[0]);
+    return {
+      label,
+      value: unescapeDumpField(f[1]),
+      oop: f[2],
+      className: unescapeDumpField(f[3]),
+      ...own(f.slice(4).map(unescapeDumpField), label),
+    };
+  });
+}
+
+/** Exported for unit testing. The extra fields: write index, declaring class, `dynamic` or empty. */
 export function parseSlotRows(data: string): InspectorRow[] {
-  return splitDumpRows(data, 6).map((f) => ({
-    label: unescapeDumpField(f[0]),
-    value: unescapeDumpField(f[1]),
-    oop: f[2],
-    className: unescapeDumpField(f[3]),
-    index: parseInt(f[4], 10) || 0,
-    definingClass: unescapeDumpField(f[5]),
+  return parseRowsOf(data, 2, ([index, owner, kind], label) => ({
+    index: parseInt(index, 10) || 0,
+    definingClass: owner,
+    ...(kind === 'dynamic'
+      ? {
+          dynamic: true as const,
+          readExpression: `(self dynamicInstVarAt: ${symbolExpression(label)})`,
+        }
+      : {}),
   }));
 }
 
-/** Exported for unit testing. */
+/** Exported for unit testing. The extra field: the write index. */
 export function parseRows(data: string): InspectorRow[] {
-  return splitDumpRows(data, 5).map((f) => ({
-    label: unescapeDumpField(f[0]),
-    value: unescapeDumpField(f[1]),
-    oop: f[2],
-    className: unescapeDumpField(f[3]),
-    index: parseInt(f[4], 10) || 0,
-  }));
+  return parseRowsOf(data, 1, ([index]) => ({ index: parseInt(index, 10) || 0 }));
 }
 
 /**
- * Named instance variables, by name. Unpaged — a class with more named slots
- * than fit in one payload doesn't exist in practice.
+ * Named instance variables, then the object's dynamic ones, by name. Unpaged —
+ * an object with more of them than fit in one payload doesn't exist in
+ * practice.
  */
 export function fetchSlots(execute: QueryExecutor, oop: bigint): InspectorRow[] {
   const code = `| obj out ${DUMP_PAYLOAD_TEMPS} row names owners chain k i |
 obj := Object _objectForOop: ${oop}.
 out := WriteStream on: String new.
-${dumpPayloadPrelude()}${SLOT_ROW_BLOCK}names := [obj class allInstVarNames] on: Error do: [:e | #()].
+${dumpPayloadPrelude()}${ROW_BLOCK}names := [obj class allInstVarNames] on: Error do: [:e | #()].
 ${SLOT_OWNERS}1 to: names size do: [:j |
   row value: (names at: j) asString
       value: ([obj instVarAt: j] on: Error do: [:e | nil])
-      value: j
-      value: (owners at: j)].
+      value: (Array with: j printString with: (owners at: j) with: '')].
+([obj dynamicInstanceVariables] on: Error do: [:e | #()]) do: [:n |
+  row value: n asString
+      value: ([obj dynamicInstVarAt: n] on: Error do: [:e | nil])
+      value: (Array with: '0' with: '' with: 'dynamic')].
 out contents`;
   const data = inspectorExecute(execute, code);
   return data === null ? [] : parseSlotRows(data);
@@ -433,7 +476,7 @@ ${dumpPayloadPrelude()}${ROW_BLOCK}${PAGE_SNAPSHOT}last := ${from} + ${count} - 
     ${from} to: (last min: obj size) do: [:i |
       row value: '[', i printString, ']'
           value: ([obj at: i] on: Error do: [:e | nil])
-          value: i]]
+          value: (Array with: i printString)]]
   ifFalse: [
     (obj isKindOf: Collection)
       ifTrue: [
@@ -443,12 +486,12 @@ ${dumpPayloadPrelude()}${ROW_BLOCK}${PAGE_SNAPSHOT}last := ${from} + ${count} - 
           value: ${from === 1 ? 'true' : 'false'}
           value: [[obj asArray] on: Error do: [:e | Array new]].
         ${from} to: (last min: elems size) do: [:i |
-          row value: '[', i printString, ']' value: (elems at: i) value: 0]]
+          row value: '[', i printString, ']' value: (elems at: i) value: (Array with: '0')]]
       ifFalse: [
         ${from} to: (last min: obj _basicSize) do: [:i |
           row value: '[', i printString, ']'
               value: ([obj _basicAt: i] on: Error do: [:e | nil])
-              value: i]]].
+              value: (Array with: i printString)]]].
 out contents`;
   const data = inspectorExecute(execute, code);
   return data === null ? [] : parseRows(data);
@@ -462,7 +505,8 @@ out contents`;
  * tree this works for *every* dictionary, not just `SymbolDictionary`. The
  * sorted key Array is memoized by {@link PAGE_SNAPSHOT}, so a walk through a big
  * dictionary sorts it once rather than once per page. Each row carries the key's
- * OOP as well as the value's, so an edit can `at:put:` it.
+ * OOP as well as the value's, so an edit can `at:put:` it. The key's print is
+ * capped as `psOf` caps a value's, but not escaped: the row block escapes its label.
  */
 export function fetchEntries(
   execute: QueryExecutor,
@@ -472,10 +516,10 @@ export function fetchEntries(
 ): InspectorRow[] {
   if (!Number.isInteger(from) || from < 1) return [];
   if (!Number.isInteger(count) || count < 1) return [];
-  const code = `| obj out ${DUMP_PAYLOAD_TEMPS} snapshot keys k v |
+  const code = `| obj out ${DUMP_PAYLOAD_TEMPS} row snapshot keys k |
 obj := Object _objectForOop: ${oop}.
 out := WriteStream on: String new.
-${dumpPayloadPrelude()}${PAGE_SNAPSHOT}keys := snapshot
+${dumpPayloadPrelude()}${ROW_BLOCK}${PAGE_SNAPSHOT}keys := snapshot
   value: #'${ENTRIES_SNAPSHOT_KEY}'
   value: obj
   value: ${from === 1 ? 'true' : 'false'}
@@ -483,28 +527,18 @@ ${dumpPayloadPrelude()}${PAGE_SNAPSHOT}keys := snapshot
     on: Error do: [:e | [obj keys asArray] on: Error do: [:e2 | Array new]]].
 ${from} to: (${from} + ${count} - 1 min: keys size) do: [:i |
   k := keys at: i.
-  v := [obj at: k] on: Error do: [:e | nil].
-  out nextPutAll: (psOf value: k); nextPutAll: tab;
-      nextPutAll: (psOf value: v); nextPutAll: tab;
-      nextPutAll: v asOop printString; nextPutAll: tab;
-      nextPutAll: (esc value: ([v class name asString] on: Error do: [:e | '?'])); nextPutAll: tab;
-      nextPutAll: k asOop printString; nextPut: Character lf].
+  row value: ([${cappedPrintExpr('k', DEFAULT_MAX_FIELD_CHARS)}] on: Error do: [:e | '<unprintable>'])
+      value: ([obj at: k] on: Error do: [:e | nil])
+      value: (Array with: k asOop printString)].
 out contents`;
   const data = inspectorExecute(execute, code);
   return data === null ? [] : parseEntries(data);
 }
 
-/** Exported for unit testing. */
+/** Exported for unit testing. The extra field: the key's OOP. */
 export function parseEntries(data: string): InspectorRow[] {
-  return splitDumpRows(data, 5).map((f) => ({
-    label: unescapeDumpField(f[0]),
-    value: unescapeDumpField(f[1]),
-    oop: f[2],
-    className: unescapeDumpField(f[3]),
-    // An entry is written with `at:put:` on its key, not by slot number.
-    index: 0,
-    keyOop: f[4],
-  }));
+  // An entry is written with `at:put:` on its key, not by slot number.
+  return parseRowsOf(data, 1, ([keyOop]) => ({ index: 0, keyOop }));
 }
 
 // ── Bytes ──────────────────────────────────────────────

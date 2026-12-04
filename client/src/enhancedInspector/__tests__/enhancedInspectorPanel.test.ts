@@ -206,6 +206,15 @@ describe('EnhancedInspector', () => {
       EnhancedInspector.disposeForSession(other.id);
     });
 
+    it('does not dispose again, at logout, a panel the user already closed', () => {
+      EnhancedInspector.create(session, 1000n, 'closed');
+      mock.close();
+
+      EnhancedInspector.disposeForSession(session.id);
+
+      expect(mock.panel.dispose).not.toHaveBeenCalled();
+    });
+
     it('disposeForSession() is a no-op for an unknown session id', () => {
       expect.assertions(1);
       expect(() => EnhancedInspector.disposeForSession(9999)).not.toThrow();
