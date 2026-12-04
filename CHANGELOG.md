@@ -4,6 +4,8 @@ All notable changes to the **GemStone Smalltalk** extension will be documented i
 
 ## [Unreleased]
 
+## [1.21.0] - 2026-12-04
+
 ### Added
 
 - **A status line in the Inspector.** A line along the bottom of the Inspector says what is selected in the column you're working in, and what just happened: a value changed, reverted, added or removed, and whether auto-commit committed it; a page of rows loaded, and how many of the total are loaded; an evaluation ran or failed; a tab that couldn't be read; every column read again after an abort. Errors show in the error colour, in the same place whichever tab you're on. ([#1022](https://github.com/GemTalk/Jasper/issues/1022))
@@ -63,7 +65,11 @@ All notable changes to the **GemStone Smalltalk** extension will be documented i
 
 - **Releases no longer fall back to the old Marketplace token.** Trusted Publishing published 1.20.0, so the release workflow drops the stored token it kept in case Trusted Publishing failed. A refused sign-in now fails the Marketplace publish job, with nothing uploaded. ([#939](https://github.com/GemTalk/Jasper/issues/939))
 
-- **Developer tooling and test-suite work.** No user-facing behavior change: Windows CI no longer downloads Ubuntu's package lists to install `unzip` in WSL, which failed Windows jobs when Ubuntu's servers were slow. It installs `unzip` from a cached, checksum-pinned package file instead. ([#999](https://github.com/GemTalk/Jasper/issues/999))
+- **Developer tooling and test-suite work.** No user-facing behavior change: Windows CI no longer downloads Ubuntu's package lists to install `unzip` in WSL, which failed Windows jobs when Ubuntu's servers were slow. It installs `unzip` from a cached, checksum-pinned package file instead. Every test login is now reported to the session gate by the GemStone library itself, so no kind of login can slip past it; Stop has one implementation, shared by ordinary runs and by runs skipping conditional breakpoints; several flaky tests (Force Stop, logout retry, double Stop, and the slow-gem tests) were fixed; and the out-of-date `ROADMAP.md` was removed, since the roadmap lives in the milestones. ([#999](https://github.com/GemTalk/Jasper/issues/999), [#874](https://github.com/GemTalk/Jasper/issues/874), [#815](https://github.com/GemTalk/Jasper/issues/815), [#1002](https://github.com/GemTalk/Jasper/issues/1002), [#990](https://github.com/GemTalk/Jasper/issues/990), [#983](https://github.com/GemTalk/Jasper/issues/983), [#1024](https://github.com/GemTalk/Jasper/issues/1024), [#1010](https://github.com/GemTalk/Jasper/pull/1010))
+
+### Security
+
+- **`vscode-languageclient` 12.0.0 drops `minimatch` 10.2.6, whose `minimatch.escape()` could match more or less than intended.** The extension now ships `minimatch` 11.0.9. The packaging tool `@vscode/vsce` still pulls in 10.x, which is development-only and not in the extension. ([#1037](https://github.com/GemTalk/Jasper/pull/1037))
 
 ## [1.20.0] - 2026-11-23
 
