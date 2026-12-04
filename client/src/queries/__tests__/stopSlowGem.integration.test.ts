@@ -26,7 +26,7 @@ import { LOGIN_SERIAL_CODE } from '../../__tests__/sessionGateLedger';
 import { GciLibrary } from '../../gciLibrary';
 import * as q from '../../browserQueries';
 import type { ActiveSession } from '../../sessionManager';
-import { NbCancelledError, NbSessionBusyError, stoppedRunHolds } from '../../nbRunner';
+import { NbCancelledError, NbSessionBusyError } from '../../nbRunner';
 import { runTestMethodNb } from '../../sunitQueries';
 import { evalSmalltalk } from '../../smalltalkNotebookController';
 import { SOFT_BREAK_ERROR } from '../../gciConstants';
@@ -306,74 +306,55 @@ describe('stopping a run while the gem is slow to answer (integration)', () => {
   }
 
   it('answers a stop the gem takes before the test starts as a stop, with the session already free', async (ctx) => {
-    if (!canPauseGem) {
-      ctx.skip('the gem runs inside WSL here, out of reach of the SIGSTOP that pauses it');
-    }
-    // Resuming a paused gem with a break waiting is what loses a stop to #1024's race.
     skipForKnownGemStoneBug(knownGemStoneBugs.stopLostAsCallStarts, ctx, session());
-    // A gem that picks the run up ~2s late takes the pending break on the run
-    // code's first line, outside every handler, and answers a raw Break. Pausing
-    // the gem from the start until 2.1s in does that on demand, but not every
-    // time: the gem may still catch it, or answer after the runner stops waiting.
-    // Watches the answers; the real call still runs.
-    const results = vi.spyOn(gci, 'GciTsNbResult');
-    let gemPid = 0;
-    let paused = false;
-    let reproduced = false;
+    // The run code sends selector: to the test class before it sets up any
+    // handler, so a stop that lands in this loop is answered as a raw Break. The
+    // loop's limit only matters if the stop is lost: the gem then frees itself
+    // before afterEach gives up.
+    exec(
+      `(UserGlobals at: #'${SUNIT_PROBE_TEST_CLASS}') class
+         compileMethod: 'selector: aSymbol
+           | t |
+           aSymbol == #${SLOW_SELECTOR} ifTrue: [
+             t := Time millisecondClockValue.
+             [(Time millisecondClockValue - t) < ${FREED_WITHIN_MS - 5000}] whileTrue: []].
+           ^super selector: aSymbol'
+         dictionaries: System myUserProfile symbolList
+         category: 'instance creation'. 'ok'`,
+    );
+    const answers = vi.spyOn(gci, 'GciTsNbResult');
     try {
-      for (let attempt = 0; attempt < 3 && !reproduced; attempt++) {
-        if (attempt > 0) freshGem();
-        gemPid = localGemPid(ctx);
-        const answersBefore = results.mock.results.length;
-        let cancel: (() => void) | undefined;
-        const run = runTestMethodNb(
-          session(),
-          SUNIT_PROBE_TEST_CLASS,
-          SLOW_SELECTOR,
-          undefined,
-          (c) => {
-            process.kill(gemPid, 'SIGSTOP');
-            paused = true;
-            cancel = c;
-          },
-        );
-        run.catch(() => {});
-        await vi.waitFor(() => expect(cancel).toBeDefined());
-        await new Promise((r) => setTimeout(r, 250));
-        cancel!();
-        await new Promise((r) => setTimeout(r, 2100 - 250));
-        process.kill(gemPid, 'SIGCONT');
-        paused = false;
+      let cancel: (() => void) | undefined;
+      const run = runTestMethodNb(
+        session(),
+        SUNIT_PROBE_TEST_CLASS,
+        SLOW_SELECTOR,
+        undefined,
+        (c) => {
+          cancel = c;
+        },
+      );
+      run.catch(() => {});
+      await vi.waitFor(() => expect(cancel).toBeDefined());
+      // A gem first looks for a stop about 2s into a call, then about every 0.5s
+      // (measured on 3.6.2 and 3.7.5). Pressed after that first look, the stop is
+      // taken well inside the 1.5s the runner waits (STOP_WAITING_AFTER_MS); pressed
+      // at 250ms, only ~350ms of the runner's first 2.5s would be left.
+      await sleep(3000);
+      cancel!();
 
-        const outcome = await run.catch((e: unknown) => e);
-        // Only answers read while the run was still waited for.
-        reproduced = results.mock.results
-          .slice(answersBefore)
-          .some((r) => r.value?.err?.number === SOFT_BREAK_ERROR);
-        if (outcome instanceof NbCancelledError) {
-          // The runner stopped waiting before the gem answered: another path.
-          await vi.waitFor(
-            () => {
-              if (stoppedRunHolds(session()))
-                throw new Error('the stopped run still holds the session');
-            },
-            { timeout: 10_000 },
-          );
-          continue;
-        }
-        expect(outcome).toMatchObject({
-          status: 'error',
-          message: expect.stringMatching(/^Break: /),
-        });
-        // At once, with no wait: the stop's answer comes only once its process is cleared.
-        await expect(
-          runTestMethodNb(session(), SUNIT_PROBE_TEST_CLASS, SUNIT_PROBE_PASSING_SELECTOR),
-        ).resolves.toMatchObject({ status: 'passed' });
-      }
+      await expect(run).resolves.toMatchObject({
+        status: 'error',
+        message: expect.stringMatching(/^Break: /),
+      });
+      expect(
+        answers.mock.results.some((r) => r.value?.err?.number === SOFT_BREAK_ERROR),
+        'the gem answered with a raw Break, not one the test code caught',
+      ).toBe(true);
     } finally {
-      if (paused) process.kill(gemPid, 'SIGCONT');
-      results.mockRestore();
+      answers.mockRestore();
     }
-    if (!reproduced) ctx.skip('the paused gem never took the break before the test started');
+    // At once, with no wait: the stop's answer comes only once its process is cleared.
+    await expect(passingRun()).resolves.toMatchObject({ status: 'passed' });
   }, 120_000);
 });
