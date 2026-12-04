@@ -1,5 +1,6 @@
 import { QueryExecutor } from './types';
 import { escapeString } from './util';
+import { resultPrintExpr } from './resultPrint';
 
 // Grail (GemStone-Python) integration. Both queries are graceful when Grail
 // isn't installed: the dispatcher class lookup returns nil and we emit a
@@ -17,11 +18,11 @@ const GRAIL_HINT =
   'Install Grail or activate it in this session before using the python tools.';
 
 // Run a Python source string through Grail's compile + execute pipeline and
-// return the result as a printString. Any Grail-side compile or runtime
+// return the result's print, cut as resultPrintExpr cuts it. Any Grail-side compile or runtime
 // exception (SyntaxError, NameError, division-by-zero, etc.) is reported
 // inline as `Error: <class> — <messageText>` so the agent can act on it.
 export function evalPython(execute: QueryExecutor, source: string): string {
-  const code = buildPythonQuery('(dispatcher evaluateSource: src) printString', source);
+  const code = buildPythonQuery(resultPrintExpr('(dispatcher evaluateSource: src)'), source);
   return execute(code);
 }
 
@@ -46,7 +47,7 @@ export function pythonInScopeCode(source: string, scopeId: string): string {
          scopes := Dictionary new.
          SessionTemps current at: #'__vscGrailScopes' put: scopes].
        scope := scopes at: '${escScope}' ifAbsentPut: [SymbolDictionary new].
-       (dispatcher evaluateSource: src usingModuleScope: scope) printString`;
+       ${resultPrintExpr('(dispatcher evaluateSource: src usingModuleScope: scope)')}`;
   return buildPythonQuery(expr, source);
 }
 
