@@ -208,6 +208,13 @@ describe('sunitQueries', () => {
       );
     });
 
+    it('keeps the spacing of a failure message the user wrote', () => {
+      const session = createMockSession('failed\tTestFailure: expected:  3\t8\t5');
+      expect(sunit.runTestMethod(session, 'MyTestCase', 'testAdd').message).toBe(
+        'TestFailure: expected:  3',
+      );
+    });
+
     it('keeps a message that does not repeat its class as it is', () => {
       const session = createMockSession('failed\tTestFailure: Expected 3 but got 4\t8\t5');
       expect(sunit.runTestMethod(session, 'MyTestCase', 'testAdd').message).toBe(

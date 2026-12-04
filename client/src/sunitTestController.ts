@@ -264,7 +264,9 @@ export class SunitTestController implements vscode.Disposable {
 
     this.disposables.push(
       vscode.window.onDidChangeVisibleTextEditors((editors) => this.revealLines(editors)),
-      vscode.workspace.onDidChangeTextDocument((e) => this.resyncItemRange(e.document.uri)),
+      vscode.workspace.onDidChangeTextDocument((e) => {
+        if (!e.document.isDirty) this.resyncItemRange(e.document.uri);
+      }),
       sessionManager.onDidChangeSelection(async () => {
         // Results belong to the stone they ran against, so a different session
         // means every stored outcome is meaningless, not merely stale.
@@ -1270,6 +1272,12 @@ export class SunitTestController implements vscode.Disposable {
       this.scrolledForFailure.add(key);
       this.linesToReveal.set(key, line);
     } else if (this.scrolledForFailure.delete(key)) {
+      // An editor already showing it is where the user just fixed the failure:
+      // leave it there, and open the method at the top only if it shows later.
+      if (vscode.window.visibleTextEditors.some((e) => e.document.uri.toString() === key)) {
+        this.linesToReveal.delete(key);
+        return;
+      }
       this.linesToReveal.set(key, 1);
     } else {
       this.linesToReveal.delete(key);
@@ -1299,7 +1307,8 @@ export class SunitTestController implements vscode.Disposable {
    * edits. When a method's document is reloaded as a whole, the icon drifts
    * from line 1 to the last line and stays there: VS Code only redraws it at
    * the item's range when the extension sets that range again for the
-   * document's current version.
+   * document's current version. A reload leaves the document clean; typing
+   * leaves it dirty, so typing never gets here.
    */
   private resyncItemRange(uri: vscode.Uri): void {
     const item = this.itemUris.get(uri.toString());

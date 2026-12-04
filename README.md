@@ -537,7 +537,7 @@ The extension integrates with VS Code's native Test Explorer:
 - Auto-discovers all `TestCase` subclasses and their `test*` methods
 - Run individual tests or entire test classes
 - Debug a test, or a whole class, under the GemStone debugger — a debug run omits SUnit's exception handler, so a failing test suspends on a live stack instead of being recorded and discarded
-- Pass/fail/error results with failure messages. A failed or errored test's message appears in red on the line of the test method that failed, and the editor scrolls to that line, then back to the top once the test passes
+- Pass/fail/error results with failure messages. A failed or errored test's message appears in red on the line of the test method that failed, and the editor scrolls to that line. Once the test passes, the editor stays where you are, but a method opened later opens at the top
 - Stop a long-running test: the Testing view's stop button, the ■ that replaces a row's ▶ in the Explorer while it runs, or the Cancel on the progress notification. One press asks the gem to stop at a safe point; a test that keeps going gets the same **Force Stop** notice as Execute It
 - Test items link to method source, and a run/status icon appears in the editor gutter beside an open test class or test method
 - Run from the GemStone Explorer too: a ▶ on a test class row (Classes or Hierarchy pane) or a test method row (Methods pane), each showing the outcome of its last run

@@ -845,7 +845,7 @@ describe('SunitTestController', () => {
       ctrl.dispose();
     });
 
-    it('scrolls back to the top once a test it scrolled down for passes', async () => {
+    it('stays on the fixed line when a test it scrolled down for passes in the open editor', async () => {
       const ctrl = new SunitTestController(makeSessionManager(true));
       const editor = editorOn(await testAddUri(ctrl));
       window.visibleTextEditors = [editor];
@@ -853,9 +853,9 @@ describe('SunitTestController', () => {
       await ctrl.runTestsByName('UserGlobals', 'MyTestCase', ['testAdd']);
 
       await ctrl.runTestsByName('UserGlobals', 'MyTestCase', ['testAdd']);
-      await ctrl.runTestsByName('UserGlobals', 'MyTestCase', ['testAdd']);
+      onVisibleEditorsChanged()([editor]);
 
-      expect(editor.revealRange.mock.calls.map(([range]) => range.start.line)).toEqual([39, 0]);
+      expect(editor.revealRange.mock.calls.map(([range]) => range.start.line)).toEqual([39]);
       ctrl.dispose();
     });
 
@@ -888,7 +888,7 @@ describe('SunitTestController', () => {
   });
 
   describe("a test's gutter icon", () => {
-    it('is put back on line 1 whenever its document changes', async () => {
+    it('is put back on line 1 whenever its document is reloaded', async () => {
       const ctrl = new SunitTestController(makeSessionManager(true));
       await ctrl.runTestsByName('UserGlobals', 'MyTestCase', ['testAdd']);
       const item =
@@ -899,10 +899,27 @@ describe('SunitTestController', () => {
         workspace.onDidChangeTextDocument.mock.calls as unknown[][]
       )[0][0] as (e: unknown) => void;
 
-      onDocumentChanged({ document: { uri: item.uri } });
+      onDocumentChanged({ document: { uri: item.uri, isDirty: false } });
 
       expect(item.range).not.toBe(drifted);
       expect(item.range.start.line).toBe(0);
+      ctrl.dispose();
+    });
+
+    it('is left alone while the user types in the method', async () => {
+      const ctrl = new SunitTestController(makeSessionManager(true));
+      await ctrl.runTestsByName('UserGlobals', 'MyTestCase', ['testAdd']);
+      const item =
+        createdController().createTestRun.mock.results.at(-1)?.value.passed.mock.calls[0][0];
+      const asTyped = { start: { line: 5 } };
+      item.range = asTyped;
+      const onDocumentChanged = (
+        workspace.onDidChangeTextDocument.mock.calls as unknown[][]
+      )[0][0] as (e: unknown) => void;
+
+      onDocumentChanged({ document: { uri: item.uri, isDirty: true } });
+
+      expect(item.range).toBe(asTyped);
       ctrl.dispose();
     });
   });

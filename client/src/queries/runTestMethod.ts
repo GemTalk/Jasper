@@ -48,10 +48,13 @@ export const ONE_LINE_BLOCK = `[:s | s collect: [:ch |
  * repeats its own class and number ahead of the useful part, and pads with
  * double spaces (`MessageNotUnderstood: a MessageNotUnderstood occurred (error
  * 2010), a SmallInteger does not understand  #'foo'`), which pushes that part
- * out of the one line VS Code shows.
+ * out of the one line VS Code shows. Any other message, such as an
+ * `assert:description:` the user wrote, is left exactly as written.
  */
 export function readableTestMessage(message: string): string {
-  return message.replace(/^(\w+): an? \1 occurred \(error \d+\), /, '$1: ').replace(/ {2,}/g, ' ');
+  const gemstoneError = /^(\w+): an? \1 occurred \(error \d+\), /;
+  if (!gemstoneError.test(message)) return message;
+  return message.replace(gemstoneError, '$1: ').replace(/ {2,}/g, ' ');
 }
 
 /** A reported line, or undefined when the stone found none (0, empty, junk). */
