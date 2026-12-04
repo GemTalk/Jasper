@@ -1,4 +1,5 @@
 import { QueryExecutor } from './types';
+import { cappedPrintExpr } from './resultPrint';
 import { escapeString } from './util';
 
 // Structured details about a single SUnit test's outcome — the fields agents
@@ -104,7 +105,7 @@ captured isNil ifTrue: [
   ws nextPutAll: 'messageText: '; nextPutAll: (cleanText value: captured messageText); lf.
   ws nextPutAll: 'description: '; nextPutAll: (cleanText value: captured description); lf.
   isMnu ifTrue: [
-    ws nextPutAll: 'mnuReceiver: '; nextPutAll: (cleanText value: captured receiver printString); lf.
+    ws nextPutAll: 'mnuReceiver: '; nextPutAll: (cleanText value: ${cappedPrintExpr('captured receiver', 4096)}); lf.
     ws nextPutAll: 'mnuSelector: '; nextPutAll: captured selector asString; lf].
   "Always emit stackReport last with a sentinel so the parser can grab the
    rest of the output verbatim - frame separators are real newlines and

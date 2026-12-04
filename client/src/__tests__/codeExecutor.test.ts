@@ -85,6 +85,7 @@ import {
   type BreakpointRuleSource,
 } from '../debugger/conditionalBreakpoints';
 import { fakeActiveSession } from './fakeActiveSession';
+import { resultPrintExpr } from '../queries/resultPrint';
 import { sameObject } from './support/sameObject';
 import {
   fakeSkipLoopGci,
@@ -126,7 +127,7 @@ function makeGci(overrides: Record<string, unknown> = {}) {
       if (code.includes('ClientForwarderMode') || code.includes('jasperDrain')) return '';
       return expect.unreachable(
         'executeAndFetchString mock not configured for this test -- call ' +
-          '(gci.executeAndFetchString as Mock).mockReturnValue(...) before triggering Display It.',
+          'printResultAs(gci, ...) before triggering Display It.',
       );
     }),
     GciTsClearStackAsync: vi.fn(),
@@ -136,6 +137,18 @@ function makeGci(overrides: Record<string, unknown> = {}) {
     GciTsCommit: vi.fn(() => ({ success: true, err: { number: 0, message: '' } })),
     ...overrides,
   };
+}
+
+/** Makes Display It's print of the result answer `text`. */
+function printResultAs(gci: ReturnType<typeof makeGci>, text: string): void {
+  (gci.executeAndFetchString as Mock).mockImplementation((_h: unknown, code: string) =>
+    code.includes('PrintStream printingOn:') ? text : '',
+  );
+}
+
+/** The Smalltalk calls `gci` was asked to evaluate with executeAndFetchString. */
+function evaluated(gci: ReturnType<typeof makeGci>): string[] {
+  return (gci.executeAndFetchString as Mock).mock.calls.map((c) => c[1] as string);
 }
 
 function makeSession(gci = makeGci(), handle: unknown = {}): ActiveSession {
@@ -378,7 +391,7 @@ describe('CodeExecutor', () => {
    */
   describe('auto-commit', () => {
     const runIt = async (code = '3 + 4') => {
-      (gci.executeAndFetchString as Mock).mockReturnValue('7');
+      printResultAs(gci, '7');
       setActiveEditor(makeEditor(code));
     };
 
@@ -489,7 +502,7 @@ describe('CodeExecutor', () => {
         success: false,
         err: { number: 2203, message: 'operation in progress' },
       });
-      gci.executeAndFetchString.mockReturnValue('7');
+      printResultAs(gci, '7');
       setActiveEditor(makeEditor('3 + 4'));
       await executor.executeIt();
 
@@ -547,7 +560,7 @@ describe('CodeExecutor', () => {
     });
 
     it('clears diagnostics on successful execution', async () => {
-      (gci.executeAndFetchString as Mock).mockReturnValue('7');
+      printResultAs(gci, '7');
 
       const editor = makeEditor('3 + 4');
       setActiveEditor(editor);
@@ -624,6 +637,14 @@ describe('CodeExecutor', () => {
   // ── Execute It / Display It basic flow ─────────────────────
 
   describe('executeIt', () => {
+    it('does not print the result, which it never shows', async () => {
+      setActiveEditor(makeEditor('3 + 4'));
+
+      await executor.executeIt();
+
+      expect(evaluated(gci).filter((c) => /printString|printOn:/.test(c))).toEqual([]);
+    });
+
     it('sends user code with single quotes unescaped to GemStone', async () => {
       const code = "UserGlobals at: #'James' put: 'Foster'.";
       const editor = makeEditor(code);
@@ -826,6 +847,28 @@ describe('CodeExecutor', () => {
   });
 
   describe('displayIt', () => {
+    it('prints the result as every shown result is printed, up to the shown cap', async () => {
+      printResultAs(gci, '7');
+      setActiveEditor(makeEditor('3 + 4'));
+
+      await executor.displayIt();
+
+      expect(evaluated(gci).filter((c) => c.includes('_objectForOop: 200'))).toEqual([
+        resultPrintExpr('(Object _objectForOop: 200)'),
+      ]);
+    });
+
+    it('shows a result that fits whole as it is', async () => {
+      setDisplayItMode('insert');
+      printResultAs(gci, '7');
+      const editor = makeMutableEditor('3 + 4');
+      setActiveEditor(editor);
+
+      await executor.displayIt();
+
+      expect(editor.document.getText()).toBe('3 + 4 7');
+    });
+
     it('sends user code with single quotes unescaped to GemStone', async () => {
       const code = "'hello' reversed";
       const editor = makeEditor(code);
@@ -992,7 +1035,7 @@ describe('CodeExecutor', () => {
     });
 
     it('selects the inserted result (including leading space)', async () => {
-      (gci.executeAndFetchString as Mock).mockReturnValue('42');
+      printResultAs(gci, '42');
 
       const userCode = '3 + 4';
       const sel = new vscode.Selection(
@@ -1015,7 +1058,7 @@ describe('CodeExecutor', () => {
     });
 
     it('selection spans exactly the inserted text so backspace removes it cleanly', async () => {
-      (gci.executeAndFetchString as Mock).mockReturnValue("'hello'");
+      printResultAs(gci, "'hello'");
 
       const userCode = "'hi'";
       const editor = makeMutableEditor(userCode);
@@ -1031,7 +1074,7 @@ describe('CodeExecutor', () => {
     });
 
     it('places selection correctly when user code is on a non-first line', async () => {
-      (gci.executeAndFetchString as Mock).mockReturnValue('7');
+      printResultAs(gci, '7');
 
       const text = 'line0\n3 + 4\nline2';
       const sel = new vscode.Selection(new vscode.Position(1, 0), new vscode.Position(1, 5));
@@ -1086,7 +1129,7 @@ describe('CodeExecutor', () => {
     });
 
     it('applies the result decoration to the inserted result range', async () => {
-      (gci.executeAndFetchString as Mock).mockReturnValue('42');
+      printResultAs(gci, '42');
 
       const userCode = '3 + 4';
       const editor = makeMutableEditor(userCode);
@@ -1115,7 +1158,7 @@ describe('CodeExecutor', () => {
 
   describe('displayIt overlay mode', () => {
     function mockResult(value: string): void {
-      (gci.executeAndFetchString as Mock).mockReturnValue(value);
+      printResultAs(gci, value);
     }
 
     /** The decoration options passed to the last after-content setDecorations call. */
@@ -1386,7 +1429,7 @@ describe('CodeExecutor', () => {
       describe(`${mode} mode`, () => {
         beforeEach(() => {
           setDisplayItMode(mode);
-          (gci.executeAndFetchString as Mock).mockReturnValue('42');
+          printResultAs(gci, '42');
         });
 
         it('executes the whole current line when the selection is empty', async () => {
@@ -1441,7 +1484,7 @@ describe('CodeExecutor', () => {
         expect(gci.GciTsNbExecute).toHaveBeenCalledOnce();
         expect(notice).toHaveBeenCalledWith(session);
         gci.GciTsNbPoll.mockReturnValue({ result: 1, err: { number: 0 } });
-        gci.executeAndFetchString.mockReturnValue('7');
+        printResultAs(gci, '7');
         await first;
       },
     );
@@ -1945,6 +1988,7 @@ describe('CodeExecutor', () => {
         setDecorations: ReturnType<typeof vi.fn>;
       };
       editor.setDecorations.mockClear();
+      printResultAs(gci, '42');
       // showTextDocument resolves with the same editor (as it would for the same doc).
       vi.mocked(vscode.window.showTextDocument).mockResolvedValue(
         editor as unknown as vscode.TextEditor,
@@ -1960,6 +2004,29 @@ describe('CodeExecutor', () => {
 
       expect(vscode.window.showTextDocument).toHaveBeenCalled(); // editor refocused
       expect(editor.setDecorations).toHaveBeenCalled(); // result rendered into the workspace
+    });
+
+    it('prints a Display It result reached through the debugger at the same cap', async () => {
+      vi.mocked(vscode.window.showErrorMessage).mockResolvedValue('Debug' as never);
+      setup();
+      await executor.displayIt();
+      const onComplete = vi.mocked(DebuggerPanel.create).mock.calls.at(-1)![3] as (
+        oop: bigint,
+      ) => void;
+      printResultAs(gci, '7');
+      (gci.executeAndFetchString as Mock).mockClear();
+
+      vi.useFakeTimers();
+      try {
+        onComplete(0x222n);
+        await vi.runAllTimersAsync();
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(evaluated(gci).filter((c) => c.includes('_objectForOop: 546'))).toEqual([
+        resultPrintExpr('(Object _objectForOop: 546)'),
+      ]);
     });
   });
 

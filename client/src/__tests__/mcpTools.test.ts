@@ -300,7 +300,7 @@ describe('registerMcpTools', () => {
       );
     });
 
-    it('execute_code wraps the code with printString', async () => {
+    it("execute_code answers the print of the code's value, up to the shown cap", async () => {
       vi.mocked(queries.executeFetchString).mockReturnValue('42');
       const result = await server.getTool('execute_code')!.handler({ code: '6 * 7' });
 
@@ -308,7 +308,7 @@ describe('registerMcpTools', () => {
       expect(result.content[0].text).toBe('42');
       const codeArg = vi.mocked(queries.executeFetchString).mock.calls[0][1];
       expect(codeArg).toContain('6 * 7');
-      expect(codeArg).toContain('printString');
+      expect(codeArg).toContain('PrintStream printingOn: String new maxSize: 100001');
     });
 
     // Regression: the original wrapper was `(<code>) printString`, which only
@@ -320,7 +320,7 @@ describe('registerMcpTools', () => {
       await server.getTool('execute_code')!.handler({ code: '| x | x := 42. x + 1' });
 
       const codeArg = vi.mocked(queries.executeFetchString).mock.calls[0][1];
-      expect(codeArg).toContain('[| x | x := 42. x + 1] value printString');
+      expect(codeArg).toContain('([| x | x := 42. x + 1] value)');
     });
 
     // Stack-blowup guard: user code recursing past the stack limit (e.g.

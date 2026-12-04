@@ -1,4 +1,5 @@
 // `System transactionConflicts` — what GemStone refused a commit over.
+import { cappedPrintExpr } from './resultPrint';
 //
 // The dictionary it answers holds `#commitResult` plus one Association per kind
 // of conflict detected, each value normally an Array of the objects that
@@ -97,14 +98,14 @@ export function describeCommitResult(commitResult: string | undefined): string |
 // live-stone test passes anything but `System transactionConflicts`, to reach
 // the T branch, which no conflict it can provoke would.
 //
-// `printString` runs application code, inside a doit, on objects two sessions are
+// Printing runs application code, inside a doit, on objects two sessions are
 // fighting over — so it is guarded the way `getGlobalsForDictionary` guards its
 // own: a raise degrades that one object to its oop and class rather than losing
-// the report, the result is cut to CONFLICT_PRINT_STRING_LIMIT, and separators are
-// flattened so one object cannot spill across the line format. What it can still
-// cost is time, on an object whose printOn: walks a large collection; that is the
-// same bargain every printString in this codebase makes, and it is only ever paid
-// on a commit that has already been refused.
+// the report, cappedPrintExpr stops the print just past
+// CONFLICT_PRINT_STRING_LIMIT, and separators are flattened so one object cannot
+// spill across the line format. What it can still cost is time: a printOn:
+// before it writes, or an application's own printString, which is sent whole;
+// that is only ever paid on a commit that has already been refused.
 export function conflictsCode(source = 'System transactionConflicts'): string {
   return `| conflicts stream |
 conflicts := ${source}.
@@ -122,7 +123,7 @@ conflicts keysAndValuesDo: [:key :value |
           shown := shown + 1.
           shown <= ${CONFLICT_OBJECT_LIMIT} ifTrue: [ | ps |
             ps := [ | t |
-              t := each printString.
+              t := ${cappedPrintExpr('each', CONFLICT_PRINT_STRING_LIMIT)}.
               t size > ${CONFLICT_PRINT_STRING_LIMIT}
                 ifTrue: [t := (t copyFrom: 1 to: ${CONFLICT_PRINT_STRING_LIMIT}), '...'].
               t collect: [:c | c isSeparator ifTrue: [$ ] ifFalse: [c]]]
@@ -132,7 +133,7 @@ conflicts keysAndValuesDo: [:key :value |
               nextPutAll: each class name asString; tab;
               nextPutAll: ps; lf]]]]
       ifFalse: [ | txt |
-        txt := [value printString] on: Error do: [:ex | '<printString failed>'].
+        txt := [${cappedPrintExpr('value', CONFLICT_PRINT_STRING_LIMIT)}] on: Error do: [:ex | '<printString failed>'].
         txt := txt collect: [:c | c isSeparator ifTrue: [$ ] ifFalse: [c]].
         txt size > ${CONFLICT_PRINT_STRING_LIMIT}
           ifTrue: [txt := (txt copyFrom: 1 to: ${CONFLICT_PRINT_STRING_LIMIT}), '...'].

@@ -32,6 +32,14 @@ import {
 } from './sunitProbeFixture';
 import { anyRunLimitProbeSuiteRan, installRunLimitProbeClasses } from './runLimitProbeFixture';
 import { testActiveSession } from '../../__tests__/testActiveSession';
+import {
+  definePrintRecorder,
+  largestPrintLanded,
+  PRINT_RECORDER_CLASS,
+  defineOwnPrintString,
+  OWN_PRINT_STRING,
+  OWN_PRINT_STRING_CLASS,
+} from '../../__tests__/printRecorderFixture';
 
 describe('SUnit queries (integration)', () => {
   let gci: GciLibrary;
@@ -232,6 +240,37 @@ describe('SUnit queries (integration)', () => {
       expect(details.exceptionClass).toBe('MessageNotUnderstood');
       expect(details.mnuSelector).toBe('doesNotUnderstandWHATEVER');
       expect(details.mnuReceiver).toBeDefined();
+    });
+
+    it('prints a receiver that did not understand only as far as the detail shows', () => {
+      definePrintRecorder(exec);
+      exec(`| cls |
+cls := TestCase subclass: 'JasperBigReceiverTest'
+  instVarNames: #() classVars: #() classInstVars: #() poolDictionaries: #()
+  inDictionary: UserGlobals.
+cls compileMethod: 'testSendsToBigReceiver  ^ ${PRINT_RECORDER_CLASS} new jasperNoSuchMessage'
+  dictionaries: System myUserProfile symbolList category: 'tests'.
+'ok'`);
+
+      const details = describeTestFailure(exec, 'JasperBigReceiverTest', 'testSendsToBigReceiver');
+
+      expect(details.mnuReceiver).toBe('x'.repeat(4096));
+      expect(largestPrintLanded(exec)).toBeLessThan(4106);
+    });
+
+    it("shows the print a receiver's class gives by overriding printString", () => {
+      defineOwnPrintString(exec);
+      exec(`| cls |
+cls := TestCase subclass: 'JasperOwnReceiverTest'
+  instVarNames: #() classVars: #() classInstVars: #() poolDictionaries: #()
+  inDictionary: UserGlobals.
+cls compileMethod: 'testSendsToOwnReceiver  ^ ${OWN_PRINT_STRING_CLASS} new jasperNoSuchMessage'
+  dictionaries: System myUserProfile symbolList category: 'tests'.
+'ok'`);
+
+      const details = describeTestFailure(exec, 'JasperOwnReceiverTest', 'testSendsToOwnReceiver');
+
+      expect(details.mnuReceiver).toBe(OWN_PRINT_STRING);
     });
   });
 });
