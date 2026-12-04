@@ -2149,6 +2149,20 @@ describe('a row you can drill into', () => {
     expect(hoverRulesFor(page, td).some((r) => r.style.background !== '')).toBe(true);
   });
 
+  it('keeps its selection colours under the mouse once selected', () => {
+    const page = servedPageShowingSlots();
+    const [td] = cellsOfFirstRow(page);
+
+    td.dispatchEvent(new page.window.MouseEvent('mousedown', { bubbles: true }));
+
+    expect(td.parentElement!.classList.contains('selected')).toBe(true);
+    expect(
+      hoverRulesFor(page, td)
+        .filter((r) => r.style.background !== '')
+        .map((r) => r.selectorText),
+    ).toEqual([]);
+  });
+
   it('keeps a text caret in the editor that opens over a value', () => {
     const page = servedPageShowingSlots();
     const [, value] = cellsOfFirstRow(page);

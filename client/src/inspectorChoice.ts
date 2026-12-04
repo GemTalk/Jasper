@@ -9,9 +9,13 @@ export type InspectorChoice = 'basic' | 'auto';
 
 /** Choose where the NEXT Inspect It goes; open panels are left alone. */
 export async function chooseInspector(choice: InspectorChoice): Promise<void> {
-  await vscode.workspace
-    .getConfiguration('gemstone')
-    .update('inspector.preferred', choice, vscode.ConfigurationTarget.Global);
+  const config = vscode.workspace.getConfiguration('gemstone');
+  // A workspace value outranks the user's, so writing the user's alone would change nothing.
+  const target =
+    config.inspect('inspector.preferred')?.workspaceValue !== undefined
+      ? vscode.ConfigurationTarget.Workspace
+      : vscode.ConfigurationTarget.Global;
+  await config.update('inspector.preferred', choice, target);
   vscode.window.setStatusBarMessage(
     choice === 'basic'
       ? 'Inspect It now opens the basic Inspector'

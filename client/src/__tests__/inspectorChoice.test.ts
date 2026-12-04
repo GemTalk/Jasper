@@ -2,7 +2,12 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 
 import * as vscode from 'vscode';
-import { __configUpdates, __resetConfig, __setConfig } from '../__mocks__/vscode';
+import {
+  __configUpdates,
+  __resetConfig,
+  __setConfig,
+  __setConfigLayers,
+} from '../__mocks__/vscode';
 import { chooseInspector, toggleInspector } from '../inspectorChoice';
 
 beforeEach(() => {
@@ -49,5 +54,25 @@ describe('choosing the Inspector Inspect It opens', () => {
     await toggleInspector();
 
     expect([first, lastUpdate()?.value]).toEqual(['auto', 'basic']);
+  });
+
+  it('changes the setting in force when the workspace sets one of its own', async () => {
+    __setConfigLayers('gemstone', 'inspector.preferred', { global: 'auto', workspace: 'basic' });
+
+    await chooseInspector('auto');
+
+    expect(lastUpdate()).toMatchObject({
+      value: 'auto',
+      target: vscode.ConfigurationTarget.Workspace,
+    });
+    expect(vscode.workspace.getConfiguration('gemstone').get('inspector.preferred')).toBe('auto');
+  });
+
+  it('flips the setting in force when the workspace sets one of its own', async () => {
+    __setConfigLayers('gemstone', 'inspector.preferred', { global: 'basic', workspace: 'auto' });
+
+    await toggleInspector();
+
+    expect(vscode.workspace.getConfiguration('gemstone').get('inspector.preferred')).toBe('basic');
   });
 });
