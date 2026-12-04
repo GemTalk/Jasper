@@ -14,7 +14,7 @@ import { logError, logInfo } from './gciLog';
 import { autoCommitAfterWrite } from './autoCommit/autoCommitRunner';
 import { routeInspect } from './inspectRouter';
 import { DebuggerPanel } from './debugger/debuggerPanel';
-import { getObjectPrintString } from './debugger/debugQueries';
+import { resultPrintExpr } from './queries/resultPrint';
 import { releaseStoppedProcess } from './debugger/releaseStoppedProcess';
 import { appendTranscript, appendTranscriptOutput, showTranscript } from './transcriptChannel';
 import {
@@ -37,8 +37,6 @@ import {
   CONTINUE_FLAGS,
   resolveBreakpointStop,
 } from './debugger/conditionalBreakpoints';
-
-const MAX_RESULT_SIZE = 64 * 1024;
 
 const NOT_FINISHED_MESSAGE =
   'Another run on this session has not finished yet. Try again once it has.';
@@ -259,14 +257,16 @@ export class CodeExecutor {
         return;
       }
 
-      const resultString = await this.pollForResult(session);
+      const resultString = displayResult
+        ? await this.pollForResult(session)
+        : (await this.pollForResultOop(session), undefined);
 
       // Debug It always halts first; the Debugger commits when that run finishes.
       if (mode !== 'debug') autoCommitAfterWrite(session, 'Do It');
 
       this.diagnostics.delete(editor.document.uri);
 
-      if (displayResult) {
+      if (resultString !== undefined) {
         await this.displayExecutionResult(editor, selection, resultString);
       } else {
         vscode.window.setStatusBarMessage('GemStone: Executed successfully.', 3000);
@@ -301,7 +301,7 @@ export class CodeExecutor {
               // The debugger runs outside clientForwarder mode, so writes are
               // buffered; show what accumulated while stepping/resuming.
               appendTranscriptOutput(drainTranscript(session));
-              const resultString = getObjectPrintString(session, resultOop, MAX_RESULT_SIZE);
+              const resultString = this.printForDisplay(session, resultOop);
               // Capture the editor's column now, while it is still visible — by the
               // next tick (after the panel disposes) editor.viewColumn may be
               // undefined and the result would drift to whatever column is active.
@@ -859,9 +859,12 @@ export class CodeExecutor {
   }
 
   private async fetchResultString(session: ActiveSession, signal?: AbortSignal): Promise<string> {
-    const resultOop = await this.fetchResultOop(session, signal);
+    return this.printForDisplay(session, await this.fetchResultOop(session, signal));
+  }
 
-    return session.executeAndFetchString(`(Object objectForOop: ${resultOop}) printString`);
+  /** A Display It result's print, cut as {@link resultPrintExpr} cuts it. The read blocks, which the cap keeps short. */
+  private printForDisplay(session: ActiveSession, oop: bigint): string {
+    return session.executeAndFetchString(resultPrintExpr(`(Object _objectForOop: ${oop})`));
   }
 
   // ── Inspect ──────────────────────────────────────────
