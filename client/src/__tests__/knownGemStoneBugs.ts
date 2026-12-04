@@ -65,6 +65,18 @@ export const knownGemStoneBugs = {
       'GemStone compiler bug: method source holding a non-ASCII character fails to compile (ComStrmSetCursor, error 1001)',
     brokenIn: [{ from: '3.6.2', through: '3.7.4.3' }],
   },
+
+  /**
+   * A soft break that lands in the few milliseconds as a call starts is lost:
+   * the gem's stop watcher then ignores every later break, and the call runs to
+   * its end. Rare, except for a gem resumed from a pause with a break waiting,
+   * which lands in that gap often. Not seen on 3.7.5 or 3.7.6.
+   */
+  stopLostAsCallStarts: {
+    description:
+      'GemStone stop-watcher race (GemTalk/Jasper#1024): a soft break that lands just as a call starts is lost, and the call runs to its end',
+    brokenIn: [{ from: '3.6.2', through: '3.7.4.3' }],
+  },
 } satisfies Record<string, KnownGemStoneBug>;
 
 /**
