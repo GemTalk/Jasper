@@ -1499,7 +1499,11 @@ export class BasicInspector {
       padding: 2px 6px; border-bottom: 1px solid var(--vscode-list-hoverBackground);
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 0;
     }
-    table.rows tr:hover td { background: var(--vscode-list-hoverBackground); }
+    /* Rows drill in on double-click, so they read as list rows, not text: arrow plus hover
+       highlight. Not a hand, which would promise a single click. A selected row keeps its
+       selection colours: \`[data-row]\` lifts this rule above the selection rule below. */
+    table.rows tr[data-row] td { cursor: default; }
+    table.rows tr[data-row]:not(.selected):hover td { background: var(--vscode-list-hoverBackground); }
     /* In several themes the hover and inactive-selection greys are near twins, so a row under the
        pointer passed for selected. Webviews get no High Contrast selection outline from VS Code,
        hence the focus-colour bar, as GemStone Search draws. The text colour is forced so grey and
@@ -1528,6 +1532,8 @@ export class BasicInspector {
     .load-more-row td { padding: 4px 8px; color: var(--vscode-textLink-foreground); cursor: pointer; font-style: italic; }
     .load-more-row:hover td { text-decoration: underline; }
     .row-editor {
+      /* It would otherwise inherit the row's arrow. */
+      cursor: text;
       width: 100%; font-family: var(--vscode-editor-font-family);
       font-size: var(--vscode-editor-font-size);
       background: var(--vscode-input-background); color: var(--vscode-input-foreground);

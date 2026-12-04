@@ -334,7 +334,7 @@
               "The tabbed Inspector always, even on a session that has the Enhanced Inspector"
             ],
             "default": "basic",
-            "markdownDescription": "Which Inspector **Inspect It** opens.\n\nBoth present an object as tabs over a miller-column strip. The tabbed Inspector is the default on every session: it is built on GCI primitives and kernel sends, so it works on every supported stone back to 3.6.2 and cannot be unavailable. The Enhanced Inspector adds per-class object views, but needs its server-side payload installed and a stone at 3.7.5 or later — set this to `auto` to get it wherever the session has it.\n\n**GemStone: Switch Inspector** flips between `basic` and `auto` without opening settings. Inspectors already open are unaffected; the choice applies to the next **Inspect It**."
+            "markdownDescription": "Which Inspector **Inspect It** opens.\n\nBoth present an object as tabs over a miller-column strip. The tabbed Inspector is the default on every session: it is built on GCI primitives and kernel sends, so it works on every supported stone back to 3.6.2 and cannot be unavailable. The Enhanced Inspector adds per-class object views, but needs its server-side payload installed and a stone at 3.7.5 or later — set this to `auto` to get it wherever the session has it.\n\n**GemStone: Switch to Enhanced Inspector** (or **Switch to Basic Inspector**, whichever you are not on) changes this without opening settings. Inspectors already open are unaffected; the choice applies to the next **Inspect It**."
           },
           "gemstone.inspector.loadAllPageLimit": {
             "type": "integer",
@@ -1125,6 +1125,16 @@
       {
         "command": "gemstone.switchInspector",
         "title": "Switch Inspector (Enhanced / Basic)",
+        "category": "GemStone"
+      },
+      {
+        "command": "gemstone.switchToEnhancedInspector",
+        "title": "Switch to Enhanced Inspector",
+        "category": "GemStone"
+      },
+      {
+        "command": "gemstone.switchToBasicInspector",
+        "title": "Switch to Basic Inspector",
         "category": "GemStone"
       },
       {
@@ -2360,6 +2370,18 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "gemstone.switchInspector",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.switchToEnhancedInspector",
+          "when": "config.gemstone.inspector.preferred == 'basic'"
+        },
+        {
+          "command": "gemstone.switchToBasicInspector",
+          "when": "config.gemstone.inspector.preferred != 'basic'"
+        },
         {
           "command": "gemstone.search.fromSearchView",
           "when": "false"

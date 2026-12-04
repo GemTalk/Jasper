@@ -54,6 +54,12 @@ import { EnhancedInspector } from '../enhancedInspector';
 import { ActiveSession } from '../../sessionManager';
 import { fakeActiveSession, startNonBlockingCall } from '../../__tests__/fakeActiveSession';
 import * as pins from '../../exportSetPins';
+import {
+  exchangeUntilQuiet,
+  hoverRulesFor,
+  loadServedPage,
+  type ServedPage,
+} from '../../__tests__/servedWebviewPage';
 
 // ── Mock panel factory ─────────────────────────────────────────────────────
 // Each panel is self-contained: its own postMessage, title, and sendMessage.
@@ -61,11 +67,17 @@ import * as pins from '../../exportSetPins';
 function makeMockPanel() {
   const postMessage = vi.fn();
   let title = '';
+  let html = '';
   let messageHandler: ((msg: unknown) => void) | undefined;
 
   const panel = {
     webview: {
-      set html(_: string) {},
+      get html() {
+        return html;
+      },
+      set html(v: string) {
+        html = v;
+      },
       postMessage,
       onDidReceiveMessage(cb: (msg: unknown) => void) {
         messageHandler = cb;
@@ -89,6 +101,9 @@ function makeMockPanel() {
     },
     get title() {
       return title;
+    },
+    get html() {
+      return html;
     },
     sendMessage(msg: unknown) {
       messageHandler!(msg);
@@ -793,5 +808,78 @@ describe('EnhancedInspector', () => {
       expect(vscode.window.showWarningMessage).toHaveBeenCalled();
       expect(SystemBrowser.navigateBeside).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('a row you can drill into', () => {
+  const ROWS = JSON.stringify([
+    { nodeId: 1, nodeValue: { columnValues: [{ itemText: '1' }, { itemText: '42' }] } },
+  ]);
+
+  function servedPageShowingItems(viewName = 'GtPhlowColumnedListViewSpecification'): ServedPage {
+    vi.mocked(queries.getEnhancedInspectorViewSpecs).mockReturnValue([
+      {
+        methodSelector: 'gtItemsFor:',
+        title: 'Items',
+        viewName,
+        columnSpecifications: [{ title: 'Index' }, { title: 'Value' }],
+      },
+    ] as unknown as ReturnType<typeof queries.getEnhancedInspectorViewSpecs>);
+    vi.mocked(queries.fetchEnhancedInspectorListData).mockReturnValue(ROWS);
+    setup();
+    const page = loadServedPage(mock.html);
+
+    exchangeUntilQuiet(page, mock.sendMessage, mock.postMessage);
+
+    return page;
+  }
+
+  function cellsOfFirstRow(page: ServedPage): HTMLTableCellElement[] {
+    return Array.from(page.document.querySelectorAll('.ei-table tr[data-nodeid="1"] td'));
+  }
+
+  it('shows the arrow over every cell, not a text caret', () => {
+    const page = servedPageShowingItems();
+
+    const cells = cellsOfFirstRow(page);
+
+    expect(cells).toHaveLength(2);
+    for (const td of cells) expect(page.window.getComputedStyle(td).cursor).toBe('default');
+  });
+
+  it('highlights under the mouse', () => {
+    const page = servedPageShowingItems();
+
+    const [td] = cellsOfFirstRow(page);
+
+    expect(hoverRulesFor(page, td).some((r) => r.style.background !== '')).toBe(true);
+  });
+
+  it('leaves the column titles without a pointer', () => {
+    const page = servedPageShowingItems();
+
+    const [th] = Array.from(page.document.querySelectorAll('.ei-table th'));
+
+    expect(page.window.getComputedStyle(th).cursor).not.toBe('pointer');
+  });
+
+  it('shows the arrow on the rows a tree view opens beneath a row', () => {
+    vi.mocked(queries.fetchEnhancedInspectorTreeChildren).mockReturnValue(
+      JSON.stringify([
+        { nodeId: 7, nodeValue: { columnValues: [{ itemText: 'a' }, { itemText: 'b' }] } },
+      ]),
+    );
+    const page = servedPageShowingItems('GtPhlowColumnedTreeViewSpecification');
+    const toggle = page.document.querySelector<HTMLElement>(
+      '.ei-table tr[data-nodeid="1"] .tree-toggle',
+    )!;
+
+    toggle.click();
+    exchangeUntilQuiet(page, mock.sendMessage, mock.postMessage);
+
+    const child = page.document.querySelector('.ei-table tr[data-path="[1,7]"]')!;
+    for (const td of Array.from(child.querySelectorAll('td'))) {
+      expect(page.window.getComputedStyle(td).cursor).toBe('default');
+    }
   });
 });
