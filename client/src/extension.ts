@@ -192,7 +192,21 @@ import {
   withGemstoneLanguage,
 } from './languageIds';
 import { provideDocumentFormattingEdits } from './formattingMiddleware';
-import { openWorkspace } from './workspace';
+import { promptComment, openCodeWorkspace, openExampleWorkspace, openWorkspace } from './workspace';
+import { HeldDisplay } from './assistant/heldDisplay';
+import {
+  AnswerData,
+  AnswerStore,
+  answerChart,
+  answerClasses,
+  configurationTitle,
+  defaultFormat,
+  methodHistoryTitle,
+} from './assistant/answerFormats';
+import { methodHistoryLines, readMethodHistory } from './methodHistory/readMethodHistory';
+import { gemConfiguration, stoneConfiguration } from './configuration/queries/configurationReport';
+import { ChartPanels } from './assistant/chartPanel';
+import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
 import { openScratchNotebook } from './scratchNotebook';
 import {
   chooseActiveSession,
@@ -287,7 +301,21 @@ import { hasFileControlPrivilege, serverBackupFilePaths } from './queries/backup
 import { backupFolderInServer } from './queries/extentBackup';
 import { ProcessManager } from './manager/processManager';
 import { openMcpInspector } from './openMcpInspector';
-import { McpSocketServer, writeClaudeDesktopMcpConfig } from './mcpSocketServer';
+import {
+  assistantSocketPath,
+  McpSocketServer,
+  proxyScriptPath,
+  writeClaudeDesktopMcpConfig,
+} from './mcpSocketServer';
+import { AssistantPanel, AssistantPanelDeps, AskAbout } from './assistant/assistantPanel';
+import {
+  ASK_ABOUT_COMMAND,
+  EDIT_PROMPT_COMMAND,
+  showAssistantResultsTab,
+} from './omniSearch/assistantResultsView';
+import { CLASSES_FROM_CODE_LIMIT } from './assistant/queries/classesFromCode';
+import { readOmniConfig } from './omniSearch/omniConfig';
+import type { McpUiHooks } from './mcpTools';
 import { writeClaudeCodeUserMcpConfig } from './claudeCodeUserMcpConfig';
 import { buildRefreshPromptDeps, promptClaudeCodeRefresh } from './claudeCodeRefreshPrompt';
 import { McpOwnership, McpServerTreeDeps, resolveOwnership } from './mcpServerTreeProvider';
@@ -1754,6 +1782,8 @@ export function activate(context: vscode.ExtensionContext) {
   }
   context.subscriptions.push(
     sessionManager.onDidChangeSelection(() => updateEnhancedInspectorSupportedContext()),
+    // The assistant's status line names the session its tools act on, or says there is none.
+    sessionManager.onDidChangeSelection(() => AssistantPanel.refreshIfOpen()),
   );
   updateEnhancedInspectorSupportedContext();
 
@@ -2853,7 +2883,7 @@ export function activate(context: vscode.ExtensionContext) {
     // command palette works too.
     vscode.commands.registerCommand(
       'gemstone.showSessionConfiguration',
-      (item?: GemStoneSessionItem) =>
+      (item?: GemStoneSessionItem | { sessionId: number; filter?: string }) =>
         showConfigurationCommand({ sessionManager, sysadminStorage }, item),
     ),
 
@@ -3812,9 +3842,297 @@ export function activate(context: vscode.ExtensionContext) {
     // Only labels this window for the others; without a folder the sidecar
     // records NO_WORKSPACE_RECORDED.
     const workspacePath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    // The regex search is not held: the model needs its count, or its error, to answer.
+    const heldDisplay = new HeldDisplay(
+      (message) => void vscode.window.showWarningMessage(message),
+    );
+    // Showing an answer again from its chat card, after it is answered, keeps its question.
+    let reshownQuestion: string | undefined;
+    omniSearch.setQuestionSource(() => heldDisplay.question ?? reshownQuestion);
+    const answers = new AnswerStore();
+    const charts = new ChartPanels({
+      openRow: (row) => omniSearch.openAnswerRow(row),
+      openWorkspace: (name, code, prompt) =>
+        openCodeWorkspace(
+          name,
+          `"Profiled by the Jasper Assistant: ${name}"\n${promptComment(prompt)}\n${code.trim()}\n`,
+        ),
+      editPrompt: (prompt) => AssistantPanel.draft(assistantDeps(), prompt),
+    });
+    const openMethodHistoryPanel = async (
+      className: string,
+      selector: string,
+      isMeta: boolean,
+      dictName?: string,
+    ): Promise<string> => {
+      const label = `${className}${isMeta ? ' class' : ''}>>${selector}`;
+      const problem = await vscode.commands.executeCommand<string | undefined>(
+        'gemstone.explorer.showMethodHistoryForAssistant',
+        className,
+        selector,
+        isMeta,
+        dictName,
+      );
+      if (problem) throw new Error(problem);
+      return `Opened the Method History of ${label}.`;
+    };
+    const openConfigurationPanel = async (filter?: string): Promise<void> => {
+      const session = sessionManager.getSelectedSession();
+      if (!session) throw new Error('Log in to GemStone to see its configuration.');
+      await vscode.commands.executeCommand('gemstone.showSessionConfiguration', {
+        sessionId: session.id,
+        filter,
+      });
+    };
+    const chartSource = () => {
+      const session = sessionManager.getSelectedSession();
+      return session ? loginLabel(session.login) : '';
+    };
+    const assistantDeps = (): AssistantPanelDeps => ({
+      extensionPath: context.extensionPath,
+      socketPath: () => {
+        // Listening takes milliseconds; the proxy connects only once claude has started.
+        assistantMcpStarted ??= assistantMcpServer.start().catch((err: unknown) => {
+          assistantMcpStarted = undefined;
+          appendSysadmin(`Jasper Assistant MCP socket failed: ${(err as Error).message}`);
+          return false;
+        });
+        return assistantMcpServer.socketPath;
+      },
+      proxyScriptPath: proxyScriptPath(context.extensionPath),
+      toolSession: () => {
+        const session = sessionManager.getSelectedSession();
+        return session ? `${loginLabel(session.login)} (id ${session.id})` : undefined;
+      },
+      memento: context.globalState,
+      heldDisplay,
+      answers,
+      selectAnswerTab: (title) => void omniSearch.selectAnswerTab(title),
+      revealChart: (title) => charts.reveal(title),
+      showAnswerAs: async (data, format) => {
+        const prompt = answers.promptFor(data.title);
+        const panel = data.kind === 'table' ? data.panel : undefined;
+        if (format === 'historyPanel' && panel?.kind === 'methodHistory') {
+          await openMethodHistoryPanel(
+            panel.className,
+            panel.selector,
+            panel.isMeta,
+            panel.dictName,
+          );
+          return;
+        }
+        if (format === 'configPanel' && panel?.kind === 'configuration') {
+          return await openConfigurationPanel(panel.filter);
+        }
+        const chart = answerChart(data, format);
+        if (chart) return charts.show(chart, chartSource(), prompt);
+        let chains: ClassChain[] | undefined;
+        if (format === 'hierarchy' && !(data.kind === 'classes' && data.chains)) {
+          const session = sessionManager.getSelectedSession();
+          if (!session) throw new Error('Log in to GemStone to see the hierarchy.');
+          const classes = answerClasses(data);
+          if (classes.length > HIERARCHY_LIMIT) {
+            void vscode.window.showInformationMessage(
+              `The hierarchy shows the first ${HIERARCHY_LIMIT} of ${classes.length} classes.`,
+            );
+          }
+          chains = await superclassChains(queries.queuedNbQueryExecutorUsing(session), classes);
+        }
+        reshownQuestion = prompt;
+        try {
+          const outcome = await omniSearch.showAnswer(data, format, true, chains);
+          if ('error' in outcome) throw new Error(outcome.error);
+        } finally {
+          reshownQuestion = undefined;
+        }
+      },
+    });
+    const whenAnswered = 'when your answer is finished';
+    const mcpUi: McpUiHooks = {
+      showRegexSearch: async (pattern) => {
+        const outcome = await omniSearch.showRegexSearch(pattern);
+        if ('error' in outcome) throw new Error(outcome.error);
+        const count = outcome.exact ? `${outcome.shownCount}` : `at least ${outcome.shownCount}`;
+        return (
+          `Showing ${count} matching methods in the GemStone Search pane.` +
+          (outcome.notice ? ` ${outcome.notice}` : '')
+        );
+      },
+      showClassList: async (title, classes, methods, notes) => {
+        const capped = classes.length >= CLASSES_FROM_CODE_LIMIT ? ' (the most it shows)' : '';
+        const where = `in a new tab of the Assistant Results panel, titled "${title}"`;
+        const data: AnswerData = { kind: 'classes', title, classes, methods, notes };
+        answers.remember(data, heldDisplay.question);
+        return await heldDisplay.show(async () => {
+          const outcome = await omniSearch.showAnswer(data);
+          if ('error' in outcome) throw new Error(outcome.error);
+          return `Showing ${outcome.shownCount} classes${capped} ${where}.`;
+        }, `Will show ${classes.length} classes${capped} ${where}, ${whenAnswered}.`);
+      },
+      showHierarchy: async (title, classes, chains) => {
+        const where = `in a new tab of the Assistant Results panel, titled "${title}"`;
+        const data: AnswerData = { kind: 'classes', title, classes, chains };
+        answers.remember(data, heldDisplay.question);
+        return await heldDisplay.show(async () => {
+          const outcome = await omniSearch.showAnswer(data);
+          if ('error' in outcome) throw new Error(outcome.error);
+          return `Showing ${outcome.shownCount} classes in their hierarchy ${where}.`;
+        }, `Will show ${classes.length} classes in their hierarchy ${where}, ${whenAnswered}.`);
+      },
+      showMethodList: async (title, methods, highlight, notes) => {
+        const where = `in a new tab of the Assistant Results panel, titled "${title}"`;
+        const data: AnswerData = { kind: 'methods', title, methods, highlight, notes };
+        answers.remember(data, heldDisplay.question);
+        return await heldDisplay.show(async () => {
+          const outcome = await omniSearch.showAnswer(data);
+          if ('error' in outcome) throw new Error(outcome.error);
+          return `Showing ${outcome.shownCount} methods ${where}.`;
+        }, `Will show ${methods.length} methods ${where}, ${whenAnswered}.`);
+      },
+      showTrail: async (title, steps) => {
+        const where = `in a new tab of the Assistant Results panel, titled "${title}"`;
+        const data: AnswerData = { kind: 'trail', title, steps };
+        answers.remember(data, heldDisplay.question);
+        return await heldDisplay.show(async () => {
+          const outcome = await omniSearch.showAnswer(data);
+          if ('error' in outcome) throw new Error(outcome.error);
+          return `Showing ${outcome.shownCount} steps ${where}.`;
+        }, `Will show ${steps.length} steps ${where}, ${whenAnswered}.`);
+      },
+      showTable: async (title, columns, rows, chart, layout) => {
+        const where = `in a new tab of the Assistant Results panel, titled "${title}"`;
+        const data: AnswerData = { kind: 'table', title, columns, rows, chart, ...layout };
+        answers.remember(data, heldDisplay.question);
+        const drawn = chart ? answerChart(data, defaultFormat(data)) : undefined;
+        if (drawn) {
+          const inTab = `in an editor tab titled "${title}"`;
+          const what =
+            chart === 'timeline'
+              ? `a timeline of ${rows.length} events`
+              : `a ${chart} chart of ${rows.length} rows`;
+          return await heldDisplay.show(async () => {
+            charts.show(drawn, chartSource(), heldDisplay.question);
+            return `Showing ${what} ${inTab}.`;
+          }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
+        }
+        const missing = chart === 'timeline' ? 'times to place' : 'numbers to chart';
+        const as = chart ? `as a table, since no column holds ${missing}` : 'as a table';
+        return await heldDisplay.show(async () => {
+          const outcome = await omniSearch.showAnswer(data, 'table');
+          if ('error' in outcome) throw new Error(outcome.error);
+          return `Showing ${outcome.shownCount} rows ${as} ${where}.`;
+        }, `Will show ${rows.length} rows ${as} ${where}, ${whenAnswered}.`);
+      },
+      showProfile: async (title, subtitle, profile, code) => {
+        const data: AnswerData = { kind: 'profile', title, subtitle, code, ...profile };
+        answers.remember(data, heldDisplay.question);
+        const inTab = `in an editor tab titled "${title}"`;
+        const what = `a flame graph of ${profile.samples} samples (${profile.ms} ms)`;
+        return await heldDisplay.show(async () => {
+          const chart = answerChart(data, 'flameGraph');
+          if (chart) charts.show(chart, chartSource(), heldDisplay.question);
+          return `Showing ${what} ${inTab}.`;
+        }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
+      },
+      showClass: async (className, dictName) => {
+        const where = `${className} in the GemStone Explorer, with its definition open`;
+        return await heldDisplay.show(async () => {
+          const error = await vscode.commands.executeCommand<string | undefined>(
+            'gemstone.explorer.showClassForAssistant',
+            className,
+            dictName,
+          );
+          if (error) throw new Error(error);
+          return `Showing ${where}.`;
+        }, `Will show ${where}, ${whenAnswered}.`);
+      },
+      showMethodHistory: async (className, selector, isMeta, dictName) => {
+        const session = sessionManager.getSelectedSession();
+        if (!session) throw new Error('Log in to GemStone to see a method history.');
+        const label = `${className}${isMeta ? ' class' : ''}>>${selector}`;
+        // Read now, so the answer can say what changed; only the panel waits for the answer.
+        const versions = readMethodHistory(session, className, selector, isMeta, dictName);
+        if (versions.length === 0) {
+          return (
+            `No recorded history for ${label} yet: history is recorded in this stone as ` +
+            'methods are edited in Jasper.'
+          );
+        }
+        const data: AnswerData = {
+          kind: 'table',
+          title: methodHistoryTitle(label),
+          columns: ['Version', 'When', 'By', 'Category', 'Current'],
+          rows: versions.map((v) => ({
+            cells: [
+              String(v.index),
+              v.timeStamp,
+              v.userId,
+              v.category,
+              v.notInHistory ? 'yes, changed outside Jasper' : v.isCurrent ? 'yes' : '',
+            ],
+          })),
+          panel: {
+            kind: 'methodHistory',
+            className,
+            selector,
+            isMeta,
+            dictName,
+            sources: versions.map((v) => v.source),
+          },
+        };
+        answers.remember(data, heldDisplay.question);
+        const found = [
+          `${versions.length} version${versions.length === 1 ? '' : 's'} of ${label}, newest first:`,
+          ...methodHistoryLines(versions),
+        ].join('\n');
+        return await heldDisplay.show(
+          async () =>
+            `${await openMethodHistoryPanel(className, selector, isMeta, dictName)} ${found}`,
+          `Will open the Method History of ${label} ${whenAnswered}. ${found}`,
+        );
+      },
+      showConfiguration: async (filter) => {
+        const session = sessionManager.getSelectedSession();
+        if (!session) throw new Error('Log in to GemStone to see its configuration.');
+        const execute = queries.defaultQueryExecutorUsing(session);
+        const needle = filter?.trim().toLowerCase() ?? '';
+        const params = [
+          ...stoneConfiguration(execute).map((e) => ({ scope: 'Stone', ...e })),
+          ...gemConfiguration(execute).map((e) => ({ scope: 'Gem', ...e })),
+        ].filter((p) => p.key.toLowerCase().includes(needle));
+        if (params.length === 0) return `No stone or gem parameter's name contains "${filter}".`;
+        const data: AnswerData = {
+          kind: 'table',
+          title: configurationTitle(filter),
+          columns: ['Scope', 'Parameter', 'Value'],
+          rows: params.map((p) => ({ cells: [p.scope, p.key, p.value] })),
+          panel: { kind: 'configuration', filter },
+        };
+        answers.remember(data, heldDisplay.question);
+        const found = [
+          `${params.length} parameter${params.length === 1 ? '' : 's'}:`,
+          ...params.map((p) => `- ${p.scope} ${p.key} = ${p.value}`),
+        ].join('\n');
+        const which = filter ? `, showing the parameters named like "${filter}"` : '';
+        return await heldDisplay.show(async () => {
+          await openConfigurationPanel(filter);
+          return `Opened the Session Configuration panel${which}. ${found}`;
+        }, `Will open the Session Configuration panel${which} ${whenAnswered}. ${found}`);
+      },
+      showExample: async (className, code) => {
+        const where = `a new Workspace, "${className} example"`;
+        return await heldDisplay.show(async () => {
+          await openExampleWorkspace(className, code, heldDisplay.question);
+          return `Opened the example in ${where}.`;
+        }, `Will open the example in ${where}, ${whenAnswered}.`);
+      },
+      maxMethods: () =>
+        readOmniConfig(vscode.workspace.getConfiguration('gemstone.omniSearch')).maxServerScan,
+    };
     const mcpSocketServer = new McpSocketServer({
       getSession: () => sessionManager.getSelectedSession(),
       onTransactionStateMayHaveMoved: (id) => sessionManager.refreshTransactionState(id),
+      ui: mcpUi,
       getSessionLabel: () => {
         const session = sessionManager.getSelectedSession();
         return session ? `${loginLabel(session.login)} (id ${session.id})` : undefined;
@@ -3823,6 +4141,16 @@ export function activate(context: vscode.ExtensionContext) {
       workspaceName: vscode.workspace.name,
       workspaceFile: vscode.workspace.workspaceFile?.fsPath,
     });
+    // The Assistant's own connection, where what commits or deletes waits for approval:
+    // see assistant/assistantGuard.ts.
+    const assistantMcpServer = new McpSocketServer({
+      getSession: () => sessionManager.getSelectedSession(),
+      onTransactionStateMayHaveMoved: (id) => sessionManager.refreshTransactionState(id),
+      ui: mcpUi,
+      socketPath: assistantSocketPath(),
+      assistant: { askApproval: (items) => AssistantPanel.askApproval(items) },
+    });
+    let assistantMcpStarted: Promise<boolean> | undefined;
     const registerDesktop = readMcpSetting<boolean>('registerWithClaudeDesktop', true);
 
     // Write the well-known configs unconditionally — they point at the fixed
@@ -3933,6 +4261,7 @@ export function activate(context: vscode.ExtensionContext) {
       httpServer = new McpHttpServer({
         getSession: () => sessionManager.getSelectedSession(),
         onTransactionStateMayHaveMoved: (id) => sessionManager.refreshTransactionState(id),
+        ui: mcpUi,
         port: httpPort,
         tls: { cert: tls.cert, key: tls.key },
       });
@@ -4037,6 +4366,45 @@ export function activate(context: vscode.ExtensionContext) {
         await vscode.env.clipboard.writeText(socketPath);
         vscode.window.showInformationMessage(`Copied MCP socket path: ${socketPath}`);
       }),
+      vscode.commands.registerCommand('jasper.openAssistant', () => {
+        void showAssistantResultsTab();
+        AssistantPanel.show(assistantDeps());
+      }),
+      vscode.commands.registerCommand('jasper.copyAssistantLog', async () => {
+        const text = AssistantPanel.logMarkdown();
+        if (!text)
+          return void vscode.window.showInformationMessage(
+            'The Jasper Assistant has no conversation to copy.',
+          );
+        await vscode.env.clipboard.writeText(text);
+        void vscode.window.showInformationMessage('Copied the Jasper Assistant conversation.');
+      }),
+      vscode.commands.registerCommand('jasper.saveAssistantLog', async () => {
+        const text = AssistantPanel.logMarkdown();
+        if (!text)
+          return void vscode.window.showInformationMessage(
+            'The Jasper Assistant has no conversation to save.',
+          );
+        const uri = await vscode.window.showSaveDialog({
+          filters: { Markdown: ['md'] },
+          saveLabel: 'Save Log',
+          title: 'Save the Jasper Assistant conversation',
+        });
+        if (!uri) return;
+        try {
+          await vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(text));
+        } catch (err) {
+          void vscode.window.showErrorMessage(
+            `Could not save the conversation: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }),
+      vscode.commands.registerCommand(ASK_ABOUT_COMMAND, (about: AskAbout) =>
+        AssistantPanel.askAbout(assistantDeps(), about),
+      ),
+      vscode.commands.registerCommand(EDIT_PROMPT_COMMAND, (prompt: string) =>
+        AssistantPanel.draft(assistantDeps(), prompt),
+      ),
       vscode.commands.registerCommand('jasper.installMcpTlsCertificate', async () => {
         if (!certPathForTrust) {
           vscode.window.showWarningMessage(
@@ -4069,6 +4437,7 @@ export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push({
       dispose: () => {
         void mcpSocketServer.dispose();
+        void assistantMcpServer.dispose();
         if (httpServer) void httpServer.dispose();
       },
     });

@@ -584,6 +584,11 @@
           "id": "gemstoneOmniSearchPanel",
           "title": "GemStone Search",
           "icon": "$(search)"
+        },
+        {
+          "id": "jasperAssistantResultsPanel",
+          "title": "Assistant Results",
+          "icon": "$(list-tree)"
         }
       ]
     },
@@ -595,6 +600,15 @@
           "contextualTitle": "GemStone Search",
           "type": "webview",
           "when": "gemstone.hasActiveSession || gemstone.settingsSearchShown"
+        }
+      ],
+      "jasperAssistantResultsPanel": [
+        {
+          "id": "jasperAssistantResultsView",
+          "name": "Assistant Results",
+          "contextualTitle": "Jasper Assistant Results",
+          "type": "webview",
+          "when": "gemstone.hasActiveSession && jasper.assistantStarted"
         }
       ],
       "gemstoneExplorer": [
@@ -889,6 +903,23 @@
         "command": "jasper.copyMcpSocketPath",
         "title": "Copy MCP Socket Path",
         "category": "GemStone"
+      },
+      {
+        "command": "jasper.openAssistant",
+        "title": "Open Jasper Assistant (Experimental)",
+        "category": "GemStone"
+      },
+      {
+        "command": "jasper.copyAssistantLog",
+        "title": "Copy Jasper Assistant Log",
+        "category": "GemStone",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "jasper.saveAssistantLog",
+        "title": "Save Jasper Assistant Log…",
+        "category": "GemStone",
+        "icon": "$(save)"
       },
       {
         "command": "jasper.installMcpTlsCertificate",
@@ -1286,6 +1317,12 @@
         "title": "Refresh GemStone Search from the Stone",
         "category": "GemStone",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "gemstone.assistantResults.clear",
+        "title": "Clear Assistant Results",
+        "category": "GemStone",
+        "icon": "$(clear-all)"
       },
       {
         "command": "gemstone.search.fromSearchView",
@@ -2795,6 +2832,22 @@
           "when": "jasper.mcpAvailable"
         },
         {
+          "command": "jasper.openAssistant",
+          "when": "jasper.mcpAvailable"
+        },
+        {
+          "command": "gemstone.assistantResults.clear",
+          "when": "jasper.assistantStarted"
+        },
+        {
+          "command": "jasper.copyAssistantLog",
+          "when": "jasper.mcpAvailable && jasper.assistantStarted"
+        },
+        {
+          "command": "jasper.saveAssistantLog",
+          "when": "jasper.mcpAvailable && jasper.assistantStarted"
+        },
+        {
           "command": "jasper.installMcpTlsCertificate",
           "when": "jasper.mcpAvailable"
         },
@@ -2851,6 +2904,11 @@
         {
           "command": "gemstone.search.refresh",
           "when": "view == gemstoneOmniSearchView",
+          "group": "navigation@0"
+        },
+        {
+          "command": "gemstone.assistantResults.clear",
+          "when": "view == jasperAssistantResultsView",
           "group": "navigation@0"
         },
         {
@@ -3679,6 +3737,16 @@
         }
       ],
       "editor/title": [
+        {
+          "command": "jasper.copyAssistantLog",
+          "when": "activeWebviewPanelId == 'jasperAssistant'",
+          "group": "navigation@0"
+        },
+        {
+          "command": "jasper.saveAssistantLog",
+          "when": "activeWebviewPanelId == 'jasperAssistant'",
+          "group": "navigation@1"
+        },
         {
           "command": "gemstone.methodHistoryFromEditor",
           "when": "gemstone.methodEditorActive",

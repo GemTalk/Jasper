@@ -1,0 +1,731 @@
+import { describe, expect, it } from 'vitest';
+import {
+  AnswerData,
+  AnswerStore,
+  answerClasses,
+  answerSteps,
+  answerBars,
+  answerChart,
+  answerLine,
+  answerTimeline,
+  answerMethods,
+  hotMethods,
+  answerTable,
+  CHART_SERIES_LIMIT,
+  answerText,
+  defaultFormat,
+  formatMenu,
+  needsAssistant,
+  TEXT_TABLE_ROWS,
+} from '../answerFormats';
+import type { MethodSearchResult } from '../../queries/methodSearch';
+
+function method(className: string, selector: string, isMeta = false): MethodSearchResult {
+  return { dictName: 'UserGlobals', className, isMeta, selector, category: 'x', environmentId: 0 };
+}
+
+const methods: AnswerData = {
+  kind: 'methods',
+  title: 'Lending',
+  methods: [
+    method('Library', 'lend:to:'),
+    method('Book', 'isOnLoan'),
+    method('Library', 'new', true),
+  ],
+  notes: new Map([['Library>>lend:to:', { text: 'no senders in Library', tip: 'tip' }]]),
+};
+const trail: AnswerData = {
+  kind: 'trail',
+  title: 'How lending works',
+  steps: [
+    { method: method('Library', 'lend:to:'), note: 'checks the book is in' },
+    { method: method('Book', 'isOnLoan'), note: 'asks the book', depth: 1 },
+  ],
+};
+
+describe('the formats an answer is offered in', () => {
+  it('shows each kind of answer first in the format that fits it best', () => {
+    const classes: AnswerData = { kind: 'classes', title: 'C', classes: [] };
+
+    const firsts = [methods, trail, classes, { ...classes, methods: [] }].map(defaultFormat);
+
+    expect(firsts).toEqual(['list', 'trail', 'list', 'byClass']);
+  });
+
+  it('offers every format for every kind of answer, between its buttons and More…', () => {
+    const { methodHistory, configuration, ...ordinary } = formatMenu();
+
+    const counts = Object.values(ordinary).map((m) => m.suggested.length + m.more.length);
+    const menu = formatMenu();
+
+    expect(new Set(counts)).toEqual(new Set([10]));
+    expect([methodHistory, configuration].map((m) => m.suggested.length + m.more.length)).toEqual([
+      11, 11,
+    ]);
+    expect(menu.methods.more.map((f) => f.label)).toEqual([
+      'Steps',
+      'Table',
+      'Bar Chart',
+      'Line Chart',
+      'Flame Graph',
+      'Timeline',
+    ]);
+  });
+});
+
+describe('an answer read from a Jasper panel', () => {
+  const history: AnswerData = {
+    kind: 'table',
+    title: 'History of OrderLine>>total',
+    columns: ['Version', 'When', 'By', 'Category', 'Current'],
+    rows: [
+      { cells: ['2', '2026-12-02T10:11:12', 'Ann', 'accessing', 'yes'] },
+      { cells: ['1', '2026-11-30T09:00:00', 'Bo', 'accessing', ''] },
+    ],
+    panel: {
+      kind: 'methodHistory',
+      className: 'OrderLine',
+      selector: 'total',
+      isMeta: false,
+      sources: ['total\n  ^ 2', 'total\n  ^ 1'],
+    },
+  };
+  const settings: AnswerData = {
+    kind: 'table',
+    title: 'Configuration: Cache',
+    columns: ['Scope', 'Parameter', 'Value'],
+    rows: [{ cells: ['Stone', 'SHR_PAGE_CACHE_SIZE_KB', '75000'] }],
+    panel: { kind: 'configuration', filter: 'Cache' },
+  };
+
+  it('opens in its panel first, with Text in Chat and Table beside it', () => {
+    const menu = formatMenu();
+
+    expect([defaultFormat(history), defaultFormat(settings)]).toEqual([
+      'historyPanel',
+      'configPanel',
+    ]);
+    expect(menu.methodHistory.suggested.map((f) => f.label)).toEqual([
+      'Method History',
+      'Text in Chat',
+      'Table',
+    ]);
+    expect(menu.configuration.suggested.map((f) => f.label)).toEqual([
+      'Configuration',
+      'Table',
+      'Text in Chat',
+    ]);
+  });
+
+  it('offers a panel only to an answer read from it', () => {
+    const offered = Object.values(formatMenu()).flatMap((m) =>
+      [...m.suggested, ...m.more].map((f) => f.id),
+    );
+
+    expect(offered.filter((f) => f === 'historyPanel')).toHaveLength(1);
+    expect(needsAssistant(history, 'historyPanel')).toBe(false);
+    expect(needsAssistant(history, 'configPanel')).toBe(true);
+    expect(needsAssistant(settings, 'configPanel')).toBe(false);
+  });
+
+  it("writes a method's versions into the chat, each with its source", () => {
+    const text = answerText(history);
+
+    expect(text).toContain(
+      '**Version: 2 · When: 2026-12-02T10:11:12 · By: Ann · Category: accessing · Current: yes**\n' +
+        '```smalltalk\ntotal\n  ^ 2\n```',
+    );
+    expect(text).toContain('```smalltalk\ntotal\n  ^ 1\n```');
+  });
+
+  it('writes settings into the chat as a table', () => {
+    expect(answerText(settings)).toContain('| Stone | SHR_PAGE_CACHE_SIZE_KB | 75000 |');
+  });
+});
+
+describe('an answer shown another way', () => {
+  it('groups methods under the classes they are in, in the order first met', () => {
+    const classes = answerClasses(methods);
+
+    expect(classes.map((c) => c.className)).toEqual(['Library', 'Book']);
+  });
+
+  it('turns a list into steps, keeping each method’s note', () => {
+    const steps = answerSteps(methods);
+
+    expect(steps.map((s) => s.note)).toEqual(['no senders in Library', '', '']);
+  });
+
+  it('writes a trail out with its notes, each method a link, a sent method indented', () => {
+    const text = answerText(trail);
+
+    expect(text).toBe(
+      '**How lending works**\n\n' +
+        '1. `Library>>lend:to:` — checks the book is in\n' +
+        '   2. `Book>>isOnLoan` — asks the book',
+    );
+  });
+
+  it('writes class-side methods as the chat links them', () => {
+    const text = answerText(methods);
+
+    expect(text).toContain('3. `Library class>>new`');
+  });
+});
+
+describe('the answers kept for Show Answer As', () => {
+  it('finds the newest answer with a title', () => {
+    const store = new AnswerStore();
+    store.remember(methods);
+    store.remember({ ...trail, title: 'Lending' });
+
+    const found = store.get('Lending');
+
+    expect(found?.kind).toBe('trail');
+  });
+
+  it('forgets the oldest answers past its limit', () => {
+    const store = new AnswerStore(2);
+
+    for (const title of ['a', 'b', 'c']) store.remember({ ...methods, title });
+
+    expect(['a', 'b', 'c'].map((t) => store.get(t) !== undefined)).toEqual([false, true, true]);
+  });
+
+  it('keeps the prompt each answer answered, for showing it again', () => {
+    const store = new AnswerStore();
+    store.remember(methods, 'Which methods lend a book?');
+    store.remember({ ...trail, title: 'Returning' });
+
+    const prompts = ['Lending', 'Returning'].map((t) => store.promptFor(t));
+
+    expect(prompts).toEqual(['Which methods lend a book?', undefined]);
+  });
+});
+
+describe('a hierarchy the assistant showed', () => {
+  const g = (className: string) => ({ dictIndex: 2, dictName: 'Globals', className });
+  const hierarchy: AnswerData = {
+    kind: 'classes',
+    title: 'Hierarchy of Dictionary',
+    classes: [g('Dictionary')],
+    chains: [[g('Object'), g('Collection'), g('Dictionary')]],
+  };
+
+  it('shows first as a hierarchy', () => {
+    expect(defaultFormat(hierarchy)).toBe('hierarchy');
+  });
+
+  it('writes out as an indented tree from Object, the classes asked about in bold', () => {
+    const text = answerText(hierarchy);
+
+    expect(text).toContain('- Object\n   - Collection\n      - **Dictionary**');
+  });
+});
+
+describe('a table', () => {
+  const sizes: AnswerData = {
+    kind: 'table',
+    title: 'Method sizes',
+    columns: ['Method', 'Bytes'],
+    rows: [
+      {
+        cells: ['Library>>lend:to:', '120'],
+        opens: { kind: 'method', method: method('Library', 'lend:to:') },
+      },
+      { cells: ['a | b', '7'] },
+    ],
+  };
+
+  it('shows first as a table', () => {
+    expect(defaultFormat(sizes)).toBe('table');
+  });
+
+  it('is made from a list of methods, a row each, with their notes', () => {
+    const { columns, rows } = answerTable(methods);
+
+    expect(columns).toEqual(['Class', 'Selector', 'Category', 'Dictionary', 'Note']);
+    expect(rows.map((r) => r.cells[0])).toEqual(['Library', 'Book', 'Library class']);
+    expect(rows[0].cells[4]).toBe('no senders in Library');
+    expect(rows.every((r) => r.opens?.kind === 'method')).toBe(true);
+  });
+
+  it('is made from a hierarchy with each class’s superclass', () => {
+    const hierarchy: AnswerData = {
+      kind: 'classes',
+      title: 'H',
+      classes: [{ dictIndex: 1, dictName: 'Globals', className: 'Set' }],
+      chains: [
+        [
+          { dictIndex: 1, dictName: 'Globals', className: 'Collection' },
+          { dictIndex: 1, dictName: 'Globals', className: 'Set' },
+        ],
+      ],
+    };
+
+    const { columns, rows } = answerTable(hierarchy);
+
+    expect(columns).toEqual(['Class', 'Dictionary', 'Superclass']);
+    expect(rows[0].cells).toEqual(['Set', 'Globals', 'Collection']);
+  });
+
+  it('is made from steps, numbered, each with its note', () => {
+    expect(answerTable(trail).rows.map((r) => r.cells)).toEqual([
+      ['1', 'Library>>lend:to:', 'checks the book is in'],
+      ['2', 'Book>>isOnLoan', 'asks the book'],
+    ]);
+  });
+
+  it('shows as a list from the methods its rows open, and asks the assistant when they open none', () => {
+    const opensNothing: AnswerData = { ...sizes, rows: [{ cells: ['x'] }] };
+
+    expect(needsAssistant(sizes, 'list')).toBe(false);
+    expect(needsAssistant(sizes, 'trail')).toBe(false);
+    expect(needsAssistant(opensNothing, 'list')).toBe(true);
+    expect(needsAssistant(opensNothing, 'trail')).toBe(true);
+    expect(needsAssistant(opensNothing, 'text')).toBe(false);
+  });
+
+  it('writes out as a Markdown table, a bar in a cell kept from ending it', () => {
+    expect(answerText(sizes).split('\n')).toEqual([
+      '**Method sizes**',
+      '',
+      '| Method | Bytes |',
+      '| --- | --- |',
+      '| Library>>lend:to: | 120 |',
+      '| a \\| b | 7 |',
+    ]);
+  });
+
+  it('keeps a cell that holds line breaks on its row', () => {
+    const printed: AnswerData = {
+      ...sizes,
+      rows: [{ cells: ['an Order\n  total: 3\r\n  lines: 2', '9'] }],
+    };
+
+    expect(answerText(printed).split('\n').at(-1)).toBe('| an Order   total: 3   lines: 2 | 9 |');
+  });
+
+  it('writes out only so many rows in the chat, and says how many more there are', () => {
+    const long: AnswerData = {
+      ...sizes,
+      rows: Array.from({ length: TEXT_TABLE_ROWS + 5 }, (_, i) => ({ cells: [String(i), ''] })),
+    };
+
+    expect(answerText(long)).toMatch(/…and 5 more rows\.$/);
+  });
+});
+
+describe('a bar chart', () => {
+  it('names the bars by the first column when every column holds numbers', () => {
+    const locks: AnswerData = {
+      kind: 'table',
+      title: 'Locks per session',
+      columns: ['Session', 'Locks'],
+      rows: [{ cells: ['3', '12'] }, { cells: ['7', '4'] }],
+    };
+
+    const chart = answerBars(locks)!;
+
+    expect(chart.labelColumn).toBe('Session');
+    expect(chart.series).toEqual(['Locks']);
+    expect(chart.rows.map((r) => [r.label, r.values])).toEqual([
+      ['3', [12]],
+      ['7', [4]],
+    ]);
+  });
+
+  const sides: AnswerData = {
+    kind: 'table',
+    title: 'Methods per class',
+    columns: ['Class', 'Instance side', 'Class side', 'Total'],
+    rows: [{ cells: ['Set', '30', '2', '32'] }, { cells: ['Bag', '1,200', '5', '1,205'] }],
+    chart: 'bar',
+    subtitle: 'Methods each class defines',
+    orientation: 'horizontal',
+  };
+
+  it('shows first as a bar chart when the assistant asked for one', () => {
+    expect(defaultFormat(sides)).toBe('barChart');
+    expect(defaultFormat({ ...sides, chart: undefined })).toBe('table');
+  });
+
+  it('stacks each column of numbers in a bar labelled by the first column of text, leaving out the total', () => {
+    const chart = answerBars(sides)!;
+
+    expect([chart.labelColumn, chart.series]).toEqual(['Class', ['Instance side', 'Class side']]);
+    expect(chart.rows.map((r) => [r.label, r.values])).toEqual([
+      ['Set', [30, 2]],
+      ['Bag', [1200, 5]],
+    ]);
+    expect([chart.subtitle, chart.orientation]).toEqual([
+      'Methods each class defines',
+      'horizontal',
+    ]);
+  });
+
+  it('knows a column is a total by its numbers, whatever it is called', () => {
+    const renamed: AnswerData = {
+      ...sides,
+      columns: ['Class', 'Instance side', 'Class side', 'All of them'],
+    };
+    const sumless: AnswerData = {
+      ...sides,
+      columns: ['Class', 'A', 'B', 'C'],
+      rows: [{ cells: ['Set', '1', '2', '4'] }],
+    };
+
+    expect(answerBars(renamed)!.series).toEqual(['Instance side', 'Class side']);
+    expect(answerBars(sumless)!.series).toEqual(['A', 'B', 'C']);
+  });
+
+  it(`adds the series past ${CHART_SERIES_LIMIT} together as Other`, () => {
+    const names = Array.from({ length: 10 }, (_, i) => `S${i + 1}`);
+    const wide: AnswerData = {
+      kind: 'table',
+      title: 'W',
+      columns: ['Name', ...names],
+      rows: [{ cells: ['x', ...names.map((_, i) => String(i + 1))] }],
+    };
+
+    const chart = answerBars(wide)!;
+
+    expect(chart.series).toHaveLength(CHART_SERIES_LIMIT);
+    expect(chart.series.at(-1)).toBe('Other');
+    expect(chart.rows[0].values.at(-1)).toBe(8 + 9 + 10);
+  });
+
+  it('counts an answer’s methods by class, a segment for each side, largest first', () => {
+    const chart = answerBars(methods)!;
+
+    expect(chart.series).toEqual(['Instance side', 'Class side']);
+    expect(chart.rows.map((r) => [r.label, r.values])).toEqual([
+      ['Library', [1, 1]],
+      ['Book', [1, 0]],
+    ]);
+    expect(chart.rows[0].opens).toMatchObject({ kind: 'class' });
+  });
+
+  it('asks the assistant when there is nothing to count', () => {
+    const words: AnswerData = { ...sides, rows: [{ cells: ['Set', 'many', 'lots', 'all'] }] };
+    const classesAlone: AnswerData = { kind: 'classes', title: 'C', classes: [] };
+
+    expect(needsAssistant(sides, 'barChart')).toBe(false);
+    expect(needsAssistant(words, 'barChart')).toBe(true);
+    expect(needsAssistant(classesAlone, 'barChart')).toBe(true);
+  });
+});
+
+describe('a line chart', () => {
+  const timings: AnswerData = {
+    kind: 'table',
+    title: 'Time to add',
+    columns: ['Elements', 'Set', 'Bag'],
+    rows: [
+      { cells: ['10,000', '12', '7'] },
+      { cells: ['1,000', '1', ''] },
+      { cells: ['5,000', '6', '3'] },
+    ],
+    chart: 'line',
+  };
+
+  it('shows first as a line chart when the assistant asked for one', () => {
+    expect(defaultFormat(timings)).toBe('lineChart');
+  });
+
+  it('draws a line for each column of numbers across the first column, in order of its numbers', () => {
+    const chart = answerLine(timings)!;
+
+    expect([chart.xColumn, chart.xKind, chart.series]).toEqual([
+      'Elements',
+      'number',
+      ['Set', 'Bag'],
+    ]);
+    expect(chart.rows.map((r) => [r.x, r.values])).toEqual([
+      [1000, [1, null]],
+      [5000, [6, 3]],
+      [10000, [12, 7]],
+    ]);
+  });
+
+  it('reads times as a stone prints them, microseconds and all', () => {
+    const sampled: AnswerData = {
+      ...timings,
+      columns: ['Time', 'Sessions'],
+      rows: [
+        { cells: ['2026-12-01T15:10:01.000123-08:00', '4'] },
+        { cells: ['2026-12-01T15:10:00.000123-08:00', '3'] },
+      ],
+    };
+
+    const chart = answerLine(sampled)!;
+
+    expect(chart.xKind).toBe('time');
+    expect(chart.rows.map((r) => r.values[0])).toEqual([3, 4]);
+    expect(chart.rows[1].x! - chart.rows[0].x!).toBe(1000);
+  });
+
+  it('keeps labels on the x axis in the order given', () => {
+    const steps: AnswerData = {
+      ...timings,
+      rows: [
+        { cells: ['small', '1', '1'] },
+        { cells: ['large', '9', '5'] },
+        { cells: ['medium', '4', '2'] },
+      ],
+    };
+
+    const chart = answerLine(steps)!;
+
+    expect([chart.xKind, chart.rows.map((r) => r.label)]).toEqual([
+      'label',
+      ['small', 'large', 'medium'],
+    ]);
+  });
+
+  it('asks the assistant for anything but a table of numbers', () => {
+    const words: AnswerData = { ...timings, rows: [{ cells: ['x', 'many', 'few'] }] };
+
+    expect(needsAssistant(timings, 'lineChart')).toBe(false);
+    expect(needsAssistant(words, 'lineChart')).toBe(true);
+    expect(needsAssistant(methods, 'lineChart')).toBe(true);
+  });
+});
+
+describe('a profile', () => {
+  const node = (
+    depth: number,
+    total: number,
+    self: number,
+    className: string,
+    selector: string,
+  ) => ({
+    depth,
+    total,
+    self,
+    className,
+    isMeta: false,
+    selector,
+    block: false,
+    receiver: '',
+    method: {
+      dictName: 'Globals',
+      className,
+      isMeta: false,
+      selector,
+      category: 'x',
+      environmentId: 0,
+    },
+  });
+  const profile: AnswerData = {
+    kind: 'profile',
+    title: 'Filling a Set',
+    samples: 100,
+    ms: 50,
+    nodes: [
+      { ...node(0, 100, 10, '', ''), method: undefined },
+      node(1, 60, 20, 'Set', 'add:'),
+      node(2, 40, 15, 'Set', 'rehash'),
+      node(3, 25, 25, 'Set', 'add:'),
+      node(1, 30, 30, 'SmallInteger', 'printString'),
+    ],
+  };
+
+  it('shows first as a flame graph, and only a profile can be one', () => {
+    expect(defaultFormat(profile)).toBe('flameGraph');
+    expect(needsAssistant(profile, 'flameGraph')).toBe(false);
+    expect(needsAssistant(methods, 'flameGraph')).toBe(true);
+  });
+
+  it('adds up each method’s own time on every path, counting a recursive call once in its total', () => {
+    const add = hotMethods(profile).find((h) => h.name === 'Set>>add:')!;
+
+    expect([add.self, add.total]).toEqual([45, 60]);
+    expect(hotMethods(profile)[0].name).toBe('Set>>add:');
+  });
+
+  it('lists its methods busiest first, each with its share of the time as a note', () => {
+    const { methods: found, notes } = answerMethods(profile);
+
+    expect(found.map((m) => m.selector)).toEqual(['add:', 'printString', 'rehash']);
+    expect(notes?.get('Set>>add:')?.text).toBe('45.0% self, 60.0% total');
+  });
+
+  it('is a table of methods with their shares, each opening its method', () => {
+    const { columns, rows } = answerTable(profile);
+
+    expect(columns).toEqual(['Method', 'Self %', 'Total %']);
+    expect(rows[0].cells).toEqual(['Set>>add:', '45.0', '60.0']);
+    expect(rows[0].opens).toMatchObject({ kind: 'method' });
+  });
+
+  it('draws its tree as a flame graph, naming each frame', () => {
+    const chart = answerChart(profile, 'flameGraph');
+
+    expect(chart?.type).toBe('flame');
+    expect(chart?.type === 'flame' && chart.nodes.map((n) => n.name)).toEqual([
+      'the profiled code',
+      'Set>>add:',
+      'Set>>rehash',
+      'Set>>add:',
+      'SmallInteger>>printString',
+    ]);
+  });
+});
+
+describe('a timeline', () => {
+  const locks: AnswerData = {
+    kind: 'table',
+    title: 'Who held which lock',
+    columns: ['Session', 'Event', 'Start', 'End', 'Object'],
+    rows: [
+      {
+        cells: [
+          'Session 4',
+          'write lock',
+          '2026-12-02T16:20:00.000000-08:00',
+          '2026-12-02T16:20:06.500000-08:00',
+          'anOrder',
+        ],
+      },
+      {
+        cells: [
+          'Session 7',
+          'waiting',
+          '2026-12-02T16:20:02.000000-08:00',
+          '2026-12-02T16:20:06.500000-08:00',
+          'anOrder',
+        ],
+      },
+      { cells: ['Session 7', 'failed commit', '2026-12-02T16:20:12.400000-08:00', '', ''] },
+      {
+        cells: [
+          'Session 4',
+          'waiting',
+          '2026-12-02T16:20:08.000000-08:00',
+          '2026-12-02T16:20:07.000000-08:00',
+          '',
+        ],
+      },
+    ],
+    chart: 'timeline',
+  };
+
+  it('shows first as a timeline when the assistant asked for one, then as a table', () => {
+    expect(defaultFormat(locks)).toBe('timeline');
+    expect(formatMenu().timeline.suggested.map((f) => f.id)).toEqual(['timeline', 'table', 'text']);
+  });
+
+  it('puts each row in its lane, in the order the lanes first appear, coloured by its kind', () => {
+    const chart = answerTimeline(locks)!;
+
+    expect([chart.laneColumn, chart.timeKind, chart.lanes]).toEqual([
+      'Session',
+      'time',
+      ['Session 4', 'Session 7'],
+    ]);
+    expect(chart.series).toEqual(['write lock', 'waiting', 'failed commit']);
+    expect(chart.events.map((e) => [e.lane, e.series])).toEqual([
+      [0, 0],
+      [1, 1],
+      [1, 2],
+      [0, 1],
+    ]);
+  });
+
+  it('spans an event from its start to its end, and keeps its other cells for the tooltip', () => {
+    const [lock] = answerTimeline(locks)!.events;
+
+    expect(lock.end! - lock.start).toBe(6500);
+    expect(lock.details).toEqual([['Object', 'anOrder']]);
+  });
+
+  it('makes a moment of a row with no end, or an end before its start', () => {
+    const events = answerTimeline(locks)!.events;
+
+    expect([events[2].end, events[3].end]).toEqual([undefined, undefined]);
+  });
+
+  it('makes a moment of a row whose end is its start, not a span of no time', () => {
+    const same: AnswerData = {
+      kind: 'table',
+      title: 'Sessions',
+      columns: ['Session', 'User', 'Logged in', 'Last commit'],
+      rows: [
+        {
+          cells: [
+            '5',
+            'DataCurator',
+            '2026-12-01T15:23:19.000000-08:00',
+            '2026-12-01T15:23:19.000000-08:00',
+          ],
+        },
+      ],
+    };
+
+    expect(answerTimeline(same)!.events[0].end).toBeUndefined();
+  });
+
+  it('places plain numbers in the unit their heading names', () => {
+    const run: AnswerData = {
+      kind: 'table',
+      title: 'Phases',
+      columns: ['Phase', 'Step', 'Start (ms)', 'End (ms)'],
+      rows: [{ cells: ['load', 'read', '0', '1,200'] }],
+    };
+
+    const chart = answerTimeline(run)!;
+
+    expect([chart.timeKind, chart.unit, chart.events[0].end]).toEqual(['number', 'ms', 1200]);
+  });
+
+  it('finds the times in any table, with its first other columns as lane and label', () => {
+    const sessions: AnswerData = {
+      kind: 'table',
+      title: 'Sessions',
+      columns: ['Login', 'User', 'Last commit', 'Host'],
+      rows: [
+        {
+          cells: ['2026-12-02T09:00:00-08:00', 'DataCurator', '2026-12-02T10:00:00-08:00', 'thor'],
+        },
+      ],
+    };
+
+    const chart = answerTimeline(sessions)!;
+
+    expect([
+      chart.lanes,
+      chart.events[0].label,
+      chart.events[0].end! - chart.events[0].start,
+    ]).toEqual([['DataCurator'], 'thor', 3600000]);
+  });
+
+  it('colours by lane when there are too many kinds of event to tell apart', () => {
+    const tests: AnswerData = {
+      kind: 'table',
+      title: 'Tests',
+      columns: ['Class', 'Test', 'Start (ms)', 'End (ms)'],
+      rows: Array.from({ length: CHART_SERIES_LIMIT + 1 }, (_, i) => ({
+        cells: [i % 2 ? 'SetTest' : 'BagTest', `test${i}`, String(i * 10), String(i * 10 + 5)],
+      })),
+    };
+
+    const chart = answerTimeline(tests)!;
+
+    expect(chart.series).toEqual(['BagTest', 'SetTest']);
+    expect(chart.events[1].series).toBe(1);
+  });
+
+  it('is not offered for a table with no times, and asks the assistant instead', () => {
+    const counts: AnswerData = {
+      kind: 'table',
+      title: 'Counts',
+      columns: ['Class', 'Instances'],
+      rows: [{ cells: ['Set', '12'] }],
+    };
+
+    expect(answerTimeline(counts)).toBeUndefined();
+    expect(needsAssistant(counts, 'timeline')).toBe(true);
+    expect(needsAssistant(locks, 'timeline')).toBe(false);
+  });
+});

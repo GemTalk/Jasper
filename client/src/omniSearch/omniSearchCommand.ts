@@ -42,6 +42,7 @@ import { focusGemStoneExplorer } from '../explorerContainer';
 import { buildMethodUri } from '../gemstoneFileSystemProvider';
 import { readOmniConfig } from './omniConfig';
 import { OMNI_OPEN_KEY_HINT } from './omniSearchShared';
+import { AssistantResultsView, ASSISTANT_RESULTS_VIEW_ID } from './assistantResultsView';
 import { OmniProvider, OmniResult, RegexSearchOutcome, RegexSearchRunner } from './omniTypes';
 import { RegexPatternError, searchMethodSourceRegexAsync } from '../queries/regexSourceSearch';
 import { NbCancelledError, stoppedRunHolds } from '../nbRunner';
@@ -627,6 +628,17 @@ export interface OmniSearchRegistration extends vscode.Disposable {
    *  cached corpus. No `dictName` — the class is gone, so there is no dictionary left to name. */
   notifyClassRemoved(sessionId: number, className: string): void;
   notifySessionSynced(sessionId: number): void;
+  /** Run a regex source search in the docked view; see OmniSearchViewProvider.showRegexSearch. */
+  showRegexSearch: OmniSearchViewProvider['showRegexSearch'];
+  /** Show what an Assistant list tool found in the Assistant Results view; see
+   *  OmniSearchViewProvider.showAnswer. */
+  showAnswer: OmniSearchViewProvider['showAnswer'];
+  /** Open the class or method a chart's bar stands for; see OmniSearchViewProvider. */
+  openAnswerRow: OmniSearchViewProvider['openAnswerRow'];
+  /** Where Assistant Results learns the question each list answers; see AssistantResultsView. */
+  setQuestionSource: AssistantResultsView['setQuestionSource'];
+  /** Bring a list's tab to the front in Assistant Results; see AssistantResultsView. */
+  selectAnswerTab: AssistantResultsView['selectByTitle'];
 }
 
 export function registerOmniSearch(
@@ -635,9 +647,11 @@ export function registerOmniSearch(
 ): OmniSearchRegistration {
   // The bottom-panel view provider is registered up-front (before any session) and resolves its
   // session lazily; the command reveals it when `ui: "panel"` is selected.
+  const assistantResults = new AssistantResultsView();
   const viewProvider = new OmniSearchViewProvider(
     buildViewContextResolver(sessionManager),
     buildLoggedOutContext,
+    assistantResults,
   );
 
   // A commit or abort, or a session freeing up after a run refused its corpus loads.
@@ -736,6 +750,12 @@ export function registerOmniSearch(
     vscode.window.registerWebviewViewProvider(OMNI_VIEW_ID, viewProvider, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
+    vscode.window.registerWebviewViewProvider(ASSISTANT_RESULTS_VIEW_ID, assistantResults, {
+      webviewOptions: { retainContextWhenHidden: true },
+    }),
+    vscode.commands.registerCommand('gemstone.assistantResults.clear', () =>
+      assistantResults.clear(),
+    ),
     // Only the gem and Search in GemStone pass text; the keybinding and the palette pass nothing.
     vscode.commands.registerCommand('gemstone.search', (seed?: unknown) =>
       runOmniSearch(sessionManager, viewProvider, typeof seed === 'string' ? seed : undefined),
@@ -816,6 +836,12 @@ export function registerOmniSearch(
     // A removal reuses the compile fold: the provider re-looks-up the name, the lookup comes back
     // empty, and the entry drops out — no full corpus re-enumeration for a delete.
     notifyClassRemoved: (sessionId, className) => foldClassChange(sessionId, className),
+    showRegexSearch: (pattern) => viewProvider.showRegexSearch(pattern),
+    // Spread, not named: a parameter added later then cannot be dropped here unnoticed.
+    showAnswer: (...args) => viewProvider.showAnswer(...args),
+    openAnswerRow: (...args) => viewProvider.openAnswerRow(...args),
+    setQuestionSource: (...args) => assistantResults.setQuestionSource(...args),
+    selectAnswerTab: (...args) => assistantResults.selectByTitle(...args),
     notifySessionSynced: resync,
   };
 }

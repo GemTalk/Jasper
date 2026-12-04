@@ -1,0 +1,810 @@
+// Webview side of the Jasper Assistant: renders Claude Code's stream-json events as a chat.
+//
+// Streamed text deltas go into a provisional "live" block; each complete `assistant` event
+// replaces it with the final content, so a missed or reordered delta never corrupts the log.
+(function () {
+  const TOOL_PREFIX = 'mcp__jasper__';
+  // Tools whose result is shown in a Jasper view rather than in the chat.
+  const GUI_TOOLS = new Set([
+    'show_regex_source_search',
+    'show_methods_in_search',
+    'show_classes_in_search',
+    'show_trail_in_search',
+    'show_hierarchy_in_search',
+    'show_table_in_jasper',
+    'show_bar_chart_in_jasper',
+    'show_line_chart_in_jasper',
+    'show_timeline_in_jasper',
+    'profile_in_jasper',
+    'show_class_in_explorer',
+    'show_method_history_in_jasper',
+    'show_configuration_in_jasper',
+    'show_example_in_workspace',
+  ]);
+  // The list tools, by the kind of answer each finds. Their card offers Show Answer As, whose
+  // pressed button also brings up the list's tab; the other GUI tools' cards have a plain button,
+  // or none for what opens in the Explorer or a Workspace.
+  const ANSWER_KIND = {
+    show_methods_in_search: () => 'methods',
+    show_classes_in_search: (input) => (input.withMethods ? 'classesWithMethods' : 'classes'),
+    show_trail_in_search: () => 'trail',
+    show_hierarchy_in_search: () => 'hierarchy',
+    show_table_in_jasper: () => 'table',
+    show_bar_chart_in_jasper: () => 'barChart',
+    show_line_chart_in_jasper: () => 'lineChart',
+    show_timeline_in_jasper: () => 'timeline',
+    profile_in_jasper: () => 'profile',
+    show_method_history_in_jasper: () => 'methodHistory',
+    show_configuration_in_jasper: () => 'configuration',
+  };
+  // The answers whose tools take no title, named as Jasper names them (methodHistoryTitle and
+  // configurationTitle in answerFormats.ts), so Show Answer As finds the answer by its card.
+  const ANSWER_TITLE = {
+    show_method_history_in_jasper: (input) =>
+      'History of ' + input.className + (input.classSide ? ' class' : '') + '>>' + input.selector,
+    show_configuration_in_jasper: (input) =>
+      input.filter && input.filter.trim()
+        ? 'Configuration: ' + input.filter.trim()
+        : 'Configuration',
+  };
+  const REVEAL_BUTTON = {
+    show_regex_source_search: { label: 'Show GemStone Search', command: 'revealSearch' },
+  };
+
+  const HELP_TEXT = [
+    '**Jasper Assistant (experimental)**',
+    'Ask in plain words about the code in the GemStone session named at the top, or ask for new classes. Answers come from the Claude Code installed on this machine, which reads your session through Jasper; the time and cost of each answer show under it.',
+    '### Commands',
+    '- `/help` shows this.',
+    '- `/clear` or `/new` starts a fresh conversation, the same as **Clear**.',
+    '### Keys',
+    '- **Enter** sends; **Shift+Enter** starts a new line.',
+    '- **Up** and **Down** bring back earlier messages (on the first or last line of the box).',
+    '### Buttons',
+    '- **Clear** starts a fresh conversation; the assistant forgets the earlier questions. Until then, closing this panel and opening it again keeps the conversation.',
+    '- **Stop** cancels the answer in progress; your next message continues the same conversation.',
+    '### Changes that need your approval',
+    "- Before the assistant commits, aborts, deletes a class or method, removes a dictionary, or runs code that commits or aborts, a card here asks you. Several at once come as one card with each ticked: untick any you don't want, then **Allow ticked**. Nothing is ever committed for it automatically, even with auto-commit on.",
+    '### Results in Jasper',
+    "- With **Show results in Jasper (if possible)** ticked, lists open in the **Assistant Results** panel, one tab each, instead of in the chat. The **Clear Assistant Results** button in the panel's title bar closes them all. Your GemStone Search is left alone.",
+    '- To ask about rows of a list, select them (Ctrl+click or Shift+click for several; Cmd+click on a Mac) and press **Ask about this** beside the filter box, or right-click one. The chat opens with them named over the box; type your question without naming them. Right-click also offers **Copy name**, which copies a method as `Class>>selector`.',
+    '- Every list and chart remembers the prompt that made it. Its **Prompt** button shows it in full, with **Copy**, and **Edit in Assistant**, which puts it back in this box to change and send again. A Workspace the assistant opens starts with the prompt as a comment.',
+    '- A regular-expression search opens in GemStone Search instead.',
+    '- A blue card under the answer names each list and its size.',
+    '- On that card, **Show Answer As** shows the list another way: **List**, **By Class**, **By Hierarchy** (each class under its superclass), **Steps**, **Table**, **Bar Chart**, **Line Chart**, **Flame Graph**, **Timeline**, or **Text in Chat** to write it out here. The pressed button is the way its tab shows it now; click it to bring that tab up. **More…** offers the ways that fit it less well. When Jasper does not have what one needs (steps from a list of classes alone), it asks the assistant to do its best.',
+    '- Lists, charts, the Explorer and example Workspaces change when the answer is finished, all at once. A regular-expression search shows straight away.',
+    '- A class the assistant creates, or one you ask to see, opens in the GemStone Explorer with its definition; the methods it created follow in Assistant Results.',
+    '- When it creates several classes at once, they are listed in Assistant Results instead, each with its methods under it, and the Explorer opens on the one you would use first.',
+    '- Ask about a hierarchy ("the hierarchy of Collection", "the superclasses of Dictionary") and it opens as a tree in Assistant Results, each class under its superclass, from Object down.',
+    '- Ask for data with several things to compare ("instances per class", "who is logged in") and it opens as a table in Assistant Results. Click a heading to sort by it; a second click sorts the other way. Ask to compare sizes ("chart the instances per class") and it opens as a bar chart in an editor tab of its own: hover a bar for its numbers, click it to open its class, click a legend entry to hide that part, and switch between columns and bars, stacked, side by side and 100% above it. Ask how something changes ("time Set>>add: at sizes from 1,000 to 100,000", "sample the sessions every second for 20 seconds") and it opens as a line chart: hover for the values at a point, and switch on Log scale for numbers that grow fast. Ask how long something takes, how fast it is or why it is slow ("how long does adding 100,000 strings to a Set take?") and the assistant profiles it, opening a flame graph: each method as wide as its share of the time, under what called it. Click a method to zoom into it, double-click to open it. Ask what happened when ("watch the locks for 20 seconds", "time each step of this and show it as a timeline") and it opens as a timeline: a lane for each session or step, each event a bar from its start to its end showing how long it took, or a diamond for a moment. Hover an event for its times and details; click one that names a class or method to open it. Drag across the timeline to zoom into a stretch of time, and double-click or press **Show all** to zoom back out; drag the edge of the names column to widen it.',
+    '- On any chart, right-click a bar, frame or event for **Copy name** or **Ask about this**, and save the chart with **Save PNG** or **Save SVG**.',
+    '- Ask how something works, and the assistant lists the methods to read, in order, in Assistant Results, each with a note on its part. A card under the first step explains it; **Next** and **Back** walk the steps, **Open** opens one in an editor, and **Ask about this** brings you back here to ask about that step; asking how it works as a whole also brings a new trail into it.',
+    '- A method written like `Class>>selector` in an answer is a link: click it to open the method. After creating a class, the assistant lists where to start reading it.',
+    '- After creating classes, the assistant also opens a new Workspace with a short example of using them. Put the cursor on an expression and Display It or Inspect It to see what it answers. Jasper compiles the example first, without running it, so it will not hold a typo or a message nothing implements. It cannot tell what an expression does when run, so read each one before running it.',
+    '- Ask how a method changed or who changed it ("how has OrderLine>>total changed?") and it opens in the **Method History** panel: each version recorded in this stone, when and by whom, a diff against the current one, and Restore.',
+    '- Ask about stone or gem settings ("what are the cache settings?") and the **Session Configuration** panel opens, filtered to those parameters, with what each is for and, where allowed, a way to change it.',
+    '- A method list stops at the `gemstone.omniSearch.maxServerScan` setting; the answer says when more match.',
+    '- Untick the box to get every answer as text in the chat.',
+    '### If it cannot reach GemStone',
+    "- The assistant works on the session selected in this window, named in the line at the top, even when another window serves Jasper's MCP server to other Claude clients. With no session logged in, that line says so: log in, then ask.",
+  ].join('\n');
+
+  function escapeHtml(s) {
+    return String(s).replace(
+      /[&<>"']/g,
+      (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+    );
+  }
+
+  // Deliberately small: fenced code, inline code, bold, headings, bullet lists and tables.
+  // Everything is escaped first, so model output can never inject markup.
+  function renderMarkdown(text) {
+    const parts = String(text).split(/```[^\n]*\n?/);
+    return parts
+      .map((part, i) => {
+        if (i % 2 === 1) {
+          return '<pre><code>' + escapeHtml(part.replace(/\n$/, '')) + '</code></pre>';
+        }
+        return renderProse(part);
+      })
+      .join('');
+  }
+
+  // `Class>>selector` or `Class class>>selector` in a code span, after escaping (so `>>` is `&gt;&gt;`).
+  const METHOD_REF = /^([A-Za-z_]\w*)( class)?&gt;&gt;(\S+)$/;
+
+  function renderInline(s) {
+    return escapeHtml(s)
+      .replace(/`([^`]+)`/g, (whole, code) => {
+        const m = METHOD_REF.exec(code);
+        return m
+          ? '<code class="mlink" title="Open this method" data-class="' +
+              m[1] +
+              '" data-meta="' +
+              (m[2] ? '1' : '0') +
+              '" data-selector="' +
+              m[3] +
+              '">' +
+              code +
+              '</code>'
+          : '<code>' + code + '</code>';
+      })
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  }
+
+  /** A markdown table row's cells. A backslash escapes the `|` or `\\` after it, as in Markdown;
+   *  before anything else it is an ordinary character. */
+  function tableCells(line) {
+    const cells = [];
+    let cell = '';
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '\\' && (line[i + 1] === '|' || line[i + 1] === '\\')) {
+        cell += line[++i];
+      } else if (ch === '|') {
+        cells.push(cell);
+        cell = '';
+      } else {
+        cell += ch;
+      }
+    }
+    cells.push(cell);
+    // The row's own leading and trailing bars leave an empty cell at each end.
+    return cells.slice(1, -1).map((c) => c.trim());
+  }
+
+  function renderTable(lines) {
+    const rows = lines.filter((l) => !/^\|[\s:|-]+\|$/.test(l));
+    const [head, ...body] = rows.map(tableCells);
+    const cells = (tag, row) =>
+      row.map((c) => '<' + tag + '>' + renderInline(c) + '</' + tag + '>');
+    return (
+      '<table><thead><tr>' +
+      cells('th', head).join('') +
+      '</tr></thead><tbody>' +
+      body.map((r) => '<tr>' + cells('td', r).join('') + '</tr>').join('') +
+      '</tbody></table>'
+    );
+  }
+
+  function renderProse(text) {
+    const out = [];
+    let list = null;
+    let table = null;
+    for (const raw of text.split('\n')) {
+      const line = raw.trimEnd();
+      if (/^\|.*\|$/.test(line.trim())) {
+        if (list) {
+          out.push('<ul>' + list.join('') + '</ul>');
+          list = null;
+        }
+        (table = table || []).push(line.trim());
+        continue;
+      }
+      if (table) {
+        out.push(renderTable(table));
+        table = null;
+      }
+      const item = /^\s*(?:[-*]|\d+\.)\s+(.*)$/.exec(line);
+      if (item) {
+        if (!list) {
+          list = [];
+        }
+        list.push('<li>' + renderInline(item[1]) + '</li>');
+        continue;
+      }
+      if (list) {
+        out.push('<ul>' + list.join('') + '</ul>');
+        list = null;
+      }
+      const heading = /^#{1,6}\s+(.*)$/.exec(line);
+      if (heading) {
+        out.push('<p><strong>' + renderInline(heading[1]) + '</strong></p>');
+      } else if (line) {
+        out.push('<p>' + renderInline(line) + '</p>');
+      }
+    }
+    if (list) {
+      out.push('<ul>' + list.join('') + '</ul>');
+    }
+    if (table) out.push(renderTable(table));
+    return out.join('');
+  }
+
+  function toolResultText(content) {
+    if (typeof content === 'string') {
+      return content;
+    }
+    if (Array.isArray(content)) {
+      return content.map((c) => (c && c.type === 'text' ? c.text : JSON.stringify(c))).join('\n');
+    }
+    return JSON.stringify(content, null, 2);
+  }
+
+  function init(doc, vscode) {
+    const log = doc.getElementById('log');
+    const status = doc.getElementById('status');
+    const form = doc.getElementById('composer');
+    const input = doc.getElementById('input');
+    const sendBtn = doc.getElementById('send');
+    const stopBtn = doc.getElementById('stop');
+    const newBtn = doc.getElementById('newConversation');
+    const guiUpdates = doc.getElementById('guiUpdates');
+    const about = doc.getElementById('about');
+    const aboutLabel = doc.getElementById('aboutLabel');
+    const aboutClear = doc.getElementById('aboutClear');
+
+    const working = doc.getElementById('working');
+    const workingLabel = doc.getElementById('workingLabel');
+    const workingTime = doc.getElementById('workingTime');
+
+    const toolCards = new Map();
+    // The extension's formats for each kind of answer (answerFormats.ts), sent when the page opens.
+    let formatMenu = {};
+    // The cards of the answer in progress, moved under its text when it ends.
+    let answerCards = [];
+    const history = ((vscode.getState() || {}).history || []).slice();
+    let historyIndex = history.length;
+    let draft = '';
+    let live = null;
+    let busy = false;
+    // Whether a Claude Code process is up: the first message of a conversation, or the first
+    // after Stop, waits several seconds for it to start and connect to Jasper's tools.
+    let started = false;
+    let startedAt = 0;
+    let timer = null;
+
+    function setActivity(label) {
+      workingLabel.textContent = label;
+    }
+
+    function setBusy(value) {
+      busy = value;
+      sendBtn.disabled = value;
+      stopBtn.hidden = !value;
+      working.hidden = !value;
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+      if (value) {
+        startedAt = Date.now();
+        workingTime.textContent = '0s';
+        timer = setInterval(() => {
+          workingTime.textContent = Math.round((Date.now() - startedAt) / 1000) + 's';
+        }, 1000);
+      }
+    }
+
+    function scrollToEnd() {
+      log.scrollTop = log.scrollHeight;
+    }
+
+    function append(className, html) {
+      const el = doc.createElement('div');
+      el.className = 'msg ' + className;
+      el.innerHTML = html;
+      log.appendChild(el);
+      scrollToEnd();
+      return el;
+    }
+
+    /** A message the user sent, under what it asked about (Ask about this), if anything. */
+    function appendUser(text, aboutText) {
+      append(
+        'user',
+        (aboutText ? '<div class="about-line">About: ' + escapeHtml(aboutText) + '</div>' : '') +
+          escapeHtml(text),
+      );
+    }
+
+    /** Show what the next question is about over the input, or nothing for null. */
+    // The box's own hint, and the one it gives while a question will go with what About names.
+    const askHint = input.placeholder;
+    const ABOUT_HINT =
+      'Type your question about what About names above. The assistant is told what it is, ' +
+      "so you needn't name it.";
+
+    function showAbout(label) {
+      if (!about) return;
+      about.hidden = !label;
+      aboutLabel.textContent = label || '';
+      input.placeholder = label ? ABOUT_HINT : askHint;
+    }
+
+    function dropLive() {
+      if (live) {
+        live.el.remove();
+        live = null;
+      }
+    }
+
+    function addToolCard(block) {
+      const name = String(block.name || '').replace(TOOL_PREFIX, '');
+      setActivity('Running ' + name + '…');
+      const args = JSON.stringify(block.input || {});
+      const card = doc.createElement('details');
+      card.className = 'tool';
+      card.innerHTML =
+        '<summary><span class="state"></span><span class="name">' +
+        escapeHtml(name) +
+        '</span><span class="args">' +
+        escapeHtml(args) +
+        '</span></summary>' +
+        '<div class="body"><div class="label">Input</div><pre>' +
+        escapeHtml(JSON.stringify(block.input || {}, null, 2)) +
+        '</pre><div class="label">Result</div><pre class="result">Running…</pre></div>';
+      card.dataset.tool = name;
+      card.dataset.input = JSON.stringify(block.input || {});
+      log.appendChild(card);
+      toolCards.set(block.id, card);
+      scrollToEnd();
+    }
+
+    /** A request to allow actions that commit, abort or delete. Several come as one card, each
+     *  ticked, so the user can untick the ones to refuse. */
+    function addApproval(msg) {
+      const items = msg.items || [];
+      const many = items.length > 1;
+      const card = doc.createElement('div');
+      card.className = 'msg approval';
+      card.dataset.approval = msg.id;
+      card.innerHTML =
+        '<div class="approval-title">' +
+        (many
+          ? 'The assistant asks to do these. Untick any you don\u2019t want:'
+          : 'The assistant asks to:') +
+        '</div><ul' +
+        (many ? ' class="choices"' : '') +
+        '>' +
+        items
+          .map(
+            (item, i) =>
+              '<li><label>' +
+              (many ? '<input type="checkbox" checked data-i="' + i + '"> ' : '') +
+              escapeHtml(item.summary) +
+              '</label>' +
+              (item.code ? '<pre>' + escapeHtml(item.code) + '</pre>' : '') +
+              '</li>',
+          )
+          .join('') +
+        '</ul><div class="approval-buttons"><button class="allow">' +
+        (many ? 'Allow ticked' : 'Allow') +
+        '</button><button class="deny secondary">' +
+        (many ? 'Allow none' : 'Don\u2019t allow') +
+        '</button></div>';
+      const answer = (allow) => {
+        const allowed = items.map((_, i) => {
+          const box = card.querySelector('input[data-i="' + i + '"]');
+          return allow && (box ? box.checked : true);
+        });
+        card.querySelectorAll('button, input').forEach((el) => (el.disabled = true));
+        vscode.postMessage({ command: 'approvalAnswer', id: msg.id, allowed });
+      };
+      card.querySelector('.allow').addEventListener('click', () => answer(true));
+      card.querySelector('.deny').addEventListener('click', () => answer(false));
+      log.appendChild(card);
+      setActivity('Waiting for your approval…');
+      scrollToEnd();
+    }
+
+    /** What the user allowed, in place of the request's card (or alone, replaying the log). */
+    function showApprovalAnswer(msg) {
+      let card = Array.from(log.querySelectorAll('.msg.approval')).find(
+        (el) => el.dataset.approval === msg.id,
+      );
+      if (!card) {
+        card = doc.createElement('div');
+        card.className = 'msg approval';
+        card.dataset.approval = msg.id;
+        log.appendChild(card);
+      }
+      card.classList.add('answered');
+      card.innerHTML =
+        '<div class="approval-title">' +
+        (msg.closed ? 'Not answered, so nothing was allowed:' : 'You answered:') +
+        '</div><ul>' +
+        (msg.items || [])
+          .map(
+            (item, i) =>
+              '<li class="' +
+              (msg.allowed[i] ? 'allowed' : 'not-allowed') +
+              '">' +
+              (msg.allowed[i] ? 'Allowed: ' : 'Not allowed: ') +
+              escapeHtml(item.summary) +
+              '</li>',
+          )
+          .join('') +
+        '</ul>';
+    }
+
+    function addGuiResult(card, text) {
+      const input = JSON.parse(card.dataset.input || '{}');
+      const banner = doc.createElement('div');
+      banner.className = 'gui-result';
+      const kind = ANSWER_KIND[card.dataset.tool] && ANSWER_KIND[card.dataset.tool](input);
+      const menu = kind && formatMenu[kind];
+      const named = ANSWER_TITLE[card.dataset.tool];
+      const title = input.title || (named && named(input));
+      // A history or a configuration that found nothing is told as such, and offers no formats.
+      const found = !named || /\d+ (versions?|parameters?)/.test(text);
+      if (menu && title && found) {
+        // "Will show 40 classes… when your answer is finished" stops being true once it is, so the
+        // card names the list and its size instead.
+        const count = /(\d+) (classes|methods|steps|rows|samples|versions?|parameters?)/.exec(text);
+        banner.classList.add('answer-card');
+        banner.innerHTML =
+          '<span>🔎</span><span class="headline">' +
+          escapeHtml(title) +
+          '</span>' +
+          (count ? '<span class="count">' + escapeHtml(count[0]) + '</span>' : '');
+        banner.title = text;
+        banner.appendChild(showAsButtons(title, menu));
+      } else {
+        const reveal = REVEAL_BUTTON[card.dataset.tool];
+        // A result can go on to list what it opened (a method's versions); the card names it.
+        banner.innerHTML =
+          '<span>🔎</span><span class="headline">' +
+          escapeHtml(text.split('\n')[0]) +
+          '</span>' +
+          (reveal ? '<button type="button">' + reveal.label + '</button>' : '') +
+          (input.pattern
+            ? '<span class="pattern">Pattern: <code>' + escapeHtml(input.pattern) + '</code></span>'
+            : '');
+        if (reveal) {
+          banner
+            .querySelector('button')
+            .addEventListener('click', () => vscode.postMessage({ command: reveal.command }));
+        }
+      }
+      card.after(banner);
+      answerCards.push(banner);
+      scrollToEnd();
+    }
+
+    /** Move the cards of the answer just finished under its text, where the reader ends up. */
+    function cardsToEnd() {
+      answerCards.forEach((banner) => log.appendChild(banner));
+      answerCards = [];
+      scrollToEnd();
+    }
+
+    /** Show Answer As: a button for each format that fits the answer, the one its tab shows
+     *  pressed; More… offers the rest. Clicking the pressed one brings up the tab. */
+    function showAsButtons(title, menu) {
+      const row = doc.createElement('div');
+      row.className = 'show-as';
+      row.dataset.title = title;
+      row.appendChild(doc.createTextNode('Show Answer As:'));
+      row.moreFormats = menu.more;
+      menu.suggested.forEach((f, i) => {
+        row.appendChild(formatButton(title, f, i === 0));
+      });
+      if (menu.more.length) {
+        const more = doc.createElement('button');
+        more.type = 'button';
+        more.className = 'more';
+        more.textContent = 'More…';
+        more.addEventListener('click', () => vscode.postMessage({ command: 'showAsMore', title }));
+        row.appendChild(more);
+      }
+      markTitles(row);
+      return row;
+    }
+
+    function formatButton(title, f, pressed) {
+      const b = doc.createElement('button');
+      b.type = 'button';
+      b.textContent = f.label;
+      b.dataset.format = f.id;
+      b.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+      b.addEventListener('click', () =>
+        vscode.postMessage(
+          b.getAttribute('aria-pressed') === 'true'
+            ? { command: 'revealResults', title, format: f.id }
+            : { command: 'showAs', title, format: f.id },
+        ),
+      );
+      return b;
+    }
+
+    /** What each button does, on hover: the pressed one shows the tab as it is. */
+    function markTitles(row) {
+      row.querySelectorAll('button[data-format]').forEach((b) => {
+        b.title =
+          b.getAttribute('aria-pressed') === 'true'
+            ? 'Show it in Assistant Results'
+            : 'Show it as ' + b.textContent;
+      });
+    }
+
+    /** Press the button of the format an answer's tab now shows. Text in Chat leaves the tab as it
+     *  was, so its button is never left pressed. */
+    function markShownAs(title, format) {
+      if (format === 'text') return;
+      log.querySelectorAll('.show-as').forEach((row) => {
+        if (row.dataset.title !== title) return;
+        // A format picked from More… gets a button of its own while it shows, so the card still
+        // says which format its tab is in.
+        row.querySelectorAll('button.from-more').forEach((b) => {
+          if (b.dataset.format !== format) b.remove();
+        });
+        const picked = (row.moreFormats || []).find((f) => f.id === format);
+        if (picked && !row.querySelector('button[data-format="' + format + '"]')) {
+          const b = formatButton(title, picked, true);
+          b.classList.add('from-more');
+          row.insertBefore(b, row.querySelector('button.more'));
+        }
+        row.querySelectorAll('button[data-format]').forEach((b) => {
+          b.setAttribute('aria-pressed', b.dataset.format === format ? 'true' : 'false');
+        });
+        markTitles(row);
+      });
+    }
+
+    function onToolResult(block) {
+      const card = toolCards.get(block.tool_use_id);
+      if (!card) {
+        return;
+      }
+      card.classList.add(block.is_error ? 'failed' : 'done');
+      setActivity('Thinking…');
+      const text = toolResultText(block.content);
+      card.querySelector('.result').textContent = text;
+      if (!block.is_error && GUI_TOOLS.has(card.dataset.tool)) {
+        addGuiResult(card, text);
+      }
+    }
+
+    function onStreamEvent(ev) {
+      if (ev.type === 'content_block_delta' && ev.delta && ev.delta.type === 'text_delta') {
+        if (!live) {
+          live = { el: append('assistant', ''), text: '' };
+        }
+        live.text += ev.delta.text;
+        setActivity('Writing…');
+        live.el.innerHTML = renderMarkdown(live.text);
+        scrollToEnd();
+      }
+    }
+
+    function onEvent(event) {
+      switch (event.type) {
+        case 'system':
+          if (event.subtype === 'init') {
+            started = true;
+            setActivity('Thinking…');
+            const jasper = (event.mcp_servers || []).find((m) => m.name === 'jasper');
+            if (!jasper || jasper.status !== 'connected') {
+              append(
+                'error',
+                escapeHtml(
+                  "Jasper's tools did not connect (" +
+                    (jasper ? jasper.status : 'not configured') +
+                    '), so answers will not come from your GemStone session.',
+                ),
+              );
+            }
+          }
+          return;
+        case 'stream_event':
+          onStreamEvent(event.event || {});
+          return;
+        case 'assistant': {
+          dropLive();
+          for (const block of (event.message && event.message.content) || []) {
+            if (block.type === 'text' && block.text) {
+              append('assistant', renderMarkdown(block.text));
+            } else if (block.type === 'tool_use') {
+              addToolCard(block);
+            }
+          }
+          return;
+        }
+        case 'user': {
+          const content = (event.message && event.message.content) || [];
+          if (Array.isArray(content)) {
+            content.filter((b) => b.type === 'tool_result').forEach(onToolResult);
+          }
+          return;
+        }
+        case 'result': {
+          dropLive();
+          setBusy(false);
+          cardsToEnd();
+          if (event.is_error || event.subtype !== 'success') {
+            append('error', escapeHtml(event.result || event.subtype || 'The request failed.'));
+          }
+          const secs = event.duration_ms ? (event.duration_ms / 1000).toFixed(1) + 's' : '';
+          const cost =
+            typeof event.total_cost_usd === 'number'
+              ? ' · $' + event.total_cost_usd.toFixed(4)
+              : '';
+          if (secs) {
+            append('meta', escapeHtml(secs + cost));
+          }
+          return;
+        }
+      }
+    }
+
+    function showToolSession(session) {
+      status.hidden = false;
+      if (!session) {
+        status.className = 'status alert';
+        status.textContent =
+          'No GemStone session is logged in, so the assistant cannot reach your code. Log in, then ask.';
+        return;
+      }
+      status.className = 'status ok';
+      status.textContent = 'Tools act on: ' + session;
+    }
+
+    function send() {
+      const text = input.value.trim();
+      if (!text || busy) {
+        return;
+      }
+      if (text === '/help') {
+        input.value = '';
+        append('assistant', renderMarkdown(HELP_TEXT));
+        return;
+      }
+      // What a Claude Code user types to start over; in headless mode Claude Code ignores it.
+      if (text === '/clear' || text === '/new') {
+        input.value = '';
+        vscode.postMessage({ command: 'newConversation' });
+        return;
+      }
+      appendUser(text, about && !about.hidden ? aboutLabel.textContent : undefined);
+      showAbout(null);
+      if (history[history.length - 1] !== text) history.push(text);
+      historyIndex = history.length;
+      vscode.setState({ history: history.slice(-100) });
+      input.value = '';
+      setBusy(true);
+      setActivity(started ? 'Thinking…' : 'Starting Claude Code…');
+      vscode.postMessage({ command: 'send', text });
+    }
+
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      send();
+    });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        send();
+        return;
+      }
+      // Up on the first line and Down on the last recall earlier messages, as in a terminal;
+      // elsewhere they move the caret through a multi-line message.
+      const before = input.value.slice(0, input.selectionStart);
+      const after = input.value.slice(input.selectionEnd);
+      if (e.key === 'ArrowUp' && !before.includes('\n') && historyIndex > 0) {
+        e.preventDefault();
+        if (historyIndex === history.length) draft = input.value;
+        historyIndex--;
+        input.value = history[historyIndex];
+      } else if (e.key === 'ArrowDown' && !after.includes('\n') && historyIndex < history.length) {
+        e.preventDefault();
+        historyIndex++;
+        input.value = historyIndex === history.length ? draft : history[historyIndex];
+      }
+    });
+    log.addEventListener('click', (e) => {
+      const ref = e.target.closest && e.target.closest('.mlink');
+      if (!ref) return;
+      vscode.postMessage({
+        command: 'openMethod',
+        className: ref.dataset.class,
+        isMeta: ref.dataset.meta === '1',
+        selector: ref.dataset.selector,
+      });
+    });
+    stopBtn.addEventListener('click', () => vscode.postMessage({ command: 'stop' }));
+    newBtn.addEventListener('click', () => vscode.postMessage({ command: 'newConversation' }));
+    if (aboutClear) {
+      aboutClear.addEventListener('click', () => {
+        showAbout(null);
+        vscode.postMessage({ command: 'clearAbout' });
+        input.focus();
+      });
+    }
+    guiUpdates.addEventListener('change', () =>
+      vscode.postMessage({ command: 'setGuiUpdates', on: guiUpdates.checked }),
+    );
+
+    window.addEventListener('message', (e) => onMessage(e.data || {}));
+
+    function onMessage(msg) {
+      switch (msg.command) {
+        case 'replay':
+          // A reopened panel: show the conversation so far. Its answer, if one was running, ended
+          // when the panel closed.
+          log.innerHTML = '';
+          toolCards.clear();
+          answerCards = [];
+          (msg.log || []).forEach(onMessage);
+          dropLive();
+          setBusy(false);
+          return;
+        case 'user':
+          appendUser(msg.text, msg.about);
+          return;
+        case 'about':
+          showAbout(msg.label);
+          if (msg.label) input.focus();
+          return;
+        case 'event':
+          onEvent(msg.event);
+          return;
+        case 'toolSession':
+          showToolSession(msg.session);
+          return;
+        case 'guiUpdates':
+          guiUpdates.checked = msg.on;
+          return;
+        case 'answerFormats':
+          formatMenu = msg.menu || {};
+          return;
+        case 'draft':
+          input.value = msg.text;
+          input.focus();
+          input.setSelectionRange(input.value.length, input.value.length);
+          return;
+        case 'askFor':
+          // Show Answer As in a format only the assistant can make: sent as though typed, unless
+          // an answer is still running, when it waits in the box for Send.
+          input.value = msg.text;
+          send();
+          return;
+        case 'approval':
+          addApproval(msg);
+          return;
+        case 'approvalAnswered':
+          showApprovalAnswer(msg);
+          return;
+        case 'shownAs':
+          markShownAs(msg.title, msg.format);
+          return;
+        case 'shown':
+          append(
+            'assistant shown',
+            '<div class="shown-by">Shown by Jasper</div>' + renderMarkdown(msg.text),
+          );
+          return;
+        case 'error':
+          started = false;
+          dropLive();
+          setBusy(false);
+          append('error', escapeHtml(msg.text));
+          return;
+        case 'stopped':
+          started = false;
+          dropLive();
+          setBusy(false);
+          cardsToEnd();
+          append('meta', 'Stopped.');
+          return;
+        case 'cleared':
+          started = false;
+          dropLive();
+          setBusy(false);
+          toolCards.clear();
+          answerCards = [];
+          log.innerHTML = '';
+          showAbout(null);
+          return;
+      }
+    }
+    // VS Code focuses the panel, not what is in it: put the cursor in the box whenever the panel
+    // gets the focus (Ask about this, a click on its tab), so typing starts at once. Focusing the
+    // box from a message alone is not enough, since the message can arrive before the panel has
+    // the focus.
+    doc.defaultView.addEventListener('focus', () => input.focus());
+    input.focus();
+  }
+
+  window.JasperAssistantView = { init, renderMarkdown };
+})();

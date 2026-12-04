@@ -1,0 +1,856 @@
+// @vitest-environment jsdom
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import * as fs from 'fs';
+import * as path from 'path';
+import { chartHtml } from '../chartPage';
+import type { BarChart, Chart, TimelineChart } from '../answerFormats';
+
+interface ChartApi {
+  onMessage(event: { data: unknown }): void;
+  render(): void;
+  state(): {
+    orientation: string;
+    mode: string;
+    sort: string;
+    hidden: number[];
+    logScale: boolean;
+    steps: boolean;
+    flameRoot: number;
+    flameDown: boolean;
+    flameView: string;
+  };
+}
+interface ChartGlobal {
+  wire(doc: Document, vscode: { postMessage(m: unknown): void }): ChartApi;
+  niceTicks(max: number): number[];
+}
+const chartView = () => (globalThis as unknown as { JasperChartView: ChartGlobal }).JasperChartView;
+
+beforeAll(() => {
+  new Function(fs.readFileSync(path.resolve(__dirname, '../chartView.js'), 'utf8'))();
+});
+
+let posted: Array<Record<string, unknown>>;
+let api: ChartApi;
+
+/** The chart tab's page, as chartPanel.ts serves it, without its inlined script. */
+function mount(chart: Chart): void {
+  const html = chartHtml();
+  document.body.innerHTML = html.slice(html.indexOf('<body>') + 6, html.indexOf('<script'));
+  posted = [];
+  api = chartView().wire(document, {
+    postMessage: (m) => posted.push(m as Record<string, unknown>),
+  });
+  api.onMessage({
+    data: { command: 'chart', chart, source: 'DataCurator on gs64stone', when: 'today' },
+  });
+}
+
+const methods: BarChart = {
+  title: 'Methods per class',
+  subtitle: 'Methods each class defines',
+  labelColumn: 'Class',
+  series: ['Instance side', 'Class side'],
+  rows: [
+    {
+      label: 'Bag',
+      values: [40, 10],
+      opens: { kind: 'class', entry: { dictIndex: 1, dictName: 'Globals', className: 'Bag' } },
+    },
+    { label: 'Set', values: [20, 5] },
+    { label: 'Array', values: [60, 0] },
+  ],
+};
+
+const texts = () => [...document.querySelectorAll('#plot svg text')].map((t) => t.textContent);
+const legend = () =>
+  [...document.querySelectorAll('#plot .legend-item text')].map((t) => t.textContent);
+const segments = () => document.querySelectorAll('#plot svg path').length;
+const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!;
+
+describe('a bar chart in its own tab', () => {
+  beforeEach(() => mount(methods));
+
+  it('names the chart, what it counts and where the numbers came from', () => {
+    expect(texts()).toEqual(
+      expect.arrayContaining([
+        'Methods per class',
+        'Methods each class defines',
+        'Source: DataCurator on gs64stone',
+        'Jasper Assistant · today',
+      ]),
+    );
+  });
+
+  it('stacks a segment for each part of each bar, leaving out a part that is zero', () => {
+    expect(segments()).toBe(5);
+  });
+
+  it('lists the parts in the legend as they stack, the top one first', () => {
+    expect(legend()).toEqual(['Class side', 'Instance side']);
+  });
+
+  it('draws upright columns for a few rows, and the bars lying flat from its toggle', () => {
+    const upright = api.state().orientation;
+
+    button('[data-orientation="horizontal"]').click();
+
+    expect(upright).toBe('vertical');
+    expect(api.state().orientation).toBe('horizontal');
+    expect(legend()).toEqual(['Instance side', 'Class side']);
+    expect(button('[data-orientation="horizontal"]').getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('hides a part from its legend entry, and shows it again', () => {
+    const item = () => document.querySelector<SVGGElement>('.legend-item[data-series="1"]')!;
+
+    item().dispatchEvent(new MouseEvent('click'));
+    const hiding = segments();
+    item().dispatchEvent(new MouseEvent('click'));
+
+    expect(hiding).toBe(3);
+    expect(segments()).toBe(5);
+  });
+
+  it('shows a bar’s parts and total on hover', () => {
+    document
+      .querySelector('#plot rect[data-row="0"]')!
+      .dispatchEvent(new MouseEvent('mousemove', { clientX: 10, clientY: 10 }));
+
+    const tip = document.getElementById('tip')!;
+    expect(tip.hidden).toBe(false);
+    expect(tip.textContent).toContain('Bag');
+    expect(tip.textContent).toContain('Instance side40');
+    expect(tip.textContent).toContain('Total50');
+    expect(tip.textContent).toContain('Click to open');
+  });
+
+  it('opens what a bar stands for, and nothing for a bar that stands for nothing', () => {
+    document.querySelector('#plot rect[data-row="0"]')!.dispatchEvent(new MouseEvent('click'));
+    document.querySelector('#plot rect[data-row="1"]')!.dispatchEvent(new MouseEvent('click'));
+
+    expect(posted.filter((m) => m.command === 'open')).toEqual([{ command: 'open', index: 0 }]);
+  });
+
+  it('draws each bar as shares of 100% from its toggle', () => {
+    button('[data-mode="percent"]').click();
+
+    expect(texts()).toContain('100%');
+  });
+
+  it('sorts the bars largest first, or by one part, from its menu', () => {
+    const order = () =>
+      [...document.querySelectorAll('#plot rect[data-row]')].map((r) => r.getAttribute('data-row'));
+    const sort = document.querySelector<HTMLSelectElement>('#sort')!;
+
+    sort.value = 'total';
+    sort.dispatchEvent(new Event('change'));
+    const largest = order();
+    sort.value = 'series:1';
+    sort.dispatchEvent(new Event('change'));
+
+    expect(largest).toEqual(['2', '0', '1']);
+    expect(order()).toEqual(['0', '1', '2']);
+  });
+
+  it('saves the chart as an SVG image holding its title', () => {
+    button('#saveSvg').click();
+
+    const save = posted.find((m) => m.command === 'save')!;
+    expect(save.format).toBe('svg');
+    expect(save.data).toContain('Methods per class');
+  });
+});
+
+describe('a bar chart of many rows', () => {
+  it('lays its bars flat, so every label has room', () => {
+    mount({
+      ...methods,
+      rows: Array.from({ length: 31 }, (_, i) => ({ label: `C${i}`, values: [i, 1] })),
+    });
+
+    expect(api.state().orientation).toBe('horizontal');
+  });
+
+  it('keeps the layout the assistant asked for', () => {
+    mount({ ...methods, orientation: 'horizontal' });
+
+    expect(api.state().orientation).toBe('horizontal');
+  });
+
+  it('needs no legend for one series, and offers no stacking for it', () => {
+    mount({ ...methods, series: ['Methods'], rows: [{ label: 'Bag', values: [3] }] });
+
+    expect(legend()).toEqual([]);
+    expect(document.getElementById('modes')!.hidden).toBe(true);
+  });
+});
+
+describe('the axis', () => {
+  it('ends on a round number at or past the largest bar', () => {
+    expect(chartView().niceTicks(1205)).toEqual([0, 250, 500, 750, 1000, 1250]);
+    expect(chartView().niceTicks(48)).toEqual([0, 10, 20, 30, 40, 50]);
+  });
+});
+
+describe('a line chart in its own tab', () => {
+  const timings: Chart = {
+    type: 'line',
+    title: 'Time to add',
+    subtitle: 'Milliseconds',
+    xColumn: 'Elements',
+    xKind: 'number',
+    series: ['Set', 'Bag'],
+    rows: [
+      { label: '1000', x: 1000, values: [1, 2] },
+      { label: '5000', x: 5000, values: [6, null] },
+      { label: '10000', x: 10000, values: [120, 7] },
+    ],
+  };
+  const lines = () => document.querySelectorAll('#plot .series-line');
+
+  beforeEach(() => mount(timings));
+
+  it('draws a line per series with a marker at each value, and offers no bar controls', () => {
+    expect(lines()).toHaveLength(2);
+    expect(document.querySelectorAll('#plot circle')).toHaveLength(5);
+    expect(document.getElementById('barTools')!.hidden).toBe(true);
+    expect(document.getElementById('lineTools')!.hidden).toBe(false);
+  });
+
+  it('breaks a line where a value is missing', () => {
+    const bag = document.querySelector('#plot .series-line[data-series="1"]')!.getAttribute('d')!;
+
+    expect(bag.match(/M/g)).toHaveLength(2);
+  });
+
+  it('names a few lines at their ends, and in a legend in their own order', () => {
+    expect(
+      [...document.querySelectorAll('#plot .end-label')].map((t) => t.textContent).sort(),
+    ).toEqual(['Bag', 'Set']);
+    expect(legend()).toEqual(['Set', 'Bag']);
+  });
+
+  it('puts the legend under the chart in a narrow tab', () => {
+    Object.defineProperty(document.getElementById('plot')!, 'clientWidth', { value: 400 });
+
+    api.render();
+
+    const first = document.querySelector('.legend-item rect')!;
+    expect(first.getAttribute('x')).toBe('0');
+    expect(document.querySelector('#plot svg')!.getAttribute('width')).toBe('400');
+  });
+
+  it('hides a line from its legend entry', () => {
+    document.querySelector('.legend-item[data-series="0"]')!.dispatchEvent(new MouseEvent('click'));
+
+    expect(lines()).toHaveLength(1);
+  });
+
+  it('spaces the values by powers of ten from Log scale', () => {
+    button('#logScale').click();
+
+    expect(api.state().logScale).toBe(true);
+    expect(texts()).toEqual(expect.arrayContaining(['1', '10', '100', '1,000']));
+  });
+
+  it('names every line’s value at the point nearest the pointer', () => {
+    document
+      .querySelector('#plot .crosshair')!
+      .dispatchEvent(new MouseEvent('mousemove', { clientX: 0, clientY: 10 }));
+
+    const tip = document.getElementById('tip')!;
+    expect(tip.hidden).toBe(false);
+    expect(tip.textContent).toContain('Elements 1,000');
+    expect(tip.textContent).toContain('Set1');
+    expect(tip.textContent).toContain('Bag2');
+  });
+});
+
+describe('a count sampled over time', () => {
+  const t0 = Date.parse('2026-12-01T15:10:00');
+  const sessions: Chart = {
+    type: 'line',
+    title: 'Sessions',
+    xColumn: 'Time',
+    xKind: 'time',
+    series: ['Sessions'],
+    rows: Array.from({ length: 20 }, (_, i) => ({
+      label: String(i),
+      x: t0 + i * 1000,
+      values: [i % 7 === 0 ? 3 : 4],
+    })),
+  };
+  const path = () => document.querySelector('#plot .series-line')!.getAttribute('d')!;
+
+  beforeEach(() => mount(sessions));
+
+  it('steps from one value to the next, as a count does, and draws straight lines from Steps', () => {
+    const stepped = path();
+
+    button('#steps').click();
+
+    expect(stepped).toContain('H');
+    expect(path()).not.toContain('H');
+    expect(api.state().steps).toBe(false);
+  });
+
+  it('leaves the markers off a dense line, and marks the value at the pointer', () => {
+    const markers = document.querySelectorAll('#plot circle').length;
+
+    document
+      .querySelector('#plot .crosshair')!
+      .dispatchEvent(new MouseEvent('mousemove', { clientX: 0, clientY: 10 }));
+
+    expect(markers).toBe(0);
+    expect(document.querySelectorAll('#plot .focus-dot')).toHaveLength(1);
+  });
+});
+
+describe('a flame graph', () => {
+  const frame = (depth: number, total: number, self: number, name: string, opens = true) => ({
+    depth,
+    total,
+    self,
+    receiver: '',
+    name,
+    ...(opens
+      ? {
+          method: {
+            dictName: 'Globals',
+            className: 'Set',
+            isMeta: false,
+            selector: 'add:',
+            category: 'x',
+            environmentId: 0,
+          },
+        }
+      : {}),
+  });
+  const profile: Chart = {
+    type: 'flame',
+    title: 'Filling a Set',
+    samples: 100,
+    ms: 50,
+    report: 'STATISTICAL SAMPLING RESULTS\n  60   60.00   Set >> add:',
+    code: '| s | s := Set new. 1 to: 100 do: [:i | s add: i]',
+    nodes: [
+      frame(0, 100, 10, 'the profiled code', false),
+      frame(1, 60, 20, 'Set>>add:'),
+      frame(2, 40, 40, 'Set>>rehash'),
+      frame(1, 30, 30, 'SmallInteger>>printString'),
+    ],
+  };
+  const frames = () => [...document.querySelectorAll<SVGGElement>('#plot .frame')];
+  const frameNamed = (name: string) =>
+    frames().find((f) => f.textContent?.startsWith(name.slice(0, 6)))!;
+  const y = (f: SVGGElement) => Number(f.querySelector('rect')!.getAttribute('y'));
+
+  beforeEach(() => mount(profile));
+
+  it('draws a frame per method, each as wide as its share of the samples', () => {
+    const widths = frames().map((f) => Number(f.querySelector('rect')!.getAttribute('width')));
+
+    expect(frames()).toHaveLength(4);
+    expect(widths[1] / (widths[0] + 2)).toBeCloseTo(0.6, 1);
+    expect(document.getElementById('flameTools')!.hidden).toBe(false);
+  });
+
+  it('hangs what a method calls under it, and stacks it on top from Bottom up', () => {
+    const down = y(frames()[1]) > y(frames()[0]);
+
+    button('[data-grow="up"]').click();
+
+    expect(down).toBe(true);
+    expect(y(frames()[1])).toBeLessThan(y(frames()[0]));
+  });
+
+  it('zooms into a method on a click, and back out from the path above the graph', () => {
+    frameNamed('Set>>add:').dispatchEvent(new MouseEvent('click'));
+    const zoomed = frames().length;
+
+    document.querySelector<SVGTextElement>('#plot .crumb')!.dispatchEvent(new MouseEvent('click'));
+
+    expect(zoomed).toBe(2);
+    expect(api.state().flameRoot).toBe(0);
+    expect(frames()).toHaveLength(4);
+  });
+
+  it('puts each frame’s share of the run after its name, when both fit', () => {
+    const label = (i: number) => frames()[i].querySelector('text')?.textContent;
+
+    expect(label(0)).toBe('the profiled code  100%');
+    expect(label(1)).toBe('Set>>add:  60%');
+  });
+
+  it('cuts the share before it cuts a name', () => {
+    Object.defineProperty(document.getElementById('plot')!, 'clientWidth', { value: 320 });
+
+    api.render();
+
+    const printString = frames().find((f) => f.textContent?.startsWith('SmallI'))!;
+    expect(printString.textContent).not.toContain('%');
+  });
+
+  it('opens a method on a double-click, and nothing for the profiled code', () => {
+    frames()[0].dispatchEvent(new MouseEvent('dblclick'));
+    frames()[1].dispatchEvent(new MouseEvent('dblclick'));
+
+    expect(posted.filter((m) => m.command === 'open')).toEqual([{ command: 'open', index: 1 }]);
+  });
+
+  it('gives a method’s share of the whole run, with what it calls and by itself', () => {
+    frames()[1].dispatchEvent(new MouseEvent('mousemove', { clientX: 5, clientY: 5 }));
+
+    const tip = document.getElementById('tip')!.textContent;
+    expect(tip).toContain('With what it calls60 (60%)');
+    expect(tip).toContain('In the method itself20 (20%)');
+  });
+});
+
+describe('the profiled code', () => {
+  const box = () => document.querySelector<HTMLDetailsElement>('#codeBox')!;
+  const profile: Chart = {
+    type: 'flame',
+    title: 'P',
+    samples: 10,
+    ms: 1,
+    code: 'Set new add: 3',
+    nodes: [{ depth: 0, total: 10, self: 10, receiver: '', name: 'the profiled code' }],
+  };
+
+  beforeEach(() => mount(profile));
+
+  it('shows above the graph, open, ready to open in a Workspace or copy', () => {
+    button('#openCode').click();
+    button('#copyCode').click();
+
+    expect([box().hidden, box().open]).toEqual([false, true]);
+    expect(document.getElementById('codeText')!.textContent).toBe('Set new add: 3');
+    expect(posted.map((m) => m.command)).toEqual(expect.arrayContaining(['openCode', 'copyCode']));
+  });
+
+  it('stays open when one of its buttons is pressed', () => {
+    button('#copyCode').click();
+
+    expect(box().open).toBe(true);
+  });
+
+  it('opens again on a double-click of the frame that stands for it', () => {
+    box().open = false;
+
+    document.querySelector('#plot .frame')!.dispatchEvent(new MouseEvent('dblclick'));
+
+    expect(box().open).toBe(true);
+  });
+
+  it('stays above the report too, and is not there for other charts', () => {
+    button('[data-view="report"]').click();
+    const beside = box().hidden;
+
+    mount(methods);
+
+    expect(beside).toBe(false);
+    expect(box().hidden).toBe(true);
+  });
+});
+
+describe('a profile’s report', () => {
+  const report = () => document.getElementById('report')!;
+
+  it('shows the profiler’s own report in place of the graph, and the graph again', () => {
+    mount({
+      type: 'flame',
+      title: 'P',
+      samples: 1,
+      ms: 1,
+      report: 'STATISTICAL SAMPLING RESULTS',
+      nodes: [{ depth: 0, total: 1, self: 1, receiver: '', name: 'the profiled code' }],
+    });
+
+    button('[data-view="report"]').click();
+    const shown = [report().hidden, document.getElementById('plot')!.hidden, report().textContent];
+    const saving = button('#savePng').hidden;
+    button('[data-view="graph"]').click();
+
+    expect(shown).toEqual([false, true, 'STATISTICAL SAMPLING RESULTS']);
+    expect(saving).toBe(true);
+    expect([report().hidden, document.getElementById('plot')!.hidden]).toEqual([true, false]);
+  });
+
+  it('starts every new chart on its graph', () => {
+    mount({
+      type: 'flame',
+      title: 'P',
+      samples: 1,
+      ms: 1,
+      nodes: [{ depth: 0, total: 1, self: 1, receiver: '', name: 'the profiled code' }],
+    });
+    button('[data-view="report"]').click();
+
+    api.onMessage({
+      data: {
+        command: 'chart',
+        chart: { type: 'flame', title: 'Q', samples: 1, ms: 1, nodes: [] },
+      },
+    });
+
+    expect(api.state().flameView).toBe('graph');
+    expect(report().hidden).toBe(true);
+  });
+});
+
+describe('right-clicking a chart', () => {
+  const menu = () => document.getElementById('menu')!;
+  const rightClick = (target: Element) => {
+    const ev = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 50,
+      clientY: 60,
+    });
+    target.dispatchEvent(ev);
+    return ev;
+  };
+  const label = (name: string) =>
+    [...document.querySelectorAll('#plot svg text')].find((t) => t.textContent === name)!;
+
+  beforeEach(() => mount(methods));
+
+  it("offers Jasper's own menu on a bar's label, never the webview's cut, copy and paste", () => {
+    const ev = rightClick(label('Set'));
+
+    expect(ev.defaultPrevented).toBe(true);
+    expect(menu().hidden).toBe(false);
+    expect([...menu().querySelectorAll('button')].map((b) => b.textContent)).toEqual([
+      'Copy name',
+      'Ask about this',
+    ]);
+  });
+
+  it('asks Jasper to copy the name of, or ask about, the bar that was right-clicked', () => {
+    rightClick(label('Set'));
+    menu().querySelector<HTMLButtonElement>('[data-action="copy"]')!.click();
+    rightClick(document.querySelector('#plot [data-row="1"]')!);
+    menu().querySelector<HTMLButtonElement>('[data-action="ask"]')!.click();
+
+    const sent = posted.filter((m) => m.command === 'markMenu');
+    expect(sent).toEqual([
+      { command: 'markMenu', action: 'copy', kind: 'row', index: 1 },
+      { command: 'markMenu', action: 'ask', kind: 'row', index: 1 },
+    ]);
+    expect(menu().hidden).toBe(true);
+  });
+
+  it('shows no menu at all away from a bar, and closes on Escape', () => {
+    rightClick(label('Set'));
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    const closed = menu().hidden;
+
+    const ev = rightClick(label('Methods per class'));
+
+    expect(closed).toBe(true);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(menu().hidden).toBe(true);
+  });
+
+  it('leaves the usual menu on the text of a prompt, to copy part of it', () => {
+    api.onMessage({
+      data: { command: 'chart', chart: methods, prompt: 'How big are these classes?' },
+    });
+
+    const ev = rightClick(document.getElementById('promptText')!);
+
+    expect(ev.defaultPrevented).toBe(false);
+  });
+});
+
+describe('the assistant prompt behind a chart', () => {
+  const box = () => document.getElementById('promptBox')!;
+  const button = () => document.getElementById('showPrompt')!;
+  const withPrompt = (prompt: string) =>
+    api.onMessage({ data: { command: 'chart', chart: methods, prompt } });
+
+  it('keeps the prompt out of sight until its button is pressed, then shows all of it', () => {
+    mount(methods);
+    const long = 'How big are these classes? '.repeat(20).trim();
+    withPrompt(long);
+    const before = box().hidden;
+
+    button().click();
+
+    expect(before).toBe(true);
+    expect(box().hidden).toBe(false);
+    expect(document.getElementById('promptText')!.textContent).toBe(long);
+    expect(button().getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('has no prompt button for a chart no prompt asked for', () => {
+    mount(methods);
+
+    expect(button().hidden).toBe(true);
+  });
+
+  it('asks Jasper to copy the prompt, or to put it in the assistant to change', () => {
+    mount(methods);
+    withPrompt('How big are these classes?');
+
+    document.getElementById('copyPrompt')!.click();
+    document.getElementById('editPrompt')!.click();
+
+    expect(posted.map((m) => m.command)).toEqual(
+      expect.arrayContaining(['copyPrompt', 'editPrompt']),
+    );
+  });
+
+  it('keeps the prompt in a saved SVG', () => {
+    mount(methods);
+    withPrompt('How big are these classes?');
+
+    document.getElementById('saveSvg')!.click();
+
+    const saved = posted.find((m) => m.command === 'save')!.data as string;
+    expect(saved).toContain('<desc>Prompt: How big are these classes?</desc>');
+  });
+});
+
+describe('a timeline', () => {
+  const opensSet = {
+    kind: 'class' as const,
+    entry: { dictIndex: 1, dictName: 'Globals', className: 'Set' },
+  };
+  const locks: TimelineChart = {
+    type: 'timeline',
+    title: 'Who held which lock',
+    laneColumn: 'Session',
+    timeKind: 'time',
+    unit: '',
+    lanes: ['Session 4', 'Session 7'],
+    series: ['write lock', 'waiting', 'failed commit'],
+    events: [
+      {
+        lane: 0,
+        label: 'write lock',
+        start: 0,
+        end: 6500,
+        series: 0,
+        details: [['Object', 'Set']],
+        opens: opensSet,
+      },
+      { lane: 0, label: 'waiting', start: 1000, end: 3000, series: 1, details: [] },
+      { lane: 1, label: 'waiting', start: 2000, end: 6500, series: 1, details: [] },
+      { lane: 1, label: 'write lock', start: 6500, end: 9000, series: 0, details: [] },
+      { lane: 1, label: 'failed commit', start: 9500, series: 2, details: [] },
+    ],
+  };
+  const events = () => [...document.querySelectorAll<SVGGElement>('#plot .event')];
+  const top = (g: Element) => Number(g.firstElementChild!.getAttribute('y'));
+
+  beforeEach(() => mount(locks));
+
+  it('draws a bar for each span and a diamond for each moment, with a lane name for each lane', () => {
+    const svgText = document.querySelector('#plot svg')!.textContent;
+
+    expect(events().map((g) => g.firstElementChild!.tagName)).toEqual([
+      'rect',
+      'rect',
+      'rect',
+      'rect',
+      'path',
+    ]);
+    expect(svgText).toContain('Session 4');
+    expect(svgText).toContain('Session 7');
+  });
+
+  it('gives overlapping events in a lane rows of their own, and keeps touching ones on one row', () => {
+    const [lock, wait, otherWait, nextLock] = events();
+
+    expect(top(wait)).toBeGreaterThan(top(lock));
+    expect(top(nextLock)).toBe(top(otherWait));
+  });
+
+  it('names an event, its times, how long it took and its details on hover', () => {
+    events()[0].dispatchEvent(new MouseEvent('mousemove'));
+
+    const tip = document.getElementById('tip')!;
+    expect(tip.hidden).toBe(false);
+    expect(tip.textContent).toMatch(/write lock.*Session 4.*Took6\.5 s.*ObjectSet/s);
+  });
+
+  it('opens what a clicked event names, and nothing for one that names nothing', () => {
+    events()[0].dispatchEvent(new MouseEvent('click'));
+    events()[1].dispatchEvent(new MouseEvent('click'));
+
+    expect(posted.filter((m) => m.command === 'open')).toEqual([{ command: 'open', index: 0 }]);
+  });
+
+  it('hides the events of a kind whose legend entry is clicked', () => {
+    document
+      .querySelector<SVGGElement>('#plot .legend-item[data-series="1"]')!
+      .dispatchEvent(new MouseEvent('click'));
+
+    expect(events().map((g) => g.getAttribute('data-event'))).toEqual(['0', '3', '4']);
+  });
+
+  it('draws a moment that falls within a span on top of it, not on a row of its own', () => {
+    mount({
+      ...locks,
+      lanes: ['Session 2'],
+      events: [
+        { lane: 0, label: 'logged in', start: 0, end: 10000, series: 0, details: [] },
+        { lane: 0, label: 'last commit', start: 5000, series: 2, details: [] },
+      ],
+    });
+    const [bar, moment] = events();
+
+    const barMiddle = top(bar) + Number(bar.firstElementChild!.getAttribute('height')) / 2;
+    const diamondTop = Number(
+      /^M[\d.]+,([\d.]+)/.exec(moment.firstElementChild!.getAttribute('d')!)![1],
+    );
+
+    expect(diamondTop + 7).toBe(barMiddle);
+  });
+
+  it('zooms into a stretch dragged across, and shows it all again from Show all or a double-click', () => {
+    const area = () => document.querySelector<SVGRectElement>('#plot .zoom-area')!;
+    const showAll = document.getElementById('zoomAll')!;
+    const drag = (fromX: number, toX: number) => {
+      const y = Number(area().getAttribute('y')) + 10;
+      area().dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, clientX: fromX, clientY: y }),
+      );
+      document.dispatchEvent(new MouseEvent('mousemove', { clientX: toX }));
+      document.dispatchEvent(new MouseEvent('mouseup'));
+    };
+    const x = Number(area().getAttribute('x'));
+    const w = Number(area().getAttribute('width'));
+    const hiddenAtFirst = showAll.hidden;
+
+    drag(x + w * 0.5, x + w);
+    const zoomed = events().map((g) => g.getAttribute('data-event'));
+    const showAllWhileZoomed = !showAll.hidden;
+    area().dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    const afterDoubleClick = events().length;
+    drag(x + w * 0.75, x + w);
+    showAll.click();
+
+    expect(hiddenAtFirst).toBe(true);
+    expect(zoomed).toEqual(['0', '2', '3', '4']);
+    expect(showAllWhileZoomed).toBe(true);
+    expect(afterDoubleClick).toBe(5);
+    expect(events()).toHaveLength(5);
+    expect(showAll.hidden).toBe(true);
+  });
+
+  it('zooms from a drag that starts on a bar, as well as between them', () => {
+    const bar = events()[0];
+    const area = document.querySelector<SVGRectElement>('#plot .zoom-area')!;
+    const y = Number(area.getAttribute('y')) + 30;
+    const x = Number(area.getAttribute('x'));
+
+    bar.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: x + 20, clientY: y }));
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: x + 120 }));
+    document.dispatchEvent(new MouseEvent('mouseup'));
+
+    expect(document.getElementById('zoomAll')!.hidden).toBe(false);
+  });
+
+  it('dates the ticks of a span of a day or two that are hours apart, so no two read the same', () => {
+    const start = Date.parse('2026-12-01T16:00:00');
+    mount({
+      ...locks,
+      lanes: ['Session 5'],
+      series: [],
+      events: [
+        { lane: 0, label: 'logged in', start, end: start + 40 * 3600e3, series: 0, details: [] },
+      ],
+    });
+
+    const ticks = [...document.querySelectorAll('#plot svg text[text-anchor="middle"]')].map(
+      (t) => t.textContent,
+    );
+
+    expect(ticks.length).toBeGreaterThan(1);
+    expect(ticks.every((t) => /^[A-Z][a-z]{2} \d+ \d\d:\d\d$/.test(t))).toBe(true);
+    expect(new Set(ticks).size).toBe(ticks.length);
+  });
+
+  it('makes the names column wide enough for its heading, however short the names', () => {
+    mount({ ...locks, laneColumn: 'Session', lanes: ['2', '3'] });
+
+    const texts = [...document.querySelectorAll('#plot svg text')].map((t) => t.textContent);
+
+    expect(texts).toContain('Session');
+  });
+
+  it('treats a click on the plot as no zoom at all', () => {
+    const area = document.querySelector<SVGRectElement>('#plot .zoom-area')!;
+    const x = Number(area.getAttribute('x')) + 50;
+    const y = Number(area.getAttribute('y')) + 10;
+
+    area.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: x, clientY: y }));
+    document.dispatchEvent(new MouseEvent('mouseup'));
+
+    expect(document.getElementById('zoomAll')!.hidden).toBe(true);
+    expect(events()).toHaveLength(5);
+  });
+
+  it('has none of the bar or line chart controls', () => {
+    expect(document.getElementById('barTools')!.hidden).toBe(true);
+    expect(document.getElementById('lineTools')!.hidden).toBe(true);
+  });
+  it('gives every lane its full name on hover, however short its column', () => {
+    const titles = [...document.querySelectorAll('#plot svg > text > title')].map(
+      (t) => t.textContent,
+    );
+
+    expect(titles).toEqual(['Session 4', 'Session 7']);
+  });
+
+  it('widens the names column as its edge is dragged, and fits it to the names on double-click', () => {
+    const edge = () => document.querySelector<SVGRectElement>('#plot .lane-resize')!;
+    const at = () => Number(edge().getAttribute('x'));
+    const before = at();
+
+    edge().dispatchEvent(new MouseEvent('mousedown', { clientX: 100 }));
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 180 }));
+    document.dispatchEvent(new MouseEvent('mouseup'));
+    const dragged = at();
+    edge().dispatchEvent(new MouseEvent('dblclick'));
+
+    expect(dragged).toBe(before + 80);
+    expect(at()).toBe(before);
+  });
+
+  it('shows how long each step took when every event is the same kind', () => {
+    mount({
+      ...locks,
+      series: [],
+      lanes: ['1 build', '2 sort', '3 sum'],
+      events: [
+        { lane: 0, label: 'step', start: 0, end: 4000, series: 0, details: [] },
+        { lane: 1, label: 'step', start: 4000, end: 7500, series: 0, details: [] },
+        { lane: 2, label: 'step', start: 7500, end: 7502, series: 0, details: [] },
+      ],
+    });
+
+    const said = events().map((g) => g.querySelector('text')?.textContent);
+    expect(said).toEqual(['4 s', '3.5 s', '2 ms']);
+  });
+
+  it('heads the tip with the step it shows when every event is the same kind', () => {
+    mount({
+      ...locks,
+      series: [],
+      lanes: ['1 build', '2 sort'],
+      events: [
+        { lane: 0, label: 'step', start: 0, end: 4000, series: 0, details: [] },
+        { lane: 1, label: 'step', start: 4000, end: 7500, series: 0, details: [] },
+      ],
+    });
+
+    events()[1].dispatchEvent(new MouseEvent('mousemove'));
+
+    expect(document.querySelector('#tip .tip-head')!.textContent).toBe('2 sort');
+  });
+});

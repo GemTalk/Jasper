@@ -258,6 +258,22 @@ describe('a panel belongs to one session', () => {
     expect(first.reveal).toHaveBeenCalled();
   });
 
+  it('hands its page a filter asked for as it opens, once the page is ready, or at once if open', () => {
+    const h = harness([makeSession(1)]);
+    ConfigurationPanel.show({ sessionManager: h.sessionManager, storage: h.storage }, 1, 'Cache');
+    const panel = lastPanel();
+    const beforeReady = posted(panel, 'setFilter').length;
+
+    sendMessage(panel, { command: 'ready' });
+    ConfigurationPanel.show({ sessionManager: h.sessionManager, storage: h.storage }, 1, 'Timeout');
+
+    expect(beforeReady).toBe(0);
+    expect(posted(panel, 'setFilter')).toEqual([
+      { command: 'setFilter', value: 'Cache' },
+      { command: 'setFilter', value: 'Timeout' },
+    ]);
+  });
+
   it('opens a separate panel per session, so two can be compared side by side', () => {
     const h = harness([makeSession(1), makeSession(2)]);
     open(h, 1);

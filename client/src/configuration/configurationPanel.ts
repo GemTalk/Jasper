@@ -251,12 +251,13 @@ export class ConfigurationPanel {
    * panel if it already has one. Each session gets its own panel, so two can be
    * open at once.
    */
-  static show(deps: ConfigurationPanelDeps, sessionId: number): void {
+  static show(deps: ConfigurationPanelDeps, sessionId: number, filter?: string): void {
     // Already open for this session — just reveal it, so a second session keeps
     // its own panel rather than replacing this one.
     const existing = ConfigurationPanel.panels.get(sessionId);
     if (existing) {
       existing.panel.reveal(undefined, false);
+      if (filter !== undefined) existing.post({ command: 'setFilter', value: filter });
       return;
     }
     const session = deps.sessionManager.getSession(sessionId);
@@ -274,7 +275,16 @@ export class ConfigurationPanel {
         localResourceRoots: [],
       },
     );
-    ConfigurationPanel.panels.set(sessionId, new ConfigurationPanel(panel, deps, sessionId));
+    const opened = new ConfigurationPanel(panel, deps, sessionId);
+    opened.pendingFilter = filter;
+    ConfigurationPanel.panels.set(sessionId, opened);
+  }
+
+  // A filter asked for as the panel opened, sent once its page is ready to take it.
+  private pendingFilter: string | undefined;
+
+  private post(message: { command: 'setFilter'; value: string }): void {
+    void this.panel.webview.postMessage(message);
   }
 
   private constructor(
@@ -303,6 +313,12 @@ export class ConfigurationPanel {
   private handleMessage(msg: Inbound): void {
     switch (msg.command) {
       case 'ready':
+        if (this.pendingFilter !== undefined) {
+          this.post({ command: 'setFilter', value: this.pendingFilter });
+          this.pendingFilter = undefined;
+        }
+        this.loadConfiguration();
+        return;
       case 'loadConfiguration':
         this.loadConfiguration();
         return;

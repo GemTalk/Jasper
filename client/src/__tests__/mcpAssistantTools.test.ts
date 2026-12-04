@@ -1,0 +1,409 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+vi.mock('vscode', () => import('../__mocks__/vscode.js'));
+vi.mock('../browserQueries', () => ({
+  executeFetchString: vi.fn(() => ''),
+  BrowserQueryError: class BrowserQueryError extends Error {},
+}));
+
+import * as queries from '../browserQueries';
+import { McpUiHooks, registerMcpTools, timesItself } from '../mcpTools';
+import { fakeActiveSession } from './fakeActiveSession';
+
+type Handler = (
+  args: Record<string, unknown>,
+) => Promise<{ content: Array<{ type: string; text: string }>; isError?: boolean }>;
+
+const transactionMayHaveMoved = vi.fn();
+
+function register(ui: McpUiHooks | undefined) {
+  const tools = new Map<string, Handler>();
+  const server = {
+    tool: (name: string, _description: string, _schema: unknown, handler: Handler) =>
+      tools.set(name, handler),
+  };
+  registerMcpTools(
+    server as unknown as Parameters<typeof registerMcpTools>[0],
+    () => fakeActiveSession({ id: 1, gci: {}, handle: {}, stoneVersion: '3.7.4' }),
+    transactionMayHaveMoved,
+    ui,
+  );
+  return tools;
+}
+
+function fakeUi(): McpUiHooks {
+  return {
+    showRegexSearch: vi.fn(async () => 'regex shown'),
+    showMethodList: vi.fn(async () => 'methods shown.'),
+    showClassList: vi.fn(async () => 'classes shown.'),
+    showHierarchy: vi.fn(async () => 'hierarchy shown.'),
+    showTrail: vi.fn(async () => 'trail shown.'),
+    showTable: vi.fn(async () => 'table shown.'),
+    showProfile: vi.fn(async () => 'profile shown.'),
+    showClass: vi.fn(async () => 'class shown'),
+    showMethodHistory: vi.fn(async () => 'history shown'),
+    showConfiguration: vi.fn(async () => 'configuration shown'),
+    showExample: vi.fn(async () => 'example shown'),
+    maxMethods: () => 200,
+  };
+}
+
+/** What the stone answers each query the tools send, told apart by a phrase of its code. */
+function stoneAnswers(answers: Array<[RegExp, string]>): void {
+  vi.mocked(queries.executeFetchString).mockImplementation((_session, code: string) => {
+    const hit = answers.find(([re]) => re.test(code));
+    return hit ? hit[1] : '';
+  });
+}
+
+const CLASSES = /seen := IdentitySet new/;
+const METHODS = /respondsTo: #inClass/;
+const CHAINS = /k := k superclass/;
+const TABLE = /tableRows := \[/;
+const TRAIL = /found doWithIndex:/;
+const method = (cls: string, sel: string) => `UserGlobals\t${cls}\t0\t${sel}\taccessing\t0`;
+
+const UI_TOOLS = [
+  'profile_in_jasper',
+  'show_bar_chart_in_jasper',
+  'show_classes_in_search',
+  'show_configuration_in_jasper',
+  'show_example_in_workspace',
+  'show_hierarchy_in_search',
+  'show_line_chart_in_jasper',
+  'show_method_history_in_jasper',
+  'show_methods_in_search',
+  'show_regex_source_search',
+  'show_table_in_jasper',
+  'show_timeline_in_jasper',
+  'show_trail_in_search',
+];
+
+describe("the assistant's tools that show answers in Jasper", () => {
+  let ui: McpUiHooks;
+  let tools: Map<string, Handler>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    ui = fakeUi();
+    tools = register(ui);
+  });
+
+  it('are offered only to a window that can show them', () => {
+    const without = [...register(undefined).keys()];
+
+    expect(UI_TOOLS.filter((t) => tools.has(t))).toEqual(UI_TOOLS);
+    expect(UI_TOOLS.filter((t) => without.includes(t))).toEqual([]);
+  });
+
+  it("open a method's history, on the class side when asked, and answer what it shows", async () => {
+    const reply = await tools.get('show_method_history_in_jasper')!({
+      className: 'OrderLine',
+      selector: 'new',
+      classSide: true,
+    });
+
+    expect(ui.showMethodHistory).toHaveBeenCalledWith('OrderLine', 'new', true, undefined);
+    expect(reply.content[0].text).toBe('history shown');
+  });
+
+  it('open the session configuration, filtered to the parameters asked about', async () => {
+    await tools.get('show_configuration_in_jasper')!({ filter: 'Cache' });
+
+    expect(ui.showConfiguration).toHaveBeenCalledWith('Cache');
+  });
+
+  it('show a method list under its title, in the shared method order', async () => {
+    stoneAnswers([[METHODS, [method('Library', 'lend:to:'), method('Book', 'title')].join('\n')]]);
+
+    await tools.get('show_methods_in_search')!({ title: 'Lending', code: 'x' });
+
+    const [title, methods] = vi.mocked(ui.showMethodList).mock.calls[0];
+    expect(title).toBe('Lending');
+    expect(methods.map((m) => `${m.className}>>${m.selector}`)).toEqual([
+      'Library>>lend:to:',
+      'Book>>title',
+    ]);
+  });
+
+  it('say so, and show nothing, when the code finds no methods', async () => {
+    stoneAnswers([]);
+
+    const result = await tools.get('show_methods_in_search')!({ title: 'None', code: 'x' });
+
+    expect(result.content[0].text).toContain('nothing was shown');
+    expect(ui.showMethodList).not.toHaveBeenCalled();
+  });
+
+  it('show a class list', async () => {
+    stoneAnswers([[CLASSES, '1\tUserGlobals\tLibrary\n1\tUserGlobals\tBook\n']]);
+
+    await tools.get('show_classes_in_search')!({ title: 'Classes', code: 'x' });
+
+    const [, classes] = vi.mocked(ui.showClassList).mock.calls[0];
+    expect(classes.map((c) => c.className)).toEqual(['Library', 'Book']);
+  });
+
+  it('show a hierarchy with each class’s superclasses', async () => {
+    stoneAnswers([
+      [CLASSES, '2\tGlobals\tSet\n'],
+      [CHAINS, '2\tGlobals\tObject\t2\tGlobals\tCollection\t2\tGlobals\tSet\n'],
+    ]);
+
+    await tools.get('show_hierarchy_in_search')!({ title: 'Hierarchy of Set', code: 'x' });
+
+    const [title, classes, chains] = vi.mocked(ui.showHierarchy).mock.calls[0];
+    expect([title, classes.length]).toEqual(['Hierarchy of Set', 1]);
+    expect(chains[0].map((c) => c.className)).toEqual(['Object', 'Collection', 'Set']);
+  });
+
+  it('show a trail, each step with its note, and name the steps that do not exist', async () => {
+    stoneAnswers([[TRAIL, `${method('Library', 'lend:to:')}\t1`]]);
+
+    const result = await tools.get('show_trail_in_search')!({
+      title: 'How lending works',
+      steps: [
+        { className: 'Library', selector: 'lend:to:', note: 'checks the book is in' },
+        { className: 'Library', selector: 'ghost', note: 'is not there' },
+      ],
+    });
+
+    const [, found] = vi.mocked(ui.showTrail).mock.calls[0];
+    expect(found.map((s) => s.note)).toEqual(['checks the book is in']);
+    expect(result.content[0].text).toContain(
+      'Left out, since no such method exists: Library>>ghost',
+    );
+  });
+
+  it('pair a step with its own method, not a later step with the same selector', async () => {
+    stoneAnswers([[TRAIL, `${method('Order', 'initialize')}\t2`]]);
+
+    const result = await tools.get('show_trail_in_search')!({
+      title: 'Making an order',
+      steps: [
+        { className: 'Ordr', selector: 'initialize', note: 'a misspelt class' },
+        { className: 'Order', selector: 'initialize', note: 'sets up the lines' },
+      ],
+    });
+
+    const [, found] = vi.mocked(ui.showTrail).mock.calls[0];
+    expect(found.map((s) => [s.method.className, s.note])).toEqual([
+      ['Order', 'sets up the lines'],
+    ]);
+    expect(result.content[0].text).toContain('no such method exists: Ordr>>initialize');
+  });
+
+  it("re-read the session's transaction state after running the model's code, even when it fails", async () => {
+    stoneAnswers([[TABLE, '']]);
+    vi.mocked(queries.executeFetchString).mockImplementationOnce(() => {
+      throw new Error('a compile error');
+    });
+
+    await tools.get('show_table_in_jasper')!({ title: 'T', columns: ['A'], code: 'x' });
+
+    expect(transactionMayHaveMoved).toHaveBeenCalledWith(1);
+  });
+
+  it('report a failure to show as an error the assistant can read', async () => {
+    stoneAnswers([[CLASSES, '1\tUserGlobals\tLibrary\n']]);
+    vi.mocked(ui.showClassList).mockRejectedValueOnce(new Error('No Assistant Results view'));
+
+    const result = await tools.get('show_classes_in_search')!({ title: 'C', code: 'x' });
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('No Assistant Results view');
+  });
+
+  it('show a table, naming a column the assistant left without a heading', async () => {
+    stoneAnswers([[TABLE, '0\t\t\t0\tgem 4\tidle\textra\nMETHODS\nTOTAL\t1\n']]);
+
+    await tools.get('show_table_in_jasper')!({
+      title: 'Sessions',
+      columns: ['Gem', 'State'],
+      code: 'x',
+    });
+
+    const [title, columns, rows] = vi.mocked(ui.showTable).mock.calls[0];
+    expect([title, columns]).toEqual(['Sessions', ['Gem', 'State', 'Column 3']]);
+    expect(rows[0].cells).toEqual(['gem 4', 'idle', 'extra']);
+  });
+
+  it('say when a table holds only the first of more rows', async () => {
+    stoneAnswers([[TABLE, '0\t\t\t0\ta\nMETHODS\nTOTAL\t5000\n']]);
+
+    const result = await tools.get('show_table_in_jasper')!({
+      title: 'Many',
+      columns: ['A'],
+      code: 'x',
+    });
+
+    expect(result.content[0].text).toContain('Only the first 1 of 5000 rows are shown.');
+  });
+
+  it('show a bar chart laid out as the assistant asks', async () => {
+    stoneAnswers([[TABLE, '0\t\t\t0\tSet\t30\nMETHODS\nTOTAL\t1\n']]);
+
+    await tools.get('show_bar_chart_in_jasper')!({
+      title: 'Instances',
+      columns: ['Class', 'Instances'],
+      code: 'x',
+      subtitle: 'Instances of each class',
+      orientation: 'horizontal',
+    });
+
+    const [, columns, rows, chart, layout] = vi.mocked(ui.showTable).mock.calls[0];
+    expect([columns, rows[0].cells, chart]).toEqual([['Class', 'Instances'], ['Set', '30'], 'bar']);
+    expect(layout).toEqual({ subtitle: 'Instances of each class', orientation: 'horizontal' });
+  });
+
+  it('show a line chart from rows whose first column is x', async () => {
+    stoneAnswers([[TABLE, '0\t\t\t0\t1000\t12\nMETHODS\nTOTAL\t1\n']]);
+
+    await tools.get('show_line_chart_in_jasper')!({
+      title: 'Time to add',
+      columns: ['Elements', 'Milliseconds'],
+      code: 'x',
+    });
+
+    const [, columns, , chart] = vi.mocked(ui.showTable).mock.calls[0];
+    expect([columns, chart]).toEqual([['Elements', 'Milliseconds'], 'line']);
+  });
+
+  it('show a timeline from rows of lane, kind of event, start and end', async () => {
+    stoneAnswers([[TABLE, '0\t\t\t0\tSession 4\twrite lock\t0\t50\nMETHODS\nTOTAL\t1\n']]);
+
+    await tools.get('show_timeline_in_jasper')!({
+      title: 'Locks',
+      columns: ['Session', 'Event', 'Start (ms)', 'End (ms)'],
+      code: 'x',
+      subtitle: 'Sampled every 100 ms',
+    });
+
+    const [, columns, rows, chart, layout] = vi.mocked(ui.showTable).mock.calls[0];
+    expect([columns, rows[0].cells, chart, layout?.subtitle]).toEqual([
+      ['Session', 'Event', 'Start (ms)', 'End (ms)'],
+      ['Session 4', 'write lock', '0', '50'],
+      'timeline',
+      'Sampled every 100 ms',
+    ]);
+  });
+
+  it('show a profile of the code as a flame graph', async () => {
+    stoneAnswers([
+      [
+        /ProfMonitorTree/,
+        'PROFILE\t40\t12\t\n0\t40\t5\t\t\t0\t\t1\tExecBlock0\t\nREPORT\nSAMPLING RESULTS\n\n 40 100.00 Total',
+      ],
+    ]);
+
+    const result = await tools.get('profile_in_jasper')!({ title: 'Filling a Set', code: 'x' });
+
+    expect(result.content[0].text).toContain('the profiled code 12.5% / 100.0%');
+    const [title, , profile, code] = vi.mocked(ui.showProfile).mock.calls[0];
+    expect(code).toBe('x');
+    expect([title, profile.samples, profile.ms, profile.nodes.length]).toEqual([
+      'Filling a Set',
+      40,
+      12,
+      1,
+    ]);
+  });
+
+  it('steer code that times itself toward a profile', async () => {
+    stoneAnswers([[/millisecondsToRun/, '52']]);
+
+    const result = await tools.get('execute_code')!({
+      code: 'System millisecondsToRun: [Object sendersOf: #printOn:]',
+    });
+
+    expect(result.content[0].text).toMatch(/^52\n.*profile_in_jasper/s);
+  });
+
+  it('leave code that times itself but fails as it answered', async () => {
+    stoneAnswers([[/millisecondsToRun/, 'Error: a MessageNotUnderstood']]);
+
+    const result = await tools.get('execute_code')!({
+      code: 'System millisecondsToRun: [nil foo]',
+    });
+
+    expect(result.content[0].text).toBe('Error: a MessageNotUnderstood');
+  });
+
+  it('leave other code run by hand as it answered', async () => {
+    stoneAnswers([[/3 \+ 4/, '7']]);
+
+    const result = await tools.get('execute_code')!({ code: '3 + 4' });
+
+    expect(result.content[0].text).toBe('7');
+  });
+
+  it('say so, and show nothing, when the code ran too quickly to sample', async () => {
+    stoneAnswers([[/ProfMonitorTree/, 'PROFILE\t0\t0\t\n']]);
+
+    const result = await tools.get('profile_in_jasper')!({ title: 'Quick', code: 'x' });
+
+    expect(result.content[0].text).toContain('took no samples');
+    expect(ui.showProfile).not.toHaveBeenCalled();
+  });
+});
+
+describe('code that times itself', () => {
+  it.each([
+    'System millisecondsToRun: [100 factorial]',
+    'Time millisecondsToRun: [x]',
+    't := Time millisecondClockValue. x. Time millisecondClockValue - t',
+    'Time millisecondsElapsedTime: t',
+    'Time microsecondClock',
+    'start := DateAndTime now. x. DateAndTime now - start',
+    'start := Time now. x. (Time now subtractTime: start)',
+    'Benchmark run: [x]',
+    'self runBenchmark',
+  ])('is recognised in any stopwatch idiom: %s', (code) => {
+    expect(timesItself(code)).toBe(true);
+  });
+
+  it.each([
+    '3 + 4',
+    'order placedAt: DateAndTime now',
+    'Time now hours',
+    'Object sendersOf: #now',
+    'Workbench new open',
+  ])('is not code that only reads the clock or does other work: %s', (code) => {
+    expect(timesItself(code)).toBe(false);
+  });
+});
+
+describe('running code by hand, in a window without the profiler', () => {
+  it('leaves code that times itself as it answered', async () => {
+    stoneAnswers([[/millisecondsToRun/, '52']]);
+
+    const result = await register(undefined).get('execute_code')!({
+      code: 'System millisecondsToRun: [x]',
+    });
+
+    expect(result.content[0].text).toBe('52');
+  });
+
+  it('does not point at the profiler, which that window lacks', () => {
+    const descriptions = new Map<string, string>();
+    const server = {
+      tool: (name: string, description: string) => descriptions.set(name, description),
+    };
+    const describeTools = (ui: McpUiHooks | undefined) => {
+      descriptions.clear();
+      registerMcpTools(
+        server as unknown as Parameters<typeof registerMcpTools>[0],
+        () => undefined,
+        () => {},
+        ui,
+      );
+      return descriptions.get('execute_code');
+    };
+
+    const without = describeTools(undefined);
+    const withProfiler = describeTools(fakeUi());
+
+    expect(without).not.toContain('profile_in_jasper');
+    expect(withProfiler).toContain('profile_in_jasper');
+  });
+});

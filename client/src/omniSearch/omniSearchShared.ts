@@ -159,6 +159,7 @@ export function resultsMessage(
     noticeIsError: view.noticeIsError,
     regexPending: view.regexPending,
     moreMatch: view.moreMatch,
+    columns: view.columns,
     categories: tabCategoriesFrom(chrome.config.enabledCategories),
     scopeId: chrome.scopeId,
     caseSensitive: chrome.caseSensitive,
@@ -271,9 +272,10 @@ export function dispatchEngineMessage(
 
 /**
  * The full GemStone Search webview HTML. `showPin` includes the 📌 (only the editor-tab host has a tab
- * to pin). Both hosts get the always-on source-preview pane of the active row.
+ * to pin). Both hosts get the always-on source-preview pane of the active row. `resultsOnly` hides
+ * what searches, and adds a row of tabs, for the Assistant Results view (AssistantResultsView).
  */
-export function renderOmniHtml(opts: { showPin: boolean }): string {
+export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }): string {
   const nonce = crypto.randomBytes(16).toString('hex');
   const script = readWebviewScript('omniSearchView.js', 'omniSearch');
   const pinButton = opts.showPin
@@ -517,6 +519,11 @@ export function renderOmniHtml(opts: { showPin: boolean }): string {
       display: none;
     }
     #preview.has-content { display: block; }
+    /* Sits in the gaps either side of it, so the list and preview stay as far apart as before. */
+    #splitter { display: none; flex: 0 0 4px; margin: 0 -8px; cursor: col-resize; z-index: 1; border-radius: 2px; }
+    #body:has(#preview.has-content) #splitter { display: block; }
+    body.no-preview #splitter { display: none; }
+    #splitter:hover, #splitter:focus-visible, #splitter.dragging { background: var(--vscode-sash-hoverBorder, var(--vscode-focusBorder)); outline: none; }
     .preview-title { font-weight: 600; margin-bottom: 6px; color: var(--vscode-descriptionForeground); word-break: break-all; }
     .preview-src { margin: 0; white-space: pre-wrap; font-family: var(--vscode-editor-font-family, monospace); font-size: 0.9em; }
     .preview-src mark {
@@ -557,6 +564,52 @@ export function renderOmniHtml(opts: { showPin: boolean }): string {
     .preview-ref .desc { flex: 1 1 auto; color: var(--vscode-descriptionForeground); font-size: 0.85em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .preview-empty { color: var(--vscode-descriptionForeground); font-style: italic; }
     .row { display: flex; align-items: baseline; gap: 8px; padding: 3px 8px 3px 10px; border-radius: 4px; cursor: pointer; }
+    .row.nested { padding-left: 30px; }
+    .results-only #tabs, .results-only #refresh, .results-only #case, .results-only #regex,
+    .results-only #scopeFilterWrap, .results-only #matchMode, .results-only #scopehint,
+    .results-only #hints, .results-only #refindicator { display: none !important; }
+    #resulttabs { display: flex; flex-wrap: wrap; gap: 2px; margin-bottom: var(--omni-gap); border-bottom: 1px solid var(--vscode-panel-border, transparent); }
+    .result-tab { display: flex; align-items: center; gap: 4px; padding: 3px 4px 3px 10px; border: none; border-bottom: 2px solid transparent; background: none; color: var(--vscode-descriptionForeground); cursor: pointer; font: inherit; font-size: 0.9em; }
+    .result-tab.active { color: var(--vscode-foreground); border-bottom-color: var(--vscode-focusBorder, #007acc); }
+    .result-tab .close { background: none; border: none; color: inherit; cursor: pointer; padding: 0 4px; opacity: 0.7; font: inherit; }
+    .result-tab .close:hover { opacity: 1; }
+    .results-prompt-btn { margin: 0 0 4px auto; align-self: center; background: transparent; color: var(--vscode-foreground); border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); border-radius: 4px; padding: 3px 10px; cursor: pointer; font: inherit; }
+    .results-prompt-btn:hover:not([aria-pressed="true"]) { background: var(--vscode-toolbar-hoverBackground, #8882); }
+    .results-prompt-btn[aria-pressed="true"] { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+    .results-prompt { flex-basis: 100%; margin: 4px 0; border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); border-radius: 4px; }
+    .results-prompt[hidden] { display: none; }
+    .results-prompt-head { display: flex; align-items: center; gap: 8px; padding: 3px 8px; color: var(--vscode-descriptionForeground); font-size: 0.9em; }
+    .results-prompt-head span { flex: 1; }
+    .results-prompt-head button { background: transparent; color: var(--vscode-foreground); border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); border-radius: 4px; padding: 1px 8px; cursor: pointer; font: inherit; }
+    .results-prompt pre { margin: 0; padding: 6px 10px; max-height: 10em; overflow: auto; white-space: pre-wrap; border-top: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); font: inherit; user-select: text; }
+    #askAbout { flex: 0 0 auto; background: var(--vscode-button-background); color: var(--vscode-button-foreground); border: none; border-radius: 2px; padding: 3px 10px; cursor: pointer; font: inherit; white-space: nowrap; }
+    #askAbout:hover { background: var(--vscode-button-hoverBackground); }
+    #rowMenu { position: fixed; z-index: 20; min-width: 150px; padding: 4px 0; border-radius: 5px; background: var(--vscode-menu-background, var(--vscode-editor-background)); color: var(--vscode-menu-foreground, inherit); border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, #8884)); box-shadow: 0 2px 8px var(--vscode-widget-shadow, #0004); }
+    #rowMenu[hidden] { display: none; }
+    #rowMenu button { display: block; width: 100%; text-align: left; background: none; border: none; color: inherit; font: inherit; padding: 4px 14px; cursor: pointer; }
+    #rowMenu button:hover { background: var(--vscode-menu-selectionBackground, var(--vscode-list-hoverBackground)); color: var(--vscode-menu-selectionForeground, inherit); }
+    .row.picked { background: var(--vscode-list-inactiveSelectionBackground); }
+    .results-empty { color: var(--vscode-descriptionForeground); font-style: italic; padding: 3px 0; }
+    .coach {
+      list-style: none; margin: 2px 8px 8px 22px; padding: 8px 10px;
+      background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+      border: 1px solid var(--vscode-editorWidget-border, var(--vscode-focusBorder, #007acc));
+      border-left: 3px solid var(--vscode-focusBorder, #007acc); border-radius: 4px;
+    }
+    .coach-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.85em; color: var(--vscode-descriptionForeground); }
+    .coach-close { background: none; border: none; color: inherit; cursor: pointer; font-size: 1.1em; padding: 0 2px; }
+    .coach-text { margin: 4px 0 8px; white-space: normal; }
+    .coach-focus { margin: 0 0 8px; padding: 4px 6px; font-family: var(--vscode-editor-font-family); font-size: var(--vscode-editor-font-size); white-space: pre-wrap; background: var(--vscode-textCodeBlock-background); border-radius: 3px; }
+    .focus-lines { background: var(--vscode-editor-findRangeHighlightBackground, rgba(255, 210, 0, 0.18)); outline: 1px solid var(--vscode-editor-findRangeHighlightBorder, transparent); }
+    .coach-buttons { display: flex; gap: 6px; justify-content: flex-end; }
+    .coach-buttons button {
+      background: var(--vscode-button-background); color: var(--vscode-button-foreground);
+      border: none; border-radius: 2px; padding: 3px 10px; cursor: pointer; font: inherit;
+    }
+    .coach-buttons button:hover { background: var(--vscode-button-hoverBackground); }
+    .coach-buttons button.secondary { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
+    .coach-buttons button.secondary:hover { background: var(--vscode-button-secondaryHoverBackground); }
+    .row .twisty { background: none; border: none; color: inherit; padding: 0 2px; margin-left: -4px; cursor: pointer; font: inherit; line-height: 1; }
     .row:hover { background: var(--vscode-list-hoverBackground); }
     /* The active row's background is theme-dependent and can be faint (and webviews don't get VS
        Code's focused/unfocused list treatment), so add a solid left accent bar that always reads. */
@@ -580,6 +633,11 @@ export function renderOmniHtml(opts: { showPin: boolean }): string {
     .row.active .cat { color: inherit; opacity: 0.85; }
     .row .desc { flex: 1 1 auto; color: var(--vscode-descriptionForeground); font-size: 0.85em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .row.active .desc { color: inherit; opacity: 0.85; }
+    #results.table .table-head, #results.table .table-row { display: grid; grid-template-columns: var(--table-cols); gap: 0 12px; }
+    #results.table .table-head { position: sticky; top: 0; z-index: 1; padding: 3px 8px 3px 10px; background: var(--vscode-panel-background, var(--vscode-editor-background)); border-bottom: 1px solid var(--vscode-panel-border, transparent); }
+    .table-head .cell { background: none; border: none; color: inherit; font: inherit; font-weight: 600; text-align: left; padding: 0; cursor: pointer; }
+    .table-head .cell, .table-row .cell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .table-head .cell.num, .table-row .cell.num { text-align: right; font-variant-numeric: tabular-nums; }
     .row mark { background: transparent; color: var(--vscode-list-highlightForeground, var(--vscode-textLink-foreground)); font-weight: 700; }
     .row.active mark { color: inherit; text-decoration: underline; }
     .refbtn { flex: 0 0 auto; background: transparent; border: none; color: inherit; cursor: pointer; opacity: 0.6; font-size: 1em; }
@@ -737,8 +795,8 @@ export function renderOmniHtml(opts: { showPin: boolean }): string {
     }
   </style>
 </head>
-<body>
-  <div id="omni">
+<body${opts.resultsOnly ? ' class="results-only"' : ''}>
+  <div id="omni">${opts.resultsOnly ? '\n    <div id="resulttabs" role="tablist"></div>' : ''}
     <div id="tabs" role="tablist"></div>
     <div id="searchbar">
       <div id="field">
@@ -750,7 +808,11 @@ export function renderOmniHtml(opts: { showPin: boolean }): string {
              and the button lands near the ↗ that was just clicked on a row. -->
         <button id="refindicator" title="Showing references — click to exit" aria-pressed="false" style="display:none">↗ References</button>
         <button id="clear" title="Clear search" aria-label="Clear search" style="display:none">×</button>
-      </div>
+      </div>${
+        opts.resultsOnly
+          ? '\n      <button id="askAbout" title="Ask the Jasper Assistant about the selected rows. Ctrl+click (Cmd+click on a Mac) or Shift+click selects several." style="display:none">Ask about this</button>'
+          : ''
+      }
       <!-- The tooltip names the case this button exists for. A class, global or
            method created by EXECUTING code announces nothing the panel can listen
            for (see DESIGN.md §3), so the only way anyone learns that a workspace
@@ -774,6 +836,7 @@ export function renderOmniHtml(opts: { showPin: boolean }): string {
     <div id="error"></div>
     <div id="body">
       <ul id="results"></ul>
+      <div id="splitter" role="separator" aria-orientation="vertical" aria-label="Resize the source preview" title="Drag to resize; double-click to reset" tabindex="0"></div>
       <div id="preview"></div>
     </div>
     <div id="footer">

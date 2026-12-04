@@ -7,7 +7,8 @@
 // the parent of its session rows, so it names no one session, and the panel
 // reads and *writes* configuration over whichever session it is given.
 //
-// A caller with no tree row can name the session by id instead.
+// A caller with no tree row can name the session by id instead, and a filter for the
+// parameters to show (the Jasper Assistant does).
 //
 // With no row and no id at all (the Command Palette) it falls back to the
 // session the rest of Jasper is working with.
@@ -27,7 +28,7 @@ export interface ShowConfigurationDeps {
 
 export async function showConfigurationCommand(
   deps: ShowConfigurationDeps,
-  item?: GemStoneSessionItem | { sessionId: number },
+  item?: GemStoneSessionItem | { sessionId: number; filter?: string },
 ): Promise<void> {
   const { sessionManager } = deps;
   let session: ActiveSession | undefined;
@@ -54,5 +55,6 @@ export async function showConfigurationCommand(
     vscode.window.showInformationMessage('Log in to a GemStone session to view its configuration.');
     return;
   }
-  ConfigurationPanel.show({ sessionManager, storage: deps.sysadminStorage }, session.id);
+  const filter = item && !(item instanceof GemStoneSessionItem) ? item.filter : undefined;
+  ConfigurationPanel.show({ sessionManager, storage: deps.sysadminStorage }, session.id, filter);
 }

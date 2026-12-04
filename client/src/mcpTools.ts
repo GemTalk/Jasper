@@ -14,11 +14,91 @@ import { executeCodeRaised, wrapExecuteCode } from './queries/executeCode';
 import type { TestRunResult } from './queries/runTestMethod';
 import type { TestFailureDetails } from './queries/describeTestFailure';
 import { withMcpErrorMap } from './mcpZodErrorMap';
+import {
+  approvalNeededFor,
+  Approvals,
+  ASK_APPROVAL_TOOL,
+  AskApproval,
+  callKey,
+  deniedText,
+} from './assistant/assistantGuard';
 import { drainTranscript } from './transcriptSink';
 import { appendTranscriptOutput } from './transcriptChannel';
 import { VIEW_REFRESH_CODE } from './queries/transactionMode';
 import { compareMethods } from './methodOrder';
 import { commitTransaction } from './queries/commitTransaction';
+import type { MethodSearchResult } from './queries/methodSearch';
+import { methodsFromCode } from './assistant/queries/methodsFromCode';
+import { MethodNote, startingPointNotes, startingPoints } from './assistant/queries/startingPoints';
+import { classesFromCode } from './assistant/queries/classesFromCode';
+import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
+import { TABLE_ROW_LIMIT, tableFromCode } from './assistant/queries/tableFromCode';
+import { Profile, profileFromCode } from './assistant/queries/profileFromCode';
+import { hotMethods, percent } from './assistant/answerFormats';
+import type { TableRow } from './assistant/answerFormats';
+import { checkExample } from './assistant/queries/checkExample';
+import { classMethodsCode } from './assistant/queries/classMethodsCode';
+import { FoundStep, matchTrail, trailMethods } from './assistant/queries/trail';
+import type { ClassNameEntry } from './queries/getAllClassNames';
+
+/** More classes than this, and a class list with methods leaves out where reading starts. */
+const MAX_CLASSES_NOTED = 20;
+
+/**
+ * What a tool needs to change what Jasper shows. Each answers a sentence for the model. Optional
+ * in registerMcpTools: without it (tests, a window with no GemStone Search) the tools are not
+ * offered.
+ */
+export interface McpUiHooks {
+  showRegexSearch(pattern: string): Promise<string>;
+  showMethodList(
+    title: string,
+    methods: MethodSearchResult[],
+    highlight?: string[],
+    notes?: ReadonlyMap<string, MethodNote>,
+  ): Promise<string>;
+  /** With `methods`, each class's methods are listed under it, with `notes` as showMethodList. */
+  showClassList(
+    title: string,
+    classes: ClassNameEntry[],
+    methods?: MethodSearchResult[],
+    notes?: ReadonlyMap<string, MethodNote>,
+  ): Promise<string>;
+  /** `classes` drawn as a tree from Object, each under its superclass (`chains`). */
+  showHierarchy(title: string, classes: ClassNameEntry[], chains: ClassChain[]): Promise<string>;
+  /** The methods to read, in order, to see how something works, each with its note. */
+  showTrail(title: string, steps: FoundStep[]): Promise<string>;
+  /** Rows under `columns`, sortable by each; with `chart`, a stacked bar chart, a line chart or a
+   *  timeline in a tab of its own, laid out as `layout` says. */
+  showTable(
+    title: string,
+    columns: string[],
+    rows: TableRow[],
+    chart?: 'bar' | 'line' | 'timeline',
+    layout?: { subtitle?: string; orientation?: 'vertical' | 'horizontal' },
+  ): Promise<string>;
+  /** A profile's call tree as a flame graph, in a tab of its own. */
+  showProfile(
+    title: string,
+    subtitle: string | undefined,
+    profile: Profile,
+    code: string,
+  ): Promise<string>;
+  showClass(className: string, dictName?: string): Promise<string>;
+  /** Open Jasper's Method History panel on one method; answers the versions it shows. */
+  showMethodHistory(
+    className: string,
+    selector: string,
+    isMeta: boolean,
+    dictName?: string,
+  ): Promise<string>;
+  /** Open the Session Configuration panel, its parameters filtered to those naming `filter`. */
+  showConfiguration(filter?: string): Promise<string>;
+  /** Open a new Workspace holding `code`, an example of using `className`. */
+  showExample(className: string, code: string): Promise<string>;
+  /** The most methods a method list shows: GemStone Search's `maxServerScan` setting. */
+  maxMethods(): number;
+}
 
 // AI-executed code writes to the Transcript too: the sink buffers those writes
 // (MCP tools run on the FetchBytes path, which cannot host clientForwarder
@@ -123,6 +203,39 @@ function searchWithEnvFallback<T>(
  * error response rather than throwing — Claude can handle that gracefully and
  * tell the user to log in.
  */
+type ToolHandler = (args: Record<string, unknown> | undefined, extra: unknown) => unknown;
+
+/** What registerMcpTools needs for a connection that serves the Jasper Assistant. */
+export interface AssistantConnection {
+  askApproval: AskApproval;
+}
+
+/** `server` with every tool that commits, aborts or deletes, or runs code that commits or
+ *  aborts, waiting for the user's approval: given ahead through ask_user_approval, or asked
+ *  for there and then. */
+function guardedForAssistant(
+  server: ReturnType<typeof withMcpErrorMap>,
+  askApproval: AskApproval,
+  approvals: Approvals,
+): ReturnType<typeof withMcpErrorMap> {
+  return {
+    tool(name: string, ...rest: unknown[]) {
+      const handler = rest.pop() as ToolHandler;
+      const guarded: ToolHandler = async (args, extra) => {
+        const given = args ?? {};
+        const item = approvalNeededFor(name, given);
+        if (item && !approvals.take(callKey(name, given))) {
+          const [allowed] = await askApproval([item]);
+          if (!allowed)
+            return { content: [{ type: 'text', text: deniedText(item) }], isError: true };
+        }
+        return handler(args, extra);
+      };
+      return server.tool(name, ...rest, guarded);
+    },
+  };
+}
+
 export function registerMcpTools(
   rawServer: McpServer,
   getSession: () => ActiveSession | undefined,
@@ -137,12 +250,20 @@ export function registerMcpTools(
    * stays testable on its own; defaults to doing nothing.
    */
   onTransactionStateMayHaveMoved: (sessionId: number) => void = () => {},
+  ui?: McpUiHooks,
+  /** The connection serves the Jasper Assistant: what commits, aborts or deletes waits for the
+   *  user's approval (assistant/assistantGuard.ts), and nothing is auto-committed. */
+  assistant?: AssistantConnection,
 ): void {
   // Wrap the MCP server so each tool's input shape gets the actionable-error
   // zod error map attached at registration time. Per-schema attachment (not
   // global z.config) — see mcpZodErrorMap.ts for why a global map breaks the
   // SDK's protocol parsing.
-  const server = withMcpErrorMap(rawServer) as unknown as McpServer;
+  const errorMapped = withMcpErrorMap(rawServer);
+  const approvals = new Approvals();
+  const server = (assistant
+    ? guardedForAssistant(errorMapped, assistant.askApproval, approvals)
+    : errorMapped) as unknown as McpServer;
 
   function requireSession(): ActiveSession | { errorText: string } {
     const session = getSession();
@@ -199,6 +320,43 @@ export function registerMcpTools(
   }
 
   // Tools are registered alphabetically.
+
+  if (assistant) {
+    // On the unguarded server: asking is what the guard waits for.
+    (errorMapped as unknown as McpServer).tool(
+      ASK_APPROVAL_TOOL,
+      'Ask the user, in one question, to allow every action of the request that needs their ' +
+        'approval: commit, abort, delete_class, delete_method, remove_dictionary, and code that ' +
+        'commits or aborts. Then make each allowed call with exactly the arguments given here; ' +
+        'a call not asked about here is asked about on its own when it runs.',
+      {
+        actions: z
+          .array(
+            z.object({
+              tool: z.string().describe('The tool to call, e.g. delete_class'),
+              arguments: z
+                .record(z.string(), z.unknown())
+                .describe('Its arguments, exactly as the call will pass them'),
+            }),
+          )
+          .min(1),
+      },
+      async ({ actions }) => {
+        const items = actions.map((a) => approvalNeededFor(a.tool, a.arguments));
+        const asked = items.filter((item) => item !== undefined);
+        const answers = asked.length ? await assistant.askApproval(asked) : [];
+        let next = 0;
+        const lines = actions.map((a, i) => {
+          const item = items[i];
+          if (!item) return `${a.tool}: needs no approval`;
+          if (!answers[next++]) return `${a.tool}: not allowed (${item.summary})`;
+          approvals.grant(callKey(a.tool, a.arguments));
+          return `${a.tool}: allowed (${item.summary})`;
+        });
+        return { content: [{ type: 'text', text: lines.join('\n') }] };
+      },
+    );
+  }
 
   server.tool(
     'abort',
@@ -399,13 +557,21 @@ export function registerMcpTools(
       })(args),
   );
 
+  const PROFILE_INSTEAD =
+    '(That timed the code by hand. To show the user where the time goes, profile it with ' +
+    'profile_in_jasper, which reports the time too; or offer to.)';
+
   server.tool(
     'execute_code',
     "Execute GemStone Smalltalk code in the user's active session and return the result as a string (its printString, cut at 100,000 characters). " +
       'Accepts both single expressions ("3 + 4") and multi-statement bodies with temp ' +
       'declarations ("| x | x := 42. x + 1") — the body is evaluated as a block, so any ' +
       'sequence of statements is fine. The value of the last statement is returned. ' +
-      'Changes are not committed unless the session has auto-commit on.',
+      'Changes are not committed unless the session has auto-commit on.' +
+      (ui
+        ? ' Not for timing: for how long anything takes, how fast it is or which way is faster, ' +
+          'use profile_in_jasper, which reports the time and shows where it goes.'
+        : ''),
     { code: z.string().describe('Smalltalk expression or statement sequence to execute') },
     async (args) =>
       wrapMoving<typeof args>((session, a) => {
@@ -416,10 +582,10 @@ export function registerMcpTools(
           const answer = executeString(session, wrapExecuteCode(a.code));
           // Code that raised answers its error inline, so only a clean answer commits.
           if (!executeCodeRaised(answer)) {
-            autoCommitAfterWrite(session, 'MCP execute_code');
-            return answer;
+            if (!assistant) autoCommitAfterWrite(session, 'MCP execute_code');
+            return ui && timesItself(a.code) ? `${answer}\n${PROFILE_INSTEAD}` : answer;
           }
-          return isAutoCommitArmed(session.id)
+          return !assistant && isAutoCommitArmed(session.id)
             ? `${answer}\n(Not committed: the code raised. Anything it changed before that is ` +
                 'still in the transaction; call abort to discard it.)'
             : answer;
@@ -511,6 +677,38 @@ export function registerMcpTools(
           queries.sendersOf(session, a.selector, envId),
         );
         return formatMethodResults(results, noResultsMessage('senders', a.environmentId));
+      })(args),
+  );
+
+  server.tool(
+    'find_starting_points',
+    'Find where reading a class starts: the methods no other method of the class sends to self, ' +
+      'so another class or a user calls them. Answers each as `Class>>selector`. Use it after ' +
+      'you create a class, and when the user asks where to start reading one.',
+    {
+      className: z.string().min(1).describe('The class name, e.g. "OrderLine"'),
+      dictionary: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Its symbol dictionary, when the name may be defined in more than one'),
+    },
+    async (args) =>
+      wrap<typeof args>((session, a) => {
+        const found = startingPoints(
+          (code) => executeString(session, code),
+          a.className,
+          a.dictionary,
+        );
+        if (!found) return `No class named ${a.className}.`;
+        const names = found.starts.map(
+          (m) => `\`${found.className}${m.isMeta ? ' class' : ''}>>${m.selector}\``,
+        );
+        if (names.length === 0) return `${found.className} has no methods.`;
+        return found.noneUncalled
+          ? `Every method of ${found.className} is sent to by another of its methods; the least ` +
+              `called are ${names.join(', ')}.`
+          : `Methods of ${found.className} that no other of its methods sends to: ${names.join(', ')}.`;
       })(args),
   );
 
@@ -808,6 +1006,555 @@ export function registerMcpTools(
       })(args),
   );
 
+  const GUI_RESULT_GUIDANCE =
+    'it shows them far better than listing them in chat. Afterwards reply with one or two ' +
+    'sentences; do not list the methods again.';
+  // Most of these tools run Smalltalk the model wrote (the code behind a list, table, chart or
+  // profile), which is as free as execute_code's to begin a transaction or change the mode: like
+  // wrapMoving, re-read the session's transaction state afterwards, whatever happened.
+  const uiTool =
+    (run: () => Promise<string>) =>
+    async (): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: boolean }> => {
+      try {
+        return { content: [{ type: 'text', text: await run() }] };
+      } catch (err) {
+        return {
+          content: [{ type: 'text', text: `Error: ${(err as Error).message}` }],
+          isError: true,
+        };
+      } finally {
+        const session = getSession();
+        if (session) onTransactionStateMayHaveMoved(session.id);
+      }
+    };
+
+  if (ui) {
+    server.tool(
+      'show_classes_in_search',
+      "Show a set of classes in a new tab of Jasper's Assistant Results panel, as a titled list the user can open. " +
+        'Use this whenever the answer is more than a few classes (classes that implement a ' +
+        'selector, that reference something, that look like they do some job): ' +
+        GUI_RESULT_GUIDANCE +
+        ' `code` is Smalltalk run on the stone as the body of a block: it may declare temporaries, ' +
+        'must not use ^, and its last expression must be a collection of classes (a metaclass ' +
+        'counts as its class). At most 5000 are shown. Pass withMethods for classes you just ' +
+        "created, so each class's methods are listed under it.",
+      {
+        title: z.string().min(1).describe('What the list is, e.g. "Classes that implement size"'),
+        code: z
+          .string()
+          .min(1)
+          .describe('Smalltalk whose last expression is a collection of classes'),
+        withMethods: z
+          .boolean()
+          .optional()
+          .describe("List each class's methods under it, instance side then class side"),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const classes = classesFromCode((code) => executeString(session, code), args.code);
+          if (classes.length === 0) {
+            return 'The code answered no classes that a dictionary holds, so nothing was shown.';
+          }
+          if (!args.withMethods) return await ui.showClassList(args.title, classes);
+          const limit = ui.maxMethods();
+          const { methods, more } = methodsFromCode(
+            (code) => executeString(session, code),
+            classMethodsCode(classes),
+            limit,
+          );
+          methods.sort(compareMethods);
+          // One walk per class: withMethods is for the few classes the assistant just created.
+          const notes = new Map<string, MethodNote>();
+          if (classes.length <= MAX_CLASSES_NOTED) {
+            for (const c of classes) {
+              const found = startingPoints(
+                (code) => executeString(session, code),
+                c.className,
+                c.dictName,
+              );
+              if (found) for (const [k, v] of startingPointNotes(found)) notes.set(k, v);
+            }
+          }
+          const shown = await ui.showClassList(args.title, classes, methods, notes);
+          return more
+            ? `${shown} Only the first ${limit} of their methods are listed ` +
+                '(gemstone.omniSearch.maxServerScan).'
+            : shown;
+        })(),
+    );
+
+    server.tool(
+      'show_hierarchy_in_search',
+      "Show classes as a tree in a new tab of Jasper's Assistant Results panel, each under its " +
+        'superclass, from Object down, the classes asked about in bold and the superclasses that ' +
+        'connect them plain. Use it whenever the user asks about a hierarchy, superclasses or ' +
+        'subclasses, instead of writing the tree in chat. `code` is Smalltalk run on the stone as ' +
+        'the body of a block, as for show_classes_in_search, whose last expression is the classes ' +
+        'to place: for "the hierarchy of Collection" include its subclasses, e.g. ' +
+        '`Collection allSubclasses asArray copyWith: Collection`; their superclasses are added ' +
+        `for you. At most ${HIERARCHY_LIMIT} are shown. Afterwards reply with one or two sentences; ` +
+        'do not draw the tree again.',
+      {
+        title: z.string().min(1).describe('What the tree is, e.g. "Hierarchy of Collection"'),
+        code: z
+          .string()
+          .min(1)
+          .describe('Smalltalk whose last expression is a collection of classes'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const classes = classesFromCode((code) => executeString(session, code), args.code);
+          if (classes.length === 0) {
+            return 'The code answered no classes that a dictionary holds, so nothing was shown.';
+          }
+          const chains = await superclassChains(
+            async (code) => executeString(session, code),
+            classes,
+          );
+          const shown = await ui.showHierarchy(args.title, classes, chains);
+          return classes.length > HIERARCHY_LIMIT
+            ? `${shown} Only the first ${HIERARCHY_LIMIT} are placed in the tree.`
+            : shown;
+        })(),
+    );
+
+    const TABLE_CODE =
+      '`code` is Smalltalk run on the stone as the body of a block, as for ' +
+      'show_classes_in_search, whose last expression is a collection of rows: each row an Array ' +
+      'of cells in the order of `columns`, or an Association for two columns. Put the objects ' +
+      'themselves in the cells, not their printStrings: a class or method in a row lets the user ' +
+      'open it, and numbers sort as numbers. ' +
+      `At most ${TABLE_ROW_LIMIT} rows are shown. Afterwards reply with one or two sentences; ` +
+      'do not repeat the rows.';
+    const tableArgs = {
+      title: z.string().min(1).describe('What it shows, e.g. "Instances per class"'),
+      columns: z
+        .array(z.string())
+        .min(1)
+        .describe('The column headings, e.g. ["Class", "Instances"]'),
+      code: z.string().min(1).describe('Smalltalk whose last expression is a collection of rows'),
+    };
+    const showTableFromCode = (
+      args: {
+        title: string;
+        columns: string[];
+        code: string;
+        subtitle?: string;
+        orientation?: 'vertical' | 'horizontal';
+      },
+      chart?: 'bar' | 'line' | 'timeline',
+    ) =>
+      uiTool(async () => {
+        const session = getSession();
+        if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+        const { rows, total } = tableFromCode((code) => executeString(session, code), args.code);
+        if (rows.length === 0) return 'The code answered no rows, so nothing was shown.';
+        const widest = Math.max(args.columns.length, ...rows.map((r) => r.cells.length));
+        const columns = Array.from(
+          { length: widest },
+          (_, i) => args.columns[i] ?? `Column ${i + 1}`,
+        );
+        const shown = await ui.showTable(args.title, columns, rows, chart, {
+          subtitle: args.subtitle,
+          orientation: args.orientation,
+        });
+        return total > rows.length
+          ? `${shown} Only the first ${rows.length} of ${total} rows are shown.`
+          : shown;
+      })();
+
+    server.tool(
+      'show_table_in_jasper',
+      "Show rows of data as a table in a new tab of Jasper's Assistant Results panel, where the " +
+        'user can sort by any column and filter the rows. Use it whenever an answer is rows with ' +
+        'several things to compare: sessions and users, instance counts per class, methods with ' +
+        'their size, settings and their values. Prefer it to a table in chat for more than a few ' +
+        'rows. Sort the rows the way that answers the question. ' +
+        TABLE_CODE,
+      tableArgs,
+      async (args) => await showTableFromCode(args),
+    );
+
+    server.tool(
+      'show_bar_chart_in_jasper',
+      'Show numbers to compare as a stacked bar chart in an editor tab of its own, with an axis, a ' +
+        'legend and a tooltip per bar; the user can switch it between columns and bars, stacked, ' +
+        'side by side and 100%, and sort it. Use it when the point of the answer is how big things ' +
+        'are next to each other: instances per class, methods per class, the largest objects, ' +
+        'space per extent. Each row is a label then its numbers, e.g. `{ aClass. instanceSide. ' +
+        'classSide }`: each column of numbers is a coloured segment of the bar, so give the parts ' +
+        'of a whole as separate columns and leave out a total (the bar is the total). Sort the rows ' +
+        'the way that answers the question, usually biggest first. ' +
+        TABLE_CODE,
+      {
+        ...tableArgs,
+        subtitle: z
+          .string()
+          .optional()
+          .describe('What the numbers count, in a few words, e.g. "Methods each class defines"'),
+        orientation: z
+          .enum(['vertical', 'horizontal'])
+          .optional()
+          .describe(
+            'vertical: upright columns, for up to about 30 rows with short labels, or rows in ' +
+              'time order; horizontal: bars lying flat, for more rows or long labels. Left out, ' +
+              'the chart picks by the number of rows.',
+          ),
+      },
+      async (args) => await showTableFromCode(args, 'bar'),
+    );
+
+    server.tool(
+      'show_line_chart_in_jasper',
+      'Show how numbers change as a line chart in an editor tab of its own, with an axis, a legend, ' +
+        'a crosshair tooltip and a log scale switch. Use it when the point of the answer is a trend: ' +
+        'a value sampled over time (sessions, cache use, object counts), or a cost as something ' +
+        'grows (how long an operation takes at each size). The first column is x: a number, a ' +
+        'DateAndTime, or a label in order; each other column of numbers is a line. To sample over ' +
+        'time, the code can wait between readings with `(Delay forMilliseconds: n) wait`, but keep ' +
+        'the whole run under 30 seconds, since the session is busy until it ends; to measure cost, ' +
+        'time each size with `Time millisecondsToRun: [...]`. ' +
+        TABLE_CODE,
+      {
+        ...tableArgs,
+        subtitle: z
+          .string()
+          .optional()
+          .describe(
+            'What the numbers measure and in what unit, e.g. "Milliseconds per 1,000 adds"',
+          ),
+      },
+      async (args) => await showTableFromCode(args, 'line'),
+    );
+
+    server.tool(
+      'show_timeline_in_jasper',
+      'Show events over time as a timeline in an editor tab of its own: a lane for each session, ' +
+        'process or test class, each event a bar from its start to its end, or a diamond for a ' +
+        'moment, with a tooltip of its details. Use it when the answer is what happened when: ' +
+        'which session held which lock and who waited, sessions and their transactions, the ' +
+        'phases of a long run, tests in the order they ran and how long each took. Each row is ' +
+        '`{ lane. label. start. end. detail... }`: lane names the row it sits in (a session, a ' +
+        'class); label is the kind of event, from a few kinds, since each kind gets a colour ' +
+        '(e.g. "write lock", "read lock", "in transaction"), with what it was about in a detail ' +
+        'column; start and end are DateAndTimes, or numbers of milliseconds from the start with ' +
+        'the unit in the heading, e.g. "Start (ms)"; end is nil for a moment, such as a failed ' +
+        'commit. A class or method in a row lets the user open it. Locks come from sampling ' +
+        '`System systemLocks`, a Dictionary of session id to `{ readLocks. writeLocks. ... }`: ' +
+        'read it every 100 ms or so with `(Delay forMilliseconds: n) wait`, and make a row of ' +
+        'each stretch a session held a lock. `System currentSessions` and ' +
+        '`System descriptionOfSession:` name the sessions. Keep the whole run under 30 seconds, ' +
+        'since the session is busy until it ends. ' +
+        TABLE_CODE,
+      {
+        ...tableArgs,
+        columns: z
+          .array(z.string())
+          .min(3)
+          .describe(
+            'The headings, lane first, e.g. ["Session", "Event", "Start", "End", "Object"]',
+          ),
+        subtitle: z
+          .string()
+          .optional()
+          .describe(
+            'What the timeline shows, in a few words, e.g. "Locks held, sampled every 100 ms"',
+          ),
+      },
+      async (args) => await showTableFromCode(args, 'timeline'),
+    );
+
+    server.tool(
+      'profile_in_jasper',
+      "Run Smalltalk under GemStone's sampling profiler and show where its time went as a flame " +
+        'graph in an editor tab of its own: each method as wide as its share of the samples, ' +
+        'stacked under what called it; the user can zoom into a method and open it. Use it, ' +
+        'without waiting to be asked for a profile, for any question about time or speed: how ' +
+        'long something takes, how fast it is, timing or benchmarking it, why it is slow, which ' +
+        'way is faster, where the time goes, or what an operation really runs; to compare ways, ' +
+        'profile them in one run. `code` is Smalltalk run on the stone as the body of a block, as for ' +
+        'show_classes_in_search; it runs once, so make it do enough work to take at least a few ' +
+        'hundred milliseconds (loop it if needed), and keep it under 30 seconds, since the ' +
+        'session is busy until it ends. It must not commit or change data the user cares about. ' +
+        'Afterwards name the two or three methods where the most time goes, in a sentence or two.',
+      {
+        title: z
+          .string()
+          .min(1)
+          .describe('What was profiled, e.g. "Adding 100,000 strings to a Set"'),
+        code: z.string().min(1).describe('Smalltalk to profile'),
+        subtitle: z
+          .string()
+          .optional()
+          .describe('A few words on what the code does, shown under the title'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const profile = profileFromCode((code) => executeString(session, code), args.code);
+          if (profile.nodes.length === 0 || profile.samples === 0) {
+            return (
+              'The profiler took no samples, so nothing was shown: the code ran too quickly. ' +
+              'Repeat its work in a loop and profile it again.' +
+              (profile.error ? ` The code also signalled: ${profile.error}` : '')
+            );
+          }
+          const shown =
+            (await ui.showProfile(args.title, args.subtitle, profile, args.code)) +
+            ' Where the time went, as shares of all samples (itself / with what it calls): ' +
+            hotMethods(profile)
+              .slice(0, 8)
+              .map(
+                (h) =>
+                  `${h.name} ${percent(h.self, profile.samples)} / ${percent(h.total, profile.samples)}`,
+              )
+              .join('; ') +
+            '.';
+          return profile.error
+            ? `${shown} The code signalled an error part way, so this is only the run until then: ${profile.error}`
+            : shown;
+        })(),
+    );
+
+    server.tool(
+      'show_trail_in_search',
+      'Show the methods to read, in order, to see how something works, as a numbered list in a new ' +
+        "tab of Jasper's Assistant Results panel, each with a note on what it does there. Use it when the user asks how " +
+        'something works or where something happens: follow the real sends, from where it starts ' +
+        'to where the work is done, usually 3 to 12 steps. Give the main steps depth 0; where you ' +
+        'follow a step into the methods it sends, list those right after it at depth 1 (2 for ' +
+        'deeper), so the main steps stand out. Give each step a focus: the lines its note is about, ' +
+        'copied from the method. Afterwards reply with one or two ' +
+        'sentences; do not repeat the steps.',
+      {
+        title: z.string().min(1).describe('What the trail shows, e.g. "How an order is priced"'),
+        steps: z
+          .array(
+            z.object({
+              className: z.string().min(1).describe('The class that implements it, e.g. "Order"'),
+              dictionary: z
+                .string()
+                .optional()
+                .describe('Its dictionary, if the name is ambiguous'),
+              classSide: z.boolean().optional().describe('True for a class-side method'),
+              selector: z.string().min(1).describe('e.g. "priceWith:"'),
+              note: z
+                .string()
+                .min(1)
+                .describe('Its part in the trail, under 60 characters, e.g. "adds the tax"'),
+              depth: z
+                .number()
+                .int()
+                .min(0)
+                .max(4)
+                .optional()
+                .describe('0 for a main step; 1 for a method the step above it sends; and so on'),
+              focus: z
+                .string()
+                .optional()
+                .describe(
+                  'The code in this method the note is about, copied exactly from its source: ' +
+                    'a statement or a few lines, so Jasper can mark it and open the method there',
+                ),
+            }),
+          )
+          .min(1)
+          .max(30),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const methods = trailMethods((code) => executeString(session, code), args.steps);
+          const { found, missing } = matchTrail(args.steps, methods);
+          if (found.length === 0) {
+            return 'None of the steps names a method that exists, so nothing was shown.';
+          }
+          const shown = await ui.showTrail(args.title, found);
+          if (missing.length === 0) return shown;
+          const names = missing.map(
+            (s) => `${s.className}${s.classSide ? ' class' : ''}>>${s.selector}`,
+          );
+          return `${shown} Left out, since no such method exists: ${names.join(', ')}.`;
+        })(),
+    );
+
+    server.tool(
+      'show_class_in_explorer',
+      "Take the user to one class in Jasper's GemStone Explorer: its dictionary, class category, " +
+        'class and methods panes open on it, and its definition opens in an editor. Use it after ' +
+        'you create or redefine a class, and whenever the user asks to see or go to a class. ' +
+        'To show methods you created, follow it with show_methods_in_search.',
+      {
+        className: z.string().min(1).describe('The class name, e.g. "OrderLine"'),
+        dictionary: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Its symbol dictionary, when the name may be defined in more than one'),
+      },
+      async (args) => await uiTool(() => ui.showClass(args.className, args.dictionary))(),
+    );
+
+    server.tool(
+      'show_method_history_in_jasper',
+      "Open Jasper's Method History panel on one method: every version recorded in this stone, " +
+        'newest first, with when and by whom it was compiled, a diff of each against the current ' +
+        'one, and a button to restore it. Use it when the user asks how a method changed, who ' +
+        'changed it, what it used to be, or to undo an edit to it. The answer lists the versions, ' +
+        'so you can say what changed when; the user can also see them, with their source, in the ' +
+        'chat. History is recorded as methods are edited in Jasper, so a method may have none.',
+      {
+        className: z.string().min(1).describe('The class, e.g. "OrderLine"'),
+        selector: z.string().min(1).describe('The selector, e.g. "total" or "at:put:"'),
+        classSide: z
+          .boolean()
+          .optional()
+          .describe('True for a class-side method (OrderLine class>>new)'),
+        dictionary: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Its symbol dictionary, when the class name may be defined in more than one'),
+      },
+      async (args) =>
+        await uiTool(() =>
+          ui.showMethodHistory(
+            args.className,
+            args.selector,
+            args.classSide === true,
+            args.dictionary,
+          ),
+        )(),
+    );
+
+    server.tool(
+      'show_configuration_in_jasper',
+      "Open Jasper's Session Configuration panel: the stone's and this gem's configuration " +
+        'parameters, each with its value, what it is for, and, where allowed, a way to change it. ' +
+        'Use it when the user asks about stone or gem settings (cache sizes, timeouts, ' +
+        'checkpoint intervals, what a parameter does or is set to). Give a filter to show only ' +
+        'the parameters whose names contain it, e.g. "Cache" or "Timeout". The answer lists ' +
+        'those parameters and their values, which the user can also see as a table or in the chat.',
+      {
+        filter: z
+          .string()
+          .optional()
+          .describe('Part of the parameter names to show, e.g. "Cache"; none shows them all'),
+      },
+      async (args) => await uiTool(() => ui.showConfiguration(args.filter))(),
+    );
+
+    server.tool(
+      'show_example_in_workspace',
+      'Open a new Workspace in Jasper holding a short example of using a class, so the user can ' +
+        'try it with Display It and Inspect It. Use it after you create classes, once. Write 2 to 4 ' +
+        'expressions, separated by blank lines, each a one-line comment saying what to do with it ' +
+        'and what kind of object it answers (e.g. "Display It: a Dictionary"), then the ' +
+        'expression. Do not write the results themselves: the user sees the real ones. Jasper ' +
+        'compiles each expression without running it and refuses the example if one does not ' +
+        'compile or sends a message no class implements.',
+      {
+        className: z.string().min(1).describe('The class the example uses, e.g. "OrderLine"'),
+        code: z.string().min(1).describe('The expressions, separated by blank lines'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const problems = checkExample((code) => executeString(session, code), args.code);
+          if (problems.length > 0) {
+            throw new Error(
+              `The example was not shown. Fix it and try again:\n${problems.join('\n')}`,
+            );
+          }
+          return await ui.showExample(args.className, args.code);
+        })(),
+    );
+
+    server.tool(
+      'show_methods_in_search',
+      "Show a set of methods in a new tab of Jasper's Assistant Results panel, as a titled list the user can open. " +
+        'Use this whenever the answer is more than a few methods and no source pattern describes ' +
+        'them (use show_regex_source_search when one does): ' +
+        GUI_RESULT_GUIDANCE +
+        ' `code` is Smalltalk run on the stone as the body of a block: it may declare temporaries, ' +
+        'must not use ^, and its last expression must be a collection of methods (GsNMethod), e.g. ' +
+        'from compiledMethodAt:. Only the first gemstone.omniSearch.maxServerScan (200 by default) are ' +
+        'shown, so prefer code that answers a focused set. When the methods were chosen for sending ' +
+        'or naming something, pass those selectors or names as `highlight` so each is marked in ' +
+        'the source.',
+      {
+        title: z
+          .string()
+          .min(1)
+          .describe('What the list is, e.g. "Class methods in instance creation"'),
+        code: z
+          .string()
+          .min(1)
+          .describe('Smalltalk whose last expression is a collection of methods'),
+        highlight: z
+          .array(z.string().min(1))
+          .optional()
+          .describe('Selectors or global names to mark in each method, e.g. ["size", "add:"]'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const limit = ui.maxMethods();
+          const { methods, more } = methodsFromCode(
+            (code) => executeString(session, code),
+            args.code,
+            limit,
+          );
+          if (methods.length === 0) {
+            return 'The code answered no methods that a dictionary holds, so nothing was shown.';
+          }
+          // A list from one class notes where reading it starts. Several classes would need a
+          // walk of each, and a list that wide is not about reading one class anyway.
+          const homes = new Set(methods.map((m) => `${m.dictName}\t${m.className}`));
+          const found =
+            homes.size === 1
+              ? startingPoints(
+                  (code) => executeString(session, code),
+                  methods[0].className,
+                  methods[0].dictName,
+                )
+              : undefined;
+          const shown = await ui.showMethodList(
+            args.title,
+            methods,
+            args.highlight,
+            found ? startingPointNotes(found) : undefined,
+          );
+          return more
+            ? `${shown} These are only the first ${limit}; more match. Narrow the code, or the ` +
+                'user can raise gemstone.omniSearch.maxServerScan, to see the rest.'
+            : shown;
+        })(),
+    );
+
+    server.tool(
+      'show_regex_source_search',
+      "Search method source by regular expression in Jasper's GemStone Search pane, where the user " +
+        'sees the matching methods as a list they can open, with each match highlighted. Use this ' +
+        'whenever the answer is a set of methods whose source a pattern describes: ' +
+        GUI_RESULT_GUIDANCE +
+        ' Pattern syntax: \\w \\d \\s ' +
+        '\\b, [classes], * + ? |, and \\n or \\r to match across lines; a colon is plain text. Not ' +
+        'supported: counted repetition a{3}, (?...) groups, lazy quantifiers, backreferences.',
+      { pattern: z.string().min(1).describe('The regular expression to search method source for') },
+      async (args) => await uiTool(() => ui.showRegexSearch(args.pattern))(),
+    );
+  }
+
   server.tool(
     'status',
     "Report information about the user's active GemStone session: user, stone, transaction state, " +
@@ -885,4 +1632,14 @@ function formatTestResults(results: TestRunResult[]): string {
 
 function executeString(session: ActiveSession, code: string): string {
   return queries.executeFetchString(session, code);
+}
+
+/** Whether `code` times itself: a stopwatch where a profile would say more. Reading the clock
+ *  once is a timestamp, so `Time now` and `DateAndTime now` count only when read twice. */
+export function timesItself(code: string): boolean {
+  const stopwatch =
+    /(milli|micro|nano)?seconds?(ToRun|ElapsedTime)|(milli|micro)secondClock|timeToRun/i;
+  // `Bench` starts a word in camel case too, as in `runBenchmark`; `workbench` is not a stopwatch.
+  if (stopwatch.test(code) || /\bbench|Bench/.test(code)) return true;
+  return (code.match(/\b(DateAndTime|Time)\s+now\b/g) ?? []).length >= 2;
 }
