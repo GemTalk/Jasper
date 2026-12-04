@@ -7,9 +7,18 @@ import { useIntegrationTest } from '../../__tests__/useIntegrationTest';
 import { testActiveSession } from '../../__tests__/testActiveSession';
 import {
   fetchFullPrintString,
+  fetchPrintString,
   FULL_PRINT_STRING_MAX_CHARS,
   type FullPrintString,
 } from '../debugQueries';
+import {
+  definePrintRecorder,
+  largestPrintLanded,
+  PRINT_RECORDER_CLASS,
+  defineOwnPrintString,
+  OWN_PRINT_STRING,
+  OWN_PRINT_STRING_CLASS,
+} from '../../__tests__/printRecorderFixture';
 import { executeFetchString } from '../../browserQueries';
 import { fetchEnhancedInspectorPrintTabData } from '../../enhancedInspector/queries/getEnhancedInspectorViewSpecs';
 import { requireServerPluginFeature } from '../../__tests__/requireServerPluginFeature';
@@ -123,6 +132,70 @@ cls compileMethod: 'printOn: aStream self error: ''cannot print me'''
 
     expect(result).toEqual({ error: expect.stringMatching(/cannot print me/) });
     expect(gci.executeAndFetchString(handle, '(3 + 4) printString')).toBe('7');
+  });
+
+  describe('short print, as the debugger and inspectors show it', () => {
+    const execute = (code: string): string => gci.executeAndFetchString(handle, code);
+
+    it('prints an object only as far as the short print shows', () => {
+      definePrintRecorder(execute);
+
+      const result = fetchPrintString(session(), oopOf(`${PRINT_RECORDER_CLASS} new`), 40);
+
+      expect(result).toEqual({ value: 'x'.repeat(40), truncated: true });
+      expect(largestPrintLanded(execute)).toBeLessThan(50);
+    });
+
+    it('shows the print a class gives by overriding printString', () => {
+      defineOwnPrintString(execute);
+
+      expect(fetchPrintString(session(), oopOf(`${OWN_PRINT_STRING_CLASS} new`), 40)).toEqual({
+        value: OWN_PRINT_STRING,
+        truncated: false,
+      });
+    });
+
+    it('answers a print that fits whole, not marked as cut', () => {
+      expect(fetchPrintString(session(), oopOf("'abc'"), 40)).toEqual({
+        value: "'abc'",
+        truncated: false,
+      });
+    });
+
+    it('keeps characters outside ASCII intact, and cuts by character', () => {
+      const oop = oopOf(
+        `'caf' , (String with: (Character codePoint: 233)) , (String with: (Character codePoint: 16r263A))`,
+      );
+
+      expect(fetchPrintString(session(), oop, 40)).toEqual({ value: "'café☺'", truncated: false });
+      expect(fetchPrintString(session(), oop, 6)).toEqual({ value: "'café☺", truncated: true });
+    });
+
+    it('marks as cut a collection that GemStone stopped printing on its own', () => {
+      // 1,024 is past the ~700 characters at which 3.6.2's collections stop.
+      const result = fetchPrintString(session(), oopOf('(1 to: 5000) asArray'), 1024);
+
+      expect(result.truncated).toBe(true);
+      expect(result.value.startsWith('anArray( 1, 2, 3')).toBe(true);
+      expect(result.value.length).toBeLessThanOrEqual(1024);
+    });
+
+    it('answers a print that fails as an error naming the failure', () => {
+      execute(`| cls |
+cls := Object subclass: 'JasperShortPrintBroken'
+  instVarNames: #() classVars: #() classInstVars: #() poolDictionaries: #()
+  inDictionary: UserGlobals.
+cls compileMethod: 'printOn: aStream self error: ''cannot print me'''
+  dictionaries: System myUserProfile symbolList category: 'jasper-test'.
+'ok'`);
+
+      const result = fetchPrintString(session(), oopOf('JasperShortPrintBroken new'), 40);
+
+      expect(result).toEqual({
+        value: expect.stringMatching(/^<error: .*cannot print me/),
+        truncated: false,
+      });
+    });
   });
 
   /** The Enhanced Inspector Print tab's flag that offers "Show all…". */

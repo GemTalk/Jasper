@@ -10,13 +10,19 @@
 // Fully transient, like sunitRunNb.integration.test.ts next door: the fixture is
 // installed inside each test's own transaction, so the harness's per-test abort
 // cleans it up. Nothing commits.
+//
+// Each test logs in to a gem of its own, and so does each retry inside a test,
+// so no run starts on a gem that an earlier one stopped. On 3.6.x to 3.7.4.3 a
+// break that lands just as a call starts can be lost (#1024,
+// stopLostAsCallStarts in knownGemStoneBugs.ts).
 
 import { describe, it, expect, vi, beforeEach, afterEach, type TestContext } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
 import * as os from 'node:os';
 import * as vscode from 'vscode';
-import { useIntegrationTest } from '../../__tests__/useIntegrationTest';
+import { useIntegrationTest, type GciTestContext } from '../../__tests__/useIntegrationTest';
+import { LOGIN_SERIAL_CODE } from '../../__tests__/sessionGateLedger';
 import { GciLibrary } from '../../gciLibrary';
 import * as q from '../../browserQueries';
 import type { ActiveSession } from '../../sessionManager';
@@ -30,6 +36,7 @@ import {
   SUNIT_PROBE_PASSING_SELECTOR,
 } from './sunitProbeFixture';
 import { testActiveSession } from '../../__tests__/testActiveSession';
+import { knownGemStoneBugs, skipForKnownGemStoneBug } from '../../__tests__/knownGemStoneBugs';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -65,17 +72,32 @@ const THIS_MACHINE = new Set([
 describe('stopping a run while the gem is slow to answer (integration)', () => {
   let gci: GciLibrary;
   let handle: unknown;
+  let harness: GciTestContext;
   useIntegrationTest((t) => {
     gci = t.gciLibrary;
     handle = t.session;
+    harness = t;
   });
 
-  // One session object for the whole file, as the extension has.
-  let theSession: ActiveSession;
+  // One session object per login, as the extension has.
+  let theSession: ActiveSession | undefined;
   const session = (): ActiveSession => (theSession ??= testActiveSession(gci, handle));
   const exec = (code: string): string => q.executeFetchString(session(), code);
 
-  beforeEach(() => {
+  /** The login serials of the gems the runs so far have used. */
+  const usedGems = new Set<string>();
+
+  /** Move to a gem that has handled no stop yet, and install the fixture there. */
+  const freshGem = (): void => {
+    if (theSession) {
+      harness.logout();
+      theSession = undefined;
+      harness.login();
+    }
+    const gem = exec(`(${LOGIN_SERIAL_CODE}) printString`);
+    expect(usedGems.has(gem), 'each run starts on a gem no earlier run used').toBe(false);
+    usedGems.add(gem);
+
     installSunitProbeFixture(exec);
     exec(
       `(UserGlobals at: #'${SUNIT_PROBE_TEST_CLASS}')
@@ -83,7 +105,9 @@ describe('stopping a run while the gem is slow to answer (integration)', () => {
          dictionaries: System myUserProfile symbolList
          category: 'tests'. 'ok'`,
     );
-  });
+  };
+
+  beforeEach(freshGem);
 
   // A test that fails half-way would leave the session refusing the harness's own
   // teardown, burying the one real failure under a cascade. Wait it out instead.
@@ -285,17 +309,21 @@ describe('stopping a run while the gem is slow to answer (integration)', () => {
     if (!canPauseGem) {
       ctx.skip('the gem runs inside WSL here, out of reach of the SIGSTOP that pauses it');
     }
+    // Resuming a paused gem with a break waiting is what loses a stop to #1024's race.
+    skipForKnownGemStoneBug(knownGemStoneBugs.stopLostAsCallStarts, ctx, session());
     // A gem that picks the run up ~2s late takes the pending break on the run
     // code's first line, outside every handler, and answers a raw Break. Pausing
     // the gem from the start until 2.1s in does that on demand, but not every
     // time: the gem may still catch it, or answer after the runner stops waiting.
-    const gemPid = localGemPid(ctx);
     // Watches the answers; the real call still runs.
     const results = vi.spyOn(gci, 'GciTsNbResult');
+    let gemPid = 0;
     let paused = false;
     let reproduced = false;
     try {
       for (let attempt = 0; attempt < 3 && !reproduced; attempt++) {
+        if (attempt > 0) freshGem();
+        gemPid = localGemPid(ctx);
         const answersBefore = results.mock.results.length;
         let cancel: (() => void) | undefined;
         const run = runTestMethodNb(

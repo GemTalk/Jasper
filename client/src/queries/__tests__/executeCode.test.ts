@@ -1,18 +1,19 @@
 import { describe, it, expect } from 'vitest';
 import { wrapCellCode, wrapExecuteCode } from '../executeCode';
+import { resultPrintExpr } from '../resultPrint';
 
 describe('wrapExecuteCode', () => {
   // The block wrap is what lets `| x | x := 42. x + 1` and other
   // statement-sequence bodies parse — `(<code>) printString` only accepts a
-  // single expression. The full block + `value printString` pattern remains.
-  it('block-wraps the user code and sends printString', () => {
+  // single expression.
+  it('block-wraps the user code and prints its value up to the shown cap', () => {
     const out = wrapExecuteCode('3 + 4');
-    expect(out).toContain('[3 + 4] value printString');
+    expect(out).toContain(resultPrintExpr('([3 + 4] value)'));
   });
 
   it('block-wraps multi-statement bodies with temp declarations', () => {
     const out = wrapExecuteCode('| x | x := 42. x + 1');
-    expect(out).toContain('[| x | x := 42. x + 1] value printString');
+    expect(out).toContain('([| x | x := 42. x + 1] value)');
   });
 
   // GemStone signals AlmostOutOfStack with ~30 frames of headroom before a
@@ -58,7 +59,7 @@ describe('wrapCellCode', () => {
   // while every other exception is still reported inline.
   it('passes a Halt on and reports everything else inline', () => {
     const out = wrapCellCode('self halt. 3');
-    expect(out).toContain('[self halt. 3] value printString');
+    expect(out).toContain(resultPrintExpr('([self halt. 3] value)'));
     expect(out).toContain('(e isKindOf: Halt) ifTrue: [e pass]');
     expect(out).toContain('on: AbstractException');
     expect(out).toContain('e messageText asString');

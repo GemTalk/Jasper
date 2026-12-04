@@ -2,9 +2,14 @@ import type { ActiveSession } from './activeSession';
 import type { GciError } from './gciLibrary';
 import { clearInBackground } from './nbRunner';
 import { GciLibraryError } from './gciLibraryError';
+import { RESULT_PRINT_MAX_CHARS } from './queries/resultPrint';
 
-/** The most of a cell's printed result that is fetched, for every kind of cell. */
-export const MAX_CELL_RESULT = 256 * 1024;
+/**
+ * The most bytes of a cell's printed result that are fetched, for every kind of
+ * cell: room for a print cut at RESULT_PRINT_MAX_CHARS, and its note, at UTF-8's
+ * four bytes a character.
+ */
+export const MAX_CELL_RESULT = (RESULT_PRINT_MAX_CHARS + 64) * 4;
 
 /**
  * Throw for a cell whose call ended in an error, clearing its process first. A

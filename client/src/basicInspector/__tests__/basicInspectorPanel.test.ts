@@ -94,6 +94,12 @@ import * as browser from '../../browserQueries';
 import { openLiveFilterBox } from '../../liveFilterBox';
 import type { ActiveSession } from '../../sessionManager';
 import { fakeActiveSession, startNonBlockingCall } from '../../__tests__/fakeActiveSession';
+import {
+  exchangeUntilQuiet,
+  hoverRulesFor,
+  loadServedPage,
+  type ServedPage,
+} from '../../__tests__/servedWebviewPage';
 
 /**
  * The panel host: what it asks the stone for, what it posts back, and the
@@ -2316,6 +2322,116 @@ describe('the panel title and lifetime', () => {
     inspector.close();
 
     expect(panel.dispose).toHaveBeenCalled();
+  });
+});
+
+describe('a row you can drill into', () => {
+  function servedPageShowingSlots(): ServedPage {
+    vi.mocked(queries.fetchSlots).mockReturnValue([
+      { label: 'balance', value: '42', oop: '900', className: 'SmallInteger', index: 1 },
+    ]);
+    open();
+    const page = loadServedPage(panel.webview.html);
+
+    exchangeUntilQuiet(page, send, panel.webview.postMessage);
+
+    return page;
+  }
+
+  function cellsOfFirstRow(page: ServedPage): HTMLTableCellElement[] {
+    return Array.from(page.document.querySelectorAll('table.rows tr[data-row="0"] td'));
+  }
+
+  it('shows the arrow over every cell, not a text caret', () => {
+    const page = servedPageShowingSlots();
+
+    const cells = cellsOfFirstRow(page);
+
+    expect(cells.length).toBeGreaterThan(0);
+    for (const td of cells) expect(page.window.getComputedStyle(td).cursor).toBe('default');
+  });
+
+  it('highlights under the mouse', () => {
+    const page = servedPageShowingSlots();
+
+    const [td] = cellsOfFirstRow(page);
+
+    expect(hoverRulesFor(page, td).some((r) => r.style.background !== '')).toBe(true);
+  });
+
+  it('keeps its selection colours under the mouse once selected', () => {
+    const page = servedPageShowingSlots();
+    const [td] = cellsOfFirstRow(page);
+
+    td.dispatchEvent(new page.window.MouseEvent('mousedown', { bubbles: true }));
+
+    expect(td.parentElement!.classList.contains('selected')).toBe(true);
+    expect(
+      hoverRulesFor(page, td)
+        .filter((r) => r.style.background !== '')
+        .map((r) => r.selectorText),
+    ).toEqual([]);
+  });
+
+  it('keeps a text caret in the editor that opens over a value', () => {
+    const page = servedPageShowingSlots();
+    const [, value] = cellsOfFirstRow(page);
+    const doc = page.document;
+
+    value.dispatchEvent(new page.window.MouseEvent('contextmenu', { bubbles: true }));
+    (doc.querySelector('#rowCtxMenu [data-action="edit"]') as HTMLElement).click();
+
+    const input = value.querySelector('.row-editor')!;
+    expect(page.window.getComputedStyle(input).cursor).toBe('text');
+  });
+
+  it('shows no pointer on the row that says a tab has nothing in it', () => {
+    vi.mocked(queries.fetchSlots).mockReturnValue([]);
+    open();
+    const page = loadServedPage(panel.webview.html);
+
+    exchangeUntilQuiet(page, send, panel.webview.postMessage);
+
+    const td = page.document.querySelector('table.rows tr.empty-row td')!;
+    expect(page.window.getComputedStyle(td).cursor).not.toBe('pointer');
+  });
+
+  it('does not highlight the row that says a tab has nothing in it', () => {
+    vi.mocked(queries.fetchSlots).mockReturnValue([]);
+    open();
+    const page = loadServedPage(panel.webview.html);
+
+    exchangeUntilQuiet(page, send, panel.webview.postMessage);
+
+    const td = page.document.querySelector('table.rows tr.empty-row td')!;
+    expect(
+      hoverRulesFor(page, td)
+        .filter((r) => r.style.background !== '')
+        .map((r) => r.selectorText),
+    ).toEqual([]);
+  });
+
+  it('does not highlight the row that says no loaded row matches the filter', () => {
+    const page = servedPageShowingSlots();
+
+    page.deliver({ command: 'setFilter', columnId: 0, tab: 'slots', filter: 'zz', source: 'zz' });
+
+    const td = page.document.querySelector('table.rows tr.empty-row td')!;
+    expect(td.textContent).toMatch(/no loaded rows match/i);
+    expect(
+      hoverRulesFor(page, td)
+        .filter((r) => r.style.background !== '')
+        .map((r) => r.selectorText),
+    ).toEqual([]);
+  });
+
+  it('leaves column titles that do not sort without a pointer', () => {
+    const page = servedPageShowingSlots();
+
+    const titles = Array.from(page.document.querySelectorAll('table.rows th:not(.sortable)'));
+
+    expect(titles.length).toBeGreaterThan(0);
+    for (const th of titles) expect(page.window.getComputedStyle(th).cursor).not.toBe('pointer');
   });
 });
 
