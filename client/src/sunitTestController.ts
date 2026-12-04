@@ -148,10 +148,14 @@ function topOfDocument(): vscode.Range {
 }
 
 /** VS Code shows a message wrapped, and offers to peek it beside the code, only
- * when the message has a location; without one it is a single clipped line. */
-function messageAt(item: vscode.TestItem, text: string): vscode.TestMessage {
+ * when the message has a location; without one it is a single clipped line.
+ * `line` is the failing line of the method (1 = the selector line), when known. */
+function messageAt(item: vscode.TestItem, text: string, line?: number): vscode.TestMessage {
   const message = new vscode.TestMessage(text);
-  if (item.uri && item.range) message.location = new vscode.Location(item.uri, item.range.start);
+  if (item.uri && item.range) {
+    const at = line ? new vscode.Position(line - 1, 0) : item.range.start;
+    message.location = new vscode.Location(item.uri, at);
+  }
   return message;
 }
 
@@ -259,6 +263,8 @@ export class SunitTestController implements vscode.Disposable {
     };
 
     this.disposables.push(
+      vscode.window.onDidChangeVisibleTextEditors((editors) => this.revealLines(editors)),
+      vscode.workspace.onDidChangeTextDocument((e) => this.resyncItemRange(e.document.uri)),
       sessionManager.onDidChangeSelection(async () => {
         // Results belong to the stone they ran against, so a different session
         // means every stored outcome is meaningless, not merely stale.
@@ -281,7 +287,14 @@ export class SunitTestController implements vscode.Disposable {
    * says where it came from. The Explorer consults this to leave its panes alone
    * for a click it did not cause.
    */
-  private readonly itemUris = new Set<string>();
+  private readonly itemUris = new Map<string, vscode.TestItem>();
+  /** Line per test document URI, waiting to be scrolled to once the document is
+   *  on screen. One scroll per run, so switching back to the tab later leaves
+   *  the editor where the user put it. */
+  private readonly linesToReveal = new Map<string, number>();
+  /** Test documents scrolled to a failing line, to be put back at the top once
+   *  the message has no line of its own (the test passes, say). */
+  private readonly scrolledForFailure = new Set<string>();
   /** Test-method count per class id, as discovery reported it. null when the stone
    *  answered something unparseable. See isTestClass. */
   private readonly classTestCount = new Map<string, number | null>();
@@ -421,6 +434,8 @@ export class SunitTestController implements vscode.Disposable {
 
   /** Drop every stored result (e.g. the session changed underneath them). */
   clearResults(): void {
+    this.linesToReveal.clear();
+    this.scrolledForFailure.clear();
     if (this.results.size > 0) {
       this.results.clear();
       this.resultsDirty = true;
@@ -663,7 +678,7 @@ export class SunitTestController implements vscode.Disposable {
         classItem.description = cls.testCount === null ? '(?)' : `(${cls.testCount})`;
         this.classDictIndex.set(id, cls.dictIndex);
         this.classTestCount.set(id, cls.testCount);
-        if (classItem.uri) this.itemUris.add(classItem.uri.toString());
+        if (classItem.uri) this.itemUris.set(classItem.uri.toString(), classItem);
         items.push(classItem);
       }
 
@@ -706,7 +721,7 @@ export class SunitTestController implements vscode.Disposable {
         // The Test Explorer re-sorts siblings by sortText, else by label with plain
         // localeCompare (test10 before test2); this keeps discoverTestMethods' order.
         methodItem.sortText = String(index).padStart(6, '0');
-        if (methodItem.uri) this.itemUris.add(methodItem.uri.toString());
+        if (methodItem.uri) this.itemUris.set(methodItem.uri.toString(), methodItem);
         children.push(methodItem);
       }
 
@@ -1214,12 +1229,13 @@ export class SunitTestController implements vscode.Disposable {
         run.passed(item, result.durationMs);
         break;
       case 'failed':
-        run.failed(item, messageAt(item, result.message), result.durationMs);
+        run.failed(item, messageAt(item, result.message, result.line), result.durationMs);
         break;
       case 'error':
-        run.errored(item, messageAt(item, result.message), result.durationMs);
+        run.errored(item, messageAt(item, result.message, result.line), result.durationMs);
         break;
     }
+    this.noteFailingLine(item, result.status === 'passed' ? undefined : result.line);
     this.reportOutcome(item, {
       outcome: result.status,
       message: result.message,
@@ -1245,6 +1261,49 @@ export class SunitTestController implements vscode.Disposable {
     run.skipped(item);
     const { dictName, className, selector } = parseTestId(item.id);
     this.deleteResult(dictName, className, selector);
+  }
+
+  private noteFailingLine(item: vscode.TestItem, line: number | undefined): void {
+    if (!item.uri) return;
+    const key = item.uri.toString();
+    if (line !== undefined) {
+      this.scrolledForFailure.add(key);
+      this.linesToReveal.set(key, line);
+    } else if (this.scrolledForFailure.delete(key)) {
+      this.linesToReveal.set(key, 1);
+    } else {
+      this.linesToReveal.delete(key);
+      return;
+    }
+    this.revealLines(vscode.window.visibleTextEditors);
+  }
+
+  /** Scroll each editor showing a test that just ran to the line its result is
+   *  on, leaving the view alone when that line is already on screen. */
+  private revealLines(editors: readonly vscode.TextEditor[]): void {
+    for (const editor of editors) {
+      const key = editor.document.uri.toString();
+      const line = this.linesToReveal.get(key);
+      if (line === undefined) continue;
+      this.linesToReveal.delete(key);
+      const at = new vscode.Position(line - 1, 0);
+      editor.revealRange(
+        new vscode.Range(at, at),
+        vscode.TextEditorRevealType.InCenterIfOutsideViewport,
+      );
+    }
+  }
+
+  /**
+   * VS Code keeps a test's gutter icon as an editor decoration, which moves with
+   * edits. When a method's document is reloaded as a whole, the icon drifts
+   * from line 1 to the last line and stays there: VS Code only redraws it at
+   * the item's range when the extension sets that range again for the
+   * document's current version.
+   */
+  private resyncItemRange(uri: vscode.Uri): void {
+    const item = this.itemUris.get(uri.toString());
+    if (item) item.range = topOfDocument();
   }
 
   /** The one place a settled outcome enters the store. */
