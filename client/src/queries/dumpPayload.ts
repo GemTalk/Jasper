@@ -1,3 +1,5 @@
+import { cappedPrintExpr } from './resultPrint';
+
 /**
  * The "one doit streams an escaped tab/newline payload" convention.
  *
@@ -28,8 +30,10 @@ export const DUMP_PAYLOAD_TEMPS = 'tab esc psOf';
  *  - `esc`  — one-arg block: cap a string at `maxFieldChars` then escape
  *             backslash, tab, lf and cr. Backslash goes FIRST so an escape it
  *             introduces isn't re-escaped by a later replacement.
- *  - `psOf` — one-arg block: an object's escaped printString, or `<unprintable>`
- *             if printing raises.
+ *  - `psOf` — one-arg block: an object's escaped print, or `<unprintable>`
+ *             if printing raises. {@link cappedPrintExpr} stops a huge print
+ *             just past `maxFieldChars` rather than building it whole for `esc`
+ *             to cut, and `esc` still sees that it runs past the cap and marks it.
  *
  * Emitted with a trailing newline, so a caller can concatenate its own
  * statements straight after. Read back with {@link unescapeDumpField}.
@@ -44,7 +48,7 @@ esc := [:str | | s |
   s := s copyReplaceAll: (String with: Character lf) with: '\\n'.
   s := s copyReplaceAll: (String with: Character cr) with: '\\r'.
   s].
-psOf := [:obj | esc value: ([obj printString] on: Error do: [:e | '<unprintable>'])].
+psOf := [:obj | [esc value: ${cappedPrintExpr('obj', maxFieldChars)}] on: Error do: [:e | '<unprintable>']].
 `;
 }
 

@@ -20,6 +20,17 @@ export function textExpression(text: string): string {
   );
 }
 
+/**
+ * Smalltalk answering the Symbol `name`: `#name` for an identifier, `#'any text'`
+ * for other ASCII, and for anything else one built by {@link textExpression},
+ * since the 3.6.x compiler refuses non-ASCII source.
+ */
+export function symbolExpression(name: string): string {
+  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return `#${name}`;
+  const text = textExpression(name);
+  return text.startsWith("'") ? `#${text}` : `(${text} asSymbol)`;
+}
+
 // The GemStone binary-selector characters, the same set as the server lexer's
 // `SELECTOR_CHARS` (`server/src/lexer/lexer.ts`). The client can't import it, as
 // the two are separate workspaces; isValidSelector.test.ts checks they agree.

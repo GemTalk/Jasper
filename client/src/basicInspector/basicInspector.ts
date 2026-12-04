@@ -21,7 +21,7 @@ import * as crypto from 'crypto';
 import { ActiveSession } from '../sessionManager';
 import * as debug from '../debugger/debugQueries';
 import * as pins from '../exportSetPins';
-import { autoCommitAfterWrite } from '../autoCommit/autoCommitRunner';
+import { autoCommitAfterWrite, type AutoCommitOutcome } from '../autoCommit/autoCommitRunner';
 import { getAutoCommitStatus } from '../autoCommit/autoCommitState';
 import { executeFetchString, queuedNbQueryExecutorUsing } from '../browserQueries';
 import { logError } from '../gciLog';
@@ -46,6 +46,7 @@ import * as edits from './queries/inspectorEditQueries';
 import { EditResult, SlotKind, SlotRef } from './queries/inspectorEditQueries';
 import { openLiveFilterBox, LiveFilterBox } from '../liveFilterBox';
 import { filterRegExp } from '../explorerFilter';
+import { SessionPanelRegistry } from '../sessionPanelRegistry';
 
 // All three webview scripts are read at runtime and injected as <script> tags —
 // they are NOT compiled into the bundle (see webviewAssets.ts, and the `!` lines
@@ -95,6 +96,22 @@ function loadAllPageLimit(): number {
 /** Which tab's data is being asked for. */
 type TabName = 'slots' | 'items' | 'entries' | 'bytes' | 'meta' | 'print';
 
+type PageReader<T> = (exec: QueryExecutor, oop: bigint, from: number, count: number) => T[];
+
+/**
+ * A tab read a page at a time, and how. A tab of rows names the slot kind they
+ * revert as; Bytes have none, and post as `bytes`, not `rows`.
+ */
+type PagedTab =
+  | { pageSize: number; read: PageReader<InspectorRow>; revertKind: SlotKind }
+  | { pageSize: number; read: PageReader<number> };
+
+const PAGED_TABS: Partial<Record<TabName, PagedTab>> = {
+  items: { pageSize: PAGE_SIZE, read: fetchItems, revertKind: 'indexed' },
+  entries: { pageSize: PAGE_SIZE, read: fetchEntries, revertKind: 'entry' },
+  bytes: { pageSize: PAGE_SIZE * 4, read: fetchBytes },
+};
+
 /** A SessionTemps key unique to each panel, for what it keeps alive on the stone. */
 let nextHoldId = 1;
 
@@ -103,15 +120,45 @@ interface RowToRemove {
   index: number;
   rowOop?: string;
   keyOop?: string;
-  /** What the confirmation calls the row: `element 2 (42)`, a value, `key #a`. */
+  /** A dynamic instance variable's name. */
+  name?: string;
+  /**
+   * What the confirmation calls the row: `element 2 (42)`, a value, `key #a`,
+   * `dynamic instance variable color`.
+   */
   description: string;
 }
+
+/** How Remove takes rows out: by position, the elements themselves, by key, or by name. */
+type RemoveBy = 'index' | 'element' | 'key' | 'dynamic';
 
 /** An element the user added, and the position it sits at now: 0 in a collection with no positions. */
 interface AddedElement {
   oop: bigint;
   position: number;
 }
+
+/** Where a write's answer goes: its column, and the id the page gave the write, echoed back. */
+interface ReplyTo {
+  columnId: number;
+  requestId?: number;
+}
+
+const replyFields = (to: ReplyTo) => ({
+  columnId: to.columnId,
+  ...(to.requestId === undefined ? {} : { requestId: to.requestId }),
+});
+
+/** A dynamic instance variable is written and removed by name, so a request without one is refused. */
+const NO_DYNAMIC_NAME = { ok: false as const, error: 'No dynamic instance variable was named.' };
+
+/** What a confirmation calls several of the rows a remove takes out. */
+const REMOVED_THINGS: Record<RemoveBy, string> = {
+  index: 'elements',
+  element: 'elements',
+  key: 'keys',
+  dynamic: 'dynamic instance variables',
+};
 
 /** How many rows a remove confirmation lists before saying how many more. */
 const REMOVE_LIST_LIMIT = 5;
@@ -162,24 +209,35 @@ type BasicInspectorMessage =
   | {
       command: 'setSlot';
       columnId: number;
+      requestId?: number;
       oop: string;
       kind: SlotKind;
       index: number;
       keyOop?: string;
+      name?: string;
       expression: string;
     }
   | {
       command: 'revertSlot';
       columnId: number;
+      requestId?: number;
       oop: string;
       kind: SlotKind;
       index: number;
       keyOop?: string;
+      name?: string;
     }
-  | { command: 'addElement'; columnId: number; oop: string; expression: string }
+  | {
+      command: 'addElement';
+      columnId: number;
+      requestId?: number;
+      oop: string;
+      expression: string;
+    }
   | {
       command: 'addEntry';
       columnId: number;
+      requestId?: number;
       oop: string;
       keyExpression: string;
       valueExpression: string;
@@ -187,13 +245,14 @@ type BasicInspectorMessage =
   | {
       command: 'removeRow';
       columnId: number;
+      requestId?: number;
       oop: string;
-      by: 'index' | 'element' | 'key';
+      by: RemoveBy;
       /** The rows selected, removed in one call. */
       rows: RowToRemove[];
-      /** The collection's class name, for the confirmation. */
+      /** The object's class name, for the confirmation. */
       from: string;
-      /** The collection has been committed, so an abort would put it back. */
+      /** The object has been committed, so an abort would put it back. */
       committed?: boolean;
     }
   | {
@@ -203,6 +262,7 @@ type BasicInspectorMessage =
   | {
       command: 'revertAdd';
       columnId: number;
+      requestId?: number;
       oop: string;
       rowOop?: string;
       index?: number;
@@ -223,7 +283,7 @@ type BasicInspectorMessage =
   | { command: 'closePanel' };
 
 export class BasicInspector {
-  private static panels = new Map<number, Set<BasicInspector>>();
+  private static panels = new SessionPanelRegistry<BasicInspector>();
   private readonly panel: vscode.WebviewPanel;
   private readonly sessionId: number;
   private disposables: vscode.Disposable[] = [];
@@ -284,17 +344,14 @@ export class BasicInspector {
     );
     const inspector = new BasicInspector(panel, session, oop, label);
     inspector.claimRoot();
-    if (!BasicInspector.panels.has(session.id)) {
-      BasicInspector.panels.set(session.id, new Set());
-    }
-    BasicInspector.panels.get(session.id)!.add(inspector);
+    BasicInspector.panels.add(session.id, inspector);
     return inspector;
   }
 
   /**
    * Close this inspector's panel. Used by an owner (e.g. the debugger that
    * opened it) to tear it down; disposing the panel fires onDidDispose →
-   * `dispose()`, which de-registers it from the per-session set.
+   * `dispose()`, which takes it out of the session's registry.
    */
   close(): void {
     this.panel.dispose();
@@ -316,7 +373,7 @@ export class BasicInspector {
    * name it opened under, which is the same bargain the tree struck.
    */
   static revealExisting(session: ActiveSession, label: string): boolean {
-    for (const inspector of BasicInspector.panels.get(session.id) ?? []) {
+    for (const inspector of BasicInspector.panels.of(session.id)) {
       if (inspector.rootLabel === label) {
         inspector.panel.reveal();
         return true;
@@ -334,18 +391,12 @@ export class BasicInspector {
    */
   static async refreshForSession(sessionId: number): Promise<void> {
     await Promise.all(
-      [...(BasicInspector.panels.get(sessionId) ?? [])].map((inspector) =>
-        inspector.afterViewReplaced(),
-      ),
+      BasicInspector.panels.of(sessionId).map((inspector) => inspector.afterViewReplaced()),
     );
   }
 
   static disposeForSession(sessionId: number): void {
-    const set = BasicInspector.panels.get(sessionId);
-    if (set) {
-      for (const inspector of set) inspector.panel.dispose();
-      BasicInspector.panels.delete(sessionId);
-    }
+    BasicInspector.panels.closeAll(sessionId);
   }
 
   private constructor(
@@ -373,7 +424,7 @@ export class BasicInspector {
     // A print or write still running holds the session, which would refuse the
     // release; the last one to finish releases instead.
     this.releaseWhenIdle();
-    BasicInspector.panels.get(this.sessionId)?.delete(this);
+    BasicInspector.panels.remove(this.sessionId, this);
     for (const d of this.disposables) d.dispose();
     this.disposables = [];
   }
@@ -566,52 +617,32 @@ export class BasicInspector {
     };
     const maxPages = loadAllPageLimit();
 
-    switch (tab) {
-      case 'slots':
-        payload.rows = this.stampRevertible(oop, fetchSlots(exec, oop), 'instvar');
-        break;
-      case 'items': {
-        const read = this.readPages(
+    const paged = PAGED_TABS[tab];
+    if (paged) {
+      const pages = <T>(read: PageReader<T>) =>
+        this.readPages(
           from,
-          PAGE_SIZE,
+          paged.pageSize,
           all,
-          (at, count) => fetchItems(exec, oop, at, count),
+          (at, count) => read(exec, oop, at, count),
           through,
           maxPages,
         );
-        payload.rows = this.stampRevertible(oop, read.rows, 'indexed');
-        this.stampCeiling(payload, read.stoppedAtLimit, maxPages * PAGE_SIZE);
-        break;
-      }
-      case 'entries': {
-        const read = this.readPages(
-          from,
-          PAGE_SIZE,
-          all,
-          (at, count) => fetchEntries(exec, oop, at, count),
-          through,
-          maxPages,
-        );
-        payload.rows = this.stampRevertible(oop, read.rows, 'entry');
-        this.stampCeiling(payload, read.stoppedAtLimit, maxPages * PAGE_SIZE);
-        break;
-      }
-      case 'bytes': {
-        const read = this.readPages(
-          from,
-          PAGE_SIZE * 4,
-          all,
-          (at, count) => fetchBytes(exec, oop, at, count),
-          through,
-          maxPages,
-        );
+      if ('revertKind' in paged) {
+        const read = pages(paged.read);
+        payload.rows = this.stampRevertible(oop, read.rows, paged.revertKind);
+        payload.stoppedAtLimit = read.stoppedAtLimit;
+      } else {
+        const read = pages(paged.read);
         payload.bytes = read.rows;
-        this.stampCeiling(payload, read.stoppedAtLimit, maxPages * PAGE_SIZE * 4);
-        break;
+        payload.stoppedAtLimit = read.stoppedAtLimit;
       }
-      case 'meta':
-        payload.meta = fetchObjectMeta(exec, oop);
-        break;
+      // With stoppedAtLimit, lets the toolbar explain a Load all that stopped short of "all".
+      payload.loadAllRows = maxPages * paged.pageSize;
+    } else if (tab === 'slots') {
+      payload.rows = this.stampRevertible(oop, fetchSlots(exec, oop), 'instvar');
+    } else if (tab === 'meta') {
+      payload.meta = fetchObjectMeta(exec, oop);
     }
     this.panel.webview.postMessage(payload);
   }
@@ -659,20 +690,6 @@ export class BasicInspector {
       tab,
       error,
     });
-  }
-
-  /**
-   * Tell the webview a read stopped at the ceiling rather than at the end of the
-   * object, and how many rows one click is worth, so the toolbar can say so
-   * instead of leaving the user to wonder why a "Load all" didn't.
-   */
-  private stampCeiling(
-    payload: Record<string, unknown>,
-    stoppedAtLimit: boolean,
-    limitRows: number,
-  ): void {
-    payload.stoppedAtLimit = stoppedAtLimit;
-    payload.loadAllRows = limitRows;
   }
 
   /**
@@ -731,8 +748,15 @@ export class BasicInspector {
    * panel holds several objects at once, and two of them can have a slot at the
    * same index.
    */
-  private slotKey(oop: bigint, kind: SlotKind, index: number, keyOop?: string): string {
-    return `${oop}:${kind}:${kind === 'entry' ? keyOop : index}`;
+  private slotKey(
+    oop: bigint,
+    kind: SlotKind,
+    index: number,
+    keyOop?: string,
+    name?: string,
+  ): string {
+    const at = kind === 'entry' ? keyOop : kind === 'dynamic' ? name : index;
+    return `${oop}:${kind}:${at}`;
   }
 
   /**
@@ -745,7 +769,10 @@ export class BasicInspector {
     const addedElements = added?.elements ?? [];
     const addedKeys = new Set((added?.keys ?? []).map(String));
     return rows.map((row) => {
-      const revertible = this.undoDirty.has(this.slotKey(oop, kind, row.index, row.keyOop));
+      const rowKind = row.dynamic ? 'dynamic' : kind;
+      const revertible = this.undoDirty.has(
+        this.slotKey(oop, rowKind, row.index, row.keyOop, row.label),
+      );
       const revertsAdd =
         kind === 'entry'
           ? row.keyOop !== undefined && addedKeys.has(row.keyOop)
@@ -784,8 +811,13 @@ export class BasicInspector {
     }
   }
 
-  private slotRef(kind: SlotKind, index: number, keyOop?: string): SlotRef {
-    return { kind, index, keyOop: keyOop === undefined ? undefined : BigInt(keyOop) };
+  private slotRef(kind: SlotKind, index: number, keyOop?: string, name?: string): SlotRef {
+    return {
+      kind,
+      index,
+      keyOop: keyOop === undefined ? undefined : BigInt(keyOop),
+      ...(kind === 'dynamic' ? { name } : {}),
+    };
   }
 
   /**
@@ -795,19 +827,26 @@ export class BasicInspector {
    */
   private async setSlot(msg: {
     columnId: number;
+    requestId?: number;
     oop: string;
     kind: SlotKind;
     index: number;
     keyOop?: string;
+    name?: string;
     expression: string;
   }): Promise<void> {
     const oop = BigInt(msg.oop);
-    const key = this.slotKey(oop, msg.kind, msg.index, msg.keyOop);
+    if (msg.kind === 'dynamic' && !msg.name) {
+      await this.postSlotResult(msg, oop, NO_DYNAMIC_NAME);
+      return;
+    }
+    const key = this.slotKey(oop, msg.kind, msg.index, msg.keyOop, msg.name);
     const first = !this.undoOriginals.has(key);
+    let commit: AutoCommitOutcome | undefined;
     const result = await edits.writeSlot(
       this.editExecutor(),
       oop,
-      this.slotRef(msg.kind, msg.index, msg.keyOop),
+      this.slotRef(msg.kind, msg.index, msg.keyOop, msg.name),
       msg.expression,
       first ? this.holdIn : null,
     );
@@ -817,23 +856,29 @@ export class BasicInspector {
       // and the original is what the earlier of the two found there.
       if (!this.undoOriginals.has(key)) this.undoOriginals.set(key, result.previousOop);
       this.undoDirty.add(key);
-      autoCommitAfterWrite(this.session, 'Inspector value edit');
+      commit = autoCommitAfterWrite(this.session, 'Inspector value edit');
     }
-    await this.postSlotResult(msg.columnId, oop, result);
+    await this.postSlotResult(msg, oop, result, commit);
   }
 
   private async revertSlot(msg: {
     columnId: number;
+    requestId?: number;
     oop: string;
     kind: SlotKind;
     index: number;
     keyOop?: string;
+    name?: string;
   }): Promise<void> {
     const oop = BigInt(msg.oop);
-    const key = this.slotKey(oop, msg.kind, msg.index, msg.keyOop);
+    if (msg.kind === 'dynamic' && !msg.name) {
+      await this.postSlotResult(msg, oop, NO_DYNAMIC_NAME);
+      return;
+    }
+    const key = this.slotKey(oop, msg.kind, msg.index, msg.keyOop, msg.name);
     const original = this.undoOriginals.get(key);
     if (original === undefined) {
-      await this.postSlotResult(msg.columnId, oop, {
+      await this.postSlotResult(msg, oop, {
         ok: false,
         error: 'No original value recorded for this slot.',
       });
@@ -841,17 +886,18 @@ export class BasicInspector {
     }
     // The original object itself goes back — nothing is re-evaluated. It stays
     // held: the user can edit and revert the same slot again.
+    let commit: AutoCommitOutcome | undefined;
     const result = await edits.restoreSlot(
       this.editExecutor(),
       oop,
-      this.slotRef(msg.kind, msg.index, msg.keyOop),
+      this.slotRef(msg.kind, msg.index, msg.keyOop, msg.name),
       original,
     );
     if (result.ok) {
       this.undoDirty.delete(key);
-      autoCommitAfterWrite(this.session, 'Inspector value revert');
+      commit = autoCommitAfterWrite(this.session, 'Inspector value revert');
     }
-    await this.postSlotResult(msg.columnId, oop, result);
+    await this.postSlotResult(msg, oop, result, commit);
   }
 
   /**
@@ -860,16 +906,22 @@ export class BasicInspector {
    * them, so it carries the header, re-read, and the webview re-fetches rather
    * than patching the one row.
    */
-  private async postSlotResult(columnId: number, oop: bigint, result: EditResult): Promise<void> {
+  private async postSlotResult(
+    to: ReplyTo,
+    oop: bigint,
+    result: EditResult,
+    commit?: AutoCommitOutcome,
+  ): Promise<void> {
     const header = result.ok ? await fetchObjectHeaderAsync(this.editExecutor(), oop) : null;
     if (this.disposed) return;
     this.panel.webview.postMessage({
       command: 'setSlotResult',
-      columnId,
+      ...replyFields(to),
       oop: String(oop),
       ok: result.ok,
       error: result.ok ? undefined : result.error,
       header: header ?? undefined,
+      ...(commit ? { commit } : {}),
     });
   }
 
@@ -895,6 +947,13 @@ export class BasicInspector {
         this.undoDirty.delete(key);
       }
     }
+  }
+
+  /** Stop offering a revert on a dynamic instance variable that is gone. */
+  private forgetDynamic(oop: bigint, name: string): void {
+    const key = this.slotKey(oop, 'dynamic', 0, undefined, name);
+    this.undoOriginals.delete(key);
+    this.undoDirty.delete(key);
   }
 
   /** Stop offering any revert on a key that is gone. */
@@ -930,7 +989,7 @@ export class BasicInspector {
       );
   }
 
-  private async addElement(msg: { columnId: number; oop: string; expression: string }) {
+  private async addElement(msg: ReplyTo & { oop: string; expression: string }) {
     const oop = BigInt(msg.oop);
     const result = await edits.addElement(this.editExecutor(), oop, msg.expression, this.holdIn);
     if (result.ok) {
@@ -945,11 +1004,12 @@ export class BasicInspector {
       }
       added.elements.push({ oop: result.addedOop, position: result.position });
     }
-    await this.postStructureResult(msg.columnId, oop, result, 'Inspector add');
+    await this.postStructureResult(msg, oop, result, 'Inspector add');
   }
 
   private async addEntry(msg: {
     columnId: number;
+    requestId?: number;
     oop: string;
     keyExpression: string;
     valueExpression: string;
@@ -966,33 +1026,37 @@ export class BasicInspector {
       this.holding = true;
       this.addedTo(oop).keys.push(result.keyOop);
     }
-    await this.postStructureResult(msg.columnId, oop, result, 'Inspector add');
+    await this.postStructureResult(msg, oop, result, 'Inspector add');
   }
 
   /**
-   * Remove one element or key, once the user has confirmed it. A removal
-   * offers no revert, so the confirmation says what undoes it instead: nothing,
-   * once auto-commit has committed it; Abort, otherwise.
+   * Remove elements, keys or dynamic instance variables, once the user has
+   * confirmed it. A removal offers no revert, so the confirmation says what
+   * undoes it instead: nothing, once auto-commit has committed it; Abort,
+   * otherwise.
    */
   private async removeRow(msg: {
     columnId: number;
+    requestId?: number;
     oop: string;
-    by: 'index' | 'element' | 'key';
+    by: RemoveBy;
     rows: RowToRemove[];
     from: string;
     committed?: boolean;
   }): Promise<void> {
     if (msg.rows.length === 0) return;
+    if (msg.by === 'dynamic' && msg.rows.some((r) => !r.name)) {
+      await this.postStructureResult(msg, BigInt(msg.oop), NO_DYNAMIC_NAME, 'Inspector remove');
+      return;
+    }
     const undo =
       msg.committed === false
-        ? "Nothing can undo this: the Inspector can't put back what you remove, and Abort leaves alone a collection that has never been committed."
+        ? `Nothing can undo this: the Inspector can't put back what you remove, and Abort leaves alone ${msg.by === 'dynamic' ? 'an object' : 'a collection'} that has never been committed.`
         : getAutoCommitStatus(this.sessionId) === 'on'
           ? "Auto-commit is on, so the removal is committed at once and can't be undone."
           : "The Inspector can't put back what you remove. Abort undoes the removal, but it also undoes every other change you haven't committed.";
     const many = msg.rows.length > 1;
-    const what = many
-      ? `${msg.rows.length} ${msg.by === 'key' ? 'keys' : 'elements'}`
-      : msg.rows[0].description;
+    const what = many ? `${msg.rows.length} ${REMOVED_THINGS[msg.by]}` : msg.rows[0].description;
     const listed = msg.rows.slice(0, REMOVE_LIST_LIMIT).map((r) => r.description);
     const more = msg.rows.length - listed.length;
     const detail = many
@@ -1009,8 +1073,9 @@ export class BasicInspector {
 
   private async remove(msg: {
     columnId: number;
+    requestId?: number;
     oop: string;
-    by: 'index' | 'element' | 'key';
+    by: RemoveBy;
     rows: RowToRemove[];
   }): Promise<void> {
     const oop = BigInt(msg.oop);
@@ -1019,11 +1084,14 @@ export class BasicInspector {
         ? { by: 'key', keyOops: msg.rows.map((r) => BigInt(r.keyOop!)) }
         : msg.by === 'index'
           ? { by: 'index', indexes: msg.rows.map((r) => r.index) }
-          : { by: 'element', elementOops: msg.rows.map((r) => BigInt(r.rowOop!)) };
+          : msg.by === 'dynamic'
+            ? { by: 'dynamic', names: msg.rows.map((r) => r.name!) }
+            : { by: 'element', elementOops: msg.rows.map((r) => BigInt(r.rowOop!)) };
     const result = await edits.removeRows(this.editExecutor(), oop, removal);
     if (result.ok) {
       for (const r of msg.rows) {
         if (msg.by === 'key') this.forgetKey(oop, BigInt(r.keyOop!));
+        else if (msg.by === 'dynamic') this.forgetDynamic(oop, r.name!);
         else if (msg.by === 'element' && r.rowOop !== undefined)
           this.forgetAddedElement(oop, BigInt(r.rowOop), 0);
       }
@@ -1035,7 +1103,7 @@ export class BasicInspector {
       // Some went and some didn't, and only the stone knows which: no revert on it is safe.
       this.forgetEverythingOn(oop);
     }
-    await this.postStructureResult(msg.columnId, oop, result, 'Inspector remove');
+    await this.postStructureResult(msg, oop, result, 'Inspector remove');
   }
 
   /**
@@ -1051,6 +1119,7 @@ export class BasicInspector {
   /** Take back an add: the very object added, or the key. */
   private async revertAdd(msg: {
     columnId: number;
+    requestId?: number;
     oop: string;
     rowOop?: string;
     index?: number;
@@ -1079,7 +1148,7 @@ export class BasicInspector {
         this.forgetPositionsFrom(oop, position);
       }
     }
-    await this.postStructureResult(msg.columnId, oop, result, 'Inspector add revert');
+    await this.postStructureResult(msg, oop, result, 'Inspector add revert');
   }
 
   /**
@@ -1088,7 +1157,7 @@ export class BasicInspector {
    * header, re-read.
    */
   private async postStructureResult(
-    columnId: number,
+    to: ReplyTo,
     oop: bigint,
     result: EditResult,
     what: string,
@@ -1098,7 +1167,7 @@ export class BasicInspector {
       if (!this.disposed) {
         this.panel.webview.postMessage({
           command: 'structureResult',
-          columnId,
+          ...replyFields(to),
           oop: String(oop),
           ok: false,
           error: result.error,
@@ -1106,15 +1175,16 @@ export class BasicInspector {
       }
       return;
     }
-    autoCommitAfterWrite(this.session, what);
+    const commit = autoCommitAfterWrite(this.session, what);
     const header = await fetchObjectHeaderAsync(this.editExecutor(), oop);
     if (this.disposed) return;
     this.panel.webview.postMessage({
       command: 'structureResult',
-      columnId,
+      ...replyFields(to),
       oop: String(oop),
       ok: true,
       header: header ?? undefined,
+      commit,
       ...(result.ok ? {} : { note: result.error }),
     });
   }
@@ -1409,11 +1479,14 @@ export class BasicInspector {
       background: var(--vscode-editor-background);
       height: 100vh;
       overflow: hidden;
+      display: flex;
+      flex-direction: column;
     }
     /* ── Column strip (miller columns) ─────────── */
     #columnStrip {
       display: flex;
-      height: 100%;
+      flex: 1;
+      min-height: 0;
       overflow-x: auto;
       overflow-y: hidden;
       scrollbar-width: thin;
@@ -1499,7 +1572,11 @@ export class BasicInspector {
       padding: 2px 6px; border-bottom: 1px solid var(--vscode-list-hoverBackground);
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 0;
     }
-    table.rows tr:hover td { background: var(--vscode-list-hoverBackground); }
+    /* Rows drill in on double-click, so they read as list rows, not text: arrow plus hover
+       highlight. Not a hand, which would promise a single click. A selected row keeps its
+       selection colours: \`[data-row]\` lifts this rule above the selection rule below. */
+    table.rows tr[data-row] td { cursor: default; }
+    table.rows tr[data-row]:not(.selected):hover td { background: var(--vscode-list-hoverBackground); }
     /* In several themes the hover and inactive-selection greys are near twins, so a row under the
        pointer passed for selected. Webviews get no High Contrast selection outline from VS Code,
        hence the focus-colour bar, as GemStone Search draws. The text colour is forced so grey and
@@ -1528,16 +1605,36 @@ export class BasicInspector {
     .load-more-row td { padding: 4px 8px; color: var(--vscode-textLink-foreground); cursor: pointer; font-style: italic; }
     .load-more-row:hover td { text-decoration: underline; }
     .row-editor {
+      /* It would otherwise inherit the row's arrow. */
+      cursor: text;
       width: 100%; font-family: var(--vscode-editor-font-family);
       font-size: var(--vscode-editor-font-size);
       background: var(--vscode-input-background); color: var(--vscode-input-foreground);
       border: 1px solid var(--vscode-focusBorder); padding: 1px 3px;
     }
     .edit-error { color: var(--vscode-errorForeground); font-size: 0.85em; padding: 3px 8px; }
+    /* ── Status line ─────────── */
+    #statusLine {
+      display: flex;
+      gap: 16px;
+      flex: 0 0 auto;
+      padding: 2px 8px;
+      font-size: 0.85em;
+      border-top: 1px solid var(--vscode-panel-border);
+      color: var(--vscode-descriptionForeground);
+      white-space: nowrap;
+      overflow: hidden;
+    }
+    #statusLine span { overflow: hidden; text-overflow: ellipsis; min-height: 1.3em; }
+    #statusLine .status-selection { flex: 0 1 auto; max-width: 45%; }
+    #statusLine .status-event { flex: 1 1 auto; text-align: right; }
+    #statusLine .status-event.error { color: var(--vscode-errorForeground); }
     .add-row td { white-space: normal; max-width: none; padding: 4px 6px; }
     .add-row .row-editor { display: block; margin-bottom: 3px; }
     textarea.row-editor { resize: vertical; }
     .empty-row td { color: var(--vscode-descriptionForeground); font-style: italic; }
+    .dynamic-heading td { padding: 6px 8px 2px; color: var(--vscode-descriptionForeground); font-style: italic; border-top: 1px solid var(--vscode-panel-border, transparent); }
+    .dynamic-row .cell-label { font-style: italic; }
     /* ── Bytes ───────────────────────────────── */
     /* The dump is column-aligned by spaces, so they have to survive. */
     .bytes {
@@ -1712,9 +1809,12 @@ export class BasicInspector {
 </head>
 <body>
   <div id="columnStrip"></div>
+  <div id="statusLine"></div>
   <div id="rowCtxMenu" class="ctx-menu">
     <div class="ctx-item" data-action="inspect">Inspect</div>
     <div class="ctx-item" data-action="dive">Dive Here</div>
+    <div class="ctx-item" data-action="inspectKey">Inspect Key</div>
+    <div class="ctx-item" data-action="diveKey">Dive into Key</div>
     <div class="ctx-sep"></div>
     <div class="ctx-item" data-action="edit">Edit Value…</div>
     <div class="ctx-item" data-action="remove">Remove…</div>
@@ -1745,6 +1845,7 @@ export class BasicInspector {
       ctxMenu: document.getElementById('rowCtxMenu'),
       methodCtxMenu: document.getElementById('methodCtxMenu'),
       headerCtxMenu: document.getElementById('headerCtxMenu'),
+      statusLine: document.getElementById('statusLine'),
       vscode: acquireVsCodeApi(),
       pageSize: ${PAGE_SIZE},
       defaultColumnWidth: ${DEFAULT_COLUMN_WIDTH},
@@ -1776,5 +1877,6 @@ function unreadableHeader(): ObjectHeader {
     addKind: '',
     removeKind: '',
     committed: false,
+    dynamicCount: 0,
   };
 }

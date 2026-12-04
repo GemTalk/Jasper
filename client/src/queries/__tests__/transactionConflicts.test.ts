@@ -149,7 +149,11 @@ describe('transactionConflicts', () => {
     ['reads the conflict set GemStone left', 'conflicts := System transactionConflicts.'],
     ['asks for the oop', 'each asOop printString'],
     ['asks for the class', 'each class name asString'],
-    ['asks for a printString', 'each printString'],
+    ['prints each object', 'value: each)'],
+    [
+      'stops each print just past the limit, rather than building it whole',
+      `PrintStream printingOn: String new maxSize: ${CONFLICT_PRINT_STRING_LIMIT + 1}`,
+    ],
     // printString runs application code on objects two sessions are fighting
     // over. A raise must cost that one object its printString, not the report.
     ['guards each printString against a bad printOn:', 'on: Error do:'],

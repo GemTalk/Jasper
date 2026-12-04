@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { execFile } from 'child_process';
 import * as vscode from 'vscode';
+import { chooseInspector, toggleInspector } from './inspectorChoice';
 import { disposeMatchHighlights } from './matchHighlights';
 import { openDocumentAndSyncExplorer, OpenDocumentOptions } from './openDocumentAndSyncExplorer';
 import {
@@ -3254,23 +3255,15 @@ export function activate(context: vscode.ExtensionContext) {
       await codeExecutor.inspectIt();
     }),
 
-    // Flip between "the basic tabbed one, always" — the default — and
-    // "whichever this session can have", the switch worth having on a keystroke,
-    // since the Enhanced Inspector cannot be conjured onto a session that lacks
-    // its server support, so `enhanced` is only ever a synonym for `auto`. Open
-    // panels are left alone: the choice decides where the NEXT Inspect It goes.
-    vscode.commands.registerCommand('gemstone.switchInspector', async () => {
-      const config = vscode.workspace.getConfiguration('gemstone');
-      const next =
-        config.get<string>('inspector.preferred', 'basic') === 'basic' ? 'auto' : 'basic';
-      await config.update('inspector.preferred', next, vscode.ConfigurationTarget.Global);
-      vscode.window.setStatusBarMessage(
-        next === 'basic'
-          ? 'Inspect It now opens the basic Inspector'
-          : 'Inspect It now opens the Enhanced Inspector where the session has it',
-        4000,
-      );
-    }),
+    // The palette shows only the switch to the Inspector you are not on (see
+    // the `when` clauses in package.json); the plain toggle is for keybindings.
+    vscode.commands.registerCommand('gemstone.switchInspector', toggleInspector),
+    vscode.commands.registerCommand('gemstone.switchToEnhancedInspector', () =>
+      chooseInspector('auto'),
+    ),
+    vscode.commands.registerCommand('gemstone.switchToBasicInspector', () =>
+      chooseInspector('basic'),
+    ),
 
     vscode.commands.registerCommand('gemstone.showTranscript', () => {
       showTranscript();

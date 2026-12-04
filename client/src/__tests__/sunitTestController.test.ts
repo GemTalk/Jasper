@@ -75,7 +75,14 @@ vi.mock('../sunitQueries', () => ({
   },
 }));
 
-import { tests, window, commands, TestRunProfileKind } from '../__mocks__/vscode';
+import {
+  tests,
+  window,
+  workspace,
+  commands,
+  TestRunProfileKind,
+  TextEditorRevealType,
+} from '../__mocks__/vscode';
 import { buildClassDefinitionUri, buildMethodUri } from '../gemstoneFileSystemProvider';
 import { NbCancelledError, NbSessionBusyError, whenSessionFree } from '../nbRunner';
 import { SunitTestController, SunitDebugOutcome } from '../sunitTestController';
@@ -742,6 +749,177 @@ describe('SunitTestController', () => {
       expect(item.uri).toBeUndefined();
       expect(message.location).toBeUndefined();
       expect(message.message).toBe('Expected true');
+      ctrl.dispose();
+    });
+  });
+
+  describe('a failure on a line after the first', () => {
+    const lastRun = () => createdController().createTestRun.mock.results.at(-1)?.value;
+    const failingAt = (line: number) => ({
+      className: 'MyTestCase',
+      selector: 'testAdd',
+      status: 'failed' as const,
+      message: 'TestFailure: Assertion failed',
+      durationMs: 1,
+      line,
+    });
+    const editorOn = (uri: unknown) => ({ document: { uri }, revealRange: vi.fn() });
+    const onVisibleEditorsChanged = () =>
+      (window.onDidChangeVisibleTextEditors.mock.calls as unknown[][])[0][0] as (
+        editors: unknown[],
+      ) => void;
+    /** The uri of testAdd's item, read off a first passing run. */
+    async function testAddUri(ctrl: SunitTestController): Promise<unknown> {
+      await ctrl.runTestsByName('UserGlobals', 'MyTestCase', ['testAdd']);
+      return lastRun().passed.mock.calls[0][0].uri;
+    }
+
+    afterEach(() => {
+      window.visibleTextEditors = [];
+    });
+
+    it('puts the message on the line that failed', async () => {
+      vi.mocked(sunit.runTestMethodNb).mockResolvedValueOnce(failingAt(5));
+      const ctrl = new SunitTestController(makeSessionManager(true));
+
+      await ctrl.runTestsByName('UserGlobals', 'MyTestCase', ['testAdd']);
+
+      const [item, message] = lastRun().failed.mock.calls[0];
+      expect(message.location.uri).toBe(item.uri);
+      expect(message.location.range.start.line).toBe(4);
+      ctrl.dispose();
+    });
+
+    it('puts each failure in a class run on its own failing line', async () => {
+      vi.mocked(sunit.runTestClassNb).mockResolvedValueOnce([
+        { ...failingAt(3), selector: 'testAdd', status: 'error' },
+        { ...failingAt(7), selector: 'testRemove' },
+      ]);
+      const ctrl = new SunitTestController(makeSessionManager(true));
+
+      await ctrl.runClassByName('UserGlobals', 'MyTestCase');
+
+      const run = lastRun();
+      expect(run.errored.mock.calls[0][1].location.range.start.line).toBe(2);
+      expect(run.failed.mock.calls[0][1].location.range.start.line).toBe(6);
+      ctrl.dispose();
+    });
+
+    it('scrolls a test method that is already open to the line that failed', async () => {
+      const ctrl = new SunitTestController(makeSessionManager(true));
+      const editor = editorOn(await testAddUri(ctrl));
+      window.visibleTextEditors = [editor];
+      vi.mocked(sunit.runTestMethodNb).mockResolvedValueOnce(failingAt(40));
+
+      await ctrl.runTestsByName('UserGlobals', 'MyTestCase', ['testAdd']);
+
+      expect(editor.revealRange).toHaveBeenCalledOnce();
+      const [range, how] = editor.revealRange.mock.calls[0];
+      expect(range.start.line).toBe(39);
+      expect(how).toBe(TextEditorRevealType.InCenterIfOutsideViewport);
+      ctrl.dispose();
+    });
+
+    it('scrolls to the failing line when the method is opened later, but only the first time', async () => {
+      const ctrl = new SunitTestController(makeSessionManager(true));
+      const editor = editorOn(await testAddUri(ctrl));
+      vi.mocked(sunit.runTestMethodNb).mockResolvedValueOnce(failingAt(40));
+      await ctrl.runTestsByName('UserGlobals', 'MyTestCase', ['testAdd']);
+
+      onVisibleEditorsChanged()([editor]);
+      onVisibleEditorsChanged()([editor]);
+
+      expect(editor.revealRange).toHaveBeenCalledOnce();
+      expect(editor.revealRange.mock.calls[0][0].start.line).toBe(39);
+      ctrl.dispose();
+    });
+
+    it('leaves a test that has only ever passed where the user put it', async () => {
+      const ctrl = new SunitTestController(makeSessionManager(true));
+      const editor = editorOn(await testAddUri(ctrl));
+      await ctrl.runTestsByName('UserGlobals', 'MyTestCase', ['testAdd']);
+
+      onVisibleEditorsChanged()([editor]);
+
+      expect(editor.revealRange).not.toHaveBeenCalled();
+      ctrl.dispose();
+    });
+
+    it('stays on the fixed line when a test it scrolled down for passes in the open editor', async () => {
+      const ctrl = new SunitTestController(makeSessionManager(true));
+      const editor = editorOn(await testAddUri(ctrl));
+      window.visibleTextEditors = [editor];
+      vi.mocked(sunit.runTestMethodNb).mockResolvedValueOnce(failingAt(40));
+      await ctrl.runTestsByName('UserGlobals', 'MyTestCase', ['testAdd']);
+
+      await ctrl.runTestsByName('UserGlobals', 'MyTestCase', ['testAdd']);
+      onVisibleEditorsChanged()([editor]);
+
+      expect(editor.revealRange.mock.calls.map(([range]) => range.start.line)).toEqual([39]);
+      ctrl.dispose();
+    });
+
+    it('opens a test at the top when it passed after a failure scrolled it', async () => {
+      const ctrl = new SunitTestController(makeSessionManager(true));
+      const editor = editorOn(await testAddUri(ctrl));
+      vi.mocked(sunit.runTestMethodNb).mockResolvedValueOnce(failingAt(40));
+      await ctrl.runTestsByName('UserGlobals', 'MyTestCase', ['testAdd']);
+      await ctrl.runTestsByName('UserGlobals', 'MyTestCase', ['testAdd']);
+
+      onVisibleEditorsChanged()([editor]);
+
+      expect(editor.revealRange).toHaveBeenCalledOnce();
+      expect(editor.revealRange.mock.calls[0][0].start.line).toBe(0);
+      ctrl.dispose();
+    });
+
+    it('stays on line 1 when the stone could not tell which line failed', async () => {
+      vi.mocked(sunit.runTestMethodNb).mockResolvedValueOnce({
+        ...failingAt(1),
+        line: undefined,
+      });
+      const ctrl = new SunitTestController(makeSessionManager(true));
+
+      await ctrl.runTestsByName('UserGlobals', 'MyTestCase', ['testAdd']);
+
+      expect(lastRun().failed.mock.calls[0][1].location.range.start.line).toBe(0);
+      ctrl.dispose();
+    });
+  });
+
+  describe("a test's gutter icon", () => {
+    it('is put back on line 1 whenever its document is reloaded', async () => {
+      const ctrl = new SunitTestController(makeSessionManager(true));
+      await ctrl.runTestsByName('UserGlobals', 'MyTestCase', ['testAdd']);
+      const item =
+        createdController().createTestRun.mock.results.at(-1)?.value.passed.mock.calls[0][0];
+      const drifted = { start: { line: 5 } };
+      item.range = drifted;
+      const onDocumentChanged = (
+        workspace.onDidChangeTextDocument.mock.calls as unknown[][]
+      )[0][0] as (e: unknown) => void;
+
+      onDocumentChanged({ document: { uri: item.uri, isDirty: false } });
+
+      expect(item.range).not.toBe(drifted);
+      expect(item.range.start.line).toBe(0);
+      ctrl.dispose();
+    });
+
+    it('is left alone while the user types in the method', async () => {
+      const ctrl = new SunitTestController(makeSessionManager(true));
+      await ctrl.runTestsByName('UserGlobals', 'MyTestCase', ['testAdd']);
+      const item =
+        createdController().createTestRun.mock.results.at(-1)?.value.passed.mock.calls[0][0];
+      const asTyped = { start: { line: 5 } };
+      item.range = asTyped;
+      const onDocumentChanged = (
+        workspace.onDidChangeTextDocument.mock.calls as unknown[][]
+      )[0][0] as (e: unknown) => void;
+
+      onDocumentChanged({ document: { uri: item.uri, isDirty: true } });
+
+      expect(item.range).toBe(asTyped);
       ctrl.dispose();
     });
   });

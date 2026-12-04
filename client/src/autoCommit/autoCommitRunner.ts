@@ -21,7 +21,7 @@ import {
   takeAutoCommitRegionFailed,
 } from './autoCommitState';
 
-/** What a write did about auto-commit. Only tests read it. */
+/** What a write did about auto-commit. The Inspector's status line reports it. */
 export type AutoCommitOutcome =
   /** Auto-commit is off or already failed on this session — nothing was attempted. */
   | 'skipped'

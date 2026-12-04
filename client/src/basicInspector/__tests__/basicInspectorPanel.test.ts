@@ -84,6 +84,7 @@ vi.mock('../../debugger/debugQueries', () => ({
 
 import * as vscode from 'vscode';
 import { BasicInspector } from '../basicInspector';
+import { SessionPanelRegistry } from '../../sessionPanelRegistry';
 import * as queries from '../queries/basicInspectorQueries';
 import * as debug from '../../debugger/debugQueries';
 import * as edits from '../queries/inspectorEditQueries';
@@ -93,6 +94,12 @@ import * as browser from '../../browserQueries';
 import { openLiveFilterBox } from '../../liveFilterBox';
 import type { ActiveSession } from '../../sessionManager';
 import { fakeActiveSession, startNonBlockingCall } from '../../__tests__/fakeActiveSession';
+import {
+  exchangeUntilQuiet,
+  hoverRulesFor,
+  loadServedPage,
+  type ServedPage,
+} from '../../__tests__/servedWebviewPage';
 
 /**
  * The panel host: what it asks the stone for, what it posts back, and the
@@ -167,6 +174,7 @@ const HEADER = {
   addKind: '' as const,
   removeKind: '' as const,
   committed: true,
+  dynamicCount: 0,
 };
 
 beforeEach(() => {
@@ -203,7 +211,7 @@ beforeEach(() => {
   autoCommit.status = 'off';
   // Panels stay in the static per-session registry until disposed; a leftover
   // from an earlier test would be closed by the next disposeForSession.
-  (BasicInspector as unknown as { panels: Map<number, unknown> }).panels = new Map();
+  (BasicInspector as unknown as { panels: unknown }).panels = new SessionPanelRegistry();
 });
 
 describe('opening the panel', () => {
@@ -268,6 +276,36 @@ describe('opening the panel', () => {
     expect(menu).toBeDefined();
     const actions = Array.from(menu!.matchAll(/data-action="([^"]+)"/g), (m) => m[1]);
     expect(actions).toEqual(['copy']);
+  });
+
+  it('offers both the value and, for an entry, its key on the row menu', () => {
+    open();
+
+    const html = panel.webview.html;
+    const id = /ctxMenu:\s*document\.getElementById\('([^']+)'\)/.exec(html)?.[1];
+    const menu = new RegExp(`<div id="${id}"[^>]*>([\\s\\S]*?)</div>\\s*</div>`).exec(html)?.[1];
+    const items = Array.from(
+      menu!.matchAll(/data-action="([^"]+)">([^<]*)</g),
+      (m) => `${m[1]}: ${m[2]}`,
+    );
+    expect(items.slice(0, 4)).toEqual([
+      'inspect: Inspect',
+      'dive: Dive Here',
+      'inspectKey: Inspect Key',
+      'diveKey: Dive into Key',
+    ]);
+  });
+
+  it('builds the status line under the columns and hands it to the view', () => {
+    open();
+
+    const html = panel.webview.html;
+    const id = /statusLine:\s*document\.getElementById\('([^']+)'\)/.exec(html)?.[1];
+    expect(id).toBeDefined();
+    const strip = html.indexOf('<div id="columnStrip">');
+    const line = html.indexOf(`<div id="${id}"`);
+    expect(strip).toBeGreaterThan(-1);
+    expect(line).toBeGreaterThan(strip);
   });
 
   it('sends the inspected object once the webview says it is ready', () => {
@@ -407,23 +445,6 @@ describe('serving a tab', () => {
       }));
   }
 
-  it('takes one page when the tab asks for one page', () => {
-    vi.mocked(queries.fetchItems).mockImplementation(pagesOf(450));
-
-    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1 });
-
-    expect(queries.fetchItems).toHaveBeenCalledTimes(1);
-    expect((postsOf('tabData').at(-1)!.rows as unknown[]).length).toBe(100);
-  });
-
-  it('reads on to the end of the object for a Load all', () => {
-    vi.mocked(queries.fetchItems).mockImplementation(pagesOf(450));
-
-    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1, all: true });
-
-    expect((postsOf('tabData').at(-1)!.rows as unknown[]).length).toBe(450);
-  });
-
   it('carries a Load all on from the rows already loaded', () => {
     vi.mocked(queries.fetchItems).mockImplementation(pagesOf(450));
 
@@ -462,53 +483,12 @@ describe('serving a tab', () => {
     expect((postsOf('tabData').at(-1)!.rows as unknown[]).length).toBe(5000);
   });
 
-  it('stops a Load all at a ceiling rather than holding the session', () => {
-    vi.mocked(queries.fetchItems).mockImplementation(pagesOf(1_000_000));
-
-    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1, all: true });
-
-    // 50 pages of 100. The tab still shows a remainder, and another click
-    // carries on from there.
-    expect((postsOf('tabData').at(-1)!.rows as unknown[]).length).toBe(5000);
-  });
-
-  /**
-   * A "Load all" that stops short of "all" reads as a bug unless the tab says
-   * what happened, so the reply carries whether the ceiling is what stopped it
-   * and how many rows one click is worth.
-   */
-  it('reports a Load all that stopped at the ceiling, and what a click is worth', () => {
-    vi.mocked(queries.fetchItems).mockImplementation(pagesOf(1_000_000));
-
-    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1, all: true });
-
-    expect(postsOf('tabData').at(-1)).toMatchObject({ stoppedAtLimit: true, loadAllRows: 5000 });
-  });
-
-  it('reports no ceiling when a Load all reached the end of the object', () => {
-    vi.mocked(queries.fetchItems).mockImplementation(pagesOf(450));
-
-    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1, all: true });
-
-    expect(postsOf('tabData').at(-1)).toMatchObject({ stoppedAtLimit: false });
-  });
-
   it('reports no ceiling for a plain Load more, which only ever wanted one page', () => {
     vi.mocked(queries.fetchItems).mockImplementation(pagesOf(1_000_000));
 
     send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 101 });
 
     expect(postsOf('tabData').at(-1)).toMatchObject({ stoppedAtLimit: false });
-  });
-
-  it('reads as far as the user has set the ceiling', () => {
-    settings.loadAllPageLimit = 200;
-    vi.mocked(queries.fetchItems).mockImplementation(pagesOf(1_000_000));
-
-    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'items', from: 1, all: true });
-
-    expect(postsOf('tabData').at(-1)).toMatchObject({ loadAllRows: 20_000 });
-    expect((postsOf('tabData').at(-1)!.rows as unknown[]).length).toBe(20_000);
   });
 
   it('falls back to the standard ceiling when the setting is nonsense', () => {
@@ -520,26 +500,79 @@ describe('serving a tab', () => {
     expect((postsOf('tabData').at(-1)!.rows as unknown[]).length).toBe(5000);
   });
 
-  it('counts the bytes ceiling in bytes, which page four at a time', () => {
-    vi.mocked(queries.fetchBytes).mockImplementation(
-      (_exec: unknown, _oop: bigint, _from: number, count: number) =>
-        Array.from({ length: count }, () => 98),
-    );
+  /**
+   * Items, Entries and Bytes share one paging path, so each guarantee is
+   * checked on all three: a slip in one tab's settings shows only on that tab.
+   */
+  describe.each([
+    { tab: 'items', fetch: 'fetchItems', pageSize: 100, field: 'rows' },
+    { tab: 'entries', fetch: 'fetchEntries', pageSize: 100, field: 'rows' },
+    { tab: 'bytes', fetch: 'fetchBytes', pageSize: 400, field: 'bytes' },
+  ] as const)('the $tab tab', ({ tab, fetch, pageSize, field }) => {
+    function holding(total: number) {
+      vi.mocked(queries[fetch]).mockImplementation(pagesOf(total) as never);
+    }
+    function shown(): number {
+      return (postsOf('tabData').at(-1)![field] as unknown[]).length;
+    }
 
-    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'bytes', from: 1, all: true });
+    it('reads one page of its own size', () => {
+      holding(1_000_000);
 
-    expect(postsOf('tabData').at(-1)).toMatchObject({ stoppedAtLimit: true, loadAllRows: 20_000 });
+      send({ command: 'fetchTab', columnId: 0, oop: '100', tab, from: 1 });
+
+      expect(queries[fetch]).toHaveBeenCalledTimes(1);
+      expect(queries[fetch]).toHaveBeenCalledWith(expect.anything(), 100n, 1, pageSize);
+      expect(shown()).toBe(pageSize);
+    });
+
+    it('reads to the end of the object for a Load all', () => {
+      holding(pageSize * 3 + 7);
+
+      send({ command: 'fetchTab', columnId: 0, oop: '100', tab, from: 1, all: true });
+
+      expect(shown()).toBe(pageSize * 3 + 7);
+      expect(postsOf('tabData').at(-1)).toMatchObject({ stoppedAtLimit: false });
+    });
+
+    it('reads back to the length it had after a write', () => {
+      holding(1_000_000);
+
+      send({ command: 'fetchTab', columnId: 0, oop: '100', tab, from: 1, through: pageSize * 3 });
+
+      expect(shown()).toBe(pageSize * 3);
+    });
+
+    it('stops a Load all at the ceiling, and says how many rows a click is worth', () => {
+      holding(1_000_000);
+
+      send({ command: 'fetchTab', columnId: 0, oop: '100', tab, from: 1, all: true });
+
+      expect(shown()).toBe(pageSize * 50);
+      expect(postsOf('tabData').at(-1)).toMatchObject({
+        stoppedAtLimit: true,
+        loadAllRows: pageSize * 50,
+      });
+    });
+
+    it('stops a Load all where the user set the ceiling', () => {
+      settings.loadAllPageLimit = 2;
+      holding(1_000_000);
+
+      send({ command: 'fetchTab', columnId: 0, oop: '100', tab, from: 1, all: true });
+
+      expect(shown()).toBe(pageSize * 2);
+      expect(postsOf('tabData').at(-1)).toMatchObject({ loadAllRows: pageSize * 2 });
+    });
   });
 
-  it('reads every remaining byte for a Load all on the bytes tab', () => {
-    vi.mocked(queries.fetchBytes).mockImplementation(
-      (_exec: unknown, _oop: bigint, from: number, count: number) =>
-        Array.from({ length: Math.max(0, Math.min(count, 1000 - from + 1)) }, () => 98),
-    );
+  it('sends the Meta tab what the stone says about the object', () => {
+    const meta = { className: 'Account' } as unknown as ReturnType<typeof queries.fetchObjectMeta>;
+    vi.mocked(queries.fetchObjectMeta).mockReturnValue(meta);
 
-    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'bytes', from: 1, all: true });
+    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'meta', from: 1 });
 
-    expect((postsOf('tabData').at(-1)!.bytes as unknown[]).length).toBe(1000);
+    expect(postsOf('tabData').at(-1)).toMatchObject({ tab: 'meta', meta });
   });
 
   it('answers the column that asked, so a stale reply cannot land elsewhere', () => {
@@ -1613,6 +1646,180 @@ describe('removing several rows at once', () => {
   });
 });
 
+describe('dynamic instance variables', () => {
+  /** An Association holding a dynamic `key` beside its declared one. */
+  const SLOTS = [
+    { label: 'key', value: '#a', oop: '901', className: 'Symbol', index: 1 },
+    {
+      label: 'key',
+      value: '3',
+      oop: '902',
+      className: 'SmallInteger',
+      index: 0,
+      dynamic: true as const,
+    },
+  ];
+  const edit = (name: string, expression = '7') => ({
+    command: 'setSlot',
+    columnId: 0,
+    oop: '100',
+    kind: 'dynamic',
+    index: 0,
+    name,
+    expression,
+  });
+  const revert = (name: string) => ({
+    command: 'revertSlot',
+    columnId: 0,
+    oop: '100',
+    kind: 'dynamic',
+    index: 0,
+    name,
+  });
+  const remove = (...names: string[]) => ({
+    command: 'removeRow',
+    columnId: 0,
+    oop: '100',
+    by: 'dynamic',
+    rows: names.map((name) => ({
+      index: 0,
+      name,
+      description: `dynamic instance variable ${name}`,
+    })),
+    from: 'Association',
+    committed: true,
+  });
+  const slotRows = () => {
+    send({ command: 'fetchTab', columnId: 0, oop: '100', tab: 'slots', from: 1 });
+    return postsOf('tabData').at(-1)!.rows as { label: string; revertible?: boolean }[];
+  };
+
+  beforeEach(() => {
+    vi.mocked(queries.fetchObjectHeader).mockReturnValue({ ...HEADER, className: 'Association' });
+    vi.mocked(queries.fetchSlots).mockReturnValue(SLOTS);
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValue('Remove' as never);
+    open();
+    send({ command: 'ready' });
+  });
+
+  it('writes a dynamic instance variable by its name', async () => {
+    send(edit('key', 'self value + 1'));
+    await settle();
+
+    expect(vi.mocked(edits.writeSlot).mock.calls[0].slice(1, 4)).toEqual([
+      100n,
+      { kind: 'dynamic', index: 0, keyOop: undefined, name: 'key' },
+      'self value + 1',
+    ]);
+  });
+
+  it('keeps the original of each dynamic variable apart, though none has a slot number', async () => {
+    send(edit('color'));
+    await settle();
+    vi.mocked(edits.writeSlot).mockResolvedValueOnce({ ok: true, previousOop: 600n });
+    send(edit('size'));
+    await settle();
+
+    send(revert('size'));
+    await settle();
+
+    expect(vi.mocked(edits.restoreSlot).mock.calls[0].slice(1)).toEqual([
+      100n,
+      { kind: 'dynamic', index: 0, keyOop: undefined, name: 'size' },
+      600n,
+    ]);
+  });
+
+  it('offers a revert on the edited dynamic variable, not on the declared slot of the same name', async () => {
+    send(edit('key'));
+    await settle();
+
+    expect(slotRows().map((r) => r.revertible)).toEqual([undefined, true]);
+  });
+
+  it('removes dynamic instance variables by name, in one call', async () => {
+    send(remove('color', 'size'));
+    await settle();
+
+    expect(vi.mocked(edits.removeRows).mock.calls[0].slice(1)).toEqual([
+      100n,
+      { by: 'dynamic', names: ['color', 'size'] },
+    ]);
+  });
+
+  it('names what goes when asked to remove several dynamic variables', async () => {
+    send(remove('color', 'size'));
+    await settle();
+
+    const [message] = vi.mocked(vscode.window.showWarningMessage).mock.calls[0];
+    expect(message).toBe('Remove 2 dynamic instance variables from this Association?');
+  });
+
+  it('says nothing undoes removing one from an object that was never committed', async () => {
+    send({ ...remove('color'), committed: false });
+    await settle();
+
+    const options = vi.mocked(vscode.window.showWarningMessage).mock.calls[0][1] as {
+      detail: string;
+    };
+    expect(options.detail).toMatch(/an object that has never been committed/);
+  });
+
+  it('refuses a dynamic edit or revert that names no variable, rather than guessing', async () => {
+    send({ ...edit('key'), name: undefined });
+    await settle();
+    send({ ...revert('key'), name: undefined });
+    await settle();
+
+    expect(edits.writeSlot).not.toHaveBeenCalled();
+    expect(edits.restoreSlot).not.toHaveBeenCalled();
+    expect(postsOf('setSlotResult').map((r) => r.ok)).toEqual([false, false]);
+  });
+
+  it('refuses to remove a dynamic variable it is given no name for', async () => {
+    send({ ...remove('key'), rows: [{ index: 0, description: 'dynamic instance variable key' }] });
+    await settle();
+
+    expect(edits.removeRows).not.toHaveBeenCalled();
+    expect(postsOf('structureResult').at(-1)).toMatchObject({ ok: false });
+  });
+
+  it('says a removal is committed at once when auto-commit is on', async () => {
+    autoCommit.status = 'on';
+
+    send(remove('color'));
+    await settle();
+
+    const options = vi.mocked(vscode.window.showWarningMessage).mock.calls[0][1] as {
+      detail: string;
+    };
+    expect(options.detail).toMatch(/committed at once and can't be undone/);
+  });
+
+  it('drops every revert on the object when the stone stops partway through removing them', async () => {
+    send(edit('color'));
+    await settle();
+    vi.mocked(edits.removeRows).mockResolvedValueOnce({ ok: false, removed: 1, error: 'stopped' });
+
+    send(remove('key', 'color'));
+    await settle();
+    send(revert('color'));
+    await settle();
+
+    expect(edits.restoreSlot).not.toHaveBeenCalled();
+  });
+
+  it('stops offering a revert on a dynamic variable once it has been removed', async () => {
+    send(edit('key'));
+    await settle();
+
+    send(remove('key'));
+    await settle();
+
+    expect(slotRows().map((r) => r.revertible)).toEqual([undefined, undefined]);
+  });
+});
+
 describe('keeping inspected objects alive, and letting them go', () => {
   it('keeps the object each column opens on alive on the stone, in its own slot', () => {
     open();
@@ -2088,6 +2295,15 @@ describe('the panel title and lifetime', () => {
     expect(panel.reveal).not.toHaveBeenCalled();
   });
 
+  it('forgets a panel the user closed: no reveal, and no second dispose at logout', () => {
+    open(100n, 'Transcript');
+    panel.onDidDispose.mock.calls[0][0]();
+
+    expect(BasicInspector.revealExisting(session, 'Transcript')).toBe(false);
+    BasicInspector.disposeForSession(session.id);
+    expect(panel.dispose).not.toHaveBeenCalled();
+  });
+
   it('leaves the panels of another session alone', () => {
     const other = makeMockPanel();
     vi.mocked(vscode.window.createWebviewPanel).mockImplementationOnce(
@@ -2106,6 +2322,116 @@ describe('the panel title and lifetime', () => {
     inspector.close();
 
     expect(panel.dispose).toHaveBeenCalled();
+  });
+});
+
+describe('a row you can drill into', () => {
+  function servedPageShowingSlots(): ServedPage {
+    vi.mocked(queries.fetchSlots).mockReturnValue([
+      { label: 'balance', value: '42', oop: '900', className: 'SmallInteger', index: 1 },
+    ]);
+    open();
+    const page = loadServedPage(panel.webview.html);
+
+    exchangeUntilQuiet(page, send, panel.webview.postMessage);
+
+    return page;
+  }
+
+  function cellsOfFirstRow(page: ServedPage): HTMLTableCellElement[] {
+    return Array.from(page.document.querySelectorAll('table.rows tr[data-row="0"] td'));
+  }
+
+  it('shows the arrow over every cell, not a text caret', () => {
+    const page = servedPageShowingSlots();
+
+    const cells = cellsOfFirstRow(page);
+
+    expect(cells.length).toBeGreaterThan(0);
+    for (const td of cells) expect(page.window.getComputedStyle(td).cursor).toBe('default');
+  });
+
+  it('highlights under the mouse', () => {
+    const page = servedPageShowingSlots();
+
+    const [td] = cellsOfFirstRow(page);
+
+    expect(hoverRulesFor(page, td).some((r) => r.style.background !== '')).toBe(true);
+  });
+
+  it('keeps its selection colours under the mouse once selected', () => {
+    const page = servedPageShowingSlots();
+    const [td] = cellsOfFirstRow(page);
+
+    td.dispatchEvent(new page.window.MouseEvent('mousedown', { bubbles: true }));
+
+    expect(td.parentElement!.classList.contains('selected')).toBe(true);
+    expect(
+      hoverRulesFor(page, td)
+        .filter((r) => r.style.background !== '')
+        .map((r) => r.selectorText),
+    ).toEqual([]);
+  });
+
+  it('keeps a text caret in the editor that opens over a value', () => {
+    const page = servedPageShowingSlots();
+    const [, value] = cellsOfFirstRow(page);
+    const doc = page.document;
+
+    value.dispatchEvent(new page.window.MouseEvent('contextmenu', { bubbles: true }));
+    (doc.querySelector('#rowCtxMenu [data-action="edit"]') as HTMLElement).click();
+
+    const input = value.querySelector('.row-editor')!;
+    expect(page.window.getComputedStyle(input).cursor).toBe('text');
+  });
+
+  it('shows no pointer on the row that says a tab has nothing in it', () => {
+    vi.mocked(queries.fetchSlots).mockReturnValue([]);
+    open();
+    const page = loadServedPage(panel.webview.html);
+
+    exchangeUntilQuiet(page, send, panel.webview.postMessage);
+
+    const td = page.document.querySelector('table.rows tr.empty-row td')!;
+    expect(page.window.getComputedStyle(td).cursor).not.toBe('pointer');
+  });
+
+  it('does not highlight the row that says a tab has nothing in it', () => {
+    vi.mocked(queries.fetchSlots).mockReturnValue([]);
+    open();
+    const page = loadServedPage(panel.webview.html);
+
+    exchangeUntilQuiet(page, send, panel.webview.postMessage);
+
+    const td = page.document.querySelector('table.rows tr.empty-row td')!;
+    expect(
+      hoverRulesFor(page, td)
+        .filter((r) => r.style.background !== '')
+        .map((r) => r.selectorText),
+    ).toEqual([]);
+  });
+
+  it('does not highlight the row that says no loaded row matches the filter', () => {
+    const page = servedPageShowingSlots();
+
+    page.deliver({ command: 'setFilter', columnId: 0, tab: 'slots', filter: 'zz', source: 'zz' });
+
+    const td = page.document.querySelector('table.rows tr.empty-row td')!;
+    expect(td.textContent).toMatch(/no loaded rows match/i);
+    expect(
+      hoverRulesFor(page, td)
+        .filter((r) => r.style.background !== '')
+        .map((r) => r.selectorText),
+    ).toEqual([]);
+  });
+
+  it('leaves column titles that do not sort without a pointer', () => {
+    const page = servedPageShowingSlots();
+
+    const titles = Array.from(page.document.querySelectorAll('table.rows th:not(.sortable)'));
+
+    expect(titles.length).toBeGreaterThan(0);
+    for (const th of titles) expect(page.window.getComputedStyle(th).cursor).not.toBe('pointer');
   });
 });
 
@@ -2222,5 +2548,129 @@ describe('filtering a tab', () => {
     lastBox().apply('late');
 
     expect(panel.webview.postMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('telling the page whether a change was committed', () => {
+  const COLLECTION = {
+    ...HEADER,
+    className: 'OrderedCollection',
+    namedSize: 0,
+    itemCount: 3,
+    addKind: 'element' as const,
+    removeKind: 'index' as const,
+  };
+  const EDIT = {
+    command: 'setSlot',
+    columnId: 0,
+    oop: '100',
+    kind: 'instvar',
+    index: 2,
+    expression: '5',
+  };
+
+  beforeEach(() => {
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValue('Remove' as never);
+    open();
+    send({ command: 'ready' });
+  });
+
+  it.each(['committed', 'skipped', 'deferred', 'failed'])(
+    'sends what auto-commit did with an edit (%s)',
+    async (outcome) => {
+      vi.mocked(autoCommitAfterWrite).mockReturnValueOnce(outcome as never);
+
+      send(EDIT);
+      await settle();
+
+      expect(postsOf('setSlotResult').at(-1)).toMatchObject({ ok: true, commit: outcome });
+    },
+  );
+
+  it('sends what auto-commit did with a revert', async () => {
+    send(EDIT);
+    await settle();
+    vi.mocked(autoCommitAfterWrite).mockReturnValueOnce('deferred');
+
+    send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'instvar', index: 2 });
+    await settle();
+
+    expect(postsOf('setSlotResult').at(-1)).toMatchObject({ ok: true, commit: 'deferred' });
+  });
+
+  it('sends what auto-commit did with an add and a removal', async () => {
+    vi.mocked(queries.fetchObjectHeader).mockReturnValue(COLLECTION);
+    vi.mocked(autoCommitAfterWrite).mockReturnValueOnce('committed').mockReturnValueOnce('skipped');
+
+    send({ command: 'addElement', columnId: 0, oop: '100', expression: '4' });
+    await settle();
+    const added = postsOf('structureResult').at(-1);
+    send({
+      command: 'removeRow',
+      columnId: 0,
+      oop: '100',
+      by: 'index',
+      rows: [{ index: 2, rowOop: '902', description: 'element 2 (42)' }],
+      from: 'OrderedCollection',
+      committed: true,
+    });
+    await settle();
+
+    expect(added).toMatchObject({ ok: true, commit: 'committed' });
+    expect(postsOf('structureResult').at(-1)).toMatchObject({ ok: true, commit: 'skipped' });
+  });
+
+  it("echoes each write's id with its answer, so the page can tell which write it answers", async () => {
+    vi.mocked(queries.fetchObjectHeader).mockReturnValue(COLLECTION);
+
+    send({ ...EDIT, requestId: 7 });
+    await settle();
+    send({
+      command: 'revertSlot',
+      columnId: 0,
+      oop: '100',
+      kind: 'instvar',
+      index: 2,
+      requestId: 8,
+    });
+    await settle();
+    send({ command: 'addElement', columnId: 0, oop: '100', expression: '4', requestId: 9 });
+    await settle();
+    send({
+      command: 'addEntry',
+      columnId: 0,
+      oop: '100',
+      keyExpression: '#k',
+      valueExpression: '1',
+      requestId: 10,
+    });
+    await settle();
+    send({
+      command: 'removeRow',
+      columnId: 0,
+      oop: '100',
+      by: 'index',
+      rows: [{ index: 2, rowOop: '902', description: 'element 2 (42)' }],
+      from: 'OrderedCollection',
+      committed: true,
+      requestId: 11,
+    });
+    await settle();
+    send({ command: 'revertAdd', columnId: 0, oop: '100', rowOop: '909', index: 4, requestId: 12 });
+    await settle();
+    send({ ...EDIT, kind: 'dynamic', requestId: 13 });
+    await settle();
+
+    expect(postsOf('setSlotResult').map((m) => m.requestId)).toEqual([7, 8, 13]);
+    expect(postsOf('structureResult').map((m) => m.requestId)).toEqual([9, 10, 11, 12]);
+  });
+
+  it('sends no commit outcome with a change that failed, since nothing was committed', async () => {
+    vi.mocked(edits.writeSlot).mockResolvedValueOnce({ ok: false, error: 'nope' });
+
+    send(EDIT);
+    await settle();
+
+    expect(postsOf('setSlotResult').at(-1)).not.toHaveProperty('commit');
   });
 });

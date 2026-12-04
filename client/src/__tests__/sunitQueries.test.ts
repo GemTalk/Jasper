@@ -185,6 +185,43 @@ describe('sunitQueries', () => {
       });
     });
 
+    it('reads the line of the test method that failed', () => {
+      const session = createMockSession('failed\tTestFailure: Assertion failed\t15\t5');
+      expect(sunit.runTestMethod(session, 'MyTestCase', 'testAdd').line).toBe(5);
+    });
+
+    it('reports no line when the stone found none', () => {
+      expect(sunit.runTestMethod(createMockSession('failed\tboom\t15\t'), 'C', 's').line).toBe(
+        undefined,
+      );
+      expect(sunit.runTestMethod(createMockSession('passed\t\t15\t'), 'C', 's').line).toBe(
+        undefined,
+      );
+    });
+
+    it("drops the class and error number GemStone repeats ahead of an error's message", () => {
+      const session = createMockSession(
+        "error\tMessageNotUnderstood: a MessageNotUnderstood occurred (error 2010), a SmallInteger does not understand  #'foo'\t8\t5",
+      );
+      expect(sunit.runTestMethod(session, 'MyTestCase', 'testBad').message).toBe(
+        "MessageNotUnderstood: a SmallInteger does not understand #'foo'",
+      );
+    });
+
+    it('keeps the spacing of a failure message the user wrote', () => {
+      const session = createMockSession('failed\tTestFailure: expected:  3\t8\t5');
+      expect(sunit.runTestMethod(session, 'MyTestCase', 'testAdd').message).toBe(
+        'TestFailure: expected:  3',
+      );
+    });
+
+    it('keeps a message that does not repeat its class as it is', () => {
+      const session = createMockSession('failed\tTestFailure: Expected 3 but got 4\t8\t5');
+      expect(sunit.runTestMethod(session, 'MyTestCase', 'testAdd').message).toBe(
+        'TestFailure: Expected 3 but got 4',
+      );
+    });
+
     it('handles malformed response gracefully', () => {
       const session = createMockSession('');
       const result = sunit.runTestMethod(session, 'MyTestCase', 'testBad');
@@ -192,7 +229,7 @@ describe('sunitQueries', () => {
       expect(result.durationMs).toBe(0);
     });
 
-    // Round-3 fix: bypass `testCase run` and run setUp / perform / tearDown
+    // Bypass `testCase run` and run setUp / perform / tearDown
     // manually with our own AbstractException handler, so the message column
     // carries the live exception's class + messageText (not the SUnit
     // post-run debug recipe). Build through a String-class WriteStream and
@@ -267,6 +304,17 @@ describe('sunitQueries', () => {
       });
     });
 
+    it("reads each failing test's line, and none for a test that passed", () => {
+      const payload =
+        [
+          'MyTestCase\ttestAdd\tpassed\t',
+          'MyTestCase\ttestRemove\tfailed\tTestFailure: Assertion failed\t7',
+          'MyTestCase\ttestBad\terror\tZeroDivide: divide by zero\t',
+        ].join('\n') + '\n';
+      const results = sunit.runTestClass(createMockSession(payload), 'MyTestCase');
+      expect(results.map((r) => r.line)).toEqual([undefined, 7, undefined]);
+    });
+
     it('returns empty array when no results', () => {
       const session = createMockSession('');
       expect(sunit.runTestClass(session, 'MyTestCase')).toEqual([]);
@@ -285,7 +333,7 @@ describe('sunitQueries', () => {
       expect(code).not.toMatch(/testCase\s+selector/);
     });
 
-    // Round-3 fix: failures and errors trigger a per-test re-run with our
+    // Failures and errors trigger a per-test re-run with our
     // own AbstractException handler so the message column carries the live
     // exception's class + messageText, not `each printString` (the SUnit
     // debug recipe). Passed tests don't re-run.
@@ -304,8 +352,7 @@ describe('sunitQueries', () => {
       expect(code).toContain('WriteStream on: Unicode7 new');
       expect(code).toContain('encodeAsUTF8');
       // Negative guards: the old printString-of-the-test fallback must
-      // not survive (round-3 feedback called it out as the SUnit debug
-      // recipe leaking), nor should either of the prior misfires.
+      // not survive (it leaked the SUnit debug recipe), nor should either of the prior misfires.
       expect(code).not.toMatch(/each printString copyFrom:/);
       expect(code).not.toContain('WriteStream on: Utf8 new');
       expect(code).not.toContain('asInteger < 128');
