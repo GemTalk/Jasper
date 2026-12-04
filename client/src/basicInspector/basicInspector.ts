@@ -138,7 +138,6 @@ interface AddedElement {
   position: number;
 }
 
-/** A dynamic instance variable is written and removed by name, so a request without one is refused. */
 /** Where a write's answer goes: its column, and the id the page gave the write, echoed back. */
 interface ReplyTo {
   columnId: number;
@@ -150,6 +149,7 @@ const replyFields = (to: ReplyTo) => ({
   ...(to.requestId === undefined ? {} : { requestId: to.requestId }),
 });
 
+/** A dynamic instance variable is written and removed by name, so a request without one is refused. */
 const NO_DYNAMIC_NAME = { ok: false as const, error: 'No dynamic instance variable was named.' };
 
 /** What a confirmation calls several of the rows a remove takes out. */

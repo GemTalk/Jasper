@@ -31,7 +31,9 @@ import {
   symbolExpression,
 } from '../../queries/util';
 import { hold } from './inspectorEditQueries';
+import { cappedPrintExpr } from '../../queries/resultPrint';
 import {
+  DEFAULT_MAX_FIELD_CHARS,
   DUMP_PAYLOAD_TEMPS,
   dumpPayloadPrelude,
   splitDumpRows,
@@ -503,7 +505,8 @@ out contents`;
  * tree this works for *every* dictionary, not just `SymbolDictionary`. The
  * sorted key Array is memoized by {@link PAGE_SNAPSHOT}, so a walk through a big
  * dictionary sorts it once rather than once per page. Each row carries the key's
- * OOP as well as the value's, so an edit can `at:put:` it.
+ * OOP as well as the value's, so an edit can `at:put:` it. The key's print is
+ * capped as `psOf` caps a value's, but not escaped: the row block escapes its label.
  */
 export function fetchEntries(
   execute: QueryExecutor,
@@ -524,7 +527,7 @@ ${dumpPayloadPrelude()}${ROW_BLOCK}${PAGE_SNAPSHOT}keys := snapshot
     on: Error do: [:e | [obj keys asArray] on: Error do: [:e2 | Array new]]].
 ${from} to: (${from} + ${count} - 1 min: keys size) do: [:i |
   k := keys at: i.
-  row value: ([k printString] on: Error do: [:e | '<unprintable>'])
+  row value: ([${cappedPrintExpr('k', DEFAULT_MAX_FIELD_CHARS)}] on: Error do: [:e | '<unprintable>'])
       value: ([obj at: k] on: Error do: [:e | nil])
       value: (Array with: k asOop printString)].
 out contents`;

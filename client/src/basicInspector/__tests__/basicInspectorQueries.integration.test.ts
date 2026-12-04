@@ -6,6 +6,15 @@ import { testActiveSession } from '../../__tests__/testActiveSession';
 import { GciLibrary } from '../../gciLibrary';
 import { executeFetchString } from '../../browserQueries';
 import { fetchEntries, fetchItems, fetchSlots } from '../queries/basicInspectorQueries';
+import { DEFAULT_MAX_FIELD_CHARS } from '../../queries/dumpPayload';
+import {
+  definePrintRecorder,
+  defineOwnPrintString,
+  largestPrintLanded,
+  OWN_PRINT_STRING,
+  OWN_PRINT_STRING_CLASS,
+  PRINT_RECORDER_CLASS,
+} from '../../__tests__/printRecorderFixture';
 
 /**
  * The rows each tab reads, against a real stone: every field of every row
@@ -96,6 +105,37 @@ describe('reading Inspector rows (integration)', () => {
     expect(row.oop).toBe(run(`((Object _objectForOop: ${oop}) at: ${key}) asOop printString`));
     expect([row.value, row.className]).toEqual(facts(row.oop));
     expect(row.index).toBe(0);
+  });
+
+  it('prints a huge key only as far as its label shows', () => {
+    definePrintRecorder(run);
+    const oop = make(`Dictionary new at: ${PRINT_RECORDER_CLASS} new put: 42; yourself`);
+    const [row] = fetchEntries(run, oop, 1, 10);
+
+    expect(row.label).toBe(`${'x'.repeat(DEFAULT_MAX_FIELD_CHARS)}...`);
+    expect(largestPrintLanded(run)).toBeLessThan(DEFAULT_MAX_FIELD_CHARS + 100);
+  });
+
+  it('labels a key by the print its class gives by overriding printString', () => {
+    defineOwnPrintString(run);
+    const oop = make(`Dictionary new at: ${OWN_PRINT_STRING_CLASS} new put: 42; yourself`);
+
+    expect(fetchEntries(run, oop, 1, 10)[0].label).toBe(OWN_PRINT_STRING);
+  });
+
+  it('cuts a key whose own printString is huge at the label’s length', () => {
+    run(`| cls |
+cls := Object subclass: 'JasperHugeOwnPrintString'
+  instVarNames: #() classVars: #() classInstVars: #() poolDictionaries: #()
+  inDictionary: UserGlobals.
+cls compileMethod: 'printString ^(String new: 300000) atAllPut: $y; yourself'
+  dictionaries: System myUserProfile symbolList category: 'jasper-test'.
+'ok'`);
+    const oop = make('Dictionary new at: JasperHugeOwnPrintString new put: 42; yourself');
+
+    expect(fetchEntries(run, oop, 1, 10)[0].label).toBe(
+      `${'y'.repeat(DEFAULT_MAX_FIELD_CHARS)}...`,
+    );
   });
 
   it('reads a dynamic instance variable whose name holds the payload separators', () => {
