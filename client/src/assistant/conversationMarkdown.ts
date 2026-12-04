@@ -1,3 +1,5 @@
+import type { ApprovalItem } from './assistantGuard';
+
 /** A message the chat showed, as AssistantPanel keeps it for a reopened panel. */
 export type LogMessage =
   | { command: 'user'; text: string; about?: string }
@@ -5,7 +7,15 @@ export type LogMessage =
   | { command: 'error'; text: string }
   | { command: 'stopped' }
   /** Text in Chat: a list Jasper wrote out itself, not the assistant. */
-  | { command: 'shown'; text: string };
+  | { command: 'shown'; text: string }
+  /** The user's answer to a request for approval; `closed` when it ended unanswered. */
+  | {
+      command: 'approvalAnswered';
+      id: string;
+      items: ApprovalItem[];
+      allowed: boolean[];
+      closed?: boolean;
+    };
 
 /** The most of one tool result written out; the rest is cut, since a list can run to pages. */
 const MAX_RESULT_CHARS = 2000;
@@ -58,6 +68,14 @@ export function conversationMarkdown(log: readonly LogMessage[]): string {
         break;
       case 'shown':
         out.push('## Shown by Jasper', m.text);
+        break;
+      case 'approvalAnswered':
+        out.push(
+          m.closed ? '## Approval (not answered: refused)' : '## Approval',
+          ...m.items.map(
+            (item, i) => `- ${m.allowed[i] ? 'Allowed' : 'Not allowed'}: ${item.summary}`,
+          ),
+        );
         break;
       case 'event': {
         const event = m.event as { type?: string; duration_ms?: number; total_cost_usd?: number };

@@ -14,6 +14,14 @@ import { executeCodeRaised, wrapExecuteCode } from './queries/executeCode';
 import type { TestRunResult } from './queries/runTestMethod';
 import type { TestFailureDetails } from './queries/describeTestFailure';
 import { withMcpErrorMap } from './mcpZodErrorMap';
+import {
+  approvalNeededFor,
+  Approvals,
+  ASK_APPROVAL_TOOL,
+  AskApproval,
+  callKey,
+  deniedText,
+} from './assistant/assistantGuard';
 import { drainTranscript } from './transcriptSink';
 import { appendTranscriptOutput } from './transcriptChannel';
 import { VIEW_REFRESH_CODE } from './queries/transactionMode';
@@ -195,6 +203,39 @@ function searchWithEnvFallback<T>(
  * error response rather than throwing — Claude can handle that gracefully and
  * tell the user to log in.
  */
+type ToolHandler = (args: Record<string, unknown> | undefined, extra: unknown) => unknown;
+
+/** What registerMcpTools needs for a connection that serves the Jasper Assistant. */
+export interface AssistantConnection {
+  askApproval: AskApproval;
+}
+
+/** `server` with every tool that commits, aborts or deletes, or runs code that commits or
+ *  aborts, waiting for the user's approval: given ahead through ask_user_approval, or asked
+ *  for there and then. */
+function guardedForAssistant(
+  server: ReturnType<typeof withMcpErrorMap>,
+  askApproval: AskApproval,
+  approvals: Approvals,
+): ReturnType<typeof withMcpErrorMap> {
+  return {
+    tool(name: string, ...rest: unknown[]) {
+      const handler = rest.pop() as ToolHandler;
+      const guarded: ToolHandler = async (args, extra) => {
+        const given = args ?? {};
+        const item = approvalNeededFor(name, given);
+        if (item && !approvals.take(callKey(name, given))) {
+          const [allowed] = await askApproval([item]);
+          if (!allowed)
+            return { content: [{ type: 'text', text: deniedText(item) }], isError: true };
+        }
+        return handler(args, extra);
+      };
+      return server.tool(name, ...rest, guarded);
+    },
+  };
+}
+
 export function registerMcpTools(
   rawServer: McpServer,
   getSession: () => ActiveSession | undefined,
@@ -210,12 +251,19 @@ export function registerMcpTools(
    */
   onTransactionStateMayHaveMoved: (sessionId: number) => void = () => {},
   ui?: McpUiHooks,
+  /** The connection serves the Jasper Assistant: what commits, aborts or deletes waits for the
+   *  user's approval (assistant/assistantGuard.ts), and nothing is auto-committed. */
+  assistant?: AssistantConnection,
 ): void {
   // Wrap the MCP server so each tool's input shape gets the actionable-error
   // zod error map attached at registration time. Per-schema attachment (not
   // global z.config) — see mcpZodErrorMap.ts for why a global map breaks the
   // SDK's protocol parsing.
-  const server = withMcpErrorMap(rawServer) as unknown as McpServer;
+  const errorMapped = withMcpErrorMap(rawServer);
+  const approvals = new Approvals();
+  const server = (assistant
+    ? guardedForAssistant(errorMapped, assistant.askApproval, approvals)
+    : errorMapped) as unknown as McpServer;
 
   function requireSession(): ActiveSession | { errorText: string } {
     const session = getSession();
@@ -272,6 +320,43 @@ export function registerMcpTools(
   }
 
   // Tools are registered alphabetically.
+
+  if (assistant) {
+    // On the unguarded server: asking is what the guard waits for.
+    (errorMapped as unknown as McpServer).tool(
+      ASK_APPROVAL_TOOL,
+      'Ask the user, in one question, to allow every action of the request that needs their ' +
+        'approval: commit, abort, delete_class, delete_method, remove_dictionary, and code that ' +
+        'commits or aborts. Then make each allowed call with exactly the arguments given here; ' +
+        'a call not asked about here is asked about on its own when it runs.',
+      {
+        actions: z
+          .array(
+            z.object({
+              tool: z.string().describe('The tool to call, e.g. delete_class'),
+              arguments: z
+                .record(z.string(), z.unknown())
+                .describe('Its arguments, exactly as the call will pass them'),
+            }),
+          )
+          .min(1),
+      },
+      async ({ actions }) => {
+        const items = actions.map((a) => approvalNeededFor(a.tool, a.arguments));
+        const asked = items.filter((item) => item !== undefined);
+        const answers = asked.length ? await assistant.askApproval(asked) : [];
+        let next = 0;
+        const lines = actions.map((a, i) => {
+          const item = items[i];
+          if (!item) return `${a.tool}: needs no approval`;
+          if (!answers[next++]) return `${a.tool}: not allowed (${item.summary})`;
+          approvals.grant(callKey(a.tool, a.arguments));
+          return `${a.tool}: allowed (${item.summary})`;
+        });
+        return { content: [{ type: 'text', text: lines.join('\n') }] };
+      },
+    );
+  }
 
   server.tool(
     'abort',
@@ -497,10 +582,10 @@ export function registerMcpTools(
           const answer = executeString(session, wrapExecuteCode(a.code));
           // Code that raised answers its error inline, so only a clean answer commits.
           if (!executeCodeRaised(answer)) {
-            autoCommitAfterWrite(session, 'MCP execute_code');
+            if (!assistant) autoCommitAfterWrite(session, 'MCP execute_code');
             return ui && timesItself(a.code) ? `${answer}\n${PROFILE_INSTEAD}` : answer;
           }
-          return isAutoCommitArmed(session.id)
+          return !assistant && isAutoCommitArmed(session.id)
             ? `${answer}\n(Not committed: the code raised. Anything it changed before that is ` +
                 'still in the transaction; call abort to discard it.)'
             : answer;

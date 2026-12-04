@@ -8,7 +8,7 @@ import * as path from 'path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { ActiveSession } from './sessionManager';
-import { McpUiHooks, registerMcpTools } from './mcpTools';
+import { AssistantConnection, McpUiHooks, registerMcpTools } from './mcpTools';
 import { appendSysadmin } from './sysadminChannel';
 import {
   NO_WORKSPACE_RECORDED,
@@ -53,6 +53,13 @@ export function defaultSocketPath(): string {
     return '\\\\.\\pipe\\jasper-mcp';
   }
   return extensionPathFrom('mcp.sock');
+}
+
+/** This window's own socket for the Jasper Assistant: its connection alone is guarded
+ *  (registerMcpTools' `assistant`), so it can't share the socket other clients use. */
+export function assistantSocketPath(): string {
+  const name = `jasper-assistant-${process.pid}`;
+  return isWindows() ? `\\\\.\\pipe\\${name}` : extensionPathFrom(`${name}.sock`);
 }
 
 export interface McpSocketServerOptions {
@@ -100,6 +107,9 @@ export interface McpSocketServerOptions {
    * currently serving. Return `undefined` when no session is selected.
    */
   getSessionLabel?: () => string | undefined;
+  /** Serve only this window's Jasper Assistant, guarded (registerMcpTools' `assistant`): no
+   *  owner sidecar, since no other window looks for this socket. */
+  assistant?: AssistantConnection;
 }
 
 /**
@@ -209,6 +219,7 @@ export class McpSocketServer {
   }
 
   private writeSidecarSnapshot(): void {
+    if (this.options.assistant) return;
     const label = this.getSessionLabel();
     try {
       writeOwnerSidecar(
@@ -243,6 +254,7 @@ export class McpSocketServer {
       this.options.getSession,
       this.options.onTransactionStateMayHaveMoved,
       this.options.ui,
+      this.options.assistant,
     );
 
     const transport = new StdioServerTransport(socket, socket);
@@ -279,7 +291,7 @@ export class McpSocketServer {
     // stays connected for as long as it runs.
     for (const client of this.clients) client.destroy();
     await closed;
-    if (wasOwner) {
+    if (wasOwner && !this.options.assistant) {
       deleteOwnerSidecar(process.pid, this.sidecarPath);
     }
   }

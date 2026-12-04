@@ -1079,4 +1079,112 @@ describe('registerMcpTools', () => {
       expect(server.getTool('compile_method')!.description).toContain('auto-commit');
     });
   });
+
+  describe("on the Jasper Assistant's own connection", () => {
+    let guarded: ReturnType<typeof createMockServer>;
+    let asked: string[][];
+    let answer: (count: number) => boolean[];
+
+    beforeEach(() => {
+      guarded = createMockServer();
+      asked = [];
+      answer = (count) => Array<boolean>(count).fill(true);
+      registerMcpTools(
+        guarded as unknown as Parameters<typeof registerMcpTools>[0],
+        () => session,
+        () => {},
+        undefined,
+        {
+          askApproval: (items) => {
+            asked.push(items.map((i) => i.summary));
+            return Promise.resolve(answer(items.length));
+          },
+        },
+      );
+    });
+
+    it('deletes a class only once the user allows it', async () => {
+      answer = () => [false];
+
+      const refused = await guarded.getTool('delete_class')!.handler({
+        className: 'Order',
+        dictionaryName: 'UserGlobals',
+      });
+
+      expect(asked).toEqual([['Delete class Order from UserGlobals']]);
+      expect(refused.isError).toBe(true);
+      expect(refused.content[0].text).toContain('did not allow');
+      expect(queries.deleteClass).not.toHaveBeenCalled();
+    });
+
+    it('runs code that commits once the user allows it, showing them the code', async () => {
+      vi.mocked(queries.executeFetchString).mockReturnValue('true');
+
+      await guarded.getTool('execute_code')!.handler({ code: 'System commitTransaction' });
+
+      expect(asked).toEqual([['Run code that commits or aborts (it sends commitTransaction)']]);
+      expect(queries.executeFetchString).toHaveBeenCalled();
+    });
+
+    it('asks about several actions in one question, then runs only those allowed', async () => {
+      answer = () => [true, false];
+
+      const reply = await guarded.getTool('ask_user_approval')!.handler({
+        actions: [
+          { tool: 'delete_class', arguments: { className: 'A', dictionaryName: 'UserGlobals' } },
+          { tool: 'compile_method', arguments: { className: 'C', source: 'x ^1' } },
+          { tool: 'delete_class', arguments: { className: 'B', dictionaryName: 'UserGlobals' } },
+        ],
+      });
+      answer = () => [false];
+      await guarded
+        .getTool('delete_class')!
+        .handler({ dictionaryName: 'UserGlobals', className: 'A' });
+      const second = await guarded
+        .getTool('delete_class')!
+        .handler({ className: 'B', dictionaryName: 'UserGlobals' });
+
+      expect(asked[0]).toEqual([
+        'Delete class A from UserGlobals',
+        'Delete class B from UserGlobals',
+      ]);
+      expect(reply.content[0].text).toBe(
+        'delete_class: allowed (Delete class A from UserGlobals)\n' +
+          'compile_method: needs no approval\n' +
+          'delete_class: not allowed (Delete class B from UserGlobals)',
+      );
+      expect(vi.mocked(queries.deleteClass).mock.calls).toEqual([[session, 'UserGlobals', 'A']]);
+      expect(asked.slice(1)).toEqual([['Delete class B from UserGlobals']]);
+      expect(second.isError).toBe(true);
+    });
+
+    it('asks again for a call it allowed ahead but has already made', async () => {
+      await guarded.getTool('ask_user_approval')!.handler({
+        actions: [{ tool: 'commit', arguments: {} }],
+      });
+
+      await guarded.getTool('commit')!.handler({});
+      await guarded.getTool('commit')!.handler({});
+
+      expect(asked).toEqual([['Commit the transaction'], ['Commit the transaction']]);
+    });
+
+    it('runs code that does not commit without asking, and never auto-commits it', async () => {
+      registerSessionAutoCommit(1, true);
+      vi.mocked(queries.executeFetchString).mockReturnValue('42');
+
+      const reply = await guarded.getTool('execute_code')!.handler({
+        code: 'UserGlobals at: #x put: 42',
+      });
+
+      expect(reply.content[0].text).toBe('42');
+      expect(asked).toEqual([]);
+      expect(commit).not.toHaveBeenCalled();
+    });
+
+    it('leaves other clients committing without being asked', () => {
+      expect(server.getToolNames()).toContain('commit');
+      expect(server.getToolNames()).not.toContain('ask_user_approval');
+    });
+  });
 });

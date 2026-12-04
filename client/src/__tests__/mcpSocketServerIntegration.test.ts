@@ -312,3 +312,71 @@ describe('McpSocketServer integration', () => {
     }
   });
 });
+
+describe("the Jasper Assistant's own socket", () => {
+  let server: McpSocketServer;
+  let asked: string[][];
+  let allow: boolean;
+
+  beforeEach(async () => {
+    asked = [];
+    allow = false;
+    server = new McpSocketServer({
+      getSession: () => makeMockSession(),
+      socketPath: temporarySocketPath(),
+      sidecarPath: temporarySidecarPath(),
+      assistant: {
+        askApproval: (items) => {
+          asked.push(items.map((i) => i.summary));
+          return Promise.resolve(items.map(() => allow));
+        },
+      },
+    });
+    await server.start();
+    vi.clearAllMocks();
+  });
+
+  afterEach(async () => {
+    await server.dispose();
+  });
+
+  it('asks the user before a delete, and refuses it when they say no', async () => {
+    const { client, socket } = await connectClient(server.socketPath);
+    try {
+      const result = await client.callTool({
+        name: 'delete_class',
+        arguments: { className: 'Order', dictionaryName: 'UserGlobals' },
+      });
+
+      expect(asked).toEqual([['Delete class Order from UserGlobals']]);
+      expect(result.isError).toBe(true);
+      expect(queries.deleteClass).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+      socket.destroy();
+    }
+  });
+
+  it('asks about several actions at once, then lets the allowed one through unasked', async () => {
+    allow = true;
+    const { client, socket } = await connectClient(server.socketPath);
+    try {
+      await client.callTool({
+        name: 'ask_user_approval',
+        arguments: {
+          actions: [{ tool: 'remove_dictionary', arguments: { dictionaryName: 'Scratch' } }],
+        },
+      });
+      await client.callTool({
+        name: 'remove_dictionary',
+        arguments: { dictionaryName: 'Scratch' },
+      });
+
+      expect(asked).toEqual([['Remove dictionary Scratch']]);
+      expect(queries.removeDictionary).toHaveBeenCalledTimes(1);
+    } finally {
+      await client.close();
+      socket.destroy();
+    }
+  });
+});

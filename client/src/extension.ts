@@ -300,7 +300,12 @@ import { hasFileControlPrivilege, serverBackupFilePaths } from './queries/backup
 import { backupFolderInServer } from './queries/extentBackup';
 import { ProcessManager } from './manager/processManager';
 import { openMcpInspector } from './openMcpInspector';
-import { McpSocketServer, proxyScriptPath, writeClaudeDesktopMcpConfig } from './mcpSocketServer';
+import {
+  assistantSocketPath,
+  McpSocketServer,
+  proxyScriptPath,
+  writeClaudeDesktopMcpConfig,
+} from './mcpSocketServer';
 import { AssistantPanel, AssistantPanelDeps, AskAbout } from './assistant/assistantPanel';
 import {
   ASK_ABOUT_COMMAND,
@@ -1214,7 +1219,6 @@ export function activate(context: vscode.ExtensionContext) {
       databases.view.description = mcpReport(mcpOwnership()).headline;
     }
     McpPanel.refreshIfOpen();
-    AssistantPanel.refreshIfOpen();
   };
   // Claim, Stop and the release request, as the MCP Server tab calls them.
   // Replaced by the MCP block when the surface is running; until then they
@@ -3893,9 +3897,20 @@ export function activate(context: vscode.ExtensionContext) {
     };
     const assistantDeps = (): AssistantPanelDeps => ({
       extensionPath: context.extensionPath,
-      socketPath: () => mcpSocketServer.socketPath,
+      socketPath: () => {
+        // Listening takes milliseconds; the proxy connects only once claude has started.
+        assistantMcpStarted ??= assistantMcpServer.start().catch((err: unknown) => {
+          assistantMcpStarted = undefined;
+          appendSysadmin(`Jasper Assistant MCP socket failed: ${(err as Error).message}`);
+          return false;
+        });
+        return assistantMcpServer.socketPath;
+      },
       proxyScriptPath: proxyScriptPath(context.extensionPath),
-      mcpReport: () => mcpReport(mcpOwnership()),
+      toolSession: () => {
+        const session = sessionManager.getSelectedSession();
+        return session ? `${loginLabel(session.login)} (id ${session.id})` : undefined;
+      },
       memento: context.globalState,
       heldDisplay,
       answers,
@@ -4133,6 +4148,16 @@ export function activate(context: vscode.ExtensionContext) {
       workspaceName: vscode.workspace.name,
       workspaceFile: vscode.workspace.workspaceFile?.fsPath,
     });
+    // The Assistant's own connection, where what commits or deletes waits for approval:
+    // see assistant/assistantGuard.ts.
+    const assistantMcpServer = new McpSocketServer({
+      getSession: () => sessionManager.getSelectedSession(),
+      onTransactionStateMayHaveMoved: (id) => sessionManager.refreshTransactionState(id),
+      ui: mcpUi,
+      socketPath: assistantSocketPath(),
+      assistant: { askApproval: (items) => AssistantPanel.askApproval(items) },
+    });
+    let assistantMcpStarted: Promise<boolean> | undefined;
     const registerDesktop = readMcpSetting<boolean>('registerWithClaudeDesktop', true);
 
     // Write the well-known configs unconditionally — they point at the fixed
@@ -4419,6 +4444,7 @@ export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push({
       dispose: () => {
         void mcpSocketServer.dispose();
+        void assistantMcpServer.dispose();
         if (httpServer) void httpServer.dispose();
       },
     });

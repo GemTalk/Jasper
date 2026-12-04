@@ -30,25 +30,31 @@ function post(data: Record<string, unknown>): void {
   window.dispatchEvent(new MessageEvent('message', { data }));
 }
 
-async function statusAfter(report: Record<string, unknown>): Promise<HTMLElement> {
+function statusAfter(session: string | null): HTMLElement {
   mount();
-  post({ command: 'mcpStatus', ...report });
+  post({ command: 'toolSession', session });
   return document.getElementById('status')!;
 }
 
 describe("the assistant's status line", () => {
-  it('names the session the tools act on', async () => {
-    const status = await statusAfter({ state: 'this', servedSession: 'DataCurator on gs64stone' });
+  it('names the session the tools act on', () => {
+    const status = statusAfter('DataCurator on gs64stone (id 1)');
 
-    expect(status.textContent).toBe('Tools act on: DataCurator on gs64stone');
+    expect(status.textContent).toBe('Tools act on: DataCurator on gs64stone (id 1)');
     expect(status.classList.contains('alert')).toBe(false);
   });
 
-  it('stands out, and says to log in, when no session is logged in', async () => {
-    const status = await statusAfter({ state: 'this' });
+  it('stands out, and says to log in, when no session is logged in', () => {
+    const status = statusAfter(null);
 
     expect(status.classList.contains('alert')).toBe(true);
     expect(status.textContent).toMatch(/No GemStone session is logged in.*Log in, then ask\./);
+  });
+
+  it('never asks to claim the MCP server, which the assistant does not need', () => {
+    const status = statusAfter('DataCurator on gs64stone (id 1)');
+
+    expect(status.querySelector('button')).toBeNull();
   });
 });
 
@@ -512,5 +518,74 @@ describe('the cursor in the chat', () => {
     window.dispatchEvent(new FocusEvent('focus'));
 
     expect(document.activeElement).toBe(document.getElementById('input'));
+  });
+});
+
+describe('a request to allow changes', () => {
+  const items = [
+    { summary: 'Delete class A from UserGlobals' },
+    {
+      summary: 'Run code that commits or aborts (it sends commitTransaction)',
+      code: 'System <b>commit</b>Transaction',
+    },
+  ];
+
+  it('lists every action ticked, with its code, and allows only those left ticked', () => {
+    const { postMessage } = mount();
+    post({ command: 'approval', id: 'r1', items });
+    const card = document.querySelector('.msg.approval')!;
+    const boxes = card.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+
+    boxes[1].checked = false;
+    card.querySelector<HTMLButtonElement>('.allow')!.click();
+
+    expect(Array.from(boxes).map((b) => b.closest('li')!.textContent.trim())).toEqual([
+      'Delete class A from UserGlobals',
+      'Run code that commits or aborts (it sends commitTransaction)System <b>commit</b>Transaction',
+    ]);
+    expect(postMessage).toHaveBeenCalledWith({
+      command: 'approvalAnswer',
+      id: 'r1',
+      allowed: [true, false],
+    });
+    expect(card.querySelector<HTMLButtonElement>('.allow')!.disabled).toBe(true);
+  });
+
+  it('allows nothing when the user allows none', () => {
+    const { postMessage } = mount();
+    post({ command: 'approval', id: 'r1', items });
+
+    document.querySelector<HTMLButtonElement>('.msg.approval .deny')!.click();
+
+    expect(postMessage).toHaveBeenCalledWith({
+      command: 'approvalAnswer',
+      id: 'r1',
+      allowed: [false, false],
+    });
+  });
+
+  it('asks about a single action without a tick box', () => {
+    mount();
+
+    post({ command: 'approval', id: 'r1', items: items.slice(0, 1) });
+
+    const card = document.querySelector('.msg.approval')!;
+    expect(card.querySelector('input')).toBeNull();
+    expect(card.querySelector('.allow')!.textContent).toBe('Allow');
+  });
+
+  it('turns into what was allowed once answered, in the same place', () => {
+    mount();
+    post({ command: 'approval', id: 'r1', items });
+
+    post({ command: 'approvalAnswered', id: 'r1', items, allowed: [true, false] });
+
+    const cards = document.querySelectorAll('.msg.approval');
+    expect(cards).toHaveLength(1);
+    expect(Array.from(cards[0].querySelectorAll('li')).map((li) => li.textContent)).toEqual([
+      'Allowed: Delete class A from UserGlobals',
+      'Not allowed: Run code that commits or aborts (it sends commitTransaction)',
+    ]);
+    expect(cards[0].querySelector('button')).toBeNull();
   });
 });

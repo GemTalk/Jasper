@@ -12,7 +12,12 @@ vi.mock('fs', async (original) => ({
 import { spawn } from 'child_process';
 
 import * as vscode from 'vscode';
-import { AssistantPanel, AssistantPanelDeps, SYSTEM_PROMPT } from '../assistantPanel';
+import {
+  APPROVAL_WAIT_MS,
+  AssistantPanel,
+  AssistantPanelDeps,
+  SYSTEM_PROMPT,
+} from '../assistantPanel';
 import { AnswerData, AnswerStore } from '../answerFormats';
 import { HeldDisplay } from '../heldDisplay';
 
@@ -48,7 +53,7 @@ function open() {
     extensionPath: '/ext',
     socketPath: () => '/sock',
     proxyScriptPath: '/proxy.js',
-    mcpReport: () => ({ state: 'this' }) as ReturnType<AssistantPanelDeps['mcpReport']>,
+    toolSession: () => 'DataCurator on gs64stone (id 1)',
     memento: { get: (_k: string, d: unknown) => d, update: vi.fn() } as unknown as vscode.Memento,
     heldDisplay: new HeldDisplay(() => {}),
     answers,
@@ -280,5 +285,121 @@ describe('the Claude Code process behind the chat', () => {
         text: 'Claude Code (`claude`) is not on the PATH VS Code was started with.',
       },
     ]);
+  });
+});
+
+describe('asking the user to allow a change', () => {
+  let opened: ReturnType<typeof open>;
+  const items = [
+    { summary: 'Delete class A from UserGlobals' },
+    {
+      summary: 'Run code that commits or aborts (it sends commitTransaction)',
+      code: 'System commitTransaction',
+    },
+  ];
+  const request = () => opened.posted().find((m) => m.command === 'approval')!;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    opened = open();
+  });
+
+  afterEach(() => opened.panel.dispose());
+
+  it('asks in one card in the chat and answers what the user chose', async () => {
+    const answer = AssistantPanel.askApproval(items);
+
+    await opened.send({ command: 'approvalAnswer', id: request().id, allowed: [true, false] });
+
+    expect(request().items).toEqual(items);
+    expect(opened.panel.reveal).toHaveBeenCalledWith(undefined, true);
+    await expect(answer).resolves.toEqual([true, false]);
+    expect(opened.posted()).toContainEqual(
+      expect.objectContaining({ command: 'approvalAnswered', allowed: [true, false] }),
+    );
+    expect(AssistantPanel.logMarkdown()).toContain('Not allowed: Run code that commits or aborts');
+  });
+
+  it('allows nothing when the answer is stopped before the user chooses', async () => {
+    const answer = AssistantPanel.askApproval(items);
+
+    await opened.send({ command: 'stop' });
+
+    await expect(answer).resolves.toEqual([false, false]);
+    expect(opened.posted()).toContainEqual(
+      expect.objectContaining({ command: 'approvalAnswered', closed: true }),
+    );
+  });
+
+  it('allows nothing when the user does not answer in time', async () => {
+    vi.useFakeTimers();
+    try {
+      const answer = AssistantPanel.askApproval(items);
+
+      vi.advanceTimersByTime(APPROVAL_WAIT_MS);
+
+      await expect(answer).resolves.toEqual([false, false]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives Claude Code time to wait for the user', async () => {
+    await opened.send({ command: 'send', text: 'a question' });
+
+    const env = vi.mocked(spawn).mock.calls.at(-1)![2].env;
+    expect(Number(env?.MCP_TOOL_TIMEOUT)).toBeGreaterThan(APPROVAL_WAIT_MS);
+  });
+});
+
+describe('asking the user to allow a change with no chat open', () => {
+  it('allows nothing', async () => {
+    await expect(
+      AssistantPanel.askApproval([{ summary: 'Commit the transaction' }]),
+    ).resolves.toEqual([false]);
+  });
+});
+
+describe("the chat's status line", () => {
+  it("names this window's session, whichever window serves MCP to other clients", async () => {
+    vi.clearAllMocks();
+    const opened = open();
+
+    await opened.send({ command: 'ready' });
+
+    expect(opened.posted()).toContainEqual({
+      command: 'toolSession',
+      session: 'DataCurator on gs64stone (id 1)',
+    });
+    opened.panel.dispose();
+  });
+});
+
+describe('the top of the chat', () => {
+  it('says the assistant is experimental, in a word', () => {
+    vi.clearAllMocks();
+    const opened = open();
+
+    const html = opened.panel.webview.html as string;
+
+    expect(html).toContain('>Experimental</span>');
+    opened.panel.dispose();
+  });
+});
+
+describe('starting Claude Code for the chat', () => {
+  it("runs Jasper's MCP proxy on VS Code's own Node, so none need be installed", async () => {
+    vi.clearAllMocks();
+    const opened = open();
+
+    await opened.send({ command: 'send', text: 'a question' });
+
+    const args = vi.mocked(spawn).mock.calls.at(-1)![1] as string[];
+    const config = JSON.parse(args[args.indexOf('--mcp-config') + 1]) as {
+      mcpServers: { jasper: { command: string; env: Record<string, string> } };
+    };
+    expect(config.mcpServers.jasper.command).toBe(process.execPath);
+    expect(config.mcpServers.jasper.env).toEqual({ ELECTRON_RUN_AS_NODE: '1' });
+    opened.panel.dispose();
   });
 });

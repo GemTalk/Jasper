@@ -2814,12 +2814,16 @@
           "when": "jasper.mcpAvailable"
         },
         {
+          "command": "gemstone.assistantResults.clear",
+          "when": "jasper.assistantStarted"
+        },
+        {
           "command": "jasper.copyAssistantLog",
-          "when": "jasper.mcpAvailable"
+          "when": "jasper.mcpAvailable && jasper.assistantStarted"
         },
         {
           "command": "jasper.saveAssistantLog",
-          "when": "jasper.mcpAvailable"
+          "when": "jasper.mcpAvailable && jasper.assistantStarted"
         },
         {
           "command": "jasper.installMcpTlsCertificate",

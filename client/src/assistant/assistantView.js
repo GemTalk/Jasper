@@ -63,6 +63,8 @@
     '### Buttons',
     '- **Clear** starts a fresh conversation; the assistant forgets the earlier questions. Until then, closing this panel and opening it again keeps the conversation.',
     '- **Stop** cancels the answer in progress; your next message continues the same conversation.',
+    '### Changes that need your approval',
+    "- Before the assistant commits, aborts, deletes a class or method, removes a dictionary, or runs code that commits or aborts, a card here asks you. Several at once come as one card with each ticked: untick any you don't want, then **Allow ticked**. Nothing is ever committed for it automatically, even with auto-commit on.",
     '### Results in Jasper',
     "- With **Show results in Jasper (if possible)** ticked, lists open in the **Assistant Results** panel, one tab each, instead of in the chat. The **Clear Assistant Results** button in the panel's title bar closes them all. Your GemStone Search is left alone.",
     '- To ask about rows of a list, select them (Ctrl+click or Shift+click for several; Cmd+click on a Mac) and press **Ask about this** beside the filter box, or right-click one. The chat opens with them named over the box; type your question without naming them. Right-click also offers **Copy name**, which copies a method as `Class>>selector`.',
@@ -84,7 +86,7 @@
     '- A method list stops at the `gemstone.omniSearch.maxServerScan` setting; the answer says when more match.',
     '- Untick the box to get every answer as text in the chat.',
     '### If it cannot reach GemStone',
-    "- The assistant works through the window that serves Jasper's MCP server. When this window does not, the line at the top says so. If no window serves it, click **Claim MCP Server** there; if another window does, release it in that window first.",
+    "- The assistant works on the session selected in this window, named in the line at the top, even when another window serves Jasper's MCP server to other Claude clients. With no session logged in, that line says so: log in, then ask.",
   ].join('\n');
 
   function escapeHtml(s) {
@@ -339,6 +341,83 @@
       scrollToEnd();
     }
 
+    /** A request to allow actions that commit, abort or delete. Several come as one card, each
+     *  ticked, so the user can untick the ones to refuse. */
+    function addApproval(msg) {
+      const items = msg.items || [];
+      const many = items.length > 1;
+      const card = doc.createElement('div');
+      card.className = 'msg approval';
+      card.dataset.approval = msg.id;
+      card.innerHTML =
+        '<div class="approval-title">' +
+        (many
+          ? 'The assistant asks to do these. Untick any you don\u2019t want:'
+          : 'The assistant asks to:') +
+        '</div><ul' +
+        (many ? ' class="choices"' : '') +
+        '>' +
+        items
+          .map(
+            (item, i) =>
+              '<li><label>' +
+              (many ? '<input type="checkbox" checked data-i="' + i + '"> ' : '') +
+              escapeHtml(item.summary) +
+              '</label>' +
+              (item.code ? '<pre>' + escapeHtml(item.code) + '</pre>' : '') +
+              '</li>',
+          )
+          .join('') +
+        '</ul><div class="approval-buttons"><button class="allow">' +
+        (many ? 'Allow ticked' : 'Allow') +
+        '</button><button class="deny secondary">' +
+        (many ? 'Allow none' : 'Don\u2019t allow') +
+        '</button></div>';
+      const answer = (allow) => {
+        const allowed = items.map((_, i) => {
+          const box = card.querySelector('input[data-i="' + i + '"]');
+          return allow && (box ? box.checked : true);
+        });
+        card.querySelectorAll('button, input').forEach((el) => (el.disabled = true));
+        vscode.postMessage({ command: 'approvalAnswer', id: msg.id, allowed });
+      };
+      card.querySelector('.allow').addEventListener('click', () => answer(true));
+      card.querySelector('.deny').addEventListener('click', () => answer(false));
+      log.appendChild(card);
+      setActivity('Waiting for your approval…');
+      scrollToEnd();
+    }
+
+    /** What the user allowed, in place of the request's card (or alone, replaying the log). */
+    function showApprovalAnswer(msg) {
+      let card = Array.from(log.querySelectorAll('.msg.approval')).find(
+        (el) => el.dataset.approval === msg.id,
+      );
+      if (!card) {
+        card = doc.createElement('div');
+        card.className = 'msg approval';
+        card.dataset.approval = msg.id;
+        log.appendChild(card);
+      }
+      card.classList.add('answered');
+      card.innerHTML =
+        '<div class="approval-title">' +
+        (msg.closed ? 'Not answered, so nothing was allowed:' : 'You answered:') +
+        '</div><ul>' +
+        (msg.items || [])
+          .map(
+            (item, i) =>
+              '<li class="' +
+              (msg.allowed[i] ? 'allowed' : 'not-allowed') +
+              '">' +
+              (msg.allowed[i] ? 'Allowed: ' : 'Not allowed: ') +
+              escapeHtml(item.summary) +
+              '</li>',
+          )
+          .join('') +
+        '</ul>';
+    }
+
     function addGuiResult(card, text) {
       const input = JSON.parse(card.dataset.input || '{}');
       const banner = doc.createElement('div');
@@ -549,31 +628,16 @@
       }
     }
 
-    function onMcpStatus(msg) {
+    function showToolSession(session) {
       status.hidden = false;
-      if (msg.state === 'this' && !msg.servedSession) {
+      if (!session) {
         status.className = 'status alert';
         status.textContent =
           'No GemStone session is logged in, so the assistant cannot reach your code. Log in, then ask.';
         return;
       }
-      if (msg.state === 'this') {
-        status.className = 'status ok';
-        status.textContent = 'Tools act on: ' + msg.servedSession;
-        return;
-      }
-      status.className = 'status';
-      status.innerHTML =
-        '<span>' +
-        escapeHtml(msg.detail) +
-        ' The assistant cannot reach GemStone until this window serves MCP.</span>';
-      if (msg.state === 'none') {
-        const claim = doc.createElement('button');
-        claim.className = 'secondary';
-        claim.textContent = 'Claim MCP Server';
-        claim.addEventListener('click', () => vscode.postMessage({ command: 'claimMcp' }));
-        status.appendChild(claim);
-      }
+      status.className = 'status ok';
+      status.textContent = 'Tools act on: ' + session;
     }
 
     function send() {
@@ -675,8 +739,8 @@
         case 'event':
           onEvent(msg.event);
           return;
-        case 'mcpStatus':
-          onMcpStatus(msg);
+        case 'toolSession':
+          showToolSession(msg.session);
           return;
         case 'guiUpdates':
           guiUpdates.checked = msg.on;
@@ -694,6 +758,12 @@
           // an answer is still running, when it waits in the box for Send.
           input.value = msg.text;
           send();
+          return;
+        case 'approval':
+          addApproval(msg);
+          return;
+        case 'approvalAnswered':
+          showApprovalAnswer(msg);
           return;
         case 'shownAs':
           markShownAs(msg.title, msg.format);

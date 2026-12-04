@@ -5,8 +5,9 @@
 // the conversation; Stop kills it, and the next message resumes the same session with
 // `--resume`. The webview (assistantView.js) does all the rendering from the raw events.
 //
-// The tools reach GemStone through the same stdio proxy and socket Claude Code uses, so they
-// work only while this window owns the MCP server.
+// The tools reach GemStone through Jasper's stdio proxy, on a socket of this window's own
+// (assistantSocketPath), so they act on this window's session whichever window serves MCP to
+// other clients.
 
 import * as vscode from 'vscode';
 import * as crypto from 'crypto';
@@ -14,7 +15,6 @@ import * as fs from 'fs';
 import * as os from 'os';
 import { spawn, ChildProcessWithoutNullStreams } from 'child_process';
 import { readWebviewScript } from '../webviewAssets';
-import { McpReport } from '../mcpWindowStatus';
 import { OMNI_VIEW_ID } from '../omniSearch/omniSearchViewProvider';
 import { ASSISTANT_RESULTS_VIEW_ID } from '../omniSearch/assistantResultsView';
 import {
@@ -30,6 +30,7 @@ import {
 } from './answerFormats';
 import { HeldDisplay } from './heldDisplay';
 import { conversationMarkdown, LogMessage } from './conversationMarkdown';
+import type { ApprovalItem } from './assistantGuard';
 
 const assistantViewJs = readWebviewScript('assistantView.js', 'assistant');
 
@@ -57,7 +58,7 @@ const GUI_TOOLS = [
 export const SYSTEM_PROMPT = `You are the Jasper Assistant, running inside Jasper, a VS Code IDE for GemStone/S Smalltalk.
 The user is a GemStone developer. Your tools (mcp__jasper__*) act on their live, logged-in GemStone session.
 Answer by using the tools rather than from memory whenever the question is about their code or data.
-Never commit, abort, delete a class or method, or remove a dictionary unless the user has asked for that in this conversation.
+Committing, aborting, deleting a class or method, removing a dictionary, and running code that commits or aborts each need the user's approval, which Jasper asks for. When a request needs more than one of them, first call ask_user_approval once with all of them, then make the allowed calls with exactly those arguments. Do only what was allowed.
 When the answer is a set of methods or classes and one of your tools can show them in Jasper, use it and answer in a sentence or two instead of listing them.
 When you create a class, give it a class comment (set_class_comment) that says what it is for and what its instance variables hold. Give a method a comment only when its name does not say what it does.
 Write a method as \`Class>>selector\` or \`Class class>>selector\`, in backticks: the user can click it to open the method.
@@ -77,7 +78,9 @@ export interface AssistantPanelDeps {
   extensionPath: string;
   socketPath: () => string;
   proxyScriptPath: string;
-  mcpReport: () => McpReport;
+  /** The session the Assistant's tools act on: this window's selected one, whichever window
+   *  serves MCP to other clients. Undefined when none is selected. */
+  toolSession: () => string | undefined;
   memento: vscode.Memento;
   /** Held from each message sent until its answer ends. */
   heldDisplay: HeldDisplay;
@@ -96,14 +99,23 @@ type Inbound =
   | { command: 'send'; text: string }
   | { command: 'stop' }
   | { command: 'newConversation' }
-  | { command: 'claimMcp' }
   | { command: 'setGuiUpdates'; on: boolean }
   | { command: 'openMethod'; className: string; isMeta: boolean; selector: string }
   | { command: 'revealSearch' }
   | { command: 'revealResults'; title?: string; format?: AnswerFormat }
   | { command: 'clearAbout' }
   | { command: 'showAs'; title: string; format: AnswerFormat }
-  | { command: 'showAsMore'; title: string };
+  | { command: 'showAsMore'; title: string }
+  | { command: 'approvalAnswer'; id: string; allowed: boolean[] };
+
+/** How long a request for approval waits for the user before it counts as refused. */
+export const APPROVAL_WAIT_MS = 30 * 60_000;
+
+interface PendingApproval {
+  items: readonly ApprovalItem[];
+  resolve: (allowed: boolean[]) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
 
 /** What the next question is about (Ask about this, in Assistant Results): `label` is shown over
  *  the chat's input; `context` goes to Claude in front of the question. */
@@ -136,6 +148,7 @@ export class AssistantPanel {
   private about: AskAbout | undefined;
   // Text for the message box that a new panel's page may not be ready to take yet.
   private pendingDraft: string | undefined;
+  private readonly approvals = new Map<string, PendingApproval>();
 
   static show(deps: AssistantPanelDeps): void {
     if (AssistantPanel.current) {
@@ -172,15 +185,50 @@ export class AssistantPanel {
     this.post({ command: 'about', label: about?.label ?? null });
   }
 
+  /** Ask the user, in a card in the chat, to allow each of `items`; with no chat open, nothing
+   *  is allowed. */
+  static askApproval(items: readonly ApprovalItem[]): Promise<boolean[]> {
+    const panel = AssistantPanel.current;
+    return panel ? panel.ask(items) : Promise.resolve(items.map(() => false));
+  }
+
+  private ask(items: readonly ApprovalItem[]): Promise<boolean[]> {
+    const id = crypto.randomUUID();
+    this.panel.reveal(undefined, true);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => this.settleApproval(id, undefined), APPROVAL_WAIT_MS);
+      this.approvals.set(id, { items, resolve, timer });
+      this.post({ command: 'approval', id, items });
+    });
+  }
+
+  /** Answer the request `id`: `allowed` as the user chose, or undefined to refuse it all because
+   *  it can no longer be answered (stopped, timed out, chat closed). */
+  private settleApproval(id: string, allowed: boolean[] | undefined): void {
+    const pending = this.approvals.get(id);
+    if (!pending) return;
+    this.approvals.delete(id);
+    clearTimeout(pending.timer);
+    const answers = pending.items.map((_, i) => allowed?.[i] === true);
+    pending.resolve(answers);
+    this.postLog({
+      command: 'approvalAnswered',
+      id,
+      items: [...pending.items],
+      allowed: answers,
+      ...(allowed ? {} : { closed: true }),
+    });
+  }
+
   /** The conversation so far as Markdown (Copy Log, Save Log); undefined when there is none. */
   static logMarkdown(): string | undefined {
     const log = AssistantPanel.conversation.log;
     return log.length ? conversationMarkdown(log) : undefined;
   }
 
-  /** Redraw the MCP status line; called wherever the MCP Server tab is told ownership changed. */
+  /** Redraw the status line naming the session the tools act on. */
   static refreshIfOpen(): void {
-    AssistantPanel.current?.postMcpStatus();
+    AssistantPanel.current?.postToolSession();
   }
 
   private constructor(
@@ -199,7 +247,7 @@ export class AssistantPanel {
   private async handleMessage(msg: Inbound): Promise<void> {
     switch (msg.command) {
       case 'ready':
-        this.postMcpStatus();
+        this.postToolSession();
         this.post({ command: 'guiUpdates', on: this.guiUpdates() });
         this.post({ command: 'answerFormats', menu: formatMenu() });
         if (AssistantPanel.conversation.log.length > 0) {
@@ -211,7 +259,7 @@ export class AssistantPanel {
         this.pendingDraft = undefined;
         return;
       case 'send': {
-        this.postMcpStatus();
+        this.postToolSession();
         const about = this.about;
         this.about = undefined;
         // The webview shows the message itself; kept only for a reopened panel.
@@ -235,10 +283,6 @@ export class AssistantPanel {
         this.about = undefined;
         AssistantPanel.conversation = { log: [] };
         this.post({ command: 'cleared' });
-        return;
-      case 'claimMcp':
-        await vscode.commands.executeCommand('jasper.claimMcpServer');
-        this.postMcpStatus();
         return;
       case 'setGuiUpdates':
         await this.deps.memento.update(GUI_UPDATES_KEY, msg.on);
@@ -267,6 +311,9 @@ export class AssistantPanel {
         if (msg.title) this.deps.selectAnswerTab(msg.title);
         return;
       }
+      case 'approvalAnswer':
+        this.settleApproval(msg.id, msg.allowed);
+        return;
       case 'showAs':
         return await this.showAnswerAs(msg.title, msg.format);
       case 'showAsMore': {
@@ -338,8 +385,11 @@ export class AssistantPanel {
       mcpServers: {
         jasper: {
           type: 'stdio',
-          command: 'node',
+          // VS Code's own Node: Claude Code's native installer brings none, so `node` may not be
+          // on the PATH.
+          command: process.execPath,
           args: [this.deps.proxyScriptPath, '--proxy-socket', this.deps.socketPath()],
+          env: { ELECTRON_RUN_AS_NODE: '1' },
         },
       },
     };
@@ -376,7 +426,11 @@ export class AssistantPanel {
 
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = spawn('claude', args, { cwd, env: process.env });
+      // A tool waiting for the user's approval must not time out first.
+      child = spawn('claude', args, {
+        cwd,
+        env: { ...process.env, MCP_TOOL_TIMEOUT: String(APPROVAL_WAIT_MS + 60_000) },
+      });
     } catch (err) {
       this.postLog({ command: 'error', text: `Could not start Claude Code: ${String(err)}` });
       return undefined;
@@ -464,14 +518,8 @@ export class AssistantPanel {
     }
   }
 
-  private postMcpStatus(): void {
-    const report = this.deps.mcpReport();
-    this.post({
-      command: 'mcpStatus',
-      state: report.state,
-      detail: report.detail,
-      servedSession: report.servedSession,
-    });
+  private postToolSession(): void {
+    this.post({ command: 'toolSession', session: this.deps.toolSession() ?? null });
   }
 
   private postLog(message: LogMessage): void {
@@ -484,6 +532,7 @@ export class AssistantPanel {
   }
 
   private killChild(): void {
+    for (const id of [...this.approvals.keys()]) this.settleApproval(id, undefined);
     const child = this.child;
     this.child = undefined;
     if (child) {
@@ -517,7 +566,10 @@ export class AssistantPanel {
   <style>${CSS}</style>
 </head>
 <body>
-  <div id="status" class="status" hidden></div>
+  <header class="top">
+    <div id="status" class="status" hidden></div>
+    <span class="experimental" title="Still in development: it may not work for you yet">Experimental</span>
+  </header>
   <main id="log" class="log" aria-live="polite"></main>
   <div id="working" class="working" hidden>
     <span class="spinner"></span><span id="workingLabel"></span><span id="workingTime" class="time"></span>
@@ -558,9 +610,14 @@ body {
   font-family: var(--vscode-font-family); font-size: var(--vscode-font-size);
   color: var(--vscode-foreground); background: var(--vscode-editor-background);
 }
+.top { display: flex; align-items: stretch; border-bottom: 1px solid var(--line); }
 .status {
-  padding: .5rem 1rem; border-bottom: 1px solid var(--line); color: var(--warn);
+  flex: 1; padding: .5rem 1rem; color: var(--warn);
   display: flex; gap: .75rem; align-items: center; flex-wrap: wrap;
+}
+.experimental {
+  margin: auto .75rem auto auto; padding: .05rem .5rem; border-radius: 10px; font-size: .85em;
+  color: var(--muted); border: 1px solid var(--line); white-space: nowrap;
 }
 .status.ok { color: var(--muted); }
 .status.alert {
@@ -626,6 +683,20 @@ code.mlink { color: var(--vscode-textLink-foreground); cursor: pointer; text-dec
   border-color: var(--vscode-button-background);
 }
 .msg.shown { border-left: 3px solid var(--line); padding-left: .6rem; }
+.msg.approval {
+  max-width: 90ch; padding: .6rem .8rem; border-radius: 4px;
+  border: 1px solid var(--vscode-inputValidation-warningBorder, var(--vscode-focusBorder));
+  background: var(--vscode-inputValidation-warningBackground, var(--vscode-editorWidget-background));
+}
+.msg.approval .approval-title { font-weight: 600; }
+.msg.approval ul { margin: .4rem 0; padding-left: 1.2rem; }
+.msg.approval li { margin: .2rem 0; }
+.msg.approval li.not-allowed { color: var(--muted); }
+.msg.approval ul.choices { list-style: none; padding-left: 0; }
+.msg.approval ul.choices pre { margin-left: 1.5rem; }
+.msg.approval.answered { border-color: var(--line); background: none; }
+.msg.approval pre { margin: .3rem 0; white-space: pre-wrap; }
+.msg.approval .approval-buttons { display: flex; gap: .5rem; }
 .msg.shown .shown-by { color: var(--muted); font-size: .85em; }
 .about { margin: .4rem 1rem 0; padding: .2rem .5rem; display: flex; gap: .4rem; align-items: center; border-left: 3px solid var(--vscode-focusBorder); background: var(--vscode-editorWidget-background); color: var(--muted); }
 .about[hidden] { display: none; }

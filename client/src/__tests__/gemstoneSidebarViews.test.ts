@@ -92,6 +92,22 @@ describe('where MCP is contributed instead', () => {
     );
   });
 
+  it("lists the Jasper Assistant's other commands only once it has been opened", () => {
+    const palette = menus['commandPalette'];
+
+    expect(palette.find((m) => m.command === 'jasper.openAssistant')?.when).toBe(
+      'jasper.mcpAvailable',
+    );
+    for (const command of ['jasper.copyAssistantLog', 'jasper.saveAssistantLog']) {
+      expect(palette.find((m) => m.command === command)?.when).toBe(
+        'jasper.mcpAvailable && jasper.assistantStarted',
+      );
+    }
+    expect(palette.find((m) => m.command === 'gemstone.assistantResults.clear')?.when).toBe(
+      'jasper.assistantStarted',
+    );
+  });
+
   it('puts nothing MCP on a session row', () => {
     const onRows = menus['view/item/context'].filter((m) => /Mcp/.test(m.command ?? ''));
     expect(onRows).toEqual([]);

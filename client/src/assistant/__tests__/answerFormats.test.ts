@@ -297,6 +297,15 @@ describe('a table', () => {
     ]);
   });
 
+  it('keeps a cell that holds line breaks on its row', () => {
+    const printed: AnswerData = {
+      ...sizes,
+      rows: [{ cells: ['an Order\n  total: 3\r\n  lines: 2', '9'] }],
+    };
+
+    expect(answerText(printed).split('\n').at(-1)).toBe('| an Order   total: 3   lines: 2 | 9 |');
+  });
+
   it('writes out only so many rows in the chat, and says how many more there are', () => {
     const long: AnswerData = {
       ...sizes,
