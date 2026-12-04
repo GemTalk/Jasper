@@ -55,7 +55,7 @@ Two things the hook can't see:
 - a gem the test forks: call `waitForRoomToLogIn()` before forking, report its login serial with `reportSession(serial)`, and book it, as `forkGem.integration.test.ts` does. Lint holds that file to its reporting `fork()` helper; every other test file is barred from forking at all.
 - a gem ended some way other than a logout, such as `System stopSession:`: report it with `reportSessionClosed(serial)`, as `endGemAfterTest` in `leftoverGem.ts` does.
 
-A second session still goes through `reportedTransientLogin(session)`, not `session.transientLogin(...)`, which lint rejects in tests. A reported session's serial is kept: `reportedSerialOf(own)` answers it without asking the stone again, as long as you ask before logging the session out.
+A second session comes from `session.transientLogin(session.login)`, and the hook reports it like any other. A reported session's serial is kept: `reportedSerialOf(own)` answers it without asking the stone again, as long as you ask before logging the session out.
 
 ## The commit invariant
 

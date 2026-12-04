@@ -20,7 +20,7 @@ import { needsWsl, refreshWslNetworkInfo, wslExec, wslExecSync } from '../../wsl
 import { testActiveSession } from '../../__tests__/testActiveSession';
 import { useIntegrationTest } from '../../__tests__/useIntegrationTest';
 import { endGemAfterTest, waitUntilOffTheStone } from '../../__tests__/leftoverGem';
-import { reportedSerialOf, reportedTransientLogin } from '../../__tests__/sessionGateClient';
+import { reportedSerialOf } from '../../__tests__/sessionGateClient';
 
 describe('Stone sessions (integration)', () => {
   let session: ActiveSession;
@@ -35,7 +35,7 @@ describe('Stone sessions (integration)', () => {
   const loginAs =
     (login = session.login): TransientLogin =>
     () => {
-      const { session: own, err } = reportedTransientLogin(session, login);
+      const { session: own, err } = session.transientLogin(login);
       if (!own) throw new Error(`Login failed: ${err.message}`);
       return { session: own, logout: () => void own.logout() };
     };

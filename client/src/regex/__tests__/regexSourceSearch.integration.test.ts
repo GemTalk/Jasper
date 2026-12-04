@@ -6,7 +6,6 @@ import { GciLibrary } from '../../gciLibrary';
 import * as q from '../../browserQueries';
 import type { ActiveSession } from '../../sessionManager';
 import { testActiveSession } from '../../__tests__/testActiveSession';
-import { reportedTransientLogin } from '../../__tests__/sessionGateClient';
 import { requireServerPluginFeature } from '../../__tests__/requireServerPluginFeature';
 import { pluginFeatures } from '../../serverPlugin/pluginFeatures';
 import { cancelRunOn, NbCancelledError, stoppedRunHolds } from '../../nbRunner';
@@ -37,7 +36,8 @@ describe('regex source search (integration)', () => {
   );
   const session = (): ActiveSession => testActiveSession(gci, handle);
   function transientSession(): ActiveSession {
-    const { session: transient, err } = reportedTransientLogin(session());
+    const from = session();
+    const { session: transient, err } = from.transientLogin(from.login);
     if (!transient) throw new Error(`Transient login failed: ${err.message}`);
     return transient;
   }
