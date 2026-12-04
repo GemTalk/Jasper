@@ -345,6 +345,10 @@ describe('asking the user to allow a change', () => {
   });
 
   it('gives Claude Code time to wait for the user', async () => {
+    vi.mocked(spawn).mockImplementation(
+      () => fakeClaude().child as unknown as ReturnType<typeof spawn>,
+    );
+
     await opened.send({ command: 'send', text: 'a question' });
 
     const env = vi.mocked(spawn).mock.calls.at(-1)![2].env;
@@ -390,6 +394,9 @@ describe('the top of the chat', () => {
 describe('starting Claude Code for the chat', () => {
   it("runs Jasper's MCP proxy on VS Code's own Node, so none need be installed", async () => {
     vi.clearAllMocks();
+    vi.mocked(spawn).mockImplementation(
+      () => fakeClaude().child as unknown as ReturnType<typeof spawn>,
+    );
     const opened = open();
 
     await opened.send({ command: 'send', text: 'a question' });
