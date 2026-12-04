@@ -32,6 +32,9 @@ import {
   definePrintRecorder,
   largestPrintLanded,
   PRINT_RECORDER_CLASS,
+  defineOwnPrintString,
+  OWN_PRINT_STRING,
+  OWN_PRINT_STRING_CLASS,
 } from '../../__tests__/printRecorderFixture';
 
 describe('transaction conflicts on a live stone', () => {
@@ -111,6 +114,17 @@ describe('transaction conflicts on a live stone', () => {
 
     expect(categories[0].text).toBe(`${'x'.repeat(CONFLICT_PRINT_STRING_LIMIT)}...`);
     expect(largestPrintLanded(execute)).toBeLessThan(CONFLICT_PRINT_STRING_LIMIT + 10);
+  });
+
+  it("shows the print a conflicting object's class gives by overriding printString", () => {
+    defineOwnPrintString(execute);
+    const source =
+      'SymbolKeyValueDictionary new at: #commitResult put: #failure; ' +
+      `at: #'Write-Write' put: (Array with: ${OWN_PRINT_STRING_CLASS} new); yourself`;
+
+    const { categories } = parseTransactionConflicts(execute(conflictsCode(source)));
+
+    expect(categories[0].objects[0].printString).toBe(OWN_PRINT_STRING);
   });
 
   it('can be read twice without the first read disturbing the second', () => {

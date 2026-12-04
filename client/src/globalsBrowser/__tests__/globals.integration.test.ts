@@ -13,6 +13,9 @@ import {
   definePrintRecorder,
   largestPrintLanded,
   PRINT_RECORDER_CLASS,
+  defineOwnPrintString,
+  OWN_PRINT_STRING,
+  OWN_PRINT_STRING_CLASS,
 } from '../../__tests__/printRecorderFixture';
 
 /**
@@ -117,6 +120,13 @@ describe('Globals tab queries (integration)', () => {
 
       expect(value).toBe(`${'x'.repeat(120)}...`);
       expect(largestPrintLanded(exec)).toBeLessThan(130);
+    });
+
+    it('shows the print a class gives by overriding printString', async () => {
+      defineOwnPrintString(exec);
+      exec(`UserGlobals at: #JasperOwnPrinted put: ${OWN_PRINT_STRING_CLASS} new. 'ok'`);
+
+      expect((await rowNamed('UserGlobals', 'JasperOwnPrinted'))!.value).toBe(OWN_PRINT_STRING);
     });
 
     it('shows a printString that fails as an error, and still lists the rest', async () => {

@@ -48,13 +48,13 @@ function createPrintStringSession(raw: string, errNumber = 0): ActiveSession {
 
 describe('fetchPrintString', () => {
   it('answers a print that fits whole, not marked as cut', () => {
-    const session = createPrintStringSession('Fhello');
+    const session = createPrintStringSession('hello');
 
     expect(fetchPrintString(session, 1000n, 10)).toEqual({ value: 'hello', truncated: false });
   });
 
-  it('marks a print that filled its stream as cut, and drops what ran past the cap', () => {
-    const session = createPrintStringSession('THello World...');
+  it('marks a print that ran past the cap as cut, and drops what ran past it', () => {
+    const session = createPrintStringSession('Hello World...');
 
     expect(fetchPrintString(session, 1000n, 5)).toEqual({ value: 'Hello', truncated: true });
   });
@@ -67,21 +67,21 @@ describe('fetchPrintString', () => {
       'AnOrderedCollection (1 2 3 ... 4 5 6 ... 7 8 9 ...)',
     ],
   ])('marks as cut a print GemStone stopped on its own, which %s', (_, text) => {
-    const session = createPrintStringSession(`F${text}`);
+    const session = createPrintStringSession(text);
 
     expect(fetchPrintString(session, 1000n, 100)).toEqual({ value: text, truncated: true });
   });
 
   it('does not mark a print as cut for ellipses inside it', () => {
-    const session = createPrintStringSession('FAnOrderedCollection (1 ... 5 ... 9) size = 3');
+    const session = createPrintStringSession('AnOrderedCollection (1 ... 5 ... 9) size = 3');
 
     expect(fetchPrintString(session, 1000n, 100).truncated).toBe(false);
   });
 
   it('prints into a stream one character past the cap, in one call, as UTF-8', () => {
     const fetchBytes = vi.fn((..._args: unknown[]) => ({
-      bytesReturned: 6,
-      data: 'Fhello',
+      bytesReturned: 5,
+      data: 'hello',
       err: noErr,
     }));
     const session = sessionOn({
@@ -95,7 +95,7 @@ describe('fetchPrintString', () => {
     const [, code, , , , , maxResultSize] = fetchBytes.mock.calls[0];
     expect(code).toContain('PrintStream printingOn: String new maxSize: 11');
     expect(code).toContain('_objectForOop: 1000');
-    expect(code).toMatch(/\] value encodeAsUTF8$/);
+    expect(code).toMatch(/\) encodeAsUTF8$/);
     expect(maxResultSize).toBeGreaterThanOrEqual(11 * 4);
   });
 

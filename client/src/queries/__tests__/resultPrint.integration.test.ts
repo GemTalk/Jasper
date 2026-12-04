@@ -11,6 +11,9 @@ import {
   definePrintRecorder,
   largestPrintLanded,
   PRINT_RECORDER_CLASS,
+  defineOwnPrintString,
+  OWN_PRINT_STRING,
+  OWN_PRINT_STRING_CLASS,
 } from '../../__tests__/printRecorderFixture';
 
 /**
@@ -37,6 +40,21 @@ describe('the shown print of a result (integration)', () => {
     expect(largestPrintLanded(execute)).toBeLessThan(60);
   });
 
+  it('shows the print a class gives by overriding printString', () => {
+    defineOwnPrintString(execute);
+
+    expect(execute(resultPrintExpr(`${OWN_PRINT_STRING_CLASS} new`))).toBe(OWN_PRINT_STRING);
+    expect(execute(wrapExecuteCode(`${OWN_PRINT_STRING_CLASS} new`))).toBe(OWN_PRINT_STRING);
+  });
+
+  it('cuts a printString override that runs past the cap', () => {
+    defineOwnPrintString(execute);
+
+    expect(execute(resultPrintExpr(`${OWN_PRINT_STRING_CLASS} new`, 5))).toBe(
+      `${OWN_PRINT_STRING.slice(0, 5)}... (cut at 5 characters)`,
+    );
+  });
+
   it('shows a result as long as the cap whole', () => {
     expect(execute(resultPrintExpr("'abc'", 5))).toBe("'abc'");
   });
@@ -54,14 +72,14 @@ describe('the shown print of a result (integration)', () => {
   const twoMillionChars = '(String new: 2000000) atAllPut: $a; yourself';
   const cutNote = `... (cut at ${RESULT_PRINT_MAX_CHARS.toLocaleString('en-US')} characters)`;
 
-  it('cuts an MCP execute_code result at a million characters', () => {
+  it('cuts an MCP execute_code result at the cap', () => {
     const shown = execute(wrapExecuteCode(twoMillionChars));
 
     expect(shown.length).toBe(RESULT_PRINT_MAX_CHARS + cutNote.length);
     expect(shown.endsWith(cutNote)).toBe(true);
   }, 30_000);
 
-  it('cuts a notebook cell result at a million characters', () => {
+  it('cuts a notebook cell result at the cap', () => {
     const shown = execute(wrapCellCode(twoMillionChars));
 
     expect(shown.length).toBe(RESULT_PRINT_MAX_CHARS + cutNote.length);

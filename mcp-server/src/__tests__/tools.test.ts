@@ -97,7 +97,7 @@ describe('tools', () => {
 
       const code = vi.mocked(session.executeFetchString).mock.calls[0][0];
       expect(code).toContain('3 + 4');
-      expect(code).toContain('PrintStream printingOn: String new maxSize: 1000001');
+      expect(code).toContain('PrintStream printingOn: String new maxSize: 100001');
       expect(result.content[0].text).toBe('7');
       expect(result.isError).toBeUndefined();
     });

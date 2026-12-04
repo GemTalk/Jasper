@@ -1,5 +1,6 @@
 import { NbQueryExecutor } from '../../queries/types';
 import { escapeString } from '../../queries/util';
+import { cappedPrintExpr } from '../../queries/resultPrint';
 
 export interface GlobalEntry {
   name: string;
@@ -42,9 +43,8 @@ dict := ${dictionaryLookup(dictName, dictIndex)}.
 ws := WriteStream on: Unicode7 new.
 dict keysAndValuesDo: [:k :v |
   v isBehavior ifFalse: [
-    | capped ps |
-    capped := PrintStream printingOn: String new maxSize: 121.
-    ps := [v printOn: capped. capped _collection] on: Error do: [:e | '<error: ' , e messageText , '>'].
+    | ps |
+    ps := [${cappedPrintExpr('v', 120)}] on: Error do: [:e | '<error: ' , e messageText , '>'].
     ps size > 120 ifTrue: [ps := (ps copyFrom: 1 to: 120) , '...'].
     ps := ps collect: [:c | c isSeparator ifTrue: [$ ] ifFalse: [c]].
     ws nextPutAll: k asString; tab;

@@ -734,7 +734,7 @@ describe('python (Grail) queries', () => {
     evalPython(exec, 'print(1+2)');
     const code = exec.mock.calls[0][0];
     expect(code).toContain('dispatcher evaluateSource: src');
-    expect(code).toContain('PrintStream printingOn: String new maxSize: 1000001');
+    expect(code).toContain('PrintStream printingOn: String new maxSize: 100001');
   });
 
   it('compile_python uses (ModuleAst parseSource: src) smalltalkSource', () => {
@@ -872,7 +872,7 @@ describe('python (Grail) scoped queries — notebook kernel', () => {
     evalPythonInScope(exec, 'x = 1', 'file:///nb/a.ipynb');
     const code = exec.mock.calls[0][0];
     expect(code).toContain('dispatcher evaluateSource: src usingModuleScope: scope');
-    expect(code).toContain('PrintStream printingOn: String new maxSize: 1000001');
+    expect(code).toContain('PrintStream printingOn: String new maxSize: 100001');
     expect(code).toContain("SessionTemps current at: #'__vscGrailScopes'");
     expect(code).toContain("at: 'file:///nb/a.ipynb' ifAbsentPut: [SymbolDictionary new]");
   });

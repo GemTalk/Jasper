@@ -8,6 +8,9 @@ import {
   definePrintRecorder,
   largestPrintLanded,
   PRINT_RECORDER_CLASS,
+  defineOwnPrintString,
+  OWN_PRINT_STRING,
+  OWN_PRINT_STRING_CLASS,
 } from '../../__tests__/printRecorderFixture';
 
 /**
@@ -38,6 +41,12 @@ ${dumpPayloadPrelude(maxFieldChars)}psOf value: (${expr})`),
 
     expect(field).toBe(`${'x'.repeat(50)}...`);
     expect(largestPrintLanded(execute)).toBeLessThan(60);
+  });
+
+  it('shows the print a class gives by overriding printString', () => {
+    defineOwnPrintString(execute);
+
+    expect(printedField(`${OWN_PRINT_STRING_CLASS} new`)).toBe(OWN_PRINT_STRING);
   });
 
   it('shows a print that fits the field whole', () => {

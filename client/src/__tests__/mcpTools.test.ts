@@ -308,7 +308,7 @@ describe('registerMcpTools', () => {
       expect(result.content[0].text).toBe('42');
       const codeArg = vi.mocked(queries.executeFetchString).mock.calls[0][1];
       expect(codeArg).toContain('6 * 7');
-      expect(codeArg).toContain('PrintStream printingOn: String new maxSize: 1000001');
+      expect(codeArg).toContain('PrintStream printingOn: String new maxSize: 100001');
     });
 
     // Regression: the original wrapper was `(<code>) printString`, which only

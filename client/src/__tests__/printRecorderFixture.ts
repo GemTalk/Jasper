@@ -29,3 +29,21 @@ cls compileMethod: 'printOn: aStream
 export function largestPrintLanded(execute: (code: string) => string): number {
   return Number(execute('(SessionTemps current at: #JasperPrintLanded) printString'));
 }
+
+/**
+ * A test class that prints only through its own `printString`, as application
+ * classes often do, with no `printOn:` of its own. Printing it through `printOn:`
+ * would show `aJasperOwnPrintString` instead of {@link OWN_PRINT_STRING}.
+ */
+export const OWN_PRINT_STRING_CLASS = 'JasperOwnPrintString';
+export const OWN_PRINT_STRING = 'First National';
+
+export function defineOwnPrintString(execute: (code: string) => string): void {
+  execute(`| cls |
+cls := Object subclass: '${OWN_PRINT_STRING_CLASS}'
+  instVarNames: #() classVars: #() classInstVars: #() poolDictionaries: #()
+  inDictionary: UserGlobals.
+cls compileMethod: 'printString ^''${OWN_PRINT_STRING}'''
+  dictionaries: System myUserProfile symbolList category: 'jasper-test'.
+'ok'`);
+}

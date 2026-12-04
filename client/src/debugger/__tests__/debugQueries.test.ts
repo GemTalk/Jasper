@@ -32,7 +32,7 @@ function fakeCappedPrint(printed: Map<bigint, string>) {
     utf8ClassOop: vi.fn(() => 0x77n),
     GciTsExecuteFetchBytes: vi.fn((_h: unknown, code: string) => {
       const text = printed.get(BigInt(/_objectForOop: (\d+)/.exec(code)?.[1] ?? '0')) ?? '';
-      return { bytesReturned: text.length + 1, data: `F${text}`, err: { ...noErr } };
+      return { bytesReturned: text.length, data: text, err: { ...noErr } };
     }),
   };
 }

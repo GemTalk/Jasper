@@ -24,6 +24,7 @@ import {
   unescapeDumpField,
 } from '../queries/dumpPayload';
 import { homeDictionaryNameExpr } from '../queries/util';
+import { cappedPrintExpr } from '../queries/resultPrint';
 import { executeFetchStringAsync, executeFetchStringWithLimit } from '../browserQueries';
 
 const MAX_RESULT = 256 * 1024;
@@ -703,12 +704,11 @@ export function getStepPoint(
 
 /**
  * An object's print, up to `maxChars` characters, and whether it was cut. It is
- * built by {@link fullPrintStringCode}, so a huge print stops at the cap rather
- * than being built whole.
+ * built by {@link cappedPrintExpr}, so a huge print stops at the cap rather than
+ * being built whole.
  *
- * A print is cut when the stream fills, or when GemStone's own collection limit
- * stops it first, which ends it in `...` or `...)`. That limit is inside a
- * collection's `printOn:` on 3.6.2, so its stream never fills.
+ * A print is cut when it runs past the cap, or when GemStone's own collection
+ * limit stops it first, which ends it in `...` or `...)`.
  */
 export function fetchPrintString(
   session: ActiveSession,
@@ -719,14 +719,13 @@ export function fetchPrintString(
     const raw = executeFetchStringWithLimit(
       session,
       'printString',
-      `[${fullPrintStringCode(oop, maxChars)}] value encodeAsUTF8`,
-      // UTF-8 takes up to 4 bytes a character; the margin covers the stream's
+      `${cappedPrintExpr(`(Object _objectForOop: ${oop})`, maxChars)} encodeAsUTF8`,
+      // UTF-8 takes up to 4 bytes a character; the margin covers a full stream's
       // ellipsis and a collection's overshoot of the cap.
       (maxChars + 64) * 4,
     );
-    const { text, cutShortAt } = parseFullPrintString(raw, maxChars);
-    const truncated = cutShortAt > 0 || /\.\.\.\s*\)?\s*$/.test(text);
-    return { value: text.slice(0, maxChars), truncated };
+    const truncated = raw.length > maxChars || /\.\.\.\s*\)?\s*$/.test(raw);
+    return { value: raw.slice(0, maxChars), truncated };
   } catch (e) {
     return { value: `<error: ${e instanceof Error ? e.message : String(e)}>`, truncated: false };
   }
@@ -764,6 +763,10 @@ export interface FullPrintStringFailure {
  * collection can overshoot by the few characters of the element it was writing.
  * Once full, the stream also stops the print itself: on 3.7.5 a 32 MB collection
  * print took 2.3 s uncapped and 92 ms at a 1,000,000 cap.
+ *
+ * Unlike {@link cappedPrintExpr} it always prints through `printOn:`, even for a
+ * class that overrides `printString`: Collection's `printString` stops at 700
+ * characters on 3.7.4.1 and later, and this is the print that shows more.
  */
 export function fullPrintStringCode(oop: bigint, maxChars: number): string {
   return `| ws |

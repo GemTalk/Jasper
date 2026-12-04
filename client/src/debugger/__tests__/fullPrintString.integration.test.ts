@@ -15,6 +15,9 @@ import {
   definePrintRecorder,
   largestPrintLanded,
   PRINT_RECORDER_CLASS,
+  defineOwnPrintString,
+  OWN_PRINT_STRING,
+  OWN_PRINT_STRING_CLASS,
 } from '../../__tests__/printRecorderFixture';
 import { executeFetchString } from '../../browserQueries';
 import { fetchEnhancedInspectorPrintTabData } from '../../enhancedInspector/queries/getEnhancedInspectorViewSpecs';
@@ -141,6 +144,15 @@ cls compileMethod: 'printOn: aStream self error: ''cannot print me'''
 
       expect(result).toEqual({ value: 'x'.repeat(40), truncated: true });
       expect(largestPrintLanded(execute)).toBeLessThan(50);
+    });
+
+    it('shows the print a class gives by overriding printString', () => {
+      defineOwnPrintString(execute);
+
+      expect(fetchPrintString(session(), oopOf(`${OWN_PRINT_STRING_CLASS} new`), 40)).toEqual({
+        value: OWN_PRINT_STRING,
+        truncated: false,
+      });
     });
 
     it('answers a print that fits whole, not marked as cut', () => {
