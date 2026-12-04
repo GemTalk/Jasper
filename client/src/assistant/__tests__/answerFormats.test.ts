@@ -58,9 +58,9 @@ describe('the formats an answer is offered in', () => {
     const counts = Object.values(ordinary).map((m) => m.suggested.length + m.more.length);
     const menu = formatMenu();
 
-    expect(new Set(counts)).toEqual(new Set([10]));
+    expect(new Set(counts)).toEqual(new Set([11]));
     expect([methodHistory, configuration].map((m) => m.suggested.length + m.more.length)).toEqual([
-      11, 11,
+      12, 12,
     ]);
     expect(menu.methods.more.map((f) => f.label)).toEqual([
       'Steps',
@@ -69,6 +69,7 @@ describe('the formats an answer is offered in', () => {
       'Line Chart',
       'Flame Graph',
       'Timeline',
+      'Call Graph',
     ]);
   });
 });
@@ -727,5 +728,86 @@ describe('a timeline', () => {
     expect(answerTimeline(counts)).toBeUndefined();
     expect(needsAssistant(counts, 'timeline')).toBe(true);
     expect(needsAssistant(locks, 'timeline')).toBe(false);
+  });
+});
+
+describe('a call graph', () => {
+  const graph: AnswerData = {
+    kind: 'callGraph',
+    title: 'How an order is totalled',
+    methods: [
+      { method: method('Order', 'total'), note: 'sums the lines' },
+      { method: method('OrderLine', 'price') },
+      { method: method('Money', '*') },
+    ],
+    calls: [
+      { from: 0, to: 1, note: 'each line', found: true },
+      { from: 1, to: 2, found: false },
+      { from: 0, to: 2, found: true },
+    ],
+  };
+
+  it('opens as a graph first, then as steps, a table or text', () => {
+    expect(formatMenu().callGraph.suggested.map((f) => f.id)).toEqual([
+      'callGraph',
+      'trail',
+      'table',
+      'text',
+    ]);
+    expect(defaultFormat(graph)).toBe('callGraph');
+  });
+
+  it('is drawn by Jasper from a call graph only, and asked of the assistant otherwise', () => {
+    expect(needsAssistant(graph, 'callGraph')).toBe(false);
+    expect(needsAssistant(methods, 'callGraph')).toBe(true);
+    expect(answerChart(methods, 'callGraph')).toBeUndefined();
+  });
+
+  it('draws a box per method, named in full, and keeps which calls were not found', () => {
+    const chart = answerChart(graph, 'callGraph');
+
+    expect(chart?.type).toBe('callGraph');
+    if (chart?.type !== 'callGraph') return;
+    expect(chart.nodes.map((n) => [n.name, n.note])).toEqual([
+      ['Order>>total', 'sums the lines'],
+      ['OrderLine>>price', undefined],
+      ['Money>>*', undefined],
+    ]);
+    expect(chart.calls.map((c) => c.found)).toEqual([true, false, true]);
+  });
+
+  it('lists a row per call as a table, saying which calls were not found in the code', () => {
+    const { columns, rows } = answerTable(graph);
+
+    expect(columns).toEqual(['Caller', 'Calls', 'Note', 'In its code']);
+    expect(rows.map((r) => r.cells)).toEqual([
+      ['Order>>total', 'OrderLine>>price', 'each line', 'Yes'],
+      ['OrderLine>>price', 'Money>>*', '', 'Not found'],
+      ['Order>>total', 'Money>>*', '', 'Yes'],
+    ]);
+  });
+
+  it('reads as steps from where its chains start, each method once, a callee one deeper', () => {
+    expect(answerSteps(graph).map((s) => [s.method.selector, s.depth, s.note])).toEqual([
+      ['total', 0, 'sums the lines'],
+      ['price', 1, ''],
+      ['*', 2, ''],
+    ]);
+  });
+
+  it('writes the chains as indented lines, a method met again only by name', () => {
+    expect(answerText(graph).split('\n').slice(2)).toEqual([
+      '- `Order>>total` — sums the lines',
+      '   - `OrderLine>>price`',
+      "      - `Money>>*` (not found in its caller's code)",
+      '   - `Money>>*` (see above)',
+    ]);
+  });
+
+  it('offers its methods, with their notes, to the other formats', () => {
+    const { methods: found, notes } = answerMethods(graph);
+
+    expect(found.map((m) => m.selector)).toEqual(['total', 'price', '*']);
+    expect(notes?.get('Order>>total')?.text).toBe('sums the lines');
   });
 });

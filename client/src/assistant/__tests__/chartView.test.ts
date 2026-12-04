@@ -18,6 +18,7 @@ interface ChartApi {
     flameRoot: number;
     flameDown: boolean;
     flameView: string;
+    graphDir: string | null;
   };
 }
 interface ChartGlobal {
@@ -852,5 +853,177 @@ describe('a timeline', () => {
     events()[1].dispatchEvent(new MouseEvent('mousemove'));
 
     expect(document.querySelector('#tip .tip-head')!.textContent).toBe('2 sort');
+  });
+});
+
+describe('laying out a call graph', () => {
+  const layout = (count: number, calls: [number, number][]) =>
+    (
+      chartView() as unknown as {
+        graphLayout(
+          n: number,
+          c: { from: number; to: number }[],
+        ): { layers: number[][]; layer: number[]; back: boolean[]; route: number[][] };
+      }
+    ).graphLayout(
+      count,
+      calls.map(([from, to]) => ({ from, to })),
+    );
+
+  it('puts each method one layer past the furthest caller that reaches it', () => {
+    const l = layout(4, [
+      [0, 1],
+      [1, 2],
+      [0, 2],
+      [2, 3],
+    ]);
+
+    expect(l.layer.slice(0, 4)).toEqual([0, 1, 2, 3]);
+  });
+
+  it('routes a call that skips layers through a waypoint in each layer between', () => {
+    const l = layout(3, [
+      [0, 1],
+      [1, 2],
+      [0, 2],
+    ]);
+
+    expect(l.route[2]).toHaveLength(3);
+    expect(l.route[2][1]).toBeGreaterThanOrEqual(3);
+    expect(l.layer[l.route[2][1]]).toBe(1);
+  });
+
+  it('draws a call back to a method on the path as looping round, not as a layer', () => {
+    const l = layout(3, [
+      [0, 1],
+      [1, 2],
+      [2, 1],
+      [2, 2],
+    ]);
+
+    expect(l.back).toEqual([false, false, true, true]);
+    expect(l.layer.slice(0, 3)).toEqual([0, 1, 2]);
+  });
+
+  it('orders a layer by where its callers sit, so arrows do not cross', () => {
+    const l = layout(4, [
+      [0, 3],
+      [1, 2],
+    ]);
+
+    expect(l.layers[1]).toEqual([3, 2]);
+  });
+});
+
+describe('a call graph in its own tab', () => {
+  const m = (className: string, selector: string) => ({
+    name: `${className}>>${selector}`,
+    method: {
+      dictName: 'UserGlobals',
+      className,
+      isMeta: false,
+      selector,
+      category: 'x',
+      environmentId: 0,
+    },
+  });
+  const graph: Chart = {
+    type: 'callGraph',
+    title: 'How an order is totalled',
+    nodes: [
+      { ...m('Order', 'total'), note: 'sums the lines' },
+      m('OrderLine', 'price'),
+      m('Money', '*'),
+    ],
+    calls: [
+      { from: 0, to: 1, note: 'each line', found: true },
+      { from: 1, to: 2, found: false },
+    ],
+  };
+  const tip = () => document.getElementById('tip')!;
+
+  beforeEach(() => mount(graph));
+
+  it('draws a box per method, class over selector, and an arrow per call', () => {
+    const boxes = [...document.querySelectorAll('#plot [data-node]')];
+
+    expect(boxes.map((b) => [...b.querySelectorAll('text')].map((t) => t.textContent))).toEqual([
+      ['Order', 'total'],
+      ['OrderLine', 'price'],
+      ['Money', '*'],
+    ]);
+    expect(document.querySelectorAll('#plot [data-call]')).toHaveLength(2);
+    expect(document.getElementById('graphTools')!.hidden).toBe(false);
+    expect(document.getElementById('barTools')!.hidden).toBe(true);
+  });
+
+  it('dashes a call not found in the caller’s code, and says so in the key', () => {
+    const line = (k: number) => document.querySelector(`#plot [data-call="${k}"] path`)!;
+
+    expect(line(0).getAttribute('stroke-dasharray')).toBeNull();
+    expect(line(1).getAttribute('stroke-dasharray')).toBe('5 4');
+    expect(document.querySelector('#plot .graph-key')!.textContent).toContain(
+      "not found in the caller's code",
+    );
+  });
+
+  it('opens a method on a click', () => {
+    document
+      .querySelector<SVGGElement>('#plot [data-node="1"]')!
+      .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+    expect(posted).toContainEqual({ command: 'open', index: 1 });
+  });
+
+  it('moves the graph when it is dragged, even from a box, and opens nothing then', () => {
+    const plot = document.getElementById('plot')!;
+    const box = document.querySelector('#plot [data-node="1"]')!;
+    const at = (type: string, x: number, y: number, on: EventTarget) =>
+      on.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y }));
+    plot.scrollLeft = 100;
+    plot.scrollTop = 50;
+
+    at('mousedown', 200, 200, box);
+    at('mousemove', 170, 180, document);
+    at('mouseup', 170, 180, document);
+    at('click', 170, 180, box);
+
+    expect([plot.scrollLeft, plot.scrollTop]).toEqual([130, 70]);
+    expect(posted.filter((m) => m.command === 'open')).toEqual([]);
+  });
+
+  it("gives a method's note and its calls on hover, and a call's note on its arrow", () => {
+    document
+      .querySelector('#plot [data-node="0"]')!
+      .dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    const onBox = tip().textContent;
+    document
+      .querySelector('#plot [data-call="1"]')!
+      .dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+
+    expect(onBox).toContain('sums the lines');
+    expect(onBox).toContain('Called by 0 here, calls 1');
+    expect(tip().textContent).toContain('OrderLine>>price calls');
+    expect(tip().textContent).toContain('did not find this send');
+  });
+
+  it('scrolls within the tab, so its sideways scroll bar is never below the fold', () => {
+    const filled = document.documentElement.classList.contains('fill-tab');
+    mount(methods);
+
+    expect(filled).toBe(true);
+    expect(document.documentElement.classList.contains('fill-tab')).toBe(false);
+  });
+
+  it('lays out left to right or top down from its toggle', () => {
+    document.querySelector<HTMLButtonElement>('[data-graphdir="down"]')!.click();
+    const down = api.state().graphDir;
+    document.querySelector<HTMLButtonElement>('[data-graphdir="across"]')!.click();
+
+    expect(down).toBe('down');
+    expect(api.state().graphDir).toBe('across');
+    expect(document.querySelector('[data-graphdir="across"]')!.getAttribute('aria-pressed')).toBe(
+      'true',
+    );
   });
 });

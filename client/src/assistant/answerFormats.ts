@@ -4,6 +4,7 @@ import { MethodNote, methodNoteKey } from './queries/startingPoints';
 import type { FoundStep } from './queries/trail';
 import { ClassChain, hierarchyTree } from './queries/hierarchy';
 import { Profile, ProfileNode, profileNodeName } from './queries/profileFromCode';
+import { CallGraph, callTree } from './queries/callGraph';
 
 /** What one of the Jasper Assistant's list tools found, kept so it can be shown again another way. */
 export type AnswerData =
@@ -24,6 +25,7 @@ export type AnswerData =
       chains?: readonly ClassChain[];
     }
   | { kind: 'trail'; title: string; steps: readonly FoundStep[] }
+  | ({ kind: 'callGraph'; title: string; subtitle?: string } & CallGraph)
   | ({ kind: 'profile'; title: string; subtitle?: string; code?: string } & Profile)
   | {
       kind: 'table';
@@ -69,6 +71,7 @@ export type AnswerFormat =
   | 'lineChart'
   | 'flameGraph'
   | 'timeline'
+  | 'callGraph'
   | 'historyPanel'
   | 'configPanel'
   | 'text';
@@ -83,6 +86,7 @@ export const FORMAT_LABELS: Record<AnswerFormat, string> = {
   lineChart: 'Line Chart',
   flameGraph: 'Flame Graph',
   timeline: 'Timeline',
+  callGraph: 'Call Graph',
   historyPanel: 'Method History',
   configPanel: 'Configuration',
   text: 'Text in Chat',
@@ -98,6 +102,15 @@ export function methodHistoryTitle(method: string): string {
 export function configurationTitle(filter?: string): string {
   return filter?.trim() ? `Configuration: ${filter.trim()}` : 'Configuration';
 }
+
+/** The formats drawn in a chart tab of their own (chartPanel.ts). */
+export const CHART_FORMATS: readonly AnswerFormat[] = [
+  'barChart',
+  'lineChart',
+  'flameGraph',
+  'timeline',
+  'callGraph',
+];
 
 /** The formats that reopen a panel, offered only for an answer read from that panel. */
 const PANEL_FORMATS: AnswerFormat[] = ['historyPanel', 'configPanel'];
@@ -118,6 +131,7 @@ export type AnswerKind =
   | 'lineChart'
   | 'timeline'
   | 'profile'
+  | 'callGraph'
   | 'methodHistory'
   | 'configuration';
 
@@ -146,6 +160,7 @@ export const SUGGESTED_FORMATS: Record<AnswerKind, AnswerFormat[]> = {
   lineChart: ['lineChart', 'table', 'barChart', 'text'],
   timeline: ['timeline', 'table', 'text'],
   profile: ['flameGraph', 'table', 'barChart', 'text'],
+  callGraph: ['callGraph', 'trail', 'table', 'text'],
   methodHistory: ['historyPanel', 'text', 'table'],
   configuration: ['configPanel', 'table', 'text'],
 };
@@ -183,6 +198,7 @@ export function needsAssistant(data: AnswerData, format: AnswerFormat): boolean 
   if (format === 'lineChart') return answerLine(data) === undefined;
   if (format === 'timeline') return answerTimeline(data) === undefined;
   if (format === 'flameGraph') return data.kind !== 'profile';
+  if (format === 'callGraph') return data.kind !== 'callGraph';
   const wantsMethods = format === 'trail' || format === 'byClass';
   if (data.kind === 'table') {
     if (format === 'table' || format === 'text') return false;
@@ -212,6 +228,9 @@ const HOW_TO_SHOW: Partial<Record<AnswerFormat, string>> = {
   flameGraph:
     'as a flame graph with profile_in_jasper: profile code that exercises these, the way the ' +
     'question it came from is about',
+  callGraph:
+    'as a call graph with show_call_graph_in_jasper: the calls between these methods, or the ' +
+    'methods that call them or that they call, that help answer the question it came from',
 };
 
 /** What the assistant is told, in front of the user's request, to show `data` as `format`. */
@@ -253,6 +272,14 @@ export function answerMethods(data: AnswerData): {
       methods.push(m);
     }
     return { methods, notes };
+  }
+  if (data.kind === 'callGraph') {
+    const notes = new Map<string, MethodNote>();
+    for (const { method: m, note } of data.methods) {
+      if (note)
+        notes.set(methodNoteKey(m.className, m.isMeta, m.selector), { text: note, tip: note });
+    }
+    return { methods: data.methods.map((g) => g.method), notes };
   }
   if (data.kind === 'trail') {
     const notes = new Map<string, MethodNote>();
@@ -298,6 +325,20 @@ export function answerTable(data: AnswerData): { columns: string[]; rows: TableR
       rows: hotMethods(data).map((h) => ({
         cells: [h.name, share(h.self, data.samples), share(h.total, data.samples)],
         ...(h.method ? { opens: { kind: 'method' as const, method: h.method } } : {}),
+      })),
+    };
+  }
+  if (data.kind === 'callGraph') {
+    return {
+      columns: ['Caller', 'Calls', 'Note', 'In its code'],
+      rows: data.calls.map((c) => ({
+        cells: [
+          plainMethodName(data.methods[c.from].method),
+          plainMethodName(data.methods[c.to].method),
+          c.note ?? '',
+          c.found ? 'Yes' : 'Not found',
+        ],
+        opens: { kind: 'method', method: data.methods[c.from].method },
       })),
     };
   }
@@ -348,6 +389,15 @@ export function answerTable(data: AnswerData): { columns: string[]; rows: TableR
 /** The answer as steps to read in order: a list's methods become main steps, noted as they were. */
 export function answerSteps(data: AnswerData): FoundStep[] {
   if (data.kind === 'trail') return [...data.steps];
+  if (data.kind === 'callGraph') {
+    return callTree(data)
+      .filter((t) => !t.again)
+      .map((t) => ({
+        method: data.methods[t.at].method,
+        note: data.methods[t.at].note ?? '',
+        depth: Math.min(t.depth, 4),
+      }));
+  }
   const { methods, notes } = answerMethods(data);
   return methods.map((m) => ({
     method: m,
@@ -437,7 +487,17 @@ export interface TimelineChart {
   }[];
 }
 
-export type Chart = BarChart | LineChart | FlameChart | TimelineChart;
+/** A call graph: a box per method, an arrow from each caller to what it calls. */
+export interface CallGraphChart {
+  type: 'callGraph';
+  title: string;
+  subtitle?: string;
+  nodes: { name: string; note?: string; method: MethodSearchResult }[];
+  /** `found` is false where the caller's code does not send the callee's selector: drawn dashed. */
+  calls: { from: number; to: number; note?: string; found: boolean }[];
+}
+
+export type Chart = BarChart | LineChart | FlameChart | TimelineChart | CallGraphChart;
 
 /** A profile's methods, the busiest first, its blocks apart from their methods. `self` adds up a
  *  method's own samples on every path; `total` counts a sample once however deep it recursed. */
@@ -730,6 +790,19 @@ export function answerChart(data: AnswerData, format: AnswerFormat): Chart | und
   if (format === 'barChart') return answerBars(data);
   if (format === 'lineChart') return answerLine(data);
   if (format === 'timeline') return answerTimeline(data);
+  if (format === 'callGraph' && data.kind === 'callGraph') {
+    return {
+      type: 'callGraph',
+      title: data.title,
+      subtitle: data.subtitle,
+      nodes: data.methods.map((g) => ({
+        name: plainMethodName(g.method),
+        ...(g.note ? { note: g.note } : {}),
+        method: g.method,
+      })),
+      calls: data.calls.map((c) => ({ ...c })),
+    };
+  }
   if (format === 'flameGraph' && data.kind === 'profile') {
     return {
       type: 'flame',
@@ -795,6 +868,15 @@ export function answerText(data: AnswerData): string {
     });
   } else if (data.kind === 'table') {
     lines.push(...markdownTable(data.columns, data.rows));
+  } else if (data.kind === 'callGraph') {
+    for (const t of callTree(data)) {
+      const g = data.methods[t.at];
+      const unfound = t.call && !t.call.found ? " (not found in its caller's code)" : '';
+      const text = t.again
+        ? `${methodName(g.method)} (see above)`
+        : withNote(methodName(g.method), g.note) + unfound;
+      lines.push(`${'   '.repeat(t.depth)}- ${text}`);
+    }
   } else if (data.kind === 'trail') {
     data.steps.forEach((s, i) => {
       const indent = '   '.repeat(s.depth ?? 0);

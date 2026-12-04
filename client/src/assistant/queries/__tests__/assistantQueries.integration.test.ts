@@ -17,6 +17,7 @@ import { startingPoints } from '../startingPoints';
 import { checkExample } from '../checkExample';
 import { tableFromCode } from '../tableFromCode';
 import { cellTime } from '../../answerFormats';
+import { callGraphFromCalls } from '../callGraph';
 
 describe("the assistant's queries (integration)", () => {
   let gci: GciLibrary;
@@ -183,5 +184,34 @@ describe("the assistant's queries (integration)", () => {
 
     expect(ms).toBeDefined();
     expect(Math.abs(ms! - Date.now())).toBeLessThan(24 * 3600 * 1000);
+  });
+
+  it("checks each call of a call graph against the caller's compiled code", () => {
+    defineFixture();
+    const session = testActiveSession(gci, handle);
+    q.compileMethod(session, CLS, false, 'running', 'later\n\t^self perform: #step');
+    q.compileMethod(session, CLS, false, 'running', 'check: x\n\t^x == nil');
+
+    const { graph, unknown } = callGraphFromCalls(execute, [
+      { caller: `${CLS} class>>make`, callee: `${CLS}>>run` },
+      { caller: `${CLS}>>run`, callee: `${CLS}>>step` },
+      { caller: `${CLS}>>later`, callee: `${CLS}>>step` },
+      { caller: `${CLS}>>step`, callee: `${CLS}>>run` },
+      { caller: `${CLS}>>check:`, callee: 'Object>>==' },
+      { caller: `${CLS}>>run`, callee: `${CLS}>>noSuchMethod` },
+    ]);
+
+    const name = (i: number) => {
+      const m = graph.methods[i].method;
+      return `${m.className}${m.isMeta ? ' class' : ''}>>${m.selector}`;
+    };
+    expect(graph.calls.map((c) => [name(c.from), name(c.to), c.found])).toEqual([
+      [`${CLS} class>>make`, `${CLS}>>run`, true],
+      [`${CLS}>>run`, `${CLS}>>step`, true],
+      [`${CLS}>>later`, `${CLS}>>step`, true],
+      [`${CLS}>>step`, `${CLS}>>run`, false],
+      [`${CLS}>>check:`, 'Object>>==', true],
+    ]);
+    expect(unknown).toEqual([`${CLS}>>noSuchMethod`]);
   });
 });

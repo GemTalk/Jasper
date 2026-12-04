@@ -29,7 +29,12 @@ import { compareMethods } from './methodOrder';
 import { commitTransaction } from './queries/commitTransaction';
 import type { MethodSearchResult } from './queries/methodSearch';
 import { methodsFromCode } from './assistant/queries/methodsFromCode';
-import { MethodNote, startingPointNotes, startingPoints } from './assistant/queries/startingPoints';
+import {
+  MethodNote,
+  methodNoteKey,
+  startingPointNotes,
+  startingPoints,
+} from './assistant/queries/startingPoints';
 import { classesFromCode } from './assistant/queries/classesFromCode';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
 import { TABLE_ROW_LIMIT, tableFromCode } from './assistant/queries/tableFromCode';
@@ -39,6 +44,12 @@ import type { TableRow } from './assistant/answerFormats';
 import { checkExample } from './assistant/queries/checkExample';
 import { classMethodsCode } from './assistant/queries/classMethodsCode';
 import { FoundStep, matchTrail, trailMethods } from './assistant/queries/trail';
+import {
+  CALL_GRAPH_LIMIT,
+  CallGraph,
+  callGraphFromCalls,
+  parseMethodRef,
+} from './assistant/queries/callGraph';
 import type { ClassNameEntry } from './queries/getAllClassNames';
 
 /** More classes than this, and a class list with methods leaves out where reading starts. */
@@ -68,6 +79,8 @@ export interface McpUiHooks {
   showHierarchy(title: string, classes: ClassNameEntry[], chains: ClassChain[]): Promise<string>;
   /** The methods to read, in order, to see how something works, each with its note. */
   showTrail(title: string, steps: FoundStep[]): Promise<string>;
+  /** Methods and the calls between them as a graph, in a tab of its own. */
+  showCallGraph(title: string, subtitle: string | undefined, graph: CallGraph): Promise<string>;
   /** Rows under `columns`, sortable by each; with `chart`, a stacked bar chart, a line chart or a
    *  timeline in a tab of its own, laid out as `layout` says. */
   showTable(
@@ -1382,6 +1395,90 @@ export function registerMcpTools(
             (s) => `${s.className}${s.classSide ? ' class' : ''}>>${s.selector}`,
           );
           return `${shown} Left out, since no such method exists: ${names.join(', ')}.`;
+        })(),
+    );
+
+    const methodName = z
+      .string()
+      .min(1)
+      .describe('A method as Class>>selector, or Class class>>selector for a class-side one');
+    server.tool(
+      'show_call_graph_in_jasper',
+      'Show how methods call each other as a call graph in an editor tab of its own: a box per ' +
+        'method, an arrow from each caller to each method it calls, laid out from where the chains ' +
+        'start. Use it when the user asks about call chains: what calls a method, what a method ' +
+        'ends up calling, how one method reaches another, or which paths lead somewhere. Follow ' +
+        'the real sends (read the methods; use senders and implementors) and give each call once. ' +
+        "Jasper checks each call against the caller's compiled code: a call whose selector the " +
+        'caller does not send (a perform: of a computed Symbol, a guess) is drawn dashed and ' +
+        `named in the answer. At most ${CALL_GRAPH_LIMIT} methods. Afterwards reply with one or ` +
+        'two sentences; do not repeat the graph.',
+      {
+        title: z
+          .string()
+          .min(1)
+          .describe('What the graph shows, e.g. "How a commit reaches the log"'),
+        subtitle: z
+          .string()
+          .optional()
+          .describe('A few words on what the graph shows, under the title'),
+        calls: z
+          .array(
+            z.object({
+              caller: methodName,
+              callee: methodName,
+              note: z
+                .string()
+                .optional()
+                .describe('Why or when it makes this call, under 60 characters'),
+            }),
+          )
+          .min(1)
+          .max(120),
+        notes: z
+          .array(z.object({ method: methodName, note: z.string().min(1) }))
+          .optional()
+          .describe("A method's part in the chains, under 60 characters, for the ones worth one"),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const notes = new Map<string, string>();
+          for (const n of args.notes ?? []) {
+            const ref = parseMethodRef(n.method);
+            if (ref) notes.set(methodNoteKey(ref.className, ref.classSide, ref.selector), n.note);
+          }
+          const { graph, unknown, overLimit } = callGraphFromCalls(
+            (code) => executeString(session, code),
+            args.calls,
+            notes,
+          );
+          if (graph.calls.length === 0) {
+            return (
+              'No call joins two methods that exist, so nothing was shown.' +
+              (unknown.length ? ` Not methods: ${unknown.join(', ')}.` : '')
+            );
+          }
+          const said = [await ui.showCallGraph(args.title, args.subtitle, graph)];
+          if (unknown.length)
+            said.push(`Left out, since no such method exists: ${unknown.join(', ')}.`);
+          if (overLimit) {
+            said.push(`Only the first ${CALL_GRAPH_LIMIT} methods are placed.`);
+          }
+          const unfound = graph.calls.filter((c) => !c.found);
+          if (unfound.length) {
+            const name = (i: number) => {
+              const m = graph.methods[i].method;
+              return methodNoteKey(m.className, m.isMeta, m.selector);
+            };
+            said.push(
+              "Drawn dashed, since the caller's code does not send the selector: " +
+                unfound.map((c) => `${name(c.from)} -> ${name(c.to)}`).join(', ') +
+                '.',
+            );
+          }
+          return said.join(' ');
         })(),
     );
 

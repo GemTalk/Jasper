@@ -21,6 +21,7 @@ import {
   AnswerData,
   AnswerFormat,
   AnswerStore,
+  CHART_FORMATS,
   FORMAT_LABELS,
   answerKind,
   needsAssistant,
@@ -49,6 +50,7 @@ const GUI_TOOLS = [
   'mcp__jasper__show_line_chart_in_jasper',
   'mcp__jasper__show_timeline_in_jasper',
   'mcp__jasper__profile_in_jasper',
+  'mcp__jasper__show_call_graph_in_jasper',
   'mcp__jasper__show_class_in_explorer',
   'mcp__jasper__show_method_history_in_jasper',
   'mcp__jasper__show_configuration_in_jasper',
@@ -72,6 +74,7 @@ For any question about time or speed (how long something takes, how fast it is, 
 When the user asks how a method changed, who changed it or what it used to be, open its history with show_method_history_in_jasper.
 When the user asks about stone or gem configuration settings, open them with show_configuration_in_jasper, filtered to the ones the question is about.
 When the user asks how something works or where something happens, trace the real sends and show them with show_trail_in_search, titled for example "How an order is priced", one note per step.
+When the user asks about call chains (what calls a method, what it ends up calling, how one method reaches another), follow the real sends and show them with show_call_graph_in_jasper rather than drawing arrows in chat.
 Keep answers short. When you show Smalltalk, use fenced code blocks.`;
 
 export interface AssistantPanelDeps {
@@ -301,11 +304,7 @@ export class AssistantPanel {
         await vscode.commands.executeCommand(`${OMNI_VIEW_ID}.focus`);
         return;
       case 'revealResults': {
-        const isChart =
-          msg.format === 'barChart' ||
-          msg.format === 'lineChart' ||
-          msg.format === 'flameGraph' ||
-          msg.format === 'timeline';
+        const isChart = !!msg.format && CHART_FORMATS.includes(msg.format);
         if (msg.title && isChart && this.deps.revealChart(msg.title)) return;
         await vscode.commands.executeCommand(`${ASSISTANT_RESULTS_VIEW_ID}.focus`);
         if (msg.title) this.deps.selectAnswerTab(msg.title);

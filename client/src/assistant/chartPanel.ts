@@ -5,7 +5,7 @@ import { chartHtml } from './chartPage';
 import { ASK_ABOUT_COMMAND } from '../omniSearch/assistantResultsView';
 
 export interface ChartPanelDeps {
-  /** Open the class or method a bar, frame or event stands for. */
+  /** Open the class or method a bar, frame, event or call graph box stands for. */
   openRow(row: TableRow): Promise<void>;
   /** Open `code` in a new Workspace named `name`, saying it was profiled for `prompt`. */
   openWorkspace(name: string, code: string, prompt?: string): Promise<void>;
@@ -24,8 +24,8 @@ type Inbound =
   | { command: 'editPrompt' }
   | { command: 'markMenu'; action: 'copy' | 'ask'; kind: MarkKind; index: number };
 
-/** What a right-click landed on: a bar or point's row, a flame graph's frame, a timeline's event,
- *  or a timeline's lane. */
+/** What a right-click landed on: a bar or point's row, a flame graph's frame or a call graph's
+ *  method, a timeline's event, or a timeline's lane. */
 type MarkKind = 'row' | 'node' | 'event' | 'lane';
 
 interface OpenChart {
@@ -156,10 +156,15 @@ async function save(title: string, format: 'svg' | 'png', data: string): Promise
   await vscode.workspace.fs.writeFile(uri, bytes);
 }
 
-/** What the bar, frame or event at `index` opens, if anything: a line chart's points open nothing. */
+/** What the bar, frame, event or box at `index` opens, if anything: a line chart's points open
+ *  nothing. */
 function whatOpens(chart: Chart, index: number): TableRow['opens'] {
   if (chart.type === 'line') return undefined;
   if (chart.type === 'timeline') return chart.events[index]?.opens;
+  if (chart.type === 'callGraph') {
+    const method = chart.nodes[index]?.method;
+    return method ? { kind: 'method', method } : undefined;
+  }
   if (chart.type === 'flame') {
     const method = chart.nodes[index]?.method;
     return method ? { kind: 'method', method } : undefined;
@@ -182,7 +187,9 @@ export function markName(chart: Chart, kind: MarkKind, index: number): string | 
     const row = chart.rows[index];
     return row && (methodName(row.opens) ?? row.label);
   }
-  if (kind === 'node' && chart.type === 'flame') return chart.nodes[index]?.name;
+  if (kind === 'node' && (chart.type === 'flame' || chart.type === 'callGraph')) {
+    return chart.nodes[index]?.name;
+  }
   if (kind === 'event' && chart.type === 'timeline') {
     const e = chart.events[index];
     return e && (methodName(e.opens) ?? chart.lanes[e.lane]);
@@ -210,6 +217,14 @@ function askAboutMark(entry: OpenChart, kind: MarkKind, index: number, name: str
       `${n.total} of the run's ${chart.samples} samples (${chart.ms} ms) were in it or what it ` +
         `called, ${n.self} in it alone`,
     );
+  } else if (kind === 'node' && chart.type === 'callGraph') {
+    const n = chart.nodes[index];
+    const names = (ends: number[]) => ends.map((i) => chart.nodes[i].name).join(', ');
+    const callers = chart.calls.filter((c) => c.to === index && c.from !== index);
+    const callees = chart.calls.filter((c) => c.from === index && c.to !== index);
+    if (n.note) facts.push(`the note "${n.note}"`);
+    if (callers.length) facts.push(`it is called by ${names(callers.map((c) => c.from))}`);
+    if (callees.length) facts.push(`it calls ${names(callees.map((c) => c.to))}`);
   } else if (kind === 'event' && chart.type === 'timeline') {
     const e = chart.events[index];
     facts.push(`${chart.laneColumn}: ${chart.lanes[e.lane]}`, `Event: ${e.label}`);

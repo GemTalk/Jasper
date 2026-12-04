@@ -4034,6 +4034,17 @@ export function activate(context: vscode.ExtensionContext) {
           return `Showing ${what} ${inTab}.`;
         }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
       },
+      showCallGraph: async (title, subtitle, graph) => {
+        const data: AnswerData = { kind: 'callGraph', title, subtitle, ...graph };
+        answers.remember(data, heldDisplay.question);
+        const inTab = `in an editor tab titled "${title}"`;
+        const what = `a call graph of ${graph.methods.length} methods and ${graph.calls.length} calls`;
+        return await heldDisplay.show(async () => {
+          const chart = answerChart(data, 'callGraph');
+          if (chart) charts.show(chart, chartSource(), heldDisplay.question);
+          return `Showing ${what} ${inTab}.`;
+        }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
+      },
       showClass: async (className, dictName) => {
         const where = `${className} in the GemStone Explorer, with its definition open`;
         return await heldDisplay.show(async () => {

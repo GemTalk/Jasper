@@ -15,8 +15,8 @@ export function chartHtml(): string {
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <style>
     body { margin: 0; padding: 16px 20px; background: var(--vscode-editor-background); color: var(--vscode-foreground); font-family: var(--vscode-font-family); font-size: 13px; }
-    #barTools, #lineTools, #flameTools { display: inline-flex; align-items: center; gap: 12px; }
-    #barTools[hidden], #lineTools[hidden], #flameTools[hidden] { display: none; }
+    #barTools, #lineTools, #flameTools, #graphTools { display: inline-flex; align-items: center; gap: 12px; }
+    #barTools[hidden], #lineTools[hidden], #flameTools[hidden], #graphTools[hidden] { display: none; }
     #toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px; }
     .seg { display: inline-flex; border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); border-radius: 4px; overflow: hidden; }
     .seg button, #toolbar > button { background: transparent; color: inherit; border: none; padding: 3px 10px; font: inherit; cursor: pointer; }
@@ -35,11 +35,17 @@ export function chartHtml(): string {
     #promptText { margin: 0; padding: 8px 12px; max-height: 16em; overflow: auto; white-space: pre-wrap; border-top: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); font: inherit; user-select: text; }
     #toolbar > button[aria-pressed="true"] { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
     #plot { width: 100%; overflow-x: auto; }
+    /* A call graph can outgrow the tab both ways: the graph scrolls within the tab, so both its
+       scroll bars stay at the tab's edges, rather than the sideways one at the graph's foot. */
+    html.fill-tab body { display: flex; flex-direction: column; height: 100vh; box-sizing: border-box; }
+    html.fill-tab #plot { flex: 1 1 auto; min-height: 0; overflow: auto; }
+    #plot svg.grab { cursor: grab; }
+    #plot svg.grabbing, #plot svg.grabbing .method { cursor: grabbing; }
     #plot svg { display: block; }
     #plot .opens { cursor: pointer; }
     #plot .legend-item { cursor: pointer; }
     #plot .crosshair { cursor: crosshair; }
-    #plot .frame, #plot .crumb { cursor: pointer; }
+    #plot .frame, #plot .crumb, #plot .method { cursor: pointer; }
     #report { margin: 0; padding: 10px 12px; overflow: auto; font-family: var(--vscode-editor-font-family, monospace); font-size: var(--vscode-editor-font-size, 12px); background: var(--vscode-textCodeBlock-background, transparent); border-radius: 4px; user-select: text; }
     #growTools[hidden], #saveSvg[hidden], #savePng[hidden], #codeBox[hidden] { display: none; }
     #codeBox { margin: 0 0 12px; border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); border-radius: 4px; }
@@ -60,6 +66,7 @@ export function chartHtml(): string {
     #menu button { display: block; width: 100%; text-align: left; background: none; border: none; color: inherit; font: inherit; padding: 4px 14px; cursor: pointer; }
     #menu button:hover { background: var(--vscode-menu-selectionBackground, var(--vscode-list-hoverBackground)); color: var(--vscode-menu-selectionForeground, inherit); }
     .tip-hint { margin-top: 4px; color: var(--vscode-descriptionForeground); }
+    .tip-note { margin-top: 2px; }
   </style>
 </head>
 <body>
@@ -88,6 +95,12 @@ export function chartHtml(): string {
       <span class="seg" id="growTools" role="group" aria-label="Which way the graph grows">
         <button type="button" data-grow="down" title="The run at the top, what it calls below it, read like a call stack">Top down</button>
         <button type="button" data-grow="up" title="The run at the bottom, what it calls above it, as a classic flame graph">Bottom up</button>
+      </span>
+    </span>
+    <span id="graphTools" hidden>
+      <span class="seg" role="group" aria-label="Which way the call graph is laid out">
+        <button type="button" data-graphdir="across" title="Each caller left of what it calls">Left to right</button>
+        <button type="button" data-graphdir="down" title="Each caller above what it calls, read like a call stack">Top down</button>
       </span>
     </span>
     <span class="spacer"></span>

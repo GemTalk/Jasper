@@ -33,6 +33,7 @@ describe("the assistant's display tools on the stone (integration)", () => {
       showTrail: vi.fn(async () => 'shown'),
       showTable: vi.fn(async () => 'shown'),
       showProfile: vi.fn(async () => 'shown'),
+      showCallGraph: vi.fn(async () => 'shown'),
       showClass: vi.fn(async () => 'shown'),
       showMethodHistory: vi.fn(async () => 'shown'),
       showConfiguration: vi.fn(async () => 'shown'),

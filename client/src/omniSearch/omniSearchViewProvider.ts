@@ -675,6 +675,7 @@ export function answerResults(
     case 'lineChart':
     case 'flameGraph':
     case 'timeline':
+    case 'callGraph':
     case 'historyPanel':
     case 'configPanel':
       // A chart opens in a chart tab of its own (see chartPanel.ts), and a panel in its own panel;
