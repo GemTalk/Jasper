@@ -58,9 +58,9 @@ describe('the formats an answer is offered in', () => {
     const counts = Object.values(ordinary).map((m) => m.suggested.length + m.more.length);
     const menu = formatMenu();
 
-    expect(new Set(counts)).toEqual(new Set([11]));
+    expect(new Set(counts)).toEqual(new Set([12]));
     expect([methodHistory, configuration].map((m) => m.suggested.length + m.more.length)).toEqual([
-      12, 12,
+      13, 13,
     ]);
     expect(menu.methods.more.map((f) => f.label)).toEqual([
       'Steps',
@@ -70,6 +70,7 @@ describe('the formats an answer is offered in', () => {
       'Flame Graph',
       'Timeline',
       'Call Graph',
+      'Proposed Changes',
     ]);
   });
 });
@@ -809,5 +810,66 @@ describe('a call graph', () => {
 
     expect(found.map((m) => m.selector)).toEqual(['total', 'price', '*']);
     expect(notes?.get('Order>>total')?.text).toBe('sums the lines');
+  });
+});
+
+describe('proposed changes', () => {
+  const changes: AnswerData = {
+    kind: 'changes',
+    title: 'Fix rounding',
+    reason: 'Totals were cut, not rounded.',
+    changes: [
+      {
+        kind: 'method',
+        className: 'Order',
+        isMeta: false,
+        dictName: 'UserGlobals',
+        selector: 'total',
+        category: 'accessing',
+        oldSource: 'total\n\t^x',
+        newSource: 'total\n\t^x rounded',
+        why: 'rounds',
+      },
+      {
+        kind: 'deleteMethod',
+        className: 'Order',
+        isMeta: true,
+        dictName: 'UserGlobals',
+        selector: 'old',
+        oldSource: 'old',
+      },
+    ],
+  };
+
+  it('open as their tab first, then as a table or text, and only Jasper draws the tab', () => {
+    expect(formatMenu().changes.suggested.map((f) => f.id)).toEqual(['changes', 'table', 'text']);
+    expect(needsAssistant(changes, 'changes')).toBe(false);
+    expect(needsAssistant(methods, 'changes')).toBe(true);
+  });
+
+  it('list a row per change saying what it does, opening a method that is there now', () => {
+    const { rows } = answerTable(changes);
+
+    expect(rows.map((r) => r.cells)).toEqual([
+      ['Order>>total', 'changed', 'rounds'],
+      ['Order class>>old', 'delete', ''],
+    ]);
+    expect(rows[0].opens?.kind).toBe('method');
+    expect(rows[1].opens).toBeUndefined();
+  });
+
+  it('write each change in chat with its new source, after the reason', () => {
+    expect(answerText(changes).split('\n').slice(2)).toEqual([
+      'Totals were cut, not rounded.',
+      '',
+      '**changed:** `Order>>total` — rounds',
+      '```smalltalk',
+      'total',
+      '\t^x rounded',
+      '```',
+      '',
+      '**delete:** `Order class>>old`',
+      '',
+    ]);
   });
 });

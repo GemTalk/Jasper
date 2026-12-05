@@ -18,6 +18,13 @@ import { checkExample } from '../checkExample';
 import { tableFromCode } from '../tableFromCode';
 import { cellTime } from '../../answerFormats';
 import { callGraphFromCalls } from '../callGraph';
+import {
+  classOop,
+  copyMethodsForward,
+  currentSources,
+  readProposal,
+  rereadProposal,
+} from '../proposalSources';
 
 describe("the assistant's queries (integration)", () => {
   let gci: GciLibrary;
@@ -213,5 +220,152 @@ describe("the assistant's queries (integration)", () => {
       [`${CLS}>>check:`, 'Object>>==', true],
     ]);
     expect(unknown).toEqual([`${CLS}>>noSuchMethod`]);
+  });
+
+  it('reads what a proposed change would replace: a method, a missing one, and a definition', () => {
+    defineFixture();
+
+    const [run, missing, noClass, definition] = currentSources(execute, [
+      { kind: 'method', className: CLS, isMeta: false, selector: 'run' },
+      { kind: 'method', className: CLS, isMeta: true, selector: 'nothingHere' },
+      { kind: 'method', className: 'NoSuchClassAnywhere', isMeta: false, selector: 'x' },
+      { kind: 'classDefinition', className: CLS },
+    ]);
+
+    expect(run).toEqual({
+      classFound: true,
+      found: true,
+      dictName: 'UserGlobals',
+      category: 'running',
+      source: 'run\n\t^self step',
+    });
+    expect([missing.classFound, missing.found, missing.source]).toEqual([true, false, '']);
+    expect([noClass.classFound, noClass.found]).toEqual([false, false]);
+    expect(definition.found).toBe(true);
+    expect(definition.source).toContain(`subclass: '${CLS}'`);
+  });
+
+  it('copies every method forward when a definition makes a new version of a class', () => {
+    const session = testActiveSession(gci, handle);
+    const define = (ivars: string) =>
+      q.compileClassDefinition(
+        session,
+        `Object subclass: '${CLS}' instVarNames: #(${ivars}) classVars: #() ` +
+          'classInstVars: #() poolDictionaries: #() inDictionary: UserGlobals',
+      );
+    const selectors = (side: string) =>
+      execute(`(${CLS}${side} selectors asSortedCollection: [:a :b | a <= b]) asArray printString`);
+    define('x');
+    q.compileMethod(session, CLS, false, 'accessing', 'x\n\t^x');
+    q.compileMethod(session, CLS, false, 'running', 'run\n\t^3');
+    q.compileMethod(session, CLS, true, 'instance creation', 'make\n\t^self new');
+    const before = classOop(execute, CLS);
+
+    define('x y');
+    const result = copyMethodsForward(execute, CLS, undefined, before);
+
+    expect(result).toEqual({ copied: 3, failed: [], subclasses: [] });
+    expect(selectors('')).toBe("anArray( #'run', #'x')");
+    expect(selectors(' class')).toBe("anArray( #'make')");
+    expect(execute(`(${CLS} categoryOfSelector: #x) asString`)).toBe('accessing');
+  });
+
+  it('names the methods a new shape cannot compile, and keeps every other one', () => {
+    const session = testActiveSession(gci, handle);
+    const define = (ivars: string) =>
+      q.compileClassDefinition(
+        session,
+        `Object subclass: '${CLS}' instVarNames: #(${ivars}) classVars: #() ` +
+          'classInstVars: #() poolDictionaries: #() inDictionary: UserGlobals',
+      );
+    define('x');
+    q.compileMethod(session, CLS, false, 'accessing', 'x\n\t^x');
+    q.compileMethod(session, CLS, false, 'running', 'run\n\t^3');
+    const before = classOop(execute, CLS);
+
+    define('');
+    const result = copyMethodsForward(execute, CLS, undefined, before);
+
+    expect(result).toEqual({ copied: 1, failed: [`${CLS}>>x`], subclasses: [] });
+    expect(execute(`(${CLS} includesSelector: #run) printString`)).toBe('true');
+  });
+
+  it('names the subclasses a new version leaves descending from the old one', () => {
+    const session = testActiveSession(gci, handle);
+    const define = (ivars: string) =>
+      q.compileClassDefinition(
+        session,
+        `Object subclass: '${CLS}' instVarNames: #(${ivars}) classVars: #() ` +
+          'classInstVars: #() poolDictionaries: #() inDictionary: UserGlobals',
+      );
+    define('x');
+    q.compileClassDefinition(
+      session,
+      `${CLS} subclass: '${CLS}Sub' instVarNames: #() classVars: #() ` +
+        'classInstVars: #() poolDictionaries: #() inDictionary: UserGlobals',
+    );
+    const before = classOop(execute, CLS);
+
+    define('x y');
+
+    expect(copyMethodsForward(execute, CLS, undefined, before).subclasses).toEqual([`${CLS}Sub`]);
+  });
+
+  it('copies nothing when a definition kept the same class', () => {
+    defineFixture();
+    const before = classOop(execute, CLS);
+    defineFixture();
+
+    expect(copyMethodsForward(execute, CLS, undefined, before)).toEqual({
+      copied: 0,
+      failed: [],
+      subclasses: [],
+    });
+  });
+
+  it('reads a proposal against the stone: changed, new and deleted methods, and a new class', () => {
+    defineFixture();
+    const NEW = `${CLS}Added`;
+
+    const { proposal, problems } = readProposal(execute, 'Rework', undefined, [
+      { kind: 'method', className: CLS, source: 'run\n\t^self step + 1' },
+      { kind: 'method', className: CLS, category: 'extra', source: 'twice\n\t^2' },
+      { kind: 'deleteMethod', className: CLS, selector: 'step' },
+      {
+        kind: 'classDefinition',
+        definition:
+          `Object subclass: '${NEW}' instVarNames: #() classVars: #() classInstVars: #() ` +
+          'poolDictionaries: #() inDictionary: UserGlobals',
+      },
+      { kind: 'method', className: NEW, source: 'hello\n\t^1' },
+      { kind: 'deleteMethod', className: CLS, selector: 'neverThere' },
+    ]);
+
+    expect(
+      proposal.changes.map((c) => [
+        c.kind,
+        c.className,
+        c.dictName,
+        c.kind === 'method' ? c.category : '',
+        c.oldSource,
+      ]),
+    ).toEqual([
+      ['method', CLS, 'UserGlobals', 'running', 'run\n\t^self step'],
+      ['method', CLS, 'UserGlobals', 'extra', ''],
+      ['deleteMethod', CLS, 'UserGlobals', '', 'step\n\t^1'],
+      ['classDefinition', NEW, 'UserGlobals', '', ''],
+      ['method', NEW, 'UserGlobals', 'as yet unclassified', ''],
+    ]);
+    expect(problems).toEqual([`the deletion of ${CLS}>>neverThere, which does not exist`]);
+  });
+
+  it('reads a proposal again against the stone as it is after a change landed', () => {
+    defineFixture();
+    const { proposal } = readProposal(execute, 'Rework', undefined, [
+      { kind: 'method', className: CLS, source: 'run\n\t^7' },
+    ]);
+    q.compileMethod(testActiveSession(gci, handle), CLS, false, 'running', 'run\n\t^7');
+
+    expect(rereadProposal(execute, proposal).changes[0].oldSource).toBe('run\n\t^7');
   });
 });

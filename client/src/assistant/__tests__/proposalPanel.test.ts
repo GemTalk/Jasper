@@ -1,0 +1,116 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
+
+import * as vscode from 'vscode';
+import { APPLY_PROPOSED_CHANGE_COMMAND, ProposalPanels, proposalHtml } from '../proposalPanel';
+import type { ApplyDeps, Proposal, ProposedChange } from '../proposedChanges';
+
+const change = (selector: string, oldSource: string, newSource: string): ProposedChange => ({
+  kind: 'method',
+  className: 'Order',
+  isMeta: false,
+  dictName: 'UserGlobals',
+  selector,
+  category: 'accessing',
+  oldSource,
+  newSource,
+});
+const proposal: Proposal = {
+  title: 'Fix rounding',
+  reason: 'Totals were cut, not rounded.',
+  changes: [change('total', 'total\n\t^x', 'total\n\t^x rounded'), change('tax', '', 'tax\n\t^0')],
+};
+
+function lastPanel() {
+  const panel = vi.mocked(vscode.window.createWebviewPanel).mock.results.at(-1)!.value;
+  const send = vi.mocked(panel.webview.onDidReceiveMessage).mock.calls[0][0] as (
+    m: Record<string, unknown>,
+  ) => Promise<void>;
+  return { panel, send };
+}
+
+describe('the proposed changes tab', () => {
+  let deps: ApplyDeps;
+  let panels: ProposalPanels;
+  let reread: ReturnType<typeof vi.fn<(p: Proposal) => Promise<Proposal>>>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (vscode.workspace as unknown as { textDocuments: unknown[] }).textDocuments = [];
+    deps = { currentSource: vi.fn(async (c) => c.oldSource), apply: vi.fn(async () => {}) };
+    reread = vi.fn(async (p: Proposal) => ({
+      ...p,
+      changes: p.changes.map((c) => ({
+        ...c,
+        oldSource: c.kind === 'deleteMethod' ? '' : c.newSource,
+      })),
+    }));
+    panels = new ProposalPanels({ applyDeps: () => deps, reread });
+    panels.register({ subscriptions: [] } as unknown as vscode.ExtensionContext);
+  });
+
+  it("draws the refactorings' preview: the title, the reason, a card per change with Open diff", () => {
+    const html = proposalHtml(proposal);
+
+    expect(html).toContain('Fix rounding');
+    expect(html).toContain('Totals were cut, not rounded.');
+    expect(html.match(/<li class="change"/g)).toHaveLength(2);
+    expect(html.match(/class="open-diff/g)).toHaveLength(2);
+    expect(html).toContain('new method');
+  });
+
+  it('applies the ticked changes and closes once nothing is left to apply', async () => {
+    panels.show(proposal);
+    const { panel, send } = lastPanel();
+
+    await send({ command: 'apply', ids: ['1'] });
+
+    expect(
+      vi.mocked(deps.apply).mock.calls.map(([c]) => (c as { selector: string }).selector),
+    ).toEqual(['tax']);
+    expect(vscode.window.showInformationMessage).toHaveBeenCalledWith('Applied the change.');
+    expect(panel.dispose).toHaveBeenCalled();
+  });
+
+  it('opens a change in the diff editor, the stone on the left and the proposal on the right', async () => {
+    panels.show(proposal);
+
+    await lastPanel().send({ command: 'openDiff', id: '0' });
+
+    const [command, left, right, title] = vi
+      .mocked(vscode.commands.executeCommand)
+      .mock.calls.at(-1)!;
+    expect(command).toBe('vscode.diff');
+    expect(new TextDecoder().decode(panels.readFile(left as vscode.Uri))).toBe('total\n\t^x');
+    expect(new TextDecoder().decode(panels.readFile(right as vscode.Uri))).toBe(
+      'total\n\t^x rounded',
+    );
+    expect(title).toBe('Order>>total: in the stone ⇄ proposed');
+  });
+
+  it("applies one change from its diff editor's title bar, with the text as edited there", async () => {
+    panels.show(proposal);
+    await lastPanel().send({ command: 'openDiff', id: '0' });
+    const right = vi.mocked(vscode.commands.executeCommand).mock.calls.at(-1)![2] as vscode.Uri;
+    (vscode.workspace as unknown as { textDocuments: unknown[] }).textDocuments = [
+      { uri: right, getText: () => 'total\n\t^x roundTo: 0.01' },
+    ];
+    const apply = vi
+      .mocked(vscode.commands.registerCommand)
+      .mock.calls.find(([id]) => id === APPLY_PROPOSED_CHANGE_COMMAND)![1] as (
+      uri: vscode.Uri,
+    ) => Promise<void>;
+
+    await apply(right);
+
+    expect(vi.mocked(deps.apply).mock.calls).toEqual([
+      [proposal.changes[0], 'total\n\t^x roundTo: 0.01'],
+    ]);
+  });
+
+  it("keeps the stone's side of a diff read-only", () => {
+    const uri = vscode.Uri.parse('jasper-proposal:/Fix%20rounding/0/current/Order.st');
+
+    expect(() => panels.writeFile(uri, new Uint8Array())).toThrow();
+  });
+});

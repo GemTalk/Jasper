@@ -5,6 +5,7 @@ import type { FoundStep } from './queries/trail';
 import { ClassChain, hierarchyTree } from './queries/hierarchy';
 import { Profile, ProfileNode, profileNodeName } from './queries/profileFromCode';
 import { CallGraph, callTree } from './queries/callGraph';
+import { Proposal, changeAction, changeName, changeNewSource } from './proposedChanges';
 
 /** What one of the Jasper Assistant's list tools found, kept so it can be shown again another way. */
 export type AnswerData =
@@ -26,6 +27,7 @@ export type AnswerData =
     }
   | { kind: 'trail'; title: string; steps: readonly FoundStep[] }
   | ({ kind: 'callGraph'; title: string; subtitle?: string } & CallGraph)
+  | ({ kind: 'changes' } & Proposal)
   | ({ kind: 'profile'; title: string; subtitle?: string; code?: string } & Profile)
   | {
       kind: 'table';
@@ -72,6 +74,7 @@ export type AnswerFormat =
   | 'flameGraph'
   | 'timeline'
   | 'callGraph'
+  | 'changes'
   | 'historyPanel'
   | 'configPanel'
   | 'text';
@@ -87,6 +90,7 @@ export const FORMAT_LABELS: Record<AnswerFormat, string> = {
   flameGraph: 'Flame Graph',
   timeline: 'Timeline',
   callGraph: 'Call Graph',
+  changes: 'Proposed Changes',
   historyPanel: 'Method History',
   configPanel: 'Configuration',
   text: 'Text in Chat',
@@ -132,6 +136,7 @@ export type AnswerKind =
   | 'timeline'
   | 'profile'
   | 'callGraph'
+  | 'changes'
   | 'methodHistory'
   | 'configuration';
 
@@ -161,6 +166,7 @@ export const SUGGESTED_FORMATS: Record<AnswerKind, AnswerFormat[]> = {
   timeline: ['timeline', 'table', 'text'],
   profile: ['flameGraph', 'table', 'barChart', 'text'],
   callGraph: ['callGraph', 'trail', 'table', 'text'],
+  changes: ['changes', 'table', 'text'],
   methodHistory: ['historyPanel', 'text', 'table'],
   configuration: ['configPanel', 'table', 'text'],
 };
@@ -199,6 +205,7 @@ export function needsAssistant(data: AnswerData, format: AnswerFormat): boolean 
   if (format === 'timeline') return answerTimeline(data) === undefined;
   if (format === 'flameGraph') return data.kind !== 'profile';
   if (format === 'callGraph') return data.kind !== 'callGraph';
+  if (format === 'changes') return data.kind !== 'changes';
   const wantsMethods = format === 'trail' || format === 'byClass';
   if (data.kind === 'table') {
     if (format === 'table' || format === 'text') return false;
@@ -228,6 +235,9 @@ const HOW_TO_SHOW: Partial<Record<AnswerFormat, string>> = {
   flameGraph:
     'as a flame graph with profile_in_jasper: profile code that exercises these, the way the ' +
     'question it came from is about',
+  changes:
+    'as proposed changes with propose_changes_in_jasper: the changes to these that the question ' +
+    'it came from calls for, for the user to review and apply',
   callGraph:
     'as a call graph with show_call_graph_in_jasper: the calls between these methods, or the ' +
     'methods that call them or that they call, that help answer the question it came from',
@@ -270,6 +280,24 @@ export function answerMethods(data: AnswerData): {
       const text = `${percent(hot.self, data.samples)} self, ${percent(hot.total, data.samples)} total`;
       notes.set(key, { text, tip: text });
       methods.push(m);
+    }
+    return { methods, notes };
+  }
+  if (data.kind === 'changes') {
+    const notes = new Map<string, MethodNote>();
+    const methods: MethodSearchResult[] = [];
+    for (const c of data.changes) {
+      if (c.kind === 'classDefinition') continue;
+      const text = c.why ?? changeAction(c);
+      notes.set(methodNoteKey(c.className, c.isMeta, c.selector), { text, tip: text });
+      methods.push({
+        dictName: c.dictName,
+        className: c.className,
+        isMeta: c.isMeta,
+        selector: c.selector,
+        category: c.kind === 'method' ? c.category : '',
+        environmentId: 0,
+      });
     }
     return { methods, notes };
   }
@@ -325,6 +353,37 @@ export function answerTable(data: AnswerData): { columns: string[]; rows: TableR
       rows: hotMethods(data).map((h) => ({
         cells: [h.name, share(h.self, data.samples), share(h.total, data.samples)],
         ...(h.method ? { opens: { kind: 'method' as const, method: h.method } } : {}),
+      })),
+    };
+  }
+  if (data.kind === 'changes') {
+    return {
+      columns: ['Change', 'Action', 'Why'],
+      rows: data.changes.map((c) => ({
+        cells: [changeName(c), changeAction(c), c.why ?? ''],
+        // A method opens as the stone has it, so one not yet there, or deleted, opens nothing.
+        ...(c.kind === 'classDefinition'
+          ? {
+              opens: {
+                kind: 'class' as const,
+                entry: { dictIndex: 0, dictName: c.dictName, className: c.className },
+              },
+            }
+          : c.kind === 'method' && c.oldSource
+            ? {
+                opens: {
+                  kind: 'method' as const,
+                  method: {
+                    dictName: c.dictName,
+                    className: c.className,
+                    isMeta: c.isMeta,
+                    selector: c.selector,
+                    category: c.category,
+                    environmentId: 0,
+                  },
+                },
+              }
+            : {}),
       })),
     };
   }
@@ -868,6 +927,15 @@ export function answerText(data: AnswerData): string {
     });
   } else if (data.kind === 'table') {
     lines.push(...markdownTable(data.columns, data.rows));
+  } else if (data.kind === 'changes') {
+    if (data.reason) lines.push(data.reason, '');
+    for (const c of data.changes) {
+      const name = c.kind === 'classDefinition' ? changeName(c) : `\`${changeName(c)}\``;
+      lines.push(`**${changeAction(c)}:** ${withNote(name, c.why)}`);
+      const source = changeNewSource(c);
+      if (source) lines.push('```smalltalk', source, '```');
+      lines.push('');
+    }
   } else if (data.kind === 'callGraph') {
     for (const t of callTree(data)) {
       const g = data.methods[t.at];

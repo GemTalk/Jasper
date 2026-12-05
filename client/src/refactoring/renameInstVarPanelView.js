@@ -1,6 +1,7 @@
 /**
  * Webview-side behavior for the rename-instance-variable preview panel
- * (renameInstVarPanel.ts).
+ * (renameInstVarPanel.ts), the rename-method panel, and the Jasper Assistant's
+ * proposed changes (assistant/proposalPanel.ts), which share its page.
  *
  * Like listFilter.js / methodListView.js / debuggerView.js, this is read at
  * runtime via fs.readFileSync and injected into the webview as a <script> tag —
@@ -92,8 +93,8 @@
       const head = li.querySelector('.change-head');
       if (!head) return;
       head.addEventListener('click', function (event) {
-        if (event.target && event.target.classList && event.target.classList.contains('sel'))
-          return;
+        const cls = event.target && event.target.classList;
+        if (cls && (cls.contains('sel') || cls.contains('open-diff'))) return;
         setExpanded(li, !isExpanded(li));
         syncToggleAll();
       });
@@ -128,6 +129,15 @@
         showSkippedBtn.setAttribute('aria-expanded', String(!hidden));
       });
     }
+
+    // Optional (the Jasper Assistant's proposed changes only): a change's "Open diff" asks the
+    // host to open it in VS Code's diff editor. Panels that render no such button are unaffected.
+    doc.querySelectorAll('li.change .open-diff').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const li = btn.closest('li.change');
+        if (li) vscode.postMessage({ command: 'openDiff', id: li.getAttribute('data-id') });
+      });
+    });
 
     if (applyBtn) {
       applyBtn.addEventListener('click', function () {

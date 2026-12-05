@@ -51,6 +51,7 @@ const GUI_TOOLS = [
   'mcp__jasper__show_timeline_in_jasper',
   'mcp__jasper__profile_in_jasper',
   'mcp__jasper__show_call_graph_in_jasper',
+  'mcp__jasper__propose_changes_in_jasper',
   'mcp__jasper__show_class_in_explorer',
   'mcp__jasper__show_method_history_in_jasper',
   'mcp__jasper__show_configuration_in_jasper',
@@ -75,6 +76,7 @@ When the user asks how a method changed, who changed it or what it used to be, o
 When the user asks about stone or gem configuration settings, open them with show_configuration_in_jasper, filtered to the ones the question is about.
 When the user asks how something works or where something happens, trace the real sends and show them with show_trail_in_search, titled for example "How an order is priced", one note per step.
 When the user asks about call chains (what calls a method, what it ends up calling, how one method reaches another), follow the real sends and show them with show_call_graph_in_jasper rather than drawing arrows in chat.
+When you propose a fix or any change to existing code, show it with propose_changes_in_jasper so the user can review the diffs and apply them, rather than compiling it yourself or pasting it in chat, unless the user asked you to make the change.
 Keep answers short. When you show Smalltalk, use fenced code blocks.`;
 
 export interface AssistantPanelDeps {
@@ -304,7 +306,9 @@ export class AssistantPanel {
         await vscode.commands.executeCommand(`${OMNI_VIEW_ID}.focus`);
         return;
       case 'revealResults': {
-        const isChart = !!msg.format && CHART_FORMATS.includes(msg.format);
+        // A chart, and proposed changes, open in an editor tab of their own.
+        const isChart =
+          !!msg.format && (CHART_FORMATS.includes(msg.format) || msg.format === 'changes');
         if (msg.title && isChart && this.deps.revealChart(msg.title)) return;
         await vscode.commands.executeCommand(`${ASSISTANT_RESULTS_VIEW_ID}.focus`);
         if (msg.title) this.deps.selectAnswerTab(msg.title);

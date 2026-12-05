@@ -206,6 +206,9 @@ import {
 import { methodHistoryLines, readMethodHistory } from './methodHistory/readMethodHistory';
 import { gemConfiguration, stoneConfiguration } from './configuration/queries/configurationReport';
 import { ChartPanels } from './assistant/chartPanel';
+import { ProposalPanels } from './assistant/proposalPanel';
+import { proposalApplyDeps } from './assistant/proposalApply';
+import { rereadProposal } from './assistant/queries/proposalSources';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
 import { openScratchNotebook } from './scratchNotebook';
 import {
@@ -3859,6 +3862,16 @@ export function activate(context: vscode.ExtensionContext) {
         ),
       editPrompt: (prompt) => AssistantPanel.draft(assistantDeps(), prompt),
     });
+    const selectedSession = () => {
+      const session = sessionManager.getSelectedSession();
+      if (!session) throw new Error('Log in to GemStone to apply the changes.');
+      return session;
+    };
+    const proposals = new ProposalPanels({
+      applyDeps: () => proposalApplyDeps(selectedSession()),
+      reread: async (p) => rereadProposal(queries.defaultQueryExecutorUsing(selectedSession()), p),
+    });
+    proposals.register(context);
     const openMethodHistoryPanel = async (
       className: string,
       selector: string,
@@ -3908,7 +3921,7 @@ export function activate(context: vscode.ExtensionContext) {
       heldDisplay,
       answers,
       selectAnswerTab: (title) => void omniSearch.selectAnswerTab(title),
-      revealChart: (title) => charts.reveal(title),
+      revealChart: (title) => charts.reveal(title) || proposals.reveal(title),
       showAnswerAs: async (data, format) => {
         const prompt = answers.promptFor(data.title);
         const panel = data.kind === 'table' ? data.panel : undefined;
@@ -3923,6 +3936,11 @@ export function activate(context: vscode.ExtensionContext) {
         }
         if (format === 'configPanel' && panel?.kind === 'configuration') {
           return await openConfigurationPanel(panel.filter);
+        }
+        if (format === 'changes' && data.kind === 'changes') {
+          return proposals.show(
+            rereadProposal(queries.defaultQueryExecutorUsing(selectedSession()), data),
+          );
         }
         const chart = answerChart(data, format);
         if (chart) return charts.show(chart, chartSource(), prompt);
@@ -4033,6 +4051,17 @@ export function activate(context: vscode.ExtensionContext) {
           if (chart) charts.show(chart, chartSource(), heldDisplay.question);
           return `Showing ${what} ${inTab}.`;
         }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
+      },
+      showProposal: async (proposal) => {
+        const data: AnswerData = { kind: 'changes', ...proposal };
+        answers.remember(data, heldDisplay.question);
+        const n = proposal.changes.length;
+        const what = `${n} proposed ${n === 1 ? 'change' : 'changes'}`;
+        const inTab = `in an editor tab titled "${proposal.title}", for the user to review and apply`;
+        return await heldDisplay.show(async () => {
+          proposals.show(proposal);
+          return `Showing ${what} ${inTab}. Nothing has been compiled.`;
+        }, `Will show ${what} ${inTab}, ${whenAnswered}. Nothing has been compiled.`);
       },
       showCallGraph: async (title, subtitle, graph) => {
         const data: AnswerData = { kind: 'callGraph', title, subtitle, ...graph };

@@ -2,7 +2,11 @@
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
-import { renderRenamePanelHtml } from '../renameInstVarPanelHtml';
+import {
+  renderPreviewCard,
+  renderPreviewPage,
+  renderRenamePanelHtml,
+} from '../renameInstVarPanelHtml';
 import { RenameChange } from '../renameInstVarPreview';
 import '../../webview/enterToApply.js';
 
@@ -277,5 +281,49 @@ describe('rename panel interactions', () => {
     cb.dispatchEvent(new Event('change'));
 
     expect(apply.disabled).toBe(true);
+  });
+});
+
+describe('the preview page shared with other previews', () => {
+  const card = {
+    id: '4',
+    label: 'Order>>total',
+    badge: { text: 'changed' },
+    note: 'rounds instead of cutting',
+    oldSource: 'total\n\t^x',
+    newSource: 'total\n\t^x rounded',
+    required: false,
+    openDiff: true,
+  };
+  const mountPage = () => {
+    const html = renderPreviewPage({
+      pageTitle: 'Fix rounding',
+      headingHtml: 'Fix rounding',
+      cardsHtml: renderPreviewCard(card),
+      count: 1,
+      nonce: 'test',
+      script: '',
+    });
+    document.body.innerHTML = html.split('<body>')[1].split('</body>')[0];
+    const vscode = { postMessage: vi.fn() };
+    api().wire(document, vscode);
+    return vscode;
+  };
+
+  it("shows a change's note, and its Open diff asks to open it without expanding the card", () => {
+    const vscode = mountPage();
+
+    document.querySelector<HTMLButtonElement>('.open-diff')!.click();
+
+    expect(document.querySelector('.note')?.textContent).toBe('rounds instead of cutting');
+    expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'openDiff', id: '4' });
+    expect(document.querySelector('pre.diff')!.classList.contains('hidden')).toBe(true);
+  });
+
+  it('offers no note and no Open diff on a refactoring preview', () => {
+    mount([method()]);
+
+    expect(document.querySelector('.note')).toBeNull();
+    expect(document.querySelector('.open-diff')).toBeNull();
   });
 });

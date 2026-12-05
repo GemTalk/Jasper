@@ -44,6 +44,8 @@ import type { TableRow } from './assistant/answerFormats';
 import { checkExample } from './assistant/queries/checkExample';
 import { classMethodsCode } from './assistant/queries/classMethodsCode';
 import { FoundStep, matchTrail, trailMethods } from './assistant/queries/trail';
+import { PROPOSAL_LIMIT, Proposal } from './assistant/proposedChanges';
+import { ChangeSpec, readProposal } from './assistant/queries/proposalSources';
 import {
   CALL_GRAPH_LIMIT,
   CallGraph,
@@ -79,6 +81,9 @@ export interface McpUiHooks {
   showHierarchy(title: string, classes: ClassNameEntry[], chains: ClassChain[]): Promise<string>;
   /** The methods to read, in order, to see how something works, each with its note. */
   showTrail(title: string, steps: FoundStep[]): Promise<string>;
+  /** Changes to the user's code, for the user to review as diffs and apply; nothing compiles
+   *  until they do. */
+  showProposal(proposal: Proposal): Promise<string>;
   /** Methods and the calls between them as a graph, in a tab of its own. */
   showCallGraph(title: string, subtitle: string | undefined, graph: CallGraph): Promise<string>;
   /** Rows under `columns`, sortable by each; with `chart`, a stacked bar chart, a line chart or a
@@ -1479,6 +1484,90 @@ export function registerMcpTools(
             );
           }
           return said.join(' ');
+        })(),
+    );
+
+    server.tool(
+      'propose_changes_in_jasper',
+      "Propose changes to the user's code for them to review and apply: changed or new " +
+        'methods, deleted methods, and changed or new class definitions. Jasper shows each as a ' +
+        'diff against what the stone has now, in a tab where the user ticks the changes they want ' +
+        'and applies them, or opens one in the diff editor to edit it first. Nothing is compiled ' +
+        'until the user applies it. Use it for a fix, or any change to code that already exists, ' +
+        'unless the user asked you to make the change yourself; then say in a sentence what the ' +
+        'changes do. Give a method its whole source, starting with its selector line; a class ' +
+        'definition as the subclass: message that defines it. Jasper applies class definitions ' +
+        'first, then methods, then deletions, and copies methods forward when a definition makes ' +
+        `a new version of a class. At most ${PROPOSAL_LIMIT} changes.`,
+      {
+        title: z
+          .string()
+          .min(1)
+          .describe('What the changes do, e.g. "Fix rounding in Order>>total"'),
+        reason: z
+          .string()
+          .optional()
+          .describe('Why, in a sentence or two, shown above the changes'),
+        changes: z
+          .array(
+            z.object({
+              kind: z.enum(['method', 'deleteMethod', 'classDefinition']),
+              className: z
+                .string()
+                .optional()
+                .describe('The class of a method or deleted method, e.g. "Order"'),
+              classSide: z.boolean().optional().describe('True for a class-side method'),
+              dictionary: z.string().optional().describe("The class's dictionary, if ambiguous"),
+              source: z.string().optional().describe("A method's whole new source"),
+              category: z.string().optional().describe("A new method's category"),
+              selector: z.string().optional().describe('The selector of a method to delete'),
+              definition: z
+                .string()
+                .optional()
+                .describe('A class definition, as subclass: message'),
+              why: z.string().optional().describe('Why this change, under 80 characters'),
+            }),
+          )
+          .min(1)
+          .max(PROPOSAL_LIMIT),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const specs: ChangeSpec[] = [];
+          const problems: string[] = [];
+          for (const c of args.changes) {
+            if (c.kind === 'classDefinition') {
+              if (c.definition) specs.push({ kind: c.kind, definition: c.definition, why: c.why });
+              else problems.push('a class definition with no definition');
+            } else if (!c.className) {
+              problems.push(`a ${c.kind === 'method' ? 'method' : 'deletion'} that names no class`);
+            } else if (c.kind === 'method' && c.source) {
+              specs.push({ ...c, kind: 'method', className: c.className, source: c.source });
+            } else if (c.kind === 'deleteMethod' && c.selector) {
+              specs.push({
+                ...c,
+                kind: 'deleteMethod',
+                className: c.className,
+                selector: c.selector,
+              });
+            } else {
+              problems.push(
+                `${c.className}: a ${c.kind === 'method' ? 'method with no source' : 'deletion with no selector'}`,
+              );
+            }
+          }
+          const read = readProposal(
+            (code) => executeString(session, code),
+            args.title,
+            args.reason,
+            specs,
+          );
+          problems.push(...read.problems);
+          const leftOut = problems.length ? ` Left out: ${problems.join('; ')}.` : '';
+          if (read.proposal.changes.length === 0) return `Nothing was proposed.${leftOut}`;
+          return (await ui.showProposal(read.proposal)) + leftOut;
         })(),
     );
 

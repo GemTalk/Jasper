@@ -41,6 +41,7 @@ function fakeUi(): McpUiHooks {
     showTable: vi.fn(async () => 'table shown.'),
     showProfile: vi.fn(async () => 'profile shown.'),
     showCallGraph: vi.fn(async () => 'graph shown.'),
+    showProposal: vi.fn(async () => 'proposal shown.'),
     showClass: vi.fn(async () => 'class shown'),
     showMethodHistory: vi.fn(async () => 'history shown'),
     showConfiguration: vi.fn(async () => 'configuration shown'),
@@ -66,6 +67,7 @@ const method = (cls: string, sel: string) => `UserGlobals\t${cls}\t0\t${sel}\tac
 
 const UI_TOOLS = [
   'profile_in_jasper',
+  'propose_changes_in_jasper',
   'show_bar_chart_in_jasper',
   'show_call_graph_in_jasper',
   'show_classes_in_search',
@@ -212,6 +214,50 @@ describe("the assistant's tools that show answers in Jasper", () => {
       'graph shown. Left out, since no such method exists: Ghost>>boo. ' +
         "Drawn dashed, since the caller's code does not send the selector: " +
         'OrderLine>>price -> Money>>*.',
+    );
+  });
+
+  it('propose changes against what the stone has, naming the ones it cannot make', async () => {
+    const F = '\u0001';
+    const R = '\u0002';
+    stoneAnswers([
+      [
+        /dictionaryAndSymbolOf/,
+        [
+          `2${F}UserGlobals${F}accessing${F}total\n\t^x`,
+          `0${F}${F}${F}`,
+          `1${F}UserGlobals${F}${F}`,
+        ].join(R),
+      ],
+    ]);
+
+    const result = await tools.get('propose_changes_in_jasper')!({
+      title: 'Fix rounding',
+      changes: [
+        { kind: 'method', className: 'Order', source: 'total\n\t^x rounded', why: 'rounds' },
+        { kind: 'method', className: 'Ghost', source: 'boo\n\t^1' },
+        { kind: 'deleteMethod', className: 'Order', selector: 'gone' },
+        { kind: 'method', className: 'Order', source: '^3' },
+      ],
+    });
+
+    const [proposal] = vi.mocked(ui.showProposal).mock.calls[0];
+    expect(proposal.changes).toEqual([
+      {
+        kind: 'method',
+        className: 'Order',
+        isMeta: false,
+        dictName: 'UserGlobals',
+        selector: 'total',
+        category: 'accessing',
+        oldSource: 'total\n\t^x',
+        newSource: 'total\n\t^x rounded',
+        why: 'rounds',
+      },
+    ]);
+    expect(result.content[0].text).toBe(
+      'proposal shown. Left out: source for Order that does not start with a selector; ' +
+        'Ghost>>boo, since there is no class Ghost; the deletion of Order>>gone, which does not exist.',
     );
   });
 
