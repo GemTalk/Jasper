@@ -1,0 +1,851 @@
+import type { ClassNameEntry } from '../queries/getAllClassNames';
+import type { MethodSearchResult } from '../queries/methodSearch';
+import { MethodNote, methodNoteKey } from './queries/startingPoints';
+import type { FoundStep } from './queries/trail';
+import { ClassChain, hierarchyTree } from './queries/hierarchy';
+import { Profile, ProfileNode, profileNodeName } from './queries/profileFromCode';
+
+/** What one of the Jasper Assistant's list tools found, kept so it can be shown again another way. */
+export type AnswerData =
+  | {
+      kind: 'methods';
+      title: string;
+      methods: readonly MethodSearchResult[];
+      highlight?: readonly string[];
+      notes?: ReadonlyMap<string, MethodNote>;
+    }
+  | {
+      kind: 'classes';
+      title: string;
+      classes: readonly ClassNameEntry[];
+      methods?: readonly MethodSearchResult[];
+      notes?: ReadonlyMap<string, MethodNote>;
+      /** Their superclasses, when the answer is a hierarchy: shown from Object down. */
+      chains?: readonly ClassChain[];
+    }
+  | { kind: 'trail'; title: string; steps: readonly FoundStep[] }
+  | ({ kind: 'profile'; title: string; subtitle?: string; code?: string } & Profile)
+  | {
+      kind: 'table';
+      title: string;
+      columns: readonly string[];
+      rows: readonly TableRow[];
+      /** Shown first as a chart: the assistant asked for one. */
+      chart?: 'bar' | 'line' | 'timeline';
+      /** What the numbers count, for a chart's subtitle. */
+      subtitle?: string;
+      /** How the assistant wants a chart laid out. */
+      orientation?: 'vertical' | 'horizontal';
+      /** The Jasper panel the table was read from, which Show Answer As can open again. */
+      panel?: AnswerPanel;
+    };
+
+/** A Jasper panel an answer was read from: a method's Method History (with each version's
+ *  source, in the order of the rows), or the Session Configuration, filtered. */
+export type AnswerPanel =
+  | {
+      kind: 'methodHistory';
+      className: string;
+      selector: string;
+      isMeta: boolean;
+      dictName?: string;
+      sources: readonly string[];
+    }
+  | { kind: 'configuration'; filter?: string };
+
+/** A row of a table, and the class or method it opens, when it stands for one. */
+export interface TableRow {
+  cells: readonly string[];
+  opens?: { kind: 'class'; entry: ClassNameEntry } | { kind: 'method'; method: MethodSearchResult };
+}
+
+export type AnswerFormat =
+  | 'list'
+  | 'byClass'
+  | 'hierarchy'
+  | 'trail'
+  | 'table'
+  | 'barChart'
+  | 'lineChart'
+  | 'flameGraph'
+  | 'timeline'
+  | 'historyPanel'
+  | 'configPanel'
+  | 'text';
+
+export const FORMAT_LABELS: Record<AnswerFormat, string> = {
+  list: 'List',
+  byClass: 'By Class',
+  hierarchy: 'By Hierarchy',
+  trail: 'Steps',
+  table: 'Table',
+  barChart: 'Bar Chart',
+  lineChart: 'Line Chart',
+  flameGraph: 'Flame Graph',
+  timeline: 'Timeline',
+  historyPanel: 'Method History',
+  configPanel: 'Configuration',
+  text: 'Text in Chat',
+};
+
+/** The title of a method's history as an answer; the chat names its card the same way
+ *  (assistantView.js), knowing only what the tool was asked. */
+export function methodHistoryTitle(method: string): string {
+  return `History of ${method}`;
+}
+
+/** The title of configuration parameters as an answer, named in the chat the same way. */
+export function configurationTitle(filter?: string): string {
+  return filter?.trim() ? `Configuration: ${filter.trim()}` : 'Configuration';
+}
+
+/** The formats that reopen a panel, offered only for an answer read from that panel. */
+const PANEL_FORMATS: AnswerFormat[] = ['historyPanel', 'configPanel'];
+
+const ALL_FORMATS = (Object.keys(FORMAT_LABELS) as AnswerFormat[]).filter(
+  (f) => !PANEL_FORMATS.includes(f),
+);
+
+/** The chat tells kinds of answer apart by tool, before it has the data: see answerKind. */
+export type AnswerKind =
+  | 'methods'
+  | 'classes'
+  | 'classesWithMethods'
+  | 'hierarchy'
+  | 'trail'
+  | 'table'
+  | 'barChart'
+  | 'lineChart'
+  | 'timeline'
+  | 'profile'
+  | 'methodHistory'
+  | 'configuration';
+
+export function answerKind(data: AnswerData): AnswerKind {
+  if (data.kind === 'classes') {
+    if (data.chains) return 'hierarchy';
+    return data.methods ? 'classesWithMethods' : 'classes';
+  }
+  if (data.kind === 'table' && data.panel) return data.panel.kind;
+  if (data.kind === 'table' && data.chart) return CHART_KIND[data.chart];
+  return data.kind;
+}
+
+const CHART_KIND = { bar: 'barChart', line: 'lineChart', timeline: 'timeline' } as const;
+
+/** For each kind of answer, the formats offered as buttons, the first shown at once; every other
+ *  format is under More…, since the user may want one that does not fit. */
+export const SUGGESTED_FORMATS: Record<AnswerKind, AnswerFormat[]> = {
+  methods: ['list', 'byClass', 'hierarchy', 'text'],
+  classes: ['list', 'hierarchy', 'text'],
+  classesWithMethods: ['byClass', 'hierarchy', 'list', 'text'],
+  hierarchy: ['hierarchy', 'list', 'text'],
+  trail: ['trail', 'list', 'byClass', 'text'],
+  table: ['table', 'barChart', 'text'],
+  barChart: ['barChart', 'table', 'text'],
+  lineChart: ['lineChart', 'table', 'barChart', 'text'],
+  timeline: ['timeline', 'table', 'text'],
+  profile: ['flameGraph', 'table', 'barChart', 'text'],
+  methodHistory: ['historyPanel', 'text', 'table'],
+  configuration: ['configPanel', 'table', 'text'],
+};
+
+export function defaultFormat(data: AnswerData): AnswerFormat {
+  return SUGGESTED_FORMATS[answerKind(data)][0];
+}
+
+/** The buttons for each kind of answer, as the chat draws them. */
+export function formatMenu(): Record<
+  AnswerKind,
+  { suggested: { id: AnswerFormat; label: string }[]; more: { id: AnswerFormat; label: string }[] }
+> {
+  const entry = (id: AnswerFormat) => ({ id, label: FORMAT_LABELS[id] });
+  const menu = {} as ReturnType<typeof formatMenu>;
+  for (const kind of Object.keys(SUGGESTED_FORMATS) as AnswerKind[]) {
+    const suggested = SUGGESTED_FORMATS[kind];
+    menu[kind] = {
+      suggested: suggested.map(entry),
+      more: ALL_FORMATS.filter((f) => !suggested.includes(f)).map(entry),
+    };
+  }
+  return menu;
+}
+
+/** Whether Jasper cannot show `data` as `format` from what it has, and the assistant must: steps
+ *  or classes with their methods, from classes found without them, a list from a table whose
+ *  rows open nothing, or a bar chart from an answer with nothing to count. */
+export function needsAssistant(data: AnswerData, format: AnswerFormat): boolean {
+  if (format === 'historyPanel' || format === 'configPanel') {
+    const panel = data.kind === 'table' ? data.panel?.kind : undefined;
+    return panel !== (format === 'historyPanel' ? 'methodHistory' : 'configuration');
+  }
+  if (format === 'barChart') return answerBars(data) === undefined;
+  if (format === 'lineChart') return answerLine(data) === undefined;
+  if (format === 'timeline') return answerTimeline(data) === undefined;
+  if (format === 'flameGraph') return data.kind !== 'profile';
+  const wantsMethods = format === 'trail' || format === 'byClass';
+  if (data.kind === 'table') {
+    if (format === 'table' || format === 'text') return false;
+    return wantsMethods
+      ? answerMethods(data).methods.length === 0
+      : answerClasses(data).length === 0;
+  }
+  return data.kind === 'classes' && !data.methods && wantsMethods;
+}
+
+const HOW_TO_SHOW: Partial<Record<AnswerFormat, string>> = {
+  trail:
+    'as a trail with show_trail_in_search: the methods of these classes a reader should read to ' +
+    'answer the question it came from, in a sensible order, each with a note',
+  byClass:
+    'with each class followed by its methods that answer the question it came from, using ' +
+    'show_methods_in_search',
+  barChart:
+    'as a bar chart with show_bar_chart_in_jasper: a bar for each item, sized by a number about ' +
+    'it that helps answer the question it came from',
+  lineChart:
+    'as a line chart with show_line_chart_in_jasper: how a number about these changes, over ' +
+    'time or as something grows, that helps answer the question it came from',
+  timeline:
+    'as a timeline with show_timeline_in_jasper: what happened to these over time, each event ' +
+    'in a lane with its start and end, that helps answer the question it came from',
+  flameGraph:
+    'as a flame graph with profile_in_jasper: profile code that exercises these, the way the ' +
+    'question it came from is about',
+};
+
+/** What the assistant is told, in front of the user's request, to show `data` as `format`. */
+export function showAsContext(data: AnswerData, format: AnswerFormat): string {
+  const classes = answerClasses(data).map((c) => c.className);
+  const names =
+    classes.length === 0 && data.kind === 'table'
+      ? data.rows.map((r) => r.cells[0] ?? '')
+      : classes;
+  const listed =
+    names.slice(0, 100).join(', ') + (names.length > 100 ? `, and ${names.length - 100} more` : '');
+  return (
+    `The user wants your answer "${data.title}" (${listed}) shown again ` +
+    `${HOW_TO_SHOW[format] ?? `as ${FORMAT_LABELS[format]}`}. It does not fit that format well, ` +
+    'so do your best, and say in one sentence what you chose to show.'
+  );
+}
+
+/** The answer's methods, in its order, each step's note as a method note. */
+export function answerMethods(data: AnswerData): {
+  methods: readonly MethodSearchResult[];
+  notes?: ReadonlyMap<string, MethodNote>;
+} {
+  if (data.kind === 'table') {
+    return {
+      methods: data.rows.flatMap((r) => (r.opens?.kind === 'method' ? [r.opens.method] : [])),
+    };
+  }
+  if (data.kind === 'profile') {
+    const notes = new Map<string, MethodNote>();
+    const methods: MethodSearchResult[] = [];
+    for (const hot of hotMethods(data)) {
+      const m = hot.method;
+      if (!m) continue;
+      const key = methodNoteKey(m.className, m.isMeta, m.selector);
+      if (notes.has(key)) continue;
+      const text = `${percent(hot.self, data.samples)} self, ${percent(hot.total, data.samples)} total`;
+      notes.set(key, { text, tip: text });
+      methods.push(m);
+    }
+    return { methods, notes };
+  }
+  if (data.kind === 'trail') {
+    const notes = new Map<string, MethodNote>();
+    for (const s of data.steps) {
+      const m = s.method;
+      notes.set(methodNoteKey(m.className, m.isMeta, m.selector), { text: s.note, tip: s.note });
+    }
+    return { methods: data.steps.map((s) => s.method), notes };
+  }
+  return { methods: data.methods ?? [], notes: data.notes };
+}
+
+/** The answer's classes; for methods, the classes they are in, in the order first met. */
+export function answerClasses(data: AnswerData): ClassNameEntry[] {
+  if (data.kind === 'classes') return [...data.classes];
+  const seen = new Map<string, ClassNameEntry>();
+  const add = (c: ClassNameEntry) => {
+    const key = `${c.dictName}\t${c.className}`;
+    if (!seen.has(key)) seen.set(key, c);
+  };
+  if (data.kind === 'table') {
+    for (const r of data.rows) {
+      if (r.opens?.kind === 'class') add(r.opens.entry);
+      // dictIndex 0: not known here, so the class is found by its dictionary's name.
+      if (r.opens?.kind === 'method') add(classOf(r.opens.method));
+    }
+    return [...seen.values()];
+  }
+  for (const m of answerMethods(data).methods) add(classOf(m));
+  return [...seen.values()];
+}
+
+function classOf(m: MethodSearchResult): ClassNameEntry {
+  return { dictIndex: 0, dictName: m.dictName, className: m.className };
+}
+
+/** The answer as a table: its own, or one made from its methods or classes, a row each. */
+export function answerTable(data: AnswerData): { columns: string[]; rows: TableRow[] } {
+  if (data.kind === 'table') return { columns: [...data.columns], rows: [...data.rows] };
+  if (data.kind === 'profile') {
+    return {
+      columns: ['Method', 'Self %', 'Total %'],
+      rows: hotMethods(data).map((h) => ({
+        cells: [h.name, share(h.self, data.samples), share(h.total, data.samples)],
+        ...(h.method ? { opens: { kind: 'method' as const, method: h.method } } : {}),
+      })),
+    };
+  }
+  if (data.kind === 'trail') {
+    return {
+      columns: ['Step', 'Method', 'Note'],
+      rows: data.steps.map((s, i) => ({
+        cells: [String(i + 1), plainMethodName(s.method), s.note],
+        opens: { kind: 'method', method: s.method },
+      })),
+    };
+  }
+  const { methods, notes } = answerMethods(data);
+  if (methods.length > 0) {
+    const noted = methods.map((m) => notes?.get(methodNoteKey(m.className, m.isMeta, m.selector)));
+    const withNotes = noted.some((n) => n);
+    return {
+      columns: ['Class', 'Selector', 'Category', 'Dictionary', ...(withNotes ? ['Note'] : [])],
+      rows: methods.map((m, i) => ({
+        cells: [
+          `${m.className}${m.isMeta ? ' class' : ''}`,
+          m.selector,
+          m.category,
+          m.dictName,
+          ...(withNotes ? [noted[i]?.text ?? ''] : []),
+        ],
+        opens: { kind: 'method', method: m },
+      })),
+    };
+  }
+  const chains = data.kind === 'classes' ? data.chains : undefined;
+  const superclassOf = new Map(
+    (chains ?? []).map((chain) => [chain[chain.length - 1].className, chain[chain.length - 2]]),
+  );
+  return {
+    columns: ['Class', 'Dictionary', ...(chains ? ['Superclass'] : [])],
+    rows: answerClasses(data).map((c) => ({
+      cells: [
+        c.className,
+        c.dictName,
+        ...(chains ? [superclassOf.get(c.className)?.className ?? ''] : []),
+      ],
+      opens: { kind: 'class', entry: c },
+    })),
+  };
+}
+
+/** The answer as steps to read in order: a list's methods become main steps, noted as they were. */
+export function answerSteps(data: AnswerData): FoundStep[] {
+  if (data.kind === 'trail') return [...data.steps];
+  const { methods, notes } = answerMethods(data);
+  return methods.map((m) => ({
+    method: m,
+    note: notes?.get(methodNoteKey(m.className, m.isMeta, m.selector))?.text ?? '',
+  }));
+}
+
+function plainMethodName(m: MethodSearchResult): string {
+  return `${m.className}${m.isMeta ? ' class' : ''}>>${m.selector}`;
+}
+
+function methodName(m: MethodSearchResult): string {
+  return `\`${plainMethodName(m)}\``;
+}
+
+/** The most series a bar chart stacks: past it, the rest are summed into "Other". Eight is as many
+ *  colours as stay apart for colour-blind readers (the chart palette in chartView.js). */
+export const CHART_SERIES_LIMIT = 8;
+
+/** A stacked bar chart: a bar per row, made of a segment per series, the first at the baseline. */
+export interface BarChart {
+  type?: 'bar';
+  title: string;
+  /** What the numbers count, under the title. */
+  subtitle?: string;
+  labelColumn: string;
+  series: string[];
+  rows: { label: string; values: number[]; opens?: TableRow['opens'] }[];
+  /** Upright columns or bars lying flat; the chart picks one by the number of rows when not set. */
+  orientation?: 'vertical' | 'horizontal';
+}
+
+/** A line chart: a line per series across its rows, which are in the order of their x. */
+export interface LineChart {
+  type: 'line';
+  title: string;
+  subtitle?: string;
+  xColumn: string;
+  /** How x is read: a number or a time is placed by its value, a label by its place in the rows. */
+  xKind: 'number' | 'time' | 'label';
+  series: string[];
+  /** `x` is the number, or the time in milliseconds; null in `values` is a gap in that line. */
+  rows: { label: string; x?: number; values: (number | null)[] }[];
+}
+
+/** A flame graph: the call tree of a profile, each method as wide as its share of the samples. */
+export interface FlameChart {
+  type: 'flame';
+  title: string;
+  subtitle?: string;
+  samples: number;
+  ms: number;
+  /** The profiler's own printed report, shown in place of the graph from its toggle. */
+  report?: string;
+  /** The Smalltalk that was profiled. */
+  code?: string;
+  nodes: (Pick<ProfileNode, 'depth' | 'total' | 'self' | 'receiver'> & {
+    name: string;
+    method?: MethodSearchResult;
+  })[];
+}
+
+/** A timeline: events in lanes across time, each a span from its start to its end, or a moment. */
+export interface TimelineChart {
+  type: 'timeline';
+  title: string;
+  subtitle?: string;
+  laneColumn: string;
+  /** What a start is: a time (milliseconds since 1970) or a plain number, in `unit`. */
+  timeKind: 'time' | 'number';
+  /** The unit of a plain number, from its column's heading, e.g. "ms"; empty when it names none. */
+  unit: string;
+  lanes: string[];
+  /** What the colours stand for, in the legend: the kinds of event, or the lanes. */
+  series: string[];
+  events: {
+    lane: number;
+    label: string;
+    start: number;
+    /** Left out for a moment, such as a failed commit. */
+    end?: number;
+    /** The event's colour, an index into `series`. */
+    series: number;
+    /** The row's other cells, under their headings, for the tooltip. */
+    details: [string, string][];
+    opens?: TableRow['opens'];
+  }[];
+}
+
+export type Chart = BarChart | LineChart | FlameChart | TimelineChart;
+
+/** A profile's methods, the busiest first, its blocks apart from their methods. `self` adds up a
+ *  method's own samples on every path; `total` counts a sample once however deep it recursed. */
+export function hotMethods(
+  p: Profile,
+): { name: string; self: number; total: number; method?: MethodSearchResult }[] {
+  const byName = new Map<
+    string,
+    { name: string; self: number; total: number; method?: MethodSearchResult }
+  >();
+  const path: string[] = [];
+  for (const n of p.nodes) {
+    path.length = n.depth;
+    const name = profileNodeName(n);
+    const hot = byName.get(name) ?? { name, self: 0, total: 0, method: n.method };
+    hot.self += n.self;
+    if (!path.includes(name)) hot.total += n.total;
+    byName.set(name, hot);
+    path.push(name);
+  }
+  return [...byName.values()].sort((a, b) => b.self - a.self || b.total - a.total);
+}
+
+function share(part: number, whole: number): string {
+  return whole > 0 ? ((part / whole) * 100).toFixed(1) : '0';
+}
+
+/** `part` as a share of `whole`, to one decimal place: "12.5%". */
+export function percent(part: number, whole: number): string {
+  return `${share(part, whole)}%`;
+}
+
+/** A cell as a time in milliseconds, or undefined. A stone prints a DateAndTime with microseconds,
+ *  which Date.parse refuses, so the fraction is cut to milliseconds first. */
+export function cellTime(text: string): number | undefined {
+  const t = text.trim();
+  if (!/\d/.test(t) || !/[-/:]/.test(t)) return undefined;
+  const ms = Date.parse(t.replace(/(\.\d{3})\d+/, '$1'));
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+/** The answer as a line chart: a table's first column as x, each other column of numbers a line.
+ *  Undefined for anything else, or when no column holds numbers. */
+export function answerLine(data: AnswerData): LineChart | undefined {
+  if (data.kind !== 'table' || data.columns.length < 2) return undefined;
+  const cell = (r: number, i: number) => (data.rows[r].cells[i] ?? '').trim();
+  const rowsAt = data.rows.map((_, r) => r);
+  const seriesAt = data.columns
+    .map((_, i) => i)
+    .filter(
+      (i) =>
+        i > 0 &&
+        rowsAt.some((r) => cell(r, i) !== '') &&
+        rowsAt.every((r) => cell(r, i) === '' || cellNumber(cell(r, i)) !== undefined),
+    );
+  if (seriesAt.length === 0) return undefined;
+  const xs = rowsAt.map((r) => cell(r, 0));
+  const xKind = xs.every((x) => cellNumber(x) !== undefined)
+    ? 'number'
+    : xs.every((x) => cellTime(x) !== undefined)
+      ? 'time'
+      : 'label';
+  const xOf = (x: string) =>
+    xKind === 'number' ? cellNumber(x) : xKind === 'time' ? cellTime(x) : undefined;
+  const kept = seriesAt.slice(0, CHART_SERIES_LIMIT);
+  const rows = rowsAt.map((r) => ({
+    label: xs[r],
+    x: xOf(xs[r]),
+    values: kept.map((i) => cellNumber(cell(r, i)) ?? null),
+  }));
+  if (xKind !== 'label') rows.sort((a, b) => (a.x ?? 0) - (b.x ?? 0));
+  return {
+    type: 'line',
+    title: data.title,
+    subtitle: data.subtitle,
+    xColumn: data.columns[0],
+    xKind,
+    series: kept.map((i) => data.columns[i]),
+    rows,
+  };
+}
+
+/** A column's cells as times or numbers: 'time' when all are times, 'number' when all are numbers,
+ *  allowing empty cells when `blanks` is set; undefined otherwise, or when all are empty. */
+function columnClock(cells: readonly string[], blanks: boolean): 'time' | 'number' | undefined {
+  const filled = cells.filter((c) => c.trim() !== '');
+  if (filled.length === 0 || (!blanks && filled.length < cells.length)) return undefined;
+  if (filled.every((c) => cellNumber(c) !== undefined)) return 'number';
+  if (filled.every((c) => cellTime(c) !== undefined)) return 'time';
+  return undefined;
+}
+
+/** The unit a column heading names, as in "Start (ms)" or "Seconds". */
+function headingUnit(heading: string): string {
+  const inBrackets = /\(([^)]+)\)/.exec(heading);
+  if (inBrackets) return inBrackets[1].trim();
+  if (/\bms\b|millisecond/i.test(heading)) return 'ms';
+  if (/\bseconds?\b/i.test(heading)) return 's';
+  return '';
+}
+
+/**
+ * The answer as a timeline. A table read as lane, label, start, then end and further details, as
+ * show_timeline_in_jasper asks; failing that, its first column of times is the start, the next the
+ * end, and its first two other columns the lane and the label. An empty end, or one at or before
+ * its start, is a moment. Colours stand for the labels when there are few kinds, else for the lanes.
+ */
+export function answerTimeline(data: AnswerData): TimelineChart | undefined {
+  if (data.kind !== 'table' || data.rows.length === 0) return undefined;
+  const column = (i: number) => data.rows.map((r) => (r.cells[i] ?? '').trim());
+  let laneAt = 0;
+  let labelAt = 1;
+  let startAt = 2;
+  let endAt: number | undefined = 3;
+  const laneAndLabel =
+    columnClock(column(0), true) !== 'time' && columnClock(column(1), true) !== 'time';
+  let kind = laneAndLabel && data.columns.length >= 3 ? columnClock(column(2), false) : undefined;
+  if (kind) {
+    if (data.columns.length < 4 || columnClock(column(3), true) !== kind) endAt = undefined;
+  } else {
+    const times = data.columns
+      .map((_, i) => i)
+      .filter((i) => columnClock(column(i), true) === 'time');
+    const first = times.find((i) => columnClock(column(i), false) === 'time');
+    if (first === undefined) return undefined;
+    kind = 'time';
+    startAt = first;
+    endAt = times.find((i) => i > first);
+    const others = data.columns.map((_, i) => i).filter((i) => i !== startAt && i !== endAt);
+    laneAt = others[0] ?? startAt;
+    labelAt = others[1] ?? laneAt;
+  }
+  const clock = kind === 'number' ? cellNumber : cellTime;
+  const lanes: string[] = [];
+  const labels: string[] = [];
+  const parsed = data.rows.map((row) => {
+    const cell = (i: number) => (row.cells[i] ?? '').trim();
+    const lane = cell(laneAt);
+    const label = cell(labelAt);
+    if (!lanes.includes(lane)) lanes.push(lane);
+    if (!labels.includes(label)) labels.push(label);
+    const start = clock(cell(startAt)) ?? 0;
+    const end = endAt === undefined ? undefined : clock(cell(endAt));
+    const details: [string, string][] = data.columns
+      .map((heading, i): [string, string] => [heading, cell(i)])
+      .filter(([, value], i) => value !== '' && ![laneAt, labelAt, startAt, endAt].includes(i));
+    return {
+      row,
+      lane,
+      label,
+      start,
+      end: end !== undefined && end > start ? end : undefined,
+      details,
+    };
+  });
+  const byLabel = labels.length <= CHART_SERIES_LIMIT;
+  const series = byLabel ? labels : lanes.length <= CHART_SERIES_LIMIT ? lanes : [];
+  return {
+    type: 'timeline',
+    title: data.title,
+    subtitle: data.subtitle,
+    laneColumn: data.columns[laneAt] ?? '',
+    timeKind: kind,
+    unit: kind === 'number' ? headingUnit(data.columns[startAt] ?? '') : '',
+    lanes,
+    series,
+    events: parsed.map((e) => ({
+      lane: lanes.indexOf(e.lane),
+      label: e.label,
+      start: e.start,
+      ...(e.end !== undefined ? { end: e.end } : {}),
+      series: series.length === 0 ? 0 : byLabel ? labels.indexOf(e.label) : lanes.indexOf(e.lane),
+      details: e.details,
+      ...(e.row.opens ? { opens: e.row.opens } : {}),
+    })),
+  };
+}
+
+/** A cell as a number, or undefined: digits with commas, as a stone prints a big count. */
+export function cellNumber(text: string): number | undefined {
+  if (text.trim() === '') return undefined;
+  const n = Number(text.replace(/,/g, ''));
+  return Number.isFinite(n) ? n : undefined;
+}
+
+/** Whether column `at` totals the others in every row, or is named so: stacking it would count
+ *  everything twice, and the bar's length already shows it. */
+function isTotalColumn(
+  name: string,
+  at: number,
+  numericAt: readonly number[],
+  values: (row: number, col: number) => number,
+  rowCount: number,
+): boolean {
+  if (/^\s*(total|sum|all)\b/i.test(name)) return true;
+  const others = numericAt.filter((i) => i !== at);
+  if (others.length < 2 || rowCount === 0) return false;
+  for (let r = 0; r < rowCount; r++) {
+    const sum = others.reduce((acc, i) => acc + values(r, i), 0);
+    if (Math.abs(sum - values(r, at)) > 1e-9 * Math.max(1, Math.abs(sum))) return false;
+  }
+  return true;
+}
+
+/** The answer as a stacked bar chart. A table: a bar per row, labelled by its first column of text,
+ *  a segment for each column of numbers except a total. Methods: a bar per class, a segment for
+ *  each side. Undefined when there is nothing to count. */
+export function answerBars(data: AnswerData): BarChart | undefined {
+  if (data.kind === 'table') return tableBars(data);
+  if (data.kind === 'profile') {
+    const { columns, rows } = answerTable(data);
+    return tableBars({
+      kind: 'table',
+      title: data.title,
+      subtitle: '% of samples in each method itself',
+      columns,
+      rows: rows.slice(0, 30),
+    });
+  }
+  const { methods } = answerMethods(data);
+  if (methods.length === 0) return undefined;
+  const counts = new Map<string, [number, number]>();
+  for (const m of methods) {
+    const key = `${m.dictName}\t${m.className}`;
+    const c = counts.get(key) ?? [0, 0];
+    c[m.isMeta ? 1 : 0]++;
+    counts.set(key, c);
+  }
+  const rows = answerClasses(data).map((c) => ({
+    label: c.className,
+    values: counts.get(`${c.dictName}\t${c.className}`) ?? [0, 0],
+    opens: { kind: 'class' as const, entry: c },
+  }));
+  const classSide = rows.some((r) => r.values[1] > 0);
+  return {
+    title: data.title,
+    subtitle: 'Methods in the answer, by class',
+    labelColumn: 'Class',
+    series: classSide ? ['Instance side', 'Class side'] : ['Methods'],
+    rows: rows
+      .map((r) => (classSide ? r : { ...r, values: [r.values[0]] }))
+      .sort((a, b) => sum(b.values) - sum(a.values)),
+  };
+}
+
+function sum(values: readonly number[]): number {
+  return values.reduce((a, b) => a + b, 0);
+}
+
+function tableBars(data: Extract<AnswerData, { kind: 'table' }>): BarChart | undefined {
+  const cell = (r: number, i: number) => data.rows[r].cells[i] ?? '';
+  const numeric = data.columns.map(
+    (_, i) =>
+      data.rows.some((_r, r) => cell(r, i).trim() !== '') &&
+      data.rows.every((_r, r) => cell(r, i).trim() === '' || cellNumber(cell(r, i)) !== undefined),
+  );
+  // The first text column names the bars; in a table of numbers only (session ids, years), the
+  // first column does, as the row's label it was given as, rather than a series stacked in.
+  const textAt = numeric.indexOf(false);
+  const labelAt = textAt >= 0 ? textAt : data.columns.length > 1 ? 0 : -1;
+  const numericAt = numeric.flatMap((n, i) => (n && i !== labelAt ? [i] : []));
+  const value = (r: number, i: number) => cellNumber(cell(r, i)) ?? 0;
+  const seriesAt = numericAt.filter(
+    (i) => !isTotalColumn(data.columns[i], i, numericAt, value, data.rows.length),
+  );
+  if (seriesAt.length === 0) return undefined;
+  const kept =
+    seriesAt.length > CHART_SERIES_LIMIT ? seriesAt.slice(0, CHART_SERIES_LIMIT - 1) : seriesAt;
+  const folded = seriesAt.slice(kept.length);
+  return {
+    title: data.title,
+    subtitle: data.subtitle,
+    labelColumn: labelAt >= 0 ? data.columns[labelAt] : '',
+    series: [...kept.map((i) => data.columns[i]), ...(folded.length ? ['Other'] : [])],
+    rows: data.rows.map((row, r) => ({
+      label: labelAt >= 0 ? cell(r, labelAt) : String(r + 1),
+      values: [
+        ...kept.map((i) => value(r, i)),
+        ...(folded.length ? [folded.reduce((acc, i) => acc + value(r, i), 0)] : []),
+      ],
+      opens: row.opens,
+    })),
+    orientation: data.orientation,
+  };
+}
+
+/** The answer as the chart `format` names, or undefined when it is not a chart or has nothing to
+ *  draw. */
+export function answerChart(data: AnswerData, format: AnswerFormat): Chart | undefined {
+  if (format === 'barChart') return answerBars(data);
+  if (format === 'lineChart') return answerLine(data);
+  if (format === 'timeline') return answerTimeline(data);
+  if (format === 'flameGraph' && data.kind === 'profile') {
+    return {
+      type: 'flame',
+      title: data.title,
+      subtitle: data.subtitle,
+      samples: data.samples,
+      ms: data.ms,
+      ...(data.report ? { report: data.report } : {}),
+      ...(data.code ? { code: data.code } : {}),
+      nodes: data.nodes.map((n) => ({
+        depth: n.depth,
+        total: n.total,
+        self: n.self,
+        receiver: n.receiver,
+        name: profileNodeName(n),
+        ...(n.method ? { method: n.method } : {}),
+      })),
+    };
+  }
+  return undefined;
+}
+
+/** The most rows of a table written into the chat: a longer one is for its tab. */
+export const TEXT_TABLE_ROWS = 100;
+
+function markdownTable(columns: readonly string[], rows: readonly TableRow[]): string[] {
+  // Backslashes first, so a cell's own `\|` cannot turn into an escaped bar or a cell break. A
+  // line break would end the row, so it becomes a space.
+  const cell = (text: string) =>
+    text.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+  const line = (cells: readonly string[]) => `| ${cells.map(cell).join(' | ')} |`;
+  const shown = rows.slice(0, TEXT_TABLE_ROWS);
+  return [
+    line(columns),
+    line(columns.map(() => '---')),
+    ...shown.map((r) => line(columns.map((_, i) => r.cells[i] ?? ''))),
+    ...(rows.length > shown.length ? ['', `…and ${rows.length - shown.length} more rows.`] : []),
+  ];
+}
+
+function withNote(text: string, note: string | undefined): string {
+  return note ? `${text} — ${note}` : text;
+}
+
+/** The answer as Markdown for the chat, with each method written so the chat makes it a link. */
+export function answerText(data: AnswerData): string {
+  const lines = [`**${data.title}**`, ''];
+  if (data.kind === 'profile') {
+    const hot = hotMethods(data);
+    lines.push(`${data.samples} samples in ${data.ms} ms. Where the time goes, busiest first:`, '');
+    hot.slice(0, 15).forEach((h, i) => {
+      const name = h.method ? `\`${h.name}\`` : h.name;
+      lines.push(
+        `${i + 1}. ${name} — ${percent(h.self, data.samples)} itself, ${percent(h.total, data.samples)} with what it calls`,
+      );
+    });
+    if (hot.length > 15) lines.push('', `…and ${hot.length - 15} more methods.`);
+  } else if (data.kind === 'table' && data.panel?.kind === 'methodHistory') {
+    const { sources } = data.panel;
+    data.rows.forEach((r, i) => {
+      lines.push(`**${data.columns.map((c, k) => `${c}: ${r.cells[k] ?? ''}`).join(' · ')}**`);
+      lines.push('```smalltalk', sources[i] ?? '', '```', '');
+    });
+  } else if (data.kind === 'table') {
+    lines.push(...markdownTable(data.columns, data.rows));
+  } else if (data.kind === 'trail') {
+    data.steps.forEach((s, i) => {
+      const indent = '   '.repeat(s.depth ?? 0);
+      lines.push(`${indent}${i + 1}. ${withNote(methodName(s.method), s.note)}`);
+    });
+  } else if (data.kind === 'classes' && data.chains) {
+    for (const node of hierarchyTree(data.chains, false)) {
+      const name = node.listed ? `**${node.entry.className}**` : node.entry.className;
+      lines.push(`${'   '.repeat(node.depth)}- ${name}`);
+    }
+  } else if (data.kind === 'classes') {
+    for (const c of data.classes) {
+      lines.push(`- **${c.className}** (${c.dictName})`);
+      for (const m of (data.methods ?? []).filter(
+        (m) => m.className === c.className && m.dictName === c.dictName,
+      )) {
+        const note = data.notes?.get(methodNoteKey(m.className, m.isMeta, m.selector))?.text;
+        lines.push(`   - ${withNote(methodName(m), note)}`);
+      }
+    }
+  } else if (data.kind === 'methods') {
+    data.methods.forEach((m, i) => {
+      const note = data.notes?.get(methodNoteKey(m.className, m.isMeta, m.selector))?.text;
+      lines.push(`${i + 1}. ${withNote(methodName(m), note)}`);
+    });
+  }
+  return lines.join('\n');
+}
+
+/** The answers shown in this window, by title, so Show Answer As can show one again. The newest
+ *  of two with the same title wins: its banner is the one nearest the end of the chat. */
+export class AnswerStore {
+  private readonly byTitle = new Map<string, { data: AnswerData; prompt?: string }>();
+
+  constructor(private readonly max = 100) {}
+
+  /** Keep `data`, with the prompt it answered, so showing it again can say so too. */
+  remember(data: AnswerData, prompt?: string): void {
+    this.byTitle.delete(data.title);
+    this.byTitle.set(data.title, { data, prompt });
+    while (this.byTitle.size > this.max) {
+      this.byTitle.delete(this.byTitle.keys().next().value as string);
+    }
+  }
+
+  get(title: string): AnswerData | undefined {
+    return this.byTitle.get(title)?.data;
+  }
+
+  /** The prompt the answer titled `title` answered, if it came from the chat. */
+  promptFor(title: string): string | undefined {
+    return this.byTitle.get(title)?.prompt;
+  }
+}

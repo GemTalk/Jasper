@@ -2,7 +2,7 @@
   "name": "gemstone-ide",
   "displayName": "Jasper: A GemStone Smalltalk IDE",
   "description": "GemStone/S IDE for Visual Studio Code",
-  "version": "1.20.0",
+  "version": "1.21.0",
   "publisher": "gemtalksystems",
   "license": "MIT",
   "author": "James Foster",
@@ -334,7 +334,7 @@
               "The tabbed Inspector always, even on a session that has the Enhanced Inspector"
             ],
             "default": "basic",
-            "markdownDescription": "Which Inspector **Inspect It** opens.\n\nBoth present an object as tabs over a miller-column strip. The tabbed Inspector is the default on every session: it is built on GCI primitives and kernel sends, so it works on every supported stone back to 3.6.2 and cannot be unavailable. The Enhanced Inspector adds per-class object views, but needs its server-side payload installed and a stone at 3.7.5 or later — set this to `auto` to get it wherever the session has it.\n\n**GemStone: Switch Inspector** flips between `basic` and `auto` without opening settings. Inspectors already open are unaffected; the choice applies to the next **Inspect It**."
+            "markdownDescription": "Which Inspector **Inspect It** opens.\n\nBoth present an object as tabs over a miller-column strip. The tabbed Inspector is the default on every session: it is built on GCI primitives and kernel sends, so it works on every supported stone back to 3.6.2 and cannot be unavailable. The Enhanced Inspector adds per-class object views, but needs its server-side payload installed and a stone at 3.7.5 or later — set this to `auto` to get it wherever the session has it.\n\n**GemStone: Switch to Enhanced Inspector** (or **Switch to Basic Inspector**, whichever you are not on) changes this without opening settings. Inspectors already open are unaffected; the choice applies to the next **Inspect It**."
           },
           "gemstone.inspector.loadAllPageLimit": {
             "type": "integer",
@@ -584,6 +584,11 @@
           "id": "gemstoneOmniSearchPanel",
           "title": "GemStone Search",
           "icon": "$(search)"
+        },
+        {
+          "id": "jasperAssistantResultsPanel",
+          "title": "Assistant Results",
+          "icon": "$(list-tree)"
         }
       ]
     },
@@ -595,6 +600,15 @@
           "contextualTitle": "GemStone Search",
           "type": "webview",
           "when": "gemstone.hasActiveSession || gemstone.settingsSearchShown"
+        }
+      ],
+      "jasperAssistantResultsPanel": [
+        {
+          "id": "jasperAssistantResultsView",
+          "name": "Assistant Results",
+          "contextualTitle": "Jasper Assistant Results",
+          "type": "webview",
+          "when": "gemstone.hasActiveSession && jasper.assistantStarted"
         }
       ],
       "gemstoneExplorer": [
@@ -891,6 +905,23 @@
         "category": "GemStone"
       },
       {
+        "command": "jasper.openAssistant",
+        "title": "Open Jasper Assistant (Experimental)",
+        "category": "GemStone"
+      },
+      {
+        "command": "jasper.copyAssistantLog",
+        "title": "Copy Jasper Assistant Log",
+        "category": "GemStone",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "jasper.saveAssistantLog",
+        "title": "Save Jasper Assistant Log…",
+        "category": "GemStone",
+        "icon": "$(save)"
+      },
+      {
         "command": "jasper.installMcpTlsCertificate",
         "title": "Install MCP TLS Certificate",
         "category": "GemStone"
@@ -1128,6 +1159,16 @@
         "category": "GemStone"
       },
       {
+        "command": "gemstone.switchToEnhancedInspector",
+        "title": "Switch to Enhanced Inspector",
+        "category": "GemStone"
+      },
+      {
+        "command": "gemstone.switchToBasicInspector",
+        "title": "Switch to Basic Inspector",
+        "category": "GemStone"
+      },
+      {
         "command": "gemstone.showTranscript",
         "title": "Show Transcript",
         "category": "GemStone",
@@ -1276,6 +1317,12 @@
         "title": "Refresh GemStone Search from the Stone",
         "category": "GemStone",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "gemstone.assistantResults.clear",
+        "title": "Clear Assistant Results",
+        "category": "GemStone",
+        "icon": "$(clear-all)"
       },
       {
         "command": "gemstone.search.fromSearchView",
@@ -2361,6 +2408,18 @@
       ],
       "commandPalette": [
         {
+          "command": "gemstone.switchInspector",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.switchToEnhancedInspector",
+          "when": "config.gemstone.inspector.preferred == 'basic'"
+        },
+        {
+          "command": "gemstone.switchToBasicInspector",
+          "when": "config.gemstone.inspector.preferred != 'basic'"
+        },
+        {
           "command": "gemstone.search.fromSearchView",
           "when": "false"
         },
@@ -2773,6 +2832,22 @@
           "when": "jasper.mcpAvailable"
         },
         {
+          "command": "jasper.openAssistant",
+          "when": "jasper.mcpAvailable"
+        },
+        {
+          "command": "gemstone.assistantResults.clear",
+          "when": "jasper.assistantStarted"
+        },
+        {
+          "command": "jasper.copyAssistantLog",
+          "when": "jasper.mcpAvailable && jasper.assistantStarted"
+        },
+        {
+          "command": "jasper.saveAssistantLog",
+          "when": "jasper.mcpAvailable && jasper.assistantStarted"
+        },
+        {
           "command": "jasper.installMcpTlsCertificate",
           "when": "jasper.mcpAvailable"
         },
@@ -2829,6 +2904,11 @@
         {
           "command": "gemstone.search.refresh",
           "when": "view == gemstoneOmniSearchView",
+          "group": "navigation@0"
+        },
+        {
+          "command": "gemstone.assistantResults.clear",
+          "when": "view == jasperAssistantResultsView",
           "group": "navigation@0"
         },
         {
@@ -3657,6 +3737,16 @@
         }
       ],
       "editor/title": [
+        {
+          "command": "jasper.copyAssistantLog",
+          "when": "activeWebviewPanelId == 'jasperAssistant'",
+          "group": "navigation@0"
+        },
+        {
+          "command": "jasper.saveAssistantLog",
+          "when": "activeWebviewPanelId == 'jasperAssistant'",
+          "group": "navigation@1"
+        },
         {
           "command": "gemstone.methodHistoryFromEditor",
           "when": "gemstone.methodEditorActive",

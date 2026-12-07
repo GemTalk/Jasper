@@ -118,6 +118,8 @@ export type OmniAction =
       dictIndex: number;
       category: string;
     }
+  /** A table row that stands for no class or method: opening it does nothing. */
+  | { kind: 'none' }
   /** Opens VS Code's Settings page on one of Jasper's settings. Needs no session. */
   | { kind: 'openSetting'; key: string };
 
@@ -127,8 +129,22 @@ export interface OmniResult {
   label: string;
   /** Secondary text (e.g. dictionary name, category). */
   description?: string;
-  /** Tertiary detail line. */
+  /** More about the row, shown on hovering its description. */
   detail?: string;
+  /** Shown indented, as part of the row above it: a method listed under its class. */
+  nested?: boolean;
+  /** A step of a guided trail: shown in a card under the row while it is selected. */
+  coach?: string;
+  /** How far a trail step is indented: 0 for a main step, 1 for a method it sends, and so on. */
+  depth?: number;
+  /** Selectors, space-separated, whose sends the row's source preview marks: in a trail, the sends
+   *  that lead to the next steps. */
+  highlight?: string;
+  /** A trail step's code of interest, copied from its method: marked in the preview, shown on the
+   *  card, and where Open puts the cursor. */
+  focus?: string;
+  /** A table row's cells, drawn under the list's `columns` in place of the label. */
+  cells?: string[];
   /** Ranking score from the matcher (higher = better). */
   score: number;
   /** Matched ranges in `label` (for future highlighting). */

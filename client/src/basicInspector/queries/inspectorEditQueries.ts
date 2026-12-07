@@ -20,23 +20,28 @@
  * and the doits stay ASCII-only for 3.6.x (see `textExpression`).
  */
 import { NbQueryExecutor } from '../../queries/types';
-import { textExpression } from '../../queries/util';
+import { symbolExpression, textExpression } from '../../queries/util';
 import {
   DUMP_PAYLOAD_TEMPS,
   dumpPayloadPrelude,
   unescapeDumpField,
 } from '../../queries/dumpPayload';
 
-/** How a row's value is written back. Entries are keyed; the rest are indexed. */
-export type SlotKind = 'instvar' | 'indexed' | 'entry';
+/**
+ * How a row's value is written back. Entries go by key, dynamic instance
+ * variables by name, the rest by index.
+ */
+export type SlotKind = 'instvar' | 'indexed' | 'entry' | 'dynamic';
 
 /** One writable slot of an object. */
 export interface SlotRef {
   kind: SlotKind;
-  /** 1-based `instVarAt:` / `at:` index; unused for an entry. */
+  /** 1-based `instVarAt:` / `at:` index; unused for an entry or a dynamic variable. */
   index: number;
   /** The key of an entry. */
   keyOop?: bigint;
+  /** The name of a dynamic instance variable. */
+  name?: string;
 }
 
 /**
@@ -81,12 +86,15 @@ ${dumpPayloadPrelude()}[${body}]
 function slotRead(slot: SlotRef): string {
   if (slot.kind === 'instvar') return `obj instVarAt: ${slot.index}`;
   if (slot.kind === 'indexed') return `obj at: ${slot.index}`;
+  if (slot.kind === 'dynamic') return `obj dynamicInstVarAt: ${symbolExpression(slot.name!)}`;
   return `obj at: ${obj(slot.keyOop!)}`;
 }
 
 function slotWrite(slot: SlotRef, value: string): string {
   if (slot.kind === 'instvar') return `obj instVarAt: ${slot.index} put: ${value}`;
   if (slot.kind === 'indexed') return `obj at: ${slot.index} put: ${value}`;
+  if (slot.kind === 'dynamic')
+    return `obj dynamicInstVarAt: ${symbolExpression(slot.name!)} put: ${value}`;
   return `obj at: ${obj(slot.keyOop!)} put: ${value}`;
 }
 
@@ -247,11 +255,15 @@ export async function addEntry(
   return keyOop === null ? unreadable() : { ok: true, keyOop };
 }
 
-/** Which rows to remove, and how: by position, the elements themselves, or by key. */
+/**
+ * Which rows to remove, and how: by position, the elements themselves, by key,
+ * or a dynamic instance variable by name.
+ */
 export type Removal =
   | { by: 'index'; indexes: number[] }
   | { by: 'element'; elementOops: bigint[] }
-  | { by: 'key'; keyOops: bigint[] };
+  | { by: 'key'; keyOops: bigint[] }
+  | { by: 'dynamic'; names: string[] };
 
 /**
  * Remove rows in one call, answering how many went. Positions go from the
@@ -271,6 +283,11 @@ export async function removeRows(
     const indexes = [...removal.indexes].sort((a, b) => b - a);
     total = indexes.length;
     each = `#(${indexes.join(' ')}) do: [:i | obj removeIndex: i. done := done + 1]`;
+  } else if (removal.by === 'dynamic') {
+    total = removal.names.length;
+    each = removal.names
+      .map((n) => `obj removeDynamicInstVar: ${symbolExpression(n)}. done := done + 1`)
+      .join('.\n');
   } else {
     const oops = removal.by === 'key' ? removal.keyOops : removal.elementOops;
     const send = removal.by === 'key' ? 'removeKey:' : 'remove:';

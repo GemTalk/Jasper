@@ -1,6 +1,13 @@
 import { QueryExecutor } from './types';
 import { classLookupOrRaiseExpr, splitLines } from './util';
-import { TestRunResult } from './runTestMethod';
+import {
+  FAILING_LINE_BLOCK,
+  ONE_LINE_BLOCK,
+  TestRunResult,
+  parseFailingLine,
+  readableTestMessage,
+  testMethodExpr,
+} from './runTestMethod';
 
 /**
  * The Smalltalk for running a whole test class, and the parse of what it
@@ -22,8 +29,7 @@ export function runTestClassCode(className: string, dictName?: string): string {
   // and on a real failure that branch would DNU. The TestCase instance
   // already carries `class name` and `selector`, same as the passed branch.
   //
-  // Round-3 (round-2 ask #3 applied to this tool): for failures and errors
-  // we re-run the test with our own AbstractException handler to capture
+  // For failures and errors we re-run the test with our own AbstractException handler to capture
   // the live exception's class + messageText, instead of emitting the
   // post-run TestCase printString (which is just the SUnit debug recipe).
   // Doubles cost only for failing/erroring tests; passed tests don't re-run.
@@ -31,22 +37,30 @@ export function runTestClassCode(className: string, dictName?: string): string {
   // Output is built through a String-class WriteStream (widens for
   // non-ASCII codepoints) and converted to Utf8 once at the boundary.
   // See python.ts for the encoding-model rationale.
-  const code = `| cls suite result ws captureMessage |
+  const code = `| cls suite result ws captureMessage failingLine oneLine |
 ${classLookupOrRaiseExpr(className, dictName)}
 suite := cls suite.
 result := suite run.
 ws := WriteStream on: Unicode7 new.
+failingLine := ${FAILING_LINE_BLOCK}.
+oneLine := ${ONE_LINE_BLOCK}.
 captureMessage := [:t |
-  | captured |
+  | captured line testMethod |
   captured := nil.
+  line := 0.
+  testMethod := ${testMethodExpr('t class', 't selector')}.
   [t setUp.
    t perform: t selector.
-   t tearDown] on: AbstractException do: [:e | captured := e].
+   t tearDown] on: AbstractException do: [:e |
+     captured := e.
+     line := failingLine value: testMethod].
   captured isNil
     ifFalse: [
       ws nextPutAll: captured class name asString.
       ws nextPutAll: ': '.
-      ws nextPutAll: captured messageText asString]].
+      ws nextPutAll: (oneLine value: captured messageText asString)].
+  ws tab.
+  line > 0 ifTrue: [ws nextPutAll: line printString]].
 result passed do: [:each |
   ws nextPutAll: each class name; tab;
     nextPutAll: each selector; tab;
@@ -74,8 +88,9 @@ export function parseTestClassResults(data: string, className: string): TestRunR
       className: parts[0] || className,
       selector: parts[1] || '',
       status: (parts[2] || 'error') as TestRunResult['status'],
-      message: parts[3] || '',
+      message: readableTestMessage(parts[3] || ''),
       durationMs: 0,
+      line: parseFailingLine(parts[4]),
     };
   });
 }

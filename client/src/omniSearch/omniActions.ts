@@ -41,6 +41,8 @@ export async function runOmniAction(
     case 'revealCategory':
       await handlers.revealCategory(action);
       return;
+    case 'none':
+      return;
     case 'openSetting':
       await handlers.openSetting(action);
       return;

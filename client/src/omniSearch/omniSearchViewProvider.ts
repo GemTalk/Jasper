@@ -26,6 +26,21 @@
  * `refreshPending` for an explicit refresh — and pays for it on the next reveal or webview message,
  * never on the hidden path itself.
  */
+import { MethodNote, methodNoteKey } from '../assistant/queries/startingPoints';
+import type { FoundStep } from '../assistant/queries/trail';
+import { ClassChain, HierarchyNode, hierarchyTree } from '../assistant/queries/hierarchy';
+import {
+  AnswerData,
+  AnswerFormat,
+  answerClasses,
+  answerMethods,
+  answerSteps,
+  answerTable,
+  defaultFormat,
+  TableRow,
+} from '../assistant/answerFormats';
+import { AssistantResultsView } from './assistantResultsView';
+import { ASSISTANT_RESULTS_MIN_HEIGHT, ViewGrower } from './viewGrower';
 import * as vscode from 'vscode';
 import {
   CarriedEngineState,
@@ -36,6 +51,10 @@ import {
 } from './omniEngine';
 import { OmniPanelDeps } from './omniSearchPanel';
 import { revealTestForResult } from './omniActions';
+import { methodRowsToResults } from './references';
+import type { MethodSearchResult } from '../queries/methodSearch';
+import type { ClassNameEntry } from '../queries/getAllClassNames';
+import type { OmniResult } from './omniTypes';
 import {
   CommonInbound,
   configMessage,
@@ -65,7 +84,7 @@ export interface OmniViewContext {
 }
 
 /** Webview messages this host handles beyond the common engine ones. */
-type PanelInbound = CommonInbound & { id?: number; side?: boolean; refId?: number };
+type PanelInbound = CommonInbound & { id?: number; side?: boolean; refId?: number; px?: number };
 
 export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
   private view: vscode.WebviewView | undefined;
@@ -107,10 +126,24 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
   // inspecting `this.view`, which only reports whether the view has EVER been built (it is set once in
   // `resolveWebviewView` and never cleared) and so cannot tell a landed reveal from a lost one.
   private readonly onDidResolveView = new vscode.EventEmitter<void>();
+  // Whether the webview script has said `ready`. A message posted before then is dropped, so
+  // what is shown on another's behalf waits in `replayOnReady` until it is.
+  private webviewReady = false;
+  private replayOnReady: { pattern?: string; view: OmniViewData } | undefined;
+  // The view last put on screen. Closing the panel disposes the webview, though retainContextWhenHidden
+  // keeps it across tab switches, and the one built on reopen starts blank: without this, a list the
+  // assistant showed would be gone when its banner's Show GemStone Search button reopens the panel.
+  // Kept with its engine: rows are activated through the engine that made them, so a view from a
+  // replaced engine (another session, a settings change) is never put back.
+  private lastView: { engine: OmniEngine; view: OmniViewData } | undefined;
+  // The webview's height as it last reported it, and a waiter for the next report.
+  private readonly grower = new ViewGrower();
 
   constructor(
     private readonly resolveContext: () => Promise<OmniViewContext | null>,
     private readonly loggedOutContext?: () => OmniViewContext,
+    /** Where the lists the assistant shows go; without it they are refused. */
+    private readonly results?: AssistantResultsView,
   ) {}
 
   private get settingsOnly(): boolean {
@@ -121,6 +154,7 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
     this.view = view;
     this.pageReady = false;
     this.webviewNeedsConfig = true; // brand-new webview, whether this is the first open or a reopen
+    this.webviewReady = false;
     view.webview.options = { enableScripts: true, localResourceRoots: [] };
     view.webview.html = renderOmniHtml({ showPin: false });
     view.webview.onDidReceiveMessage((m: PanelInbound) => void this.onMessage(m));
@@ -349,6 +383,76 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
     this.pendingSeed = undefined;
   }
 
+  /** Run a regex source search here as if the user had typed `pattern` and pressed Enter, for a caller
+   *  outside the view (the MCP tool the Jasper Assistant uses). Answers what it showed, or why it
+   *  could not. */
+  async showRegexSearch(
+    pattern: string,
+  ): Promise<{ shownCount: number; exact: boolean; notice?: string } | { error: string }> {
+    await this.focus();
+    await this.grower.growTo(ASSISTANT_RESULTS_MIN_HEIGHT);
+    if (!(await this.ensureEngine())) return { error: NO_SESSION_MESSAGE };
+    const engine = this.engine!;
+    if (!engine.state().regex) {
+      if (!engine.state().regexAvailable) {
+        return {
+          error:
+            'Regex search is not installed on this stone. GemStone: Install Server Support adds it.',
+        };
+      }
+      await engine.toggleRegex();
+    }
+    // While a list is up (a reference pivot), Enter filters that list
+    // by the box instead of searching, so a pattern submitted now would quietly match nothing.
+    await engine.exitPivot();
+    const view = await engine.submit(pattern);
+    if (!view) return { error: 'The search was replaced by a newer one before it finished.' };
+    this.showOnBehalf(view, pattern);
+    if (view.noticeIsError) return { error: view.notice ?? 'The search failed.' };
+    return { shownCount: view.shownCount, exact: view.exact, notice: view.notice };
+  }
+
+  /** Show what one of the Jasper Assistant's list tools found, as `format` (by default the one
+   *  that fits it best), in a tab of its own in the Assistant Results view, leaving this view's
+   *  search alone. With `redraw`, a tab already showing that answer is redrawn instead (Show
+   *  Answer As). `text` is the chat's to show, so it is shown as a list here, or a table's as a
+   *  table. `chains` are the classes' superclasses, which By Hierarchy needs; see answerResults. */
+  async showAnswer(
+    data: AnswerData,
+    format: AnswerFormat = defaultFormat(data),
+    redraw = false,
+    chains?: readonly ClassChain[],
+  ): Promise<{ shownCount: number } | { error: string }> {
+    const ctx = await this.resolveContext();
+    if (!ctx) return { error: NO_SESSION_MESSAGE };
+    if (!this.results) return { error: 'This window has no Assistant Results view.' };
+    const results = answerResults(data, format, ctx.sessionId, chains);
+    // Space-separated: no selector or global name contains one (see pivotSendRanges in the webview).
+    const target =
+      data.kind === 'methods' && data.highlight?.length ? data.highlight.join(' ') : undefined;
+    const columns = results[0]?.cells ? answerTable(data).columns : undefined;
+    await this.results.open(ctx.deps, { title: data.title, target, results, columns }, redraw);
+    return { shownCount: results.length };
+  }
+
+  /** Open the class or method `row` stands for, as its row in Assistant Results would. */
+  async openAnswerRow(row: TableRow): Promise<void> {
+    const ctx = await this.resolveContext();
+    if (!ctx) throw new Error(NO_SESSION_MESSAGE);
+    const [result] = tableResults([row], ctx.sessionId);
+    await ctx.deps.activate(result, { beside: false, preserveFocus: false });
+  }
+
+  /** Put a view up now, or once the webview is ready to take it; `pattern` also goes in the box. */
+  private showOnBehalf(view: OmniViewData, pattern?: string): void {
+    if (!this.webviewReady) {
+      this.replayOnReady = { pattern, view };
+      return;
+    }
+    if (pattern !== undefined) this.post({ command: 'setInput', value: pattern });
+    this.postView(view);
+  }
+
   private post(msg: Record<string, unknown>): void {
     this.view?.webview.postMessage(msg);
   }
@@ -408,6 +512,7 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
 
   private postView(view: OmniViewData): void {
     if (!this.engine || !this.deps) return;
+    this.lastView = { engine: this.engine, view };
     const st = this.engine.state();
     this.post(
       resultsMessage(view, {
@@ -439,7 +544,20 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
         }
         await this.flushDeferred();
         await this.applyPendingScope();
+        this.webviewReady = true;
+        if (this.replayOnReady) {
+          const { pattern, view } = this.replayOnReady;
+          this.replayOnReady = undefined;
+          this.showOnBehalf(view, pattern);
+        } else if (this.engine && this.lastView?.engine === this.engine) {
+          this.post({ command: 'setInput', value: this.engine.state().term });
+          this.postView(this.lastView.view);
+        }
         this.deliverFocus(); // a focus() that raced the webview load lands the cursor now
+        return;
+      }
+      if (m.command === 'viewHeight') {
+        this.grower.report(m.px ?? 0);
         return;
       }
       if (!this.engine && !(await this.ensureEngine())) return;
@@ -530,4 +648,225 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
         this.post(configMessage(this.deps.config, false, this.engine.state(), this.settingsOnly));
     }
   }
+}
+
+/** The rows that show `data` as `format`. By Hierarchy without `chains` falls back to By Class. */
+export function answerResults(
+  data: AnswerData,
+  format: AnswerFormat,
+  sessionId: number,
+  chains?: readonly ClassChain[],
+): OmniResult[] {
+  const { methods, notes } = answerMethods(data);
+  switch (format) {
+    case 'hierarchy': {
+      // A hierarchy the assistant showed is about where its classes sit, so it starts at Object.
+      const own = data.kind === 'classes' ? data.chains : undefined;
+      const found = chains ?? own;
+      if (found) return hierarchyResults(hierarchyTree(found, !own), methods, sessionId, notes);
+      return classListResults(answerClasses(data), methods, sessionId, notes);
+    }
+    case 'byClass':
+      return classListResults(answerClasses(data), methods, sessionId, notes);
+    case 'trail':
+      return trailResults(answerSteps(data), sessionId);
+    case 'table':
+    case 'barChart':
+    case 'lineChart':
+    case 'flameGraph':
+    case 'timeline':
+    case 'historyPanel':
+    case 'configPanel':
+      // A chart opens in a chart tab of its own (see chartPanel.ts), and a panel in its own panel;
+      // their rows here are their table.
+      return tableResults(answerTable(data).rows, sessionId);
+    case 'text':
+      if (data.kind === 'table') return tableResults(data.rows, sessionId);
+      return listResults(data, methods, sessionId, notes);
+    case 'list':
+      return listResults(data, methods, sessionId, notes);
+  }
+}
+
+function listResults(
+  data: AnswerData,
+  methods: readonly MethodSearchResult[],
+  sessionId: number,
+  notes?: ReadonlyMap<string, MethodNote>,
+): OmniResult[] {
+  return methods.length === 0 && data.kind !== 'methods'
+    ? classListResults(answerClasses(data), [], sessionId)
+    : methodListResults(methods, sessionId, notes);
+}
+
+/** A row per table row, opening the class or method it stands for. Its label, the cells side by
+ *  side, is what the filter matches and what Ask about this names. */
+export function tableResults(rows: readonly TableRow[], sessionId: number): OmniResult[] {
+  return rows.map((r) => {
+    const opens =
+      r.opens?.kind === 'method'
+        ? methodRowsToResults(
+            [r.opens.method],
+            sessionId,
+            'methods',
+            r.opens.method.environmentId,
+          )[0]
+        : r.opens?.kind === 'class'
+          ? classRow(r.opens.entry, sessionId)
+          : undefined;
+    return {
+      // A table draws no category tag, so a row that opens nothing borrows one.
+      categoryId: opens?.categoryId ?? 'globals',
+      action: opens?.action ?? { kind: 'none' },
+      label: r.cells.join(' · '),
+      cells: [...r.cells],
+      score: 0,
+      ranges: [],
+    };
+  });
+}
+
+/** A row per method, its note (`notes`, keyed by methodNoteKey) after its dictionary name, with its
+ *  tip on hover. */
+export function methodListResults(
+  methods: readonly MethodSearchResult[],
+  sessionId: number,
+  notes?: ReadonlyMap<string, MethodNote>,
+): OmniResult[] {
+  return methods.flatMap((m) => {
+    const note = notes?.get(methodNoteKey(m.className, m.isMeta, m.selector));
+    return methodRowsToResults([m], sessionId, 'methods', m.environmentId).map((r) =>
+      note
+        ? {
+            ...r,
+            description: r.description ? `${r.description} · ${note.text}` : note.text,
+            detail: note.tip,
+          }
+        : r,
+    );
+  });
+}
+
+/** A row per class, each followed by its own methods from `methods`, indented and named by selector
+ *  alone, since the class is the row above. A method's note (`notes`, keyed by methodNoteKey)
+ *  follows it, with its tip on hover. */
+export function classListResults(
+  classes: readonly ClassNameEntry[],
+  methods: readonly MethodSearchResult[],
+  sessionId: number,
+  notes?: ReadonlyMap<string, MethodNote>,
+): OmniResult[] {
+  return classes.flatMap((c) => [
+    classRow(c, sessionId),
+    ...methodsUnder(c, methods, sessionId, notes),
+  ]);
+}
+
+/** A class per row, indented under its superclass, each followed by its own methods from
+ *  `methods`, indented one more. A superclass shown only to connect the others says so. */
+export function hierarchyResults(
+  tree: readonly HierarchyNode[],
+  methods: readonly MethodSearchResult[],
+  sessionId: number,
+  notes?: ReadonlyMap<string, MethodNote>,
+): OmniResult[] {
+  return tree.flatMap((node) => {
+    const row = classRow(node.entry, sessionId);
+    const shown = {
+      ...row,
+      depth: node.depth,
+      ...(node.listed ? {} : { description: 'superclass, not in the answer' }),
+    };
+    return [
+      shown,
+      ...methodsUnder(node.entry, methods, sessionId, notes).map((r) => ({
+        ...r,
+        depth: node.depth + 1,
+      })),
+    ];
+  });
+}
+
+function classRow(c: ClassNameEntry, sessionId: number): OmniResult {
+  return {
+    categoryId: 'classes',
+    label: c.className,
+    description: c.dictName,
+    score: 0,
+    ranges: [],
+    action: {
+      kind: 'openClass',
+      sessionId,
+      dictName: c.dictName,
+      className: c.className,
+      dictIndex: c.dictIndex,
+    },
+  };
+}
+
+/** `c`'s own methods from `methods`, named by selector alone, since the class is the row above. */
+function methodsUnder(
+  c: ClassNameEntry,
+  methods: readonly MethodSearchResult[],
+  sessionId: number,
+  notes?: ReadonlyMap<string, MethodNote>,
+): OmniResult[] {
+  const own = methods.filter((m) => m.className === c.className && m.dictName === c.dictName);
+  return methodRowsToResults(own, sessionId).map((r, i) => {
+    const m = own[i];
+    const note = notes?.get(methodNoteKey(m.className, m.isMeta, m.selector));
+    return {
+      ...r,
+      label: `${m.isMeta ? 'class ' : ''}${m.selector}`,
+      description: note?.text,
+      detail: note?.tip,
+      nested: true,
+    };
+  });
+}
+
+/** A numbered row per step, in order, its note in place of the dictionary name and again in the
+ *  step's card, since a long note is cut short in the row. */
+export function trailResults(steps: readonly FoundStep[], sessionId: number): OmniResult[] {
+  // Numbered as an outline (2, then 2.1, 2.2 for the methods step 2 sends), so the main steps read
+  // at a glance. A step is never more than one deeper than the one above, even when the step
+  // between was left out for not existing.
+  const counts: number[] = [];
+  const depths: number[] = [];
+  const rows = steps.map((step) => {
+    const depth = Math.max(0, Math.min(step.depth ?? 0, counts.length));
+    depths.push(depth);
+    counts.length = depth + 1;
+    counts[depth] = (counts[depth] ?? 0) + 1;
+    const [row] = methodRowsToResults(
+      [step.method],
+      sessionId,
+      'methods',
+      step.method.environmentId,
+    );
+    return {
+      ...row,
+      label: `${counts.join('.')}. ${row.label}`,
+      description: step.note,
+      coach: step.note,
+      depth,
+      ...(step.focus ? { focus: step.focus } : {}),
+    };
+  });
+  return rows.map((row, i) => {
+    const sent = nextStepsSent(depths, i).map((j) => steps[j].method.selector);
+    return sent.length ? { ...row, highlight: sent.join(' ') } : row;
+  });
+}
+
+/** The steps that step `i`'s method sends, so its preview can mark where each is called: the steps
+ *  just under it, or in a trail of main steps only, the next one. A step under another is called
+ *  by that one, so it is not marked in its sibling. */
+function nextStepsSent(depths: readonly number[], i: number): number[] {
+  const children: number[] = [];
+  for (let j = i + 1; j < depths.length && depths[j] > depths[i]; j++) {
+    if (depths[j] === depths[i] + 1) children.push(j);
+  }
+  if (children.length) return children;
+  return depths[i] === 0 && depths[i + 1] === 0 ? [i + 1] : [];
 }

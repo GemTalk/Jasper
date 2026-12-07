@@ -7,6 +7,7 @@ import * as q from '../../browserQueries';
 import type { ActiveSession } from '../../sessionManager';
 import { testActiveSession } from '../../__tests__/testActiveSession';
 import { installMethodHistory } from '../methodHistoryServer';
+import { readMethodHistory } from '../readMethodHistory';
 import { parseMethodHistory } from '../methodHistoryModel';
 
 /**
@@ -48,6 +49,18 @@ describe('method history (integration)', () => {
     expect(installMethodHistory(session())).toBe(true);
     // A second install is idempotent (already-installed short-circuit), not an error.
     expect(installMethodHistory(session())).toBe(true);
+  });
+
+  it('reads a history even after the session has lost its recording helper, installing it again', () => {
+    installMethodHistory(session());
+    defineClass();
+    q.compileMethod(session(), CLS, false, 'accessing', 'answer\n\t^ 1');
+    q.compileMethod(session(), CLS, false, 'accessing', 'answer\n\t^ 2');
+    exec(`SessionTemps current removeKey: #JasperMethodHistory ifAbsent: [nil]. 'ok'`);
+
+    const versions = readMethodHistory(session(), CLS, 'answer', false, undefined);
+
+    expect(versions[0].source).toContain('^ 2');
   });
 
   it('records a timestamped version on each Jasper compile, newest first', () => {

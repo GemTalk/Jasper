@@ -184,6 +184,518 @@ describe('GemStone Search view — results rendering (flat, no grouping)', () =>
     expect(handle.activeRowId()).toBe(0);
   });
 
+  describe('folding the rows nested under a row', () => {
+    const classList = (over: Record<string, unknown> = {}) =>
+      resultsMsg({
+        rows: [
+          row(0, 'Library'),
+          row(1, 'addBook:', { nested: true }),
+          row(2, 'lend:to:', { nested: true }),
+          row(3, 'Book'),
+        ],
+        shownCount: 4,
+        pivot: true,
+        pivotTitle: 'Classes for the lending library',
+        ...over,
+      });
+    const shown = () =>
+      [...document.querySelectorAll<HTMLElement>('#results .row')]
+        .filter((r) => r.style.display !== 'none')
+        .map((r) => r.querySelector('.label')!.textContent);
+    const twisty = () => document.querySelector<HTMLButtonElement>('#results .twisty')!;
+    const arrowDown = () =>
+      document
+        .getElementById('query')!
+        .dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+
+    it('gives a twisty only to a row with rows nested under it', () => {
+      const { handle } = mount();
+
+      handle.renderResults(classList());
+
+      expect(document.querySelectorAll('#results .twisty').length).toBe(1);
+      expect(twisty().closest('.row')!.querySelector('.label')!.textContent).toBe('Library');
+    });
+
+    it('hides and shows the nested rows from the twisty', () => {
+      const { handle } = mount();
+      handle.renderResults(classList());
+
+      twisty().click();
+      const folded = shown();
+      twisty().click();
+
+      expect(folded).toEqual(['Library', 'Book']);
+      expect(shown()).toEqual(['Library', 'addBook:', 'lend:to:', 'Book']);
+    });
+
+    it('skips folded rows when arrowing down', () => {
+      const { handle } = mount();
+      handle.renderResults(classList());
+      twisty().click();
+
+      arrowDown();
+
+      expect(handle.activeRowId()).toBe(3);
+    });
+
+    it('selects the parent when the selected row is folded away', () => {
+      const { handle } = mount();
+      handle.renderResults(classList());
+      handle.setActive(2);
+
+      twisty().click();
+
+      expect(handle.activeRowId()).toBe(0);
+    });
+
+    it('keeps a fold when the same list is drawn again, but not for another list', () => {
+      const { handle } = mount();
+      handle.renderResults(classList());
+      twisty().click();
+
+      handle.renderResults(classList());
+      const sameList = shown();
+      handle.renderResults(classList({ pivotTitle: 'Classes for something else' }));
+
+      expect(sameList).toEqual(['Library', 'Book']);
+      expect(shown()).toEqual(['Library', 'addBook:', 'lend:to:', 'Book']);
+    });
+  });
+
+  describe('the card that guides a reader through a trail', () => {
+    const trail = (over: Record<string, unknown> = {}) =>
+      resultsMsg({
+        rows: [
+          row(0, '1. Library>>lend:to:', { coach: 'checks the book is in, then records the loan' }),
+          row(1, '2. Book>>isOnLoan', { coach: 'a book is out while it has a borrower' }),
+          row(2, '3. Member>>canBorrow', { coach: 'fewer than three loans' }),
+        ],
+        shownCount: 3,
+        pivot: true,
+        pivotTitle: 'How lending works',
+        ...over,
+      });
+    const card = () => document.querySelector<HTMLElement>('#results .coach');
+    const cardButton = (label: string) =>
+      [...card()!.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent === label,
+      );
+
+    it('opens at the first step, under it, without hovering', () => {
+      const { handle } = mount();
+
+      handle.renderResults(trail());
+
+      expect(card()!.textContent).toContain('Step 1 of 3');
+      expect(card()!.textContent).toContain('checks the book is in, then records the loan');
+      expect(card()!.previousElementSibling!.querySelector('.label')!.textContent).toBe(
+        '1. Library>>lend:to:',
+      );
+    });
+
+    it('moves one step at a time with Next and Back, and the selection with it', () => {
+      const { handle } = mount();
+      handle.renderResults(trail());
+
+      cardButton('Next')!.click();
+      const afterNext = [handle.activeRowId(), card()!.textContent];
+      cardButton('Back')!.click();
+
+      expect(afterNext[0]).toBe(1);
+      expect(afterNext[1]).toContain('Step 2 of 3');
+      expect(handle.activeRowId()).toBe(0);
+      expect(cardButton('Back')).toBeUndefined();
+    });
+
+    it('ends with Done, which hides the card until a step is clicked', () => {
+      const { handle } = mount();
+      handle.renderResults(trail());
+      handle.setActive(2);
+
+      cardButton('Done')!.click();
+      const hidden = card();
+      document.querySelectorAll<HTMLElement>('#results .row')[1].click();
+
+      expect(hidden).toBeNull();
+      expect(card()!.textContent).toContain('Step 2 of 3');
+    });
+
+    it('folds the card away when its step is clicked, and opens it on the next click', () => {
+      const { handle } = mount();
+      handle.renderResults(trail());
+      const first = document.querySelectorAll<HTMLElement>('#results .row')[0];
+
+      first.click();
+      const folded = card();
+      first.click();
+
+      expect(folded).toBeNull();
+      expect(card()!.textContent).toContain('Step 1 of 3');
+    });
+
+    it('opens the step it is on in an editor', () => {
+      const { handle, vscode } = mount();
+      handle.renderResults(trail());
+      cardButton('Next')!.click();
+
+      cardButton('Open')!.click();
+
+      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'activate', id: 1, side: false });
+    });
+
+    it('indents a step inside another, and gives its outline number on its card', () => {
+      const { handle } = mount();
+      handle.renderResults(
+        trail({
+          rows: [
+            row(0, '1. Library>>lend:to:', { coach: 'a' }),
+            row(1, '1.1. Book>>isOnLoan', { coach: 'b', depth: 1 }),
+          ],
+          shownCount: 2,
+        }),
+      );
+
+      cardButton('Next')!.click();
+
+      const inner = document.querySelectorAll<HTMLElement>('#results .row')[1];
+      expect(inner.style.paddingLeft).toBe('30px');
+      expect(card()!.textContent).toContain('Step 1.1 · 2 of 2');
+    });
+
+    it("marks in a step's source the sends that lead to the next steps", () => {
+      const { handle } = mount();
+      handle.renderResults(
+        trail({
+          rows: [
+            row(0, '1. Regex>>run', { coach: 'a', highlight: 'pattern:ignoreCase: spansLines:' }),
+            row(1, '1.1. Regex class>>pattern:ignoreCase:', { coach: 'b', depth: 1 }),
+          ],
+          shownCount: 2,
+          pivotTarget: undefined,
+        }),
+      );
+
+      handle.onMessage({
+        data: {
+          command: 'preview',
+          id: 0,
+          source:
+            'run\n  m := Regex pattern: p ignoreCase: true.\n  w := Regex spansLines: p.\n  ^m size',
+          title: 'Regex>>run',
+        },
+      });
+
+      const marked = [...document.querySelectorAll('#preview mark')].map((m) => m.textContent);
+      expect(marked).toEqual(['pattern:', 'ignoreCase:', 'spansLines:']);
+    });
+
+    it("marks the lines of a step's code of interest, and shows that code on its card", () => {
+      const { handle } = mount();
+      handle.renderResults(
+        trail({
+          rows: [row(0, '1. A>>run', { coach: 'makes the matcher', focus: 'm := self matcher.' })],
+          shownCount: 1,
+        }),
+      );
+
+      handle.onMessage({
+        data: {
+          command: 'preview',
+          id: 0,
+          source: 'run\n  | m |\n  m := self matcher.\n  ^m size',
+          title: 'A>>run',
+          focus: { start: 14, end: 32 },
+        },
+      });
+
+      expect(document.querySelector('#preview .focus-lines')!.textContent).toBe(
+        '  m := self matcher.',
+      );
+      expect(card()!.querySelector('.coach-focus')!.textContent).toBe('m := self matcher.');
+    });
+
+    it('asks the assistant about the step it is on', () => {
+      const { handle, vscode } = mount();
+      handle.renderResults(trail());
+      cardButton('Next')!.click();
+
+      cardButton('Ask about this')!.click();
+
+      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'askAbout', ids: [1] });
+    });
+
+    it('shows no card for a list that is not a trail', () => {
+      const { handle } = mount();
+
+      handle.renderResults(resultsMsg({ rows: [row(0, 'Library')], shownCount: 1 }));
+
+      expect(card()).toBeNull();
+    });
+  });
+
+  describe('the row of tabs in Assistant Results', () => {
+    const strip = () => {
+      const el = document.createElement('div');
+      el.id = 'resulttabs';
+      document.body.prepend(el);
+      return el;
+    };
+    const tabsMsg = (active: number) => ({
+      data: {
+        command: 'resultTabs',
+        active,
+        tabs: [
+          {
+            id: 1,
+            label: 'Results 1',
+            title: 'Methods in Library',
+            question: 'What does Library do?',
+          },
+          { id: 2, label: 'Results 2', title: 'How lending works' },
+        ],
+      },
+    });
+
+    it("keeps the selected list's assistant prompt behind a button that shows all of it", () => {
+      const { handle } = mount();
+      const el = strip();
+      handle.onMessage(tabsMsg(1));
+      const hiddenAtFirst = el.querySelector<HTMLElement>('.results-prompt')!.hidden;
+
+      el.querySelector<HTMLButtonElement>('.results-prompt-btn')!.click();
+
+      expect(hiddenAtFirst).toBe(true);
+      expect(el.querySelector<HTMLElement>('.results-prompt')!.hidden).toBe(false);
+      expect(el.querySelector('.results-prompt pre')!.textContent).toBe('What does Library do?');
+    });
+
+    it('keeps the prompt open as the tabs are redrawn, and has no button for a list without one', () => {
+      const { handle } = mount();
+      const el = strip();
+      handle.onMessage(tabsMsg(1));
+      el.querySelector<HTMLButtonElement>('.results-prompt-btn')!.click();
+
+      handle.onMessage(tabsMsg(1));
+      const stillOpen = !el.querySelector<HTMLElement>('.results-prompt')!.hidden;
+      handle.onMessage(tabsMsg(2));
+
+      expect(stillOpen).toBe(true);
+      expect(el.querySelector('.results-prompt-btn')).toBeNull();
+    });
+
+    it('asks Jasper to copy the prompt, or to put it in the assistant to change', () => {
+      const { handle, vscode } = mount();
+      const el = strip();
+      handle.onMessage(tabsMsg(1));
+
+      el.querySelector<HTMLButtonElement>('.results-prompt .copyPrompt')!.click();
+      el.querySelector<HTMLButtonElement>('.results-prompt .editPrompt')!.click();
+
+      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'copyPrompt' });
+      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'editPrompt' });
+    });
+
+    it('selects a tab on a click, and closes one from its ×', () => {
+      const { handle, vscode } = mount();
+      const el = strip();
+      handle.onMessage(tabsMsg(1));
+      const [, second] = el.querySelectorAll<HTMLElement>('.result-tab');
+
+      second.click();
+      second.querySelector<HTMLButtonElement>('.close')!.click();
+
+      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'selectTab', tab: 2 });
+      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'closeTab', tab: 2 });
+    });
+
+    it('names each tab by its number, with its title and question on hover', () => {
+      const { handle } = mount();
+      const el = strip();
+
+      handle.onMessage(tabsMsg(1));
+
+      const first = el.querySelector<HTMLElement>('.result-tab')!;
+      expect(first.textContent).toContain('Results 1');
+      expect(first.title).toBe('Methods in Library\nPrompt: What does Library do?');
+    });
+
+    it('says what goes there when there are no lists', () => {
+      const { handle } = mount();
+      const el = strip();
+
+      handle.onMessage({ data: { command: 'resultTabs', tabs: [] } });
+
+      expect(el.textContent).toMatch(/Lists the Jasper Assistant shows open here/);
+    });
+  });
+
+  describe('picking rows to ask about in Assistant Results', () => {
+    const list = () =>
+      resultsMsg({
+        rows: [row(0, 'A>>a'), row(1, 'A>>b'), row(2, 'A>>c'), row(3, 'A>>d')],
+        shownCount: 4,
+        pivot: true,
+        pivotTitle: 'Methods in A',
+      });
+    const mountResults = () => {
+      const ask = document.createElement('button');
+      ask.id = 'askAbout';
+      document.body.innerHTML = SHELL;
+      document.body.appendChild(ask);
+      const vscode = { postMessage: vi.fn() };
+      const handle = api().wire(document, vscode);
+      handle.renderResults(list());
+      vscode.postMessage.mockClear();
+      return { handle, vscode, ask };
+    };
+    const rowEls = () => [...document.querySelectorAll<HTMLElement>('#results .row')];
+    const click = (i: number, keys: MouseEventInit = {}) =>
+      rowEls()[i].dispatchEvent(new MouseEvent('click', { bubbles: true, ...keys }));
+
+    it('asks about the selected row', () => {
+      const { vscode, ask } = mountResults();
+      click(2);
+
+      ask.click();
+
+      expect(ask.textContent).toBe('Ask about this');
+      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'askAbout', ids: [2] });
+    });
+
+    it('adds rows with Ctrl+click and takes one out with another', () => {
+      const { vscode, ask } = mountResults();
+      click(0);
+      click(2, { ctrlKey: true });
+      click(3, { metaKey: true });
+      click(2, { ctrlKey: true });
+
+      ask.click();
+
+      expect(ask.textContent).toBe('Ask about 2');
+      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'askAbout', ids: [0, 3] });
+    });
+
+    it('picks every row between with Shift+click', () => {
+      const { vscode, ask } = mountResults();
+      click(1);
+      click(3, { shiftKey: true });
+
+      ask.click();
+
+      expect(rowEls().map((r) => r.classList.contains('picked'))).toEqual([
+        false,
+        true,
+        true,
+        true,
+      ]);
+      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'askAbout', ids: [1, 2, 3] });
+    });
+
+    it('selects, not unselects, the row a new list selected by itself', () => {
+      const { ask } = mountResults();
+
+      click(0);
+
+      expect(rowEls()[0].classList.contains('active')).toBe(true);
+      expect(ask.style.display).toBe('');
+    });
+
+    it('unselects the only selected row on a click or a Ctrl+click on it', () => {
+      const { ask } = mountResults();
+      click(1);
+      click(1);
+      const afterClick = rowEls().some((r) => r.classList.contains('active'));
+      click(2);
+
+      click(2, { ctrlKey: true });
+
+      expect(afterClick).toBe(false);
+      expect(rowEls().some((r) => r.classList.contains('active'))).toBe(false);
+      expect(ask.style.display).toBe('none');
+    });
+
+    it('goes back to one row on a plain click', () => {
+      const { vscode, ask } = mountResults();
+      click(0);
+      click(2, { ctrlKey: true });
+      click(1);
+
+      ask.click();
+
+      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'askAbout', ids: [1] });
+    });
+
+    const rightClick = (i: number) => {
+      const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+      rowEls()[i].dispatchEvent(ev);
+      return ev;
+    };
+    const rowMenu = () => document.getElementById('rowMenu');
+
+    it('offers Copy name and Ask about this on a right-clicked row, for that row', () => {
+      const { vscode } = mountResults();
+      click(0);
+
+      const ev = rightClick(2);
+      const items = [...rowMenu()!.querySelectorAll('button')].map((b) => b.textContent);
+      rowMenu()!.querySelector<HTMLButtonElement>('[data-action="copyName"]')!.click();
+
+      expect(ev.defaultPrevented).toBe(true);
+      expect(items).toEqual(['Copy name', 'Ask about this']);
+      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'copyName', ids: [2] });
+      expect(rowMenu()!.hidden).toBe(true);
+    });
+
+    it('keeps the rows picked when one of them is right-clicked, and acts on them all', () => {
+      const { vscode } = mountResults();
+      click(1);
+      click(3, { ctrlKey: true });
+
+      rightClick(3);
+      const items = [...rowMenu()!.querySelectorAll('button')].map((b) => b.textContent);
+      rowMenu()!.querySelector<HTMLButtonElement>('[data-action="askAbout"]')!.click();
+
+      expect(items).toEqual(['Copy 2 names', 'Ask about 2']);
+      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'askAbout', ids: [1, 3] });
+    });
+
+    it('shows no menu, nor cut, copy and paste, on a row of GemStone Search', () => {
+      const { handle } = mount();
+      handle.renderResults(list());
+
+      const ev = rightClick(1);
+
+      expect(ev.defaultPrevented).toBe(true);
+      expect(rowMenu()).toBeNull();
+    });
+
+    it('picks one row at a time in GemStone Search, which has no Ask button', () => {
+      const { handle } = mount();
+      handle.renderResults(list());
+      click(0);
+
+      click(2, { ctrlKey: true });
+
+      expect(rowEls().some((r) => r.classList.contains('picked'))).toBe(false);
+      expect(handle.activeRowId()).toBe(2);
+    });
+  });
+
+  it('indents a row that belongs to the one above it', () => {
+    const { handle } = mount();
+
+    handle.renderResults(
+      resultsMsg({
+        rows: [row(0, 'Library'), row(1, 'addBook:', { nested: true })],
+        shownCount: 2,
+      }),
+    );
+
+    const rows = document.querySelectorAll('#results .row');
+    expect([...rows].map((r) => r.classList.contains('nested'))).toEqual([false, true]);
+  });
+
   it('wears a per-row category tag so you can tell what each row is', () => {
     const { handle } = mount();
     handle.renderResults(

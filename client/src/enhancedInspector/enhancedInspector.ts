@@ -24,6 +24,7 @@ import {
 import { SystemBrowser } from '../systemBrowser';
 import { QueryExecutor } from '../queries/types';
 import { readWebviewScript } from '../webviewAssets';
+import { SessionPanelRegistry } from '../sessionPanelRegistry';
 
 // Column-strip model, injected into the webview as a <script> tag (read at
 // runtime, not bundled — same pattern as listFilter.js / methodListView.js).
@@ -112,7 +113,7 @@ interface ColumnPayload {
 }
 
 export class EnhancedInspector {
-  private static panels = new Map<number, Set<EnhancedInspector>>();
+  private static panels = new SessionPanelRegistry<EnhancedInspector>();
   private readonly panel: vscode.WebviewPanel;
   private readonly sessionId: number;
   private disposables: vscode.Disposable[] = [];
@@ -138,28 +139,21 @@ export class EnhancedInspector {
       { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [] },
     );
     const inspector = new EnhancedInspector(panel, session, oop, label);
-    if (!EnhancedInspector.panels.has(session.id)) {
-      EnhancedInspector.panels.set(session.id, new Set());
-    }
-    EnhancedInspector.panels.get(session.id)!.add(inspector);
+    EnhancedInspector.panels.add(session.id, inspector);
     return inspector;
   }
 
   /**
    * Close this inspector's panel. Used by an owner (e.g. the debugger that
    * opened it) to tear it down; disposing the panel fires onDidDispose →
-   * `dispose()`, which de-registers it from the per-session set.
+   * `dispose()`, which takes it out of the session's registry.
    */
   close(): void {
     this.panel.dispose();
   }
 
   static disposeForSession(sessionId: number): void {
-    const set = EnhancedInspector.panels.get(sessionId);
-    if (set) {
-      for (const inspector of set) inspector.panel.dispose();
-      EnhancedInspector.panels.delete(sessionId);
-    }
+    EnhancedInspector.panels.closeAll(sessionId);
   }
 
   private constructor(
@@ -488,7 +482,7 @@ export class EnhancedInspector {
     // A print still running holds the session, which would refuse the release;
     // it releases instead when it ends.
     this.releaseWhenIdle();
-    EnhancedInspector.panels.get(this.sessionId)?.delete(this);
+    EnhancedInspector.panels.remove(this.sessionId, this);
     for (const d of this.disposables) d.dispose();
     this.disposables = [];
   }
@@ -669,6 +663,10 @@ export class EnhancedInspector {
     .ei-table { border-collapse: collapse; font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); }
     .ei-table th { position: sticky; top: 0; z-index: 1; background: var(--vscode-editor-background); text-align: left; padding: 2px 20px 2px 6px; border-bottom: 1px solid var(--vscode-panel-border); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: none; }
     .ei-table td { padding: 2px 6px; border-bottom: 1px solid var(--vscode-list-hoverBackground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    /* Data rows drill in on double-click, so they read as list rows: arrow plus hover highlight.
+       Not the hand the range rows use: those act on a single click, and these don't. */
+    .ei-table tr[data-nodeid] td { cursor: default; }
+    .ei-table tr[data-nodeid]:hover td { background: var(--vscode-list-hoverBackground); }
     .col-resize-handle { position: absolute; top: 0; right: 0; bottom: 0; width: 5px; cursor: col-resize; background: transparent; }
     .col-resize-handle:hover, .col-resize-handle.active { background: var(--vscode-focusBorder, #007fd4); opacity: 0.7; }
     .load-more-row td { padding: 4px 8px; color: var(--vscode-textLink-foreground); cursor: pointer; font-style: italic; }

@@ -54,7 +54,22 @@
     // The currently-rendered row elements, in display order — the target of Up/Down navigation.
     // `activeIndex` points into it; -1 = nothing active.
     var rows = [];
+    // Rows with nested rows under them (a class and its methods) that the user folded, by label. A
+    // re-render (typing to filter the list) keeps them folded; a list under another title does not.
+    var collapsedGroups = {};
+    var collapsedForTitle = null;
+    // The trail card (see showCoach): closed with its ×, open again on a click on a step.
+    var coachEl = null;
+    var coachClosed = false;
     var activeIndex = -1;
+    // Rows picked to ask about (indexes into `rows`): the selected row, plus any Ctrl/Cmd- or
+    // Shift-clicked with it. Only Assistant Results picks several; elsewhere it is the selected row.
+    var picked = [];
+    var askBtn = doc.getElementById('askAbout');
+    var multiPick = !!askBtn;
+    // Whether the user chose the selected row: a new list selects its first row by itself, and a
+    // click on that must select it, not unselect it.
+    var chosen = false;
     var inPivot = false;
     var previewTimer = null;
     // Keystroke coalescing for the search field. `debounceMs` is pushed from the host config; 0 means
@@ -306,20 +321,275 @@
       if (activeIndex >= 0 && rows[activeIndex]) rows[activeIndex].classList.remove('active');
     }
 
-    function setActive(index, scroll) {
+    function setActive(index, scroll, keepPicked) {
       if (rows.length === 0) {
         activeIndex = -1;
+        setPicked([]);
         return;
       }
       clearActive();
       activeIndex = Math.max(0, Math.min(rows.length - 1, index));
       var el = rows[activeIndex];
       el.classList.add('active');
+      if (!keepPicked) setPicked([activeIndex]);
+      showCoach();
       if (scroll !== false && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
       // A new left-row selection dismisses a sticky references list — the pane goes back to source.
       previewMode = 'source';
       requestPreview();
       refreshRefIndicator();
+    }
+
+    /** Under the selected step of a trail, a card with its note, so the reader sees where to start
+     *  and what each step is for without hovering. Back and Next move the selection, and the
+     *  preview pane follows it, as an arrow key would. */
+    function showCoach() {
+      if (coachEl && coachEl.parentNode) coachEl.parentNode.removeChild(coachEl);
+      coachEl = null;
+      var row = rows[activeIndex];
+      if (coachClosed || !row || !row.coachText) return;
+      var steps = [];
+      for (var i = 0; i < rows.length; i++) if (rows[i].coachText) steps.push(i);
+      var at = steps.indexOf(activeIndex);
+      coachEl = doc.createElement('li');
+      coachEl.className = 'coach';
+      var head = doc.createElement('div');
+      head.className = 'coach-head';
+      // A step inside another (2.1) keeps its outline number, and still says how far along it is.
+      var outline = /^(\d+(?:\.\d+)+)\. /.exec(row.coachLabel || '');
+      head.textContent = outline
+        ? 'Step ' + outline[1] + ' · ' + (at + 1) + ' of ' + steps.length
+        : 'Step ' + (at + 1) + ' of ' + steps.length;
+      var close = doc.createElement('button');
+      close.type = 'button';
+      close.className = 'coach-close';
+      close.textContent = '×';
+      close.title = 'Hide the guide. Click a step to show it again.';
+      close.setAttribute('aria-label', close.title);
+      close.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        coachClosed = true;
+        showCoach();
+      });
+      head.appendChild(close);
+      coachEl.appendChild(head);
+      var text = doc.createElement('div');
+      text.className = 'coach-text';
+      text.textContent = row.coachText;
+      coachEl.appendChild(text);
+      if (row.focusText) {
+        var code = doc.createElement('pre');
+        code.className = 'coach-focus';
+        code.textContent = row.focusText;
+        coachEl.appendChild(code);
+      }
+      var buttons = doc.createElement('div');
+      buttons.className = 'coach-buttons';
+      function button(label, title, onClick) {
+        var b = doc.createElement('button');
+        b.type = 'button';
+        b.textContent = label;
+        b.title = title;
+        b.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          onClick();
+        });
+        buttons.appendChild(b);
+        return b;
+      }
+      var id = activeRowId();
+      button('Ask about this', 'Ask the Jasper Assistant about this step', function () {
+        post('askAbout', { ids: pickedIds() });
+      }).className = 'secondary';
+      button('Open', 'Open this method in an editor', function () {
+        post('activate', { id: id, side: false });
+      }).className = 'secondary';
+      if (at > 0) {
+        button('Back', 'The step before', function () {
+          setActive(steps[at - 1]);
+          focusCoachButton('Back');
+        }).className = 'secondary';
+      }
+      if (at < steps.length - 1) {
+        button('Next', 'The next step', function () {
+          setActive(steps[at + 1]);
+          focusCoachButton('Next');
+        });
+      } else {
+        button('Done', 'Hide the guide. Click a step to show it again.', function () {
+          coachClosed = true;
+          showCoach();
+        });
+      }
+      coachEl.appendChild(buttons);
+      row.parentNode.insertBefore(coachEl, row.nextSibling);
+    }
+
+    /** Keep the focus on Back or Next as the card moves, so the keyboard can go on stepping. */
+    function focusCoachButton(label) {
+      if (!coachEl) return;
+      var bs = coachEl.querySelectorAll('.coach-buttons button');
+      for (var i = 0; i < bs.length; i++) {
+        if (bs[i].textContent === label) return bs[i].focus();
+      }
+      if (bs.length) bs[bs.length - 1].focus();
+    }
+
+    /** The Assistant Results view's row of tabs, one per list, each closed by its ×. */
+    function renderResultTabs(tabs, active) {
+      var strip = doc.getElementById('resulttabs');
+      if (!strip) return;
+      strip.textContent = '';
+      if (tabs.length === 0) {
+        var empty = doc.createElement('div');
+        empty.className = 'results-empty';
+        empty.textContent = 'Lists the Jasper Assistant shows open here, each in a tab of its own.';
+        strip.appendChild(empty);
+        return;
+      }
+      var prompt = '';
+      tabs.forEach(function (t) {
+        if (t.id === active && t.question) prompt = t.question;
+        var b = doc.createElement('div');
+        b.className = t.id === active ? 'result-tab active' : 'result-tab';
+        b.setAttribute('role', 'tab');
+        b.setAttribute('aria-selected', t.id === active ? 'true' : 'false');
+        b.title = t.question ? t.title + '\nPrompt: ' + t.question : t.title;
+        var name = doc.createElement('span');
+        name.textContent = t.label;
+        b.appendChild(name);
+        var close = doc.createElement('button');
+        close.type = 'button';
+        close.className = 'close';
+        close.textContent = '×';
+        close.title = 'Close ' + t.label;
+        close.setAttribute('aria-label', close.title);
+        close.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          post('closeTab', { tab: t.id });
+        });
+        b.appendChild(close);
+        b.addEventListener('click', function () {
+          if (t.id !== active) post('selectTab', { tab: t.id });
+        });
+        strip.appendChild(b);
+      });
+      if (prompt) renderPrompt(strip, prompt);
+    }
+
+    // Whether the prompt box is open; it stays open as tabs come and go, like the chart tab's.
+    var promptOpen = false;
+
+    /** The Prompt button at the end of the tab row, and, while it is pressed, the whole
+     *  prompt the selected list answers, to copy or to change and send again. */
+    function renderPrompt(strip, prompt) {
+      var btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'results-prompt-btn';
+      btn.textContent = 'Prompt';
+      btn.title = 'Show the prompt to the Jasper Assistant that made this list';
+      btn.setAttribute('aria-pressed', promptOpen ? 'true' : 'false');
+      strip.appendChild(btn);
+      var box = doc.createElement('div');
+      box.className = 'results-prompt';
+      box.hidden = !promptOpen;
+      var head = doc.createElement('div');
+      head.className = 'results-prompt-head';
+      var name = doc.createElement('span');
+      name.textContent = 'Prompt';
+      head.appendChild(name);
+      [
+        [
+          'editPrompt',
+          'Edit in Assistant',
+          "Put this prompt in the Jasper Assistant's message box, to change it and send it again",
+        ],
+        ['copyPrompt', 'Copy', 'Copy the prompt'],
+      ].forEach(function (b) {
+        var el = doc.createElement('button');
+        el.type = 'button';
+        el.className = b[0];
+        el.textContent = b[1];
+        el.title = b[2];
+        el.addEventListener('click', function () {
+          post(b[0], {});
+        });
+        head.appendChild(el);
+      });
+      box.appendChild(head);
+      var text = doc.createElement('pre');
+      text.textContent = prompt;
+      box.appendChild(text);
+      strip.appendChild(box);
+      btn.addEventListener('click', function () {
+        promptOpen = !promptOpen;
+        box.hidden = !promptOpen;
+        btn.setAttribute('aria-pressed', promptOpen ? 'true' : 'false');
+      });
+    }
+
+    function setPicked(list) {
+      for (var i = 0; i < picked.length; i++)
+        if (rows[picked[i]]) rows[picked[i]].classList.remove('picked');
+      picked = list.slice().sort(function (a, b) {
+        return a - b;
+      });
+      if (picked.length > 1) {
+        for (var j = 0; j < picked.length; j++) rows[picked[j]].classList.add('picked');
+      }
+      if (askBtn) {
+        askBtn.style.display = picked.length ? '' : 'none';
+        askBtn.textContent = picked.length > 1 ? 'Ask about ' + picked.length : 'Ask about this';
+      }
+    }
+
+    /** No row selected, nothing picked: what a click on the only selected row leaves. */
+    function clearSelection() {
+      clearActive();
+      activeIndex = -1;
+      chosen = false;
+      setPicked([]);
+      showCoach();
+      refreshRefIndicator();
+    }
+
+    function pickedIds() {
+      return picked.map(function (i) {
+        return Number(rows[i].getAttribute('data-id'));
+      });
+    }
+
+    /** Ctrl/Cmd+click adds a row to the picked ones or takes it out; Shift+click picks every row from
+     *  the selected one to it. Answers false for a plain click, which picks only its row. */
+    function pickWithKeys(idx, ev) {
+      if (!multiPick) return false;
+      if (ev.shiftKey && activeIndex >= 0) {
+        var from = Math.min(activeIndex, idx);
+        var to = Math.max(activeIndex, idx);
+        var range = [];
+        for (var i = from; i <= to; i++) if (rows[i].style.display !== 'none') range.push(i);
+        setPicked(range);
+        setActive(idx, true, true);
+        chosen = true;
+        return true;
+      }
+      if (ev.ctrlKey || ev.metaKey) {
+        var at = picked.indexOf(idx);
+        if (at >= 0 && picked.length === 1) {
+          if (chosen) clearSelection();
+          chosen = true;
+        } else if (at >= 0) {
+          var rest = picked.slice(0, at).concat(picked.slice(at + 1));
+          setPicked(rest);
+          setActive(idx === activeIndex ? rest[rest.length - 1] : activeIndex, true, true);
+        } else {
+          setPicked(picked.concat(at >= 0 ? [] : [idx]));
+          setActive(idx, true, true);
+          chosen = true;
+        }
+        return true;
+      }
+      return false;
     }
 
     function activeRowId() {
@@ -351,6 +621,42 @@
       }
     }
 
+    /** Give a row with nested rows a twisty that folds them away and back. Arrowing skips folded
+     *  rows; one folded while selected hands the selection to its parent. */
+    function makeGroup(group) {
+      var key = group.key;
+      var twisty = doc.createElement('button');
+      twisty.className = 'twisty';
+      group.li.insertBefore(twisty, group.li.firstChild);
+      function apply(collapsed) {
+        twisty.textContent = collapsed ? '▸' : '▾';
+        twisty.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        twisty.title = collapsed ? 'Show its methods' : 'Hide its methods';
+        // Inline: `.row` sets display, which beats the hidden attribute.
+        for (var i = 0; i < group.children.length; i++) {
+          group.children[i].style.display = collapsed ? 'none' : '';
+        }
+      }
+      twisty.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        var collapsed = !collapsedGroups[key];
+        collapsedGroups[key] = collapsed;
+        apply(collapsed);
+        if (collapsed && group.children.indexOf(rows[activeIndex]) >= 0) {
+          setActive(rows.indexOf(group.li));
+        }
+      });
+      apply(!!collapsedGroups[key]);
+    }
+
+    /** The next row up (`step` -1) or down (1) from the selected one that is not folded away. */
+    function nextShownRow(step) {
+      for (var i = activeIndex + step; i >= 0 && i < rows.length; i += step) {
+        if (rows[i].style.display !== 'none') return i;
+      }
+      return activeIndex;
+    }
+
     function renderResults(view) {
       resultsEl.textContent = '';
       rows = [];
@@ -360,8 +666,38 @@
       // Flat, globally relevance-ranked list — no category grouping/dividers; each row wears a small
       // category tag instead so you still see what it is.
       var viewRows = view.rows || [];
+      var groupTitle = view.pivot ? view.pivotTitle || '' : null;
+      if (groupTitle !== collapsedForTitle) {
+        collapsedGroups = {};
+        collapsedForTitle = groupTitle;
+        coachClosed = false;
+      }
+      var columns = Array.isArray(view.columns) && view.columns.length ? view.columns : null;
+      resultsEl.classList.toggle('table', !!columns);
+      if (columns) {
+        lastTableView = view;
+        tableNumeric = columns.map(function (_, i) {
+          return isNumericColumn(viewRows, i);
+        });
+        resultsEl.style.setProperty('--table-cols', tableColumnWidths(columns, viewRows));
+        resultsEl.appendChild(makeTableHead(columns, groupTitle || ''));
+        viewRows = sortedTableRows(viewRows, tableSorts[groupTitle || '']);
+      }
+      var groups = [];
+      var parent = null;
+      chosen = false;
       for (var r = 0; r < viewRows.length; r++) {
-        resultsEl.appendChild(makeRow(viewRows[r]));
+        var li = makeRow(viewRows[r]);
+        if (viewRows[r].nested && parent) {
+          parent.children.push(li);
+        } else {
+          parent = { li: li, key: viewRows[r].label, children: [] };
+          groups.push(parent);
+        }
+        resultsEl.appendChild(li);
+      }
+      for (var g = 0; g < groups.length; g++) {
+        if (groups[g].children.length) makeGroup(groups[g]);
       }
       // A fresh search/clear/scope change scrolls back to the top; Load-more keeps your place.
       if (scrollResetPending) resultsEl.scrollTop = 0;
@@ -383,10 +719,147 @@
       updateScopeHint();
     }
 
+    // ── The divider between the list and the source preview: drag it, or use the arrow keys on it.
+    // The share the list takes is kept in the webview's state, so it survives the panel hiding.
+    var splitterEl = doc.getElementById('splitter');
+    var bodyEl = doc.getElementById('body');
+    var DEFAULT_SPLIT = 0.55;
+    var split = DEFAULT_SPLIT;
+
+    function setSplit(share, save) {
+      split = Math.max(0.2, Math.min(0.85, share));
+      resultsEl.style.flex = '1 1 ' + (split * 100).toFixed(1) + '%';
+      if (previewEl) previewEl.style.flex = '1 1 ' + ((1 - split) * 100).toFixed(1) + '%';
+      if (splitterEl) splitterEl.setAttribute('aria-valuenow', String(Math.round(split * 100)));
+      if (save && vscode.setState) {
+        var state = (vscode.getState && vscode.getState()) || {};
+        state.split = split;
+        vscode.setState(state);
+      }
+    }
+
+    if (splitterEl && bodyEl) {
+      var saved = vscode.getState && vscode.getState();
+      if (saved && typeof saved.split === 'number') setSplit(saved.split, false);
+      splitterEl.addEventListener('pointerdown', function (ev) {
+        ev.preventDefault();
+        if (splitterEl.setPointerCapture) splitterEl.setPointerCapture(ev.pointerId);
+        splitterEl.classList.add('dragging');
+        var move = function (e) {
+          var box = bodyEl.getBoundingClientRect();
+          if (box.width > 0) setSplit((e.clientX - box.left) / box.width, false);
+        };
+        var up = function () {
+          splitterEl.removeEventListener('pointermove', move);
+          splitterEl.removeEventListener('pointerup', up);
+          splitterEl.classList.remove('dragging');
+          setSplit(split, true);
+        };
+        splitterEl.addEventListener('pointermove', move);
+        splitterEl.addEventListener('pointerup', up);
+      });
+      splitterEl.addEventListener('keydown', function (ev) {
+        if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+        // The page's own arrow keys move through the rows.
+        ev.preventDefault();
+        ev.stopPropagation();
+        setSplit(split + (ev.key === 'ArrowLeft' ? -0.05 : 0.05), true);
+      });
+      splitterEl.addEventListener('dblclick', function () {
+        setSplit(DEFAULT_SPLIT, true);
+      });
+    }
+
+    // ── Tables: rows with cells, under headings that sort them. The sort is kept per list title, so
+    // filtering or coming back to a tab keeps it. Rows are sorted here, not by the host, since their
+    // ids, not their order, tie them to what they open.
+    var tableSorts = {};
+    var lastTableView = null;
+    var tableNumeric = [];
+
+    function cellNumber(text) {
+      return Number(text.replace(/,/g, ''));
+    }
+
+    function isNumericColumn(viewRows, col) {
+      var any = false;
+      for (var i = 0; i < viewRows.length; i++) {
+        var c = (viewRows[i].cells && viewRows[i].cells[col]) || '';
+        if (c === '') continue;
+        if (!isFinite(cellNumber(c))) return false;
+        any = true;
+      }
+      return any;
+    }
+
+    /** Empty cells go last whichever way the column is sorted. */
+    function sortedTableRows(viewRows, sort) {
+      if (!sort) return viewRows;
+      var numeric = isNumericColumn(viewRows, sort.col);
+      var cellOf = function (r) {
+        return (r.cells && r.cells[sort.col]) || '';
+      };
+      return viewRows.slice().sort(function (a, b) {
+        var x = cellOf(a);
+        var y = cellOf(b);
+        if (x === '' || y === '') return (x === '' ? 1 : 0) - (y === '' ? 1 : 0);
+        var d = numeric
+          ? cellNumber(x) - cellNumber(y)
+          : x.localeCompare(y, undefined, { numeric: true, sensitivity: 'base' });
+        return sort.desc ? -d : d;
+      });
+    }
+
+    function tableColumnWidths(columns, viewRows) {
+      return columns
+        .map(function (name, i) {
+          var widest = name.length + 2;
+          viewRows.forEach(function (r) {
+            var c = r.cells && r.cells[i];
+            if (c && c.length > widest) widest = c.length;
+          });
+          return 'minmax(4ch, ' + Math.min(widest, 40) + 'ch)';
+        })
+        .join(' ');
+    }
+
+    /** The headings: a click sorts by that column, a second click the other way. */
+    function makeTableHead(columns, key) {
+      var li = doc.createElement('li');
+      li.className = 'table-head';
+      var sort = tableSorts[key];
+      columns.forEach(function (name, i) {
+        var on = !!sort && sort.col === i;
+        var b = doc.createElement('button');
+        b.className = tableNumeric[i] ? 'cell num' : 'cell';
+        b.textContent = name + (on ? (sort.desc ? ' \u25BC' : ' \u25B2') : '');
+        b.title = 'Sort by ' + name;
+        b.setAttribute('aria-sort', on ? (sort.desc ? 'descending' : 'ascending') : 'none');
+        b.addEventListener('click', function () {
+          tableSorts[key] = { col: i, desc: on && !sort.desc };
+          if (lastTableView) renderResults(lastTableView);
+        });
+        li.appendChild(b);
+      });
+      return li;
+    }
+
     function makeRow(row) {
       var li = doc.createElement('li');
-      li.className = 'row';
+      li.className = row.nested ? 'row nested' : 'row';
       li.setAttribute('data-id', String(row.id));
+
+      if (row.cells) {
+        li.classList.add('table-row');
+        row.cells.forEach(function (text, i) {
+          var cell = doc.createElement('span');
+          cell.className = tableNumeric[i] ? 'cell num' : 'cell';
+          cell.textContent = text;
+          cell.title = text;
+          li.appendChild(cell);
+        });
+        return finishRow(li, row);
+      }
 
       var label = doc.createElement('span');
       label.className = 'label';
@@ -404,6 +877,7 @@
         var desc = doc.createElement('span');
         desc.className = 'desc';
         desc.textContent = row.description;
+        if (row.detail) desc.title = row.detail;
         li.appendChild(desc);
       }
 
@@ -436,8 +910,35 @@
         );
       }
 
+      return finishRow(li, row);
+    }
+
+    /** What every row does when clicked, however it is drawn. */
+    function finishRow(li, row) {
+      if (row.coach) {
+        li.coachText = row.coach;
+        li.coachLabel = row.label;
+      }
+      if (row.highlight) li.highlightTerm = row.highlight;
+      if (row.focus) li.focusText = row.focus;
+      // Inline: a trail can go deeper than the one level `.nested` styles.
+      if (row.depth) li.style.paddingLeft = 10 + 20 * row.depth + 'px';
       var idx = rows.length;
-      li.addEventListener('click', function () {
+      li.addEventListener('click', function (ev) {
+        if (pickWithKeys(idx, ev)) return;
+        // A click on the step whose card is showing folds the card away; another click opens it.
+        if (idx === activeIndex && li.coachText && picked.length === 1) {
+          coachClosed = !coachClosed;
+          showCoach();
+          return;
+        }
+        // In Assistant Results a click on the only selected row, once chosen, unselects it.
+        if (multiPick && idx === activeIndex && picked.length === 1 && chosen) {
+          clearSelection();
+          return;
+        }
+        chosen = true;
+        coachClosed = false;
         setActive(idx);
       });
       li.addEventListener('dblclick', function () {
@@ -782,6 +1283,9 @@
         case 'pinned':
           setPin(msg.pinned);
           break;
+        case 'resultTabs':
+          renderResultTabs(msg.tabs || [], msg.active);
+          break;
         case 'busy':
           setBusy(!!msg.on);
           // A search stopped without an answer (superseded or cancelled) must not leave this showing.
@@ -794,7 +1298,7 @@
           // Ignore a stale preview for a row that's no longer active, or one that arrives while the
           // pane is showing a sticky references list (referencesInPreview mode).
           if (previewMode === 'source' && msg.id === activeRowId())
-            showPreview(msg.source, msg.title, msg.matches);
+            showPreview(msg.source, msg.title, msg.matches, msg.focus);
           break;
         case 'settingPreview':
           if (previewMode === 'source' && msg.id === activeRowId()) showSettingPreview(msg.setting);
@@ -847,6 +1351,11 @@
           } else {
             inputEl.select();
           }
+          break;
+        case 'setInput':
+          // A search run from outside the view (the Jasper Assistant); the results follow.
+          inputEl.value = msg.value || '';
+          updateClearVisibility();
           break;
       }
     }
@@ -1091,6 +1600,22 @@
      * matches neither `at:` nor `put:` on its own, while `[...] on: Error do: [...]` is `on:do:` even
      * though its parts sit on different lines.
      */
+    // A pivot's target can name several selectors, space-separated (a list the Jasper Assistant
+    // showed, e.g. methods sending both size and add:). Null when none of them is a selector.
+    function pivotSendRanges(src, target) {
+      var all = null;
+      var terms = (target || pivotHighlightTerm).split(' ');
+      for (var k = 0; k < terms.length; k++) {
+        var found = terms[k] ? sendRanges(src, terms[k]) : null;
+        if (found) all = (all || []).concat(found);
+      }
+      if (all)
+        all.sort(function (a, b) {
+          return a.start - b.start;
+        });
+      return all;
+    }
+
     function sendRanges(src, term) {
       var kind = termKind(term);
       if (!kind) return null;
@@ -1171,6 +1696,39 @@
       }
       if (pos < text.length) container.appendChild(doc.createTextNode(text.slice(pos)));
       return first;
+    }
+
+    /** Fill `container` with `source`, its focus lines (a trail step's code of interest, whole lines)
+     *  wrapped in a highlighted span, and `ranges` marked as highlightRanges does. Answers the span,
+     *  to scroll to. */
+    function renderWithFocus(container, source, ranges, focus) {
+      var from = source.lastIndexOf('\n', focus.start - 1) + 1;
+      var to = source.indexOf('\n', focus.end);
+      if (to < 0) to = source.length;
+      var parts = [
+        [0, from, null],
+        [from, to, 'focus-lines'],
+        [to, source.length, null],
+      ];
+      var focusEl = null;
+      parts.forEach(function (p) {
+        if (p[1] <= p[0]) return;
+        var span = doc.createElement('span');
+        if (p[2]) {
+          span.className = p[2];
+          focusEl = span;
+        }
+        var inside = ranges
+          .filter(function (r) {
+            return r.start >= p[0] && r.end <= p[1];
+          })
+          .map(function (r) {
+            return { start: r.start - p[0], end: r.end - p[0] };
+          });
+        highlightRanges(span, source.slice(p[0], p[1]), inside);
+        container.appendChild(span);
+      });
+      return focusEl;
     }
 
     // Fill `container` with `text`, wrapping every occurrence of `term` in <mark> (built from text
@@ -1384,7 +1942,7 @@
 
     // `matches` are a regex hit's matches ({start, end} into `source`, in order); they are marked
     // instead of the typed text, which for a regex is not text to look for.
-    function showPreview(source, title, matches) {
+    function showPreview(source, title, matches, focus) {
       previewMode = 'source';
       refreshRefIndicator();
       previewEl.textContent = '';
@@ -1406,8 +1964,13 @@
       // (`on:do:`), which no source ever spells that way. So while pivoted the pane marks the send,
       // exactly as an expanded row does in the sticky-list mode (see sendRanges).
       var firstHit;
-      var pivotRanges = pivotHighlightTerm ? sendRanges(source, pivotHighlightTerm) : null;
-      if (pivotRanges) firstHit = highlightRanges(pre, source, pivotRanges);
+      // A trail step marks the sends that lead to the next steps, in place of the list's target.
+      var rowTarget = rows[activeIndex] && rows[activeIndex].highlightTerm;
+      var target = rowTarget || pivotHighlightTerm;
+      var pivotRanges = target ? pivotSendRanges(source, target) : null;
+      if (focus && focus.end <= source.length)
+        firstHit = renderWithFocus(pre, source, pivotRanges || [], focus);
+      else if (pivotRanges) firstHit = highlightRanges(pre, source, pivotRanges);
       else if (Array.isArray(matches) && matches.length)
         firstHit = highlightRanges(pre, source, markableRanges(matches, source.length));
       else firstHit = highlightOccurrences(pre, source, previewTerm(), caseSensitive);
@@ -1786,11 +2349,11 @@
       switch (ev.key) {
         case 'ArrowDown':
           ev.preventDefault();
-          setActive(activeIndex + 1);
+          setActive(nextShownRow(1));
           break;
         case 'ArrowUp':
           ev.preventDefault();
-          setActive(activeIndex - 1);
+          setActive(nextShownRow(-1));
           break;
         case 'Enter': {
           // A plain Enter on a focused button is its own click (Load More, case, pin…) — leave it be.
@@ -1869,6 +2432,12 @@
           break;
       }
     });
+
+    if (askBtn) {
+      askBtn.addEventListener('click', function () {
+        if (picked.length) post('askAbout', { ids: pickedIds() });
+      });
+    }
 
     if (clearEl) {
       clearEl.addEventListener('click', function () {
@@ -1991,11 +2560,65 @@
     // split the Inspector draws between its Meta tab and its Definition/Comment
     // sub-tabs, and the same one-liner the Actions & Navigation pane uses.
     // A Settings row is the exception: it has a menu of its own (its data-vscode-context).
+    // Assistant Results offers its own menu on a row instead: the row's name to copy, and Ask
+    // about this, for the rows picked (the right-clicked one, unless it is among them).
     resultsEl.addEventListener('contextmenu', function (ev) {
       var target = ev.target;
       if (target && target.closest && target.closest('[data-vscode-context]')) return;
       ev.preventDefault();
+      if (!multiPick) return;
+      var li = ev.target.closest ? ev.target.closest('[data-id]') : null;
+      var idx = li ? rows.indexOf(li) : -1;
+      if (idx < 0) return hideRowMenu();
+      if (picked.indexOf(idx) < 0) {
+        chosen = true;
+        coachClosed = false;
+        setActive(idx);
+      }
+      showRowMenu(ev.clientX, ev.clientY);
     });
+
+    var rowMenu = null;
+    function hideRowMenu() {
+      if (rowMenu) rowMenu.hidden = true;
+    }
+    function showRowMenu(x, y) {
+      if (!rowMenu) {
+        rowMenu = doc.createElement('div');
+        rowMenu.id = 'rowMenu';
+        rowMenu.setAttribute('role', 'menu');
+        doc.body.appendChild(rowMenu);
+        doc.addEventListener('mousedown', function (ev) {
+          if (!rowMenu.contains(ev.target)) hideRowMenu();
+        });
+        doc.addEventListener('keydown', function (ev) {
+          if (ev.key === 'Escape') hideRowMenu();
+        });
+        doc.defaultView.addEventListener('blur', hideRowMenu);
+      }
+      var n = picked.length;
+      rowMenu.textContent = '';
+      [
+        ['copyName', n > 1 ? 'Copy ' + n + ' names' : 'Copy name'],
+        ['askAbout', n > 1 ? 'Ask about ' + n : 'Ask about this'],
+      ].forEach(function (item) {
+        var b = doc.createElement('button');
+        b.type = 'button';
+        b.setAttribute('data-action', item[0]);
+        b.textContent = item[1];
+        b.addEventListener('click', function () {
+          hideRowMenu();
+          post(item[0], { ids: pickedIds() });
+        });
+        rowMenu.appendChild(b);
+      });
+      rowMenu.hidden = false;
+      var win = doc.defaultView;
+      rowMenu.style.left =
+        Math.max(0, Math.min(x, win.innerWidth - rowMenu.offsetWidth - 4)) + 'px';
+      rowMenu.style.top =
+        Math.max(0, Math.min(y, win.innerHeight - rowMenu.offsetHeight - 4)) + 'px';
+    }
 
     doc.defaultView.addEventListener('message', onMessage);
     // Leaving the panel gives up a waiting Enter, so late results don't open a row and pull focus
@@ -2005,6 +2628,12 @@
     });
 
     post('ready');
+    // The host grows the panel to fit results it shows on another's behalf (the Jasper Assistant),
+    // and can only tell how tall the pane is from here.
+    post('viewHeight', { px: doc.defaultView.innerHeight });
+    doc.defaultView.addEventListener('resize', function () {
+      post('viewHeight', { px: doc.defaultView.innerHeight });
+    });
     inputEl.focus();
 
     return {

@@ -25,6 +25,18 @@ const noErr = {
   exceptionObj: 0n,
   args: [],
 };
+
+/** A fake library's capped print (see fetchPrintString): each oop in `printed` prints whole as its text. */
+function fakeCappedPrint(printed: Map<bigint, string>) {
+  return {
+    utf8ClassOop: vi.fn(() => 0x77n),
+    GciTsExecuteFetchBytes: vi.fn((_h: unknown, code: string) => {
+      const text = printed.get(BigInt(/_objectForOop: (\d+)/.exec(code)?.[1] ?? '0')) ?? '';
+      return { bytesReturned: text.length, data: text, err: { ...noErr } };
+    }),
+  };
+}
+
 const METHOD_OOP = 5000n;
 const CLASS_OOP = 6000n;
 const RECEIVER_OOP = 7000n;
@@ -772,12 +784,7 @@ describe('debugQueries', () => {
             return { result: EVAL_RESULT, err: { ...noErr } };
           return { result: 0n, err: { ...noErr } };
         }),
-        // printString of the evaluation result (the EVAL_RESULT oop) is "7".
-        GciTsPerformFetchBytes: vi.fn((_h: unknown, oop: bigint) =>
-          oop === EVAL_RESULT
-            ? { bytesReturned: 1, data: '7', err: { ...noErr } }
-            : { bytesReturned: 0, data: '', err: { ...noErr } },
-        ),
+        ...fakeCappedPrint(new Map([[EVAL_RESULT, '7']])),
       };
       const handle = {};
       const session = fakeActiveSession({
@@ -923,12 +930,11 @@ describe('debugQueries', () => {
             return { result: EVAL_RESULT, err: { ...noErr } };
           return { result: 0n, err: { ...noErr } };
         }),
+        ...fakeCappedPrint(new Map([[EVAL_RESULT, '150']])),
         GciTsPerformFetchBytes: vi.fn((_h: unknown, oop: bigint) =>
           oop === AMOUNT_NAME
             ? { bytesReturned: 6, data: 'amount', err: { ...noErr } }
-            : oop === EVAL_RESULT
-              ? { bytesReturned: 3, data: '150', err: { ...noErr } }
-              : { bytesReturned: 0, data: '', err: { ...noErr } },
+            : { bytesReturned: 0, data: '', err: { ...noErr } },
         ),
       };
       const handle = {};
@@ -1056,12 +1062,7 @@ describe('debugQueries', () => {
           if (sel === 'symbolList') return { result: NB_SESSION_SYMBOL_LIST, err: { ...noErr } };
           return { result: 0n, err: { ...noErr } };
         }),
-        // printString of the evaluation result is "7".
-        GciTsPerformFetchBytes: vi.fn((_h: unknown, oop: bigint) =>
-          oop === EVAL_RESULT
-            ? { bytesReturned: 1, data: '7', err: { ...noErr } }
-            : { bytesReturned: 0, data: '', err: { ...noErr } },
-        ),
+        ...fakeCappedPrint(new Map([[EVAL_RESULT, '7']])),
         isAvailable: (n: string) => n === 'GciTsNbPoll',
         GciTsNbPerform: vi.fn(() => ({ success: true, err: { ...noErr } })),
         GciTsNbPoll: vi.fn(() => ({ result: 1, err: { ...noErr } })), // ready on first poll
@@ -1199,12 +1200,11 @@ describe('debugQueries', () => {
           if (sel === ',') return { result: 0xddcn, err: { ...noErr } };
           return { result: 0n, err: { ...noErr } };
         }),
+        ...fakeCappedPrint(new Map([[EVAL_RESULT, '150']])),
         GciTsPerformFetchBytes: vi.fn((_h: unknown, oop: bigint) =>
           oop === AMOUNT_NAME
             ? { bytesReturned: 6, data: 'amount', err: { ...noErr } }
-            : oop === EVAL_RESULT
-              ? { bytesReturned: 3, data: '150', err: { ...noErr } }
-              : { bytesReturned: 0, data: '', err: { ...noErr } },
+            : { bytesReturned: 0, data: '', err: { ...noErr } },
         ),
         isAvailable: (n: string) => n === 'GciTsNbPoll',
         GciTsNbPerform: vi.fn(() => ({ success: true, err: { ...noErr } })),

@@ -151,6 +151,30 @@ describe('McpSocketServer ownership', () => {
     expect('selectedSession' in written).toBe(false);
   });
 
+  it("leaves the window's owner record alone when it serves the Jasper Assistant", async () => {
+    const sidecarPath = temporarySidecarPath();
+    const owner = new McpSocketServer({
+      getSession: () => undefined,
+      socketPath: temporarySocketPath(),
+      sidecarPath,
+      workspacePath: '/tmp/owner',
+    });
+    servers.push(owner);
+    expect(await owner.start()).toBe(true);
+    const assistant = new McpSocketServer({
+      getSession: () => undefined,
+      socketPath: temporarySocketPath(),
+      sidecarPath,
+      workspacePath: '/tmp/assistant',
+      assistant: { askApproval: () => Promise.resolve([]) },
+    });
+
+    expect(await assistant.start()).toBe(true);
+    await assistant.dispose();
+
+    expect(JSON.parse(fs.readFileSync(sidecarPath, 'utf-8')).workspacePath).toBe('/tmp/owner');
+  });
+
   it('refreshSidecar is a no-op when this instance is not the owner', async () => {
     const socketPath = temporarySocketPath();
     const sidecarPath = temporarySidecarPath();
