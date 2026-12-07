@@ -26,6 +26,8 @@ vi.mock('../browserQueries', () => ({
   storedClassComment: vi.fn(async () => 'An ordered collection.'),
   compileMethod: vi.fn(() => 'Compiled: Array >> at:'),
   compileClassDefinition: vi.fn(),
+  redefineClass: vi.fn(),
+  subclassSlotsForRedefinition: vi.fn(() => []),
   // Answers what the real query answers on success — the provider now checks it, because
   // setClassComment reports an unresolvable class by RETURNING a status string.
   setClassComment: vi.fn(() => 'Comment set: Array'),
@@ -101,6 +103,7 @@ import {
 import { autoCommitAfterWrite, setAutoCommitFailureHandler } from '../autoCommit/autoCommitRunner';
 import * as queries from '../browserQueries';
 import { BrowserQueryError } from '../browserQueries';
+import type { ClassRedefinition } from '../browserQueries';
 import type { ExportManager } from '../exportManager';
 import { captureMethodSlots } from '../undo/queries/methodSlotQueries';
 import { captureClassSlots } from '../undo/queries/classSlotQueries';
@@ -122,6 +125,8 @@ beforeEach(() => {
   vi.mocked(captureClassSlots).mockReset();
   vi.mocked(queries.compileMethod).mockReturnValue('Compiled: Array >> at:');
   vi.mocked(queries.compileClassDefinition).mockReset();
+  vi.mocked(queries.redefineClass).mockReset();
+  vi.mocked(queries.subclassSlotsForRedefinition).mockReset().mockReturnValue([]);
   _resetAutoCommitStateForTests();
   setAutoCommitFailureHandler(undefined);
   commit = vi.fn(() => COMMIT_OK);
@@ -136,6 +141,20 @@ beforeEach(() => {
 });
 
 const COMMIT_OK = { success: true, err: { number: 0, message: '' } };
+
+/** The definition save's answer; with no `changes`, a save that made no new version. */
+function redefined(className: string, changes: Partial<ClassRedefinition> = {}): ClassRedefinition {
+  return {
+    className,
+    newVersion: false,
+    oldDefinition: '',
+    newDefinition: '',
+    reversionedSubclasses: [],
+    notCopied: [],
+    notReversioned: [],
+    ...changes,
+  };
+}
 // Reassigned per test so the auto-commit block below can count commits on a fresh spy.
 let commit = vi.fn(() => COMMIT_OK);
 
@@ -158,6 +177,7 @@ function makeSessionManager(gs_user = 'DataCurator') {
   return {
     getSessions: vi.fn(() => [session]),
     getSession: vi.fn((id: number) => (id === 1 ? session : undefined)),
+    getSelectedSession: vi.fn(() => session),
   } as unknown as SessionManager;
 }
 
@@ -677,9 +697,9 @@ describe('GemStoneFileSystemProvider', () => {
           autoCommitAfterWrite(session, 'test write');
           return 'Compiled: Array >> at:';
         });
-        vi.mocked(queries.compileClassDefinition).mockImplementation(() => {
+        vi.mocked(queries.redefineClass).mockImplementation(() => {
           autoCommitAfterWrite(session, 'test write');
-          return 'Array';
+          return redefined('Array');
         });
         vi.mocked(queries.recategorizeClass).mockImplementation(() => {
           autoCommitAfterWrite(session, 'test write');
@@ -713,7 +733,7 @@ describe('GemStoneFileSystemProvider', () => {
           { create: false, overwrite: true },
         );
 
-        expect(queries.compileClassDefinition).toHaveBeenCalled();
+        expect(queries.redefineClass).toHaveBeenCalled();
         expect(commit).toHaveBeenCalledTimes(1);
       });
 
@@ -810,14 +830,19 @@ describe('GemStoneFileSystemProvider', () => {
     it('compiles a class definition on save', () => {
       const uri = Uri.parse('gemstone://1/Globals/Array/definition');
       const source = "Object subclass: 'Array'\n  instVarNames: #()";
-      vi.mocked(queries.compileClassDefinition).mockReturnValueOnce('Array');
+      vi.mocked(queries.redefineClass).mockReturnValueOnce(redefined('Array'));
       provider.writeFile(uri, encode(source), { create: false, overwrite: true });
-      expect(queries.compileClassDefinition).toHaveBeenCalledWith(expect.anything(), source);
+      expect(queries.redefineClass).toHaveBeenCalledWith(
+        expect.anything(),
+        source,
+        expect.anything(),
+        expect.anything(),
+      );
     });
 
     it('warns that the save did not persist when an existing class definition recompiles transiently', () => {
       vi.mocked(queries.canClassBeWritten).mockReturnValueOnce(false);
-      vi.mocked(queries.compileClassDefinition).mockReturnValueOnce('Array');
+      vi.mocked(queries.redefineClass).mockReturnValueOnce(redefined('Array'));
       const uri = Uri.parse('gemstone://1/Globals/Array/definition');
 
       provider.writeFile(uri, encode("Object subclass: 'Array'\n  instVarNames: #()"), {
@@ -895,14 +920,19 @@ describe('GemStoneFileSystemProvider', () => {
     it('compiles new-class on save', () => {
       const uri = Uri.parse('gemstone://1/UserGlobals/new-class');
       const source = "Object subclass: 'MyClass'\n  inDictionary: UserGlobals";
-      vi.mocked(queries.compileClassDefinition).mockReturnValueOnce('MyClass');
+      vi.mocked(queries.redefineClass).mockReturnValueOnce(redefined('MyClass'));
       provider.writeFile(uri, encode(source), { create: true, overwrite: true });
-      expect(queries.compileClassDefinition).toHaveBeenCalledWith(expect.anything(), source);
+      expect(queries.redefineClass).toHaveBeenCalledWith(
+        expect.anything(),
+        source,
+        expect.anything(),
+        expect.anything(),
+      );
     });
 
     it('shows a success message with the class name when new-class compiles', () => {
       const uri = Uri.parse('gemstone://1/UserGlobals/new-class');
-      vi.mocked(queries.compileClassDefinition).mockReturnValueOnce('MyClass');
+      vi.mocked(queries.redefineClass).mockReturnValueOnce(redefined('MyClass'));
 
       provider.writeFile(uri, encode("Object subclass: 'MyClass'"), {
         create: true,
@@ -915,7 +945,7 @@ describe('GemStoneFileSystemProvider', () => {
     it('emits onClassDefinitionCompiled when new-class compiles successfully', async () => {
       const newClassUri = Uri.parse('gemstone://1/UserGlobals/new-class');
       const source = "Object subclass: 'MyClass'\n  inDictionary: UserGlobals";
-      vi.mocked(queries.compileClassDefinition).mockReturnValueOnce('MyClass');
+      vi.mocked(queries.redefineClass).mockReturnValueOnce(redefined('MyClass'));
       const listener = vi.fn();
       provider.onClassDefinitionCompiled(listener);
 
@@ -931,7 +961,7 @@ describe('GemStoneFileSystemProvider', () => {
 
     it('fires onDidChangeFile with the new-class uri on successful compile', () => {
       const newClassUri = Uri.parse('gemstone://1/UserGlobals/new-class');
-      vi.mocked(queries.compileClassDefinition).mockReturnValueOnce('MyClass');
+      vi.mocked(queries.redefineClass).mockReturnValueOnce(redefined('MyClass'));
       const listener = vi.fn();
       provider.onDidChangeFile(listener);
 
@@ -948,7 +978,7 @@ describe('GemStoneFileSystemProvider', () => {
     it('does not fire onClassDefinitionCompiled and sets a diagnostic when new-class compilation throws', async () => {
       const newClassUri = Uri.parse('gemstone://1/UserGlobals/new-class');
       const source = "Object subclass: 'MyClass'\n  inDictionary: UserGlobals";
-      vi.mocked(queries.compileClassDefinition).mockImplementationOnce(() => {
+      vi.mocked(queries.redefineClass).mockImplementationOnce(() => {
         throw new BrowserQueryError('Class not found', 0);
       });
       const listener = vi.fn();
@@ -985,13 +1015,13 @@ describe('GemStoneFileSystemProvider', () => {
       const uri = Uri.parse('gemstone://1/UserGlobals/new-class');
       const source =
         "Object subclass: 'MyClass'\n  inDictionary: UserGlobals\n  category: 'User Classes'\n  options: #()";
-      vi.mocked(queries.compileClassDefinition).mockReturnValueOnce('MyClass');
+      vi.mocked(queries.redefineClass).mockReturnValueOnce(redefined('MyClass'));
 
       provider.writeFile(uri, encode(source), { create: true, overwrite: true });
 
       // The compiled source must NOT carry a category: keyword — no base image has
       // the 8-keyword subclass:…category:options: selector.
-      const compiledSource = vi.mocked(queries.compileClassDefinition).mock.calls[0][1];
+      const compiledSource = vi.mocked(queries.redefineClass).mock.calls[0][1];
       expect(compiledSource).not.toContain('category:');
       expect(queries.recategorizeClass).toHaveBeenCalledWith(
         expect.anything(),
@@ -1006,7 +1036,7 @@ describe('GemStoneFileSystemProvider', () => {
       // the category. An absent line must still recategorize (to ''), not be skipped.
       const uri = Uri.parse('gemstone://1/UserGlobals/new-class');
       const source = "Object subclass: 'MyClass'\n  inDictionary: UserGlobals\n  options: #()";
-      vi.mocked(queries.compileClassDefinition).mockReturnValueOnce('MyClass');
+      vi.mocked(queries.redefineClass).mockReturnValueOnce(redefined('MyClass'));
       vi.mocked(queries.recategorizeClass).mockReturnValueOnce('Recategorized: MyClass');
 
       provider.writeFile(uri, encode(source), { create: true, overwrite: true });
@@ -1023,7 +1053,7 @@ describe('GemStoneFileSystemProvider', () => {
       const uri = Uri.parse('gemstone://1/UserGlobals/new-class');
       const source =
         "Object subclass: 'MyClass'\n  inDictionary: UserGlobals\n  category: 'Widgets'\n  options: #()";
-      vi.mocked(queries.compileClassDefinition).mockReturnValueOnce('MyClass');
+      vi.mocked(queries.redefineClass).mockReturnValueOnce(redefined('MyClass'));
       // recategorizeClass reports a soft failure by RETURNING (not throwing).
       vi.mocked(queries.recategorizeClass).mockReturnValueOnce('Class not found: MyClass');
 
@@ -1043,7 +1073,7 @@ describe('GemStoneFileSystemProvider', () => {
       const uri = Uri.parse('gemstone://1/Globals/new-class');
       const source =
         "Object subclass: 'Fnoodle'\n  inDictionary: UserGlobals\n  category: 'Collections-Internals'\n  options: #()";
-      vi.mocked(queries.compileClassDefinition).mockReturnValueOnce('Fnoodle');
+      vi.mocked(queries.redefineClass).mockReturnValueOnce(redefined('Fnoodle'));
       const listener = vi.fn();
       provider.onClassDefinitionCompiled(listener);
 
@@ -1072,7 +1102,7 @@ describe('GemStoneFileSystemProvider', () => {
       // that persisted perfectly well used to warn that it had not.
       const uri = Uri.parse('gemstone://1/UserGlobals/Account/definition?dict=2');
       const source = "Object subclass: 'Account2'\n  inDictionary: OtherDict\n  category: 'demo'";
-      vi.mocked(queries.compileClassDefinition).mockReturnValueOnce('Account2');
+      vi.mocked(queries.redefineClass).mockReturnValueOnce(redefined('Account2'));
       const listener = vi.fn();
       provider.onClassDefinitionCompiled(listener);
 
@@ -1103,7 +1133,7 @@ describe('GemStoneFileSystemProvider', () => {
       // it stays in charge for every save that does not move the class.
       const uri = Uri.parse('gemstone://1/UserGlobals/Account/definition?dict=2');
       const source = "Object subclass: 'Account'\n  inDictionary: UserGlobals\n  category: 'demo'";
-      vi.mocked(queries.compileClassDefinition).mockReturnValueOnce('Account');
+      vi.mocked(queries.redefineClass).mockReturnValueOnce(redefined('Account'));
       const listener = vi.fn();
       provider.onClassDefinitionCompiled(listener);
 
@@ -1139,7 +1169,7 @@ describe('GemStoneFileSystemProvider', () => {
       ).toThrow('already exists');
       await new Promise((resolve) => setImmediate(resolve));
 
-      expect(queries.compileClassDefinition).not.toHaveBeenCalled();
+      expect(queries.redefineClass).not.toHaveBeenCalled();
       expect(listener).not.toHaveBeenCalled();
       const collection = vi.mocked(languages.createDiagnosticCollection).mock.results[0].value;
       expect(collection.set).toHaveBeenCalledWith(
@@ -1167,12 +1197,12 @@ describe('GemStoneFileSystemProvider', () => {
         'Existing',
         'UserGlobals',
       );
-      expect(queries.compileClassDefinition).not.toHaveBeenCalled();
+      expect(queries.redefineClass).not.toHaveBeenCalled();
     });
 
     it('shows a success message with the class name when an existing class definition is saved', () => {
       const uri = Uri.parse('gemstone://1/Globals/Array/definition');
-      vi.mocked(queries.compileClassDefinition).mockReturnValueOnce('Array');
+      vi.mocked(queries.redefineClass).mockReturnValueOnce(redefined('Array'));
 
       provider.writeFile(uri, encode("Object subclass: 'Array'\n  instVarNames: #()"), {
         create: false,
@@ -1186,7 +1216,7 @@ describe('GemStoneFileSystemProvider', () => {
 
     it('emits onClassDefinitionCompiled when an existing class definition is saved with unchanged name', async () => {
       const uri = Uri.parse('gemstone://1/Globals/Array/definition');
-      vi.mocked(queries.compileClassDefinition).mockReturnValueOnce('Array');
+      vi.mocked(queries.redefineClass).mockReturnValueOnce(redefined('Array'));
       const listener = vi.fn();
       provider.onClassDefinitionCompiled(listener);
 
@@ -1206,7 +1236,7 @@ describe('GemStoneFileSystemProvider', () => {
 
     it('emits onClassDefinitionCompiled with the new uri when an existing class definition is saved with a changed name', async () => {
       const previousUri = Uri.parse('gemstone://1/Globals/Array/definition');
-      vi.mocked(queries.compileClassDefinition).mockReturnValueOnce('RenamedArray');
+      vi.mocked(queries.redefineClass).mockReturnValueOnce(redefined('RenamedArray'));
       const listener = vi.fn();
       provider.onClassDefinitionCompiled(listener);
 
@@ -1228,7 +1258,7 @@ describe('GemStoneFileSystemProvider', () => {
 
     it('does not fire onClassDefinitionCompiled and sets a diagnostic when an existing class definition save throws', async () => {
       const uri = Uri.parse('gemstone://1/Globals/Array/definition');
-      vi.mocked(queries.compileClassDefinition).mockImplementationOnce(() => {
+      vi.mocked(queries.redefineClass).mockImplementationOnce(() => {
         throw new BrowserQueryError('Syntax error', 0);
       });
       const listener = vi.fn();
@@ -1252,7 +1282,7 @@ describe('GemStoneFileSystemProvider', () => {
 
     it('fires onDidChangeFile with the definition uri on successful compile', () => {
       const uri = Uri.parse('gemstone://1/Globals/Array/definition');
-      vi.mocked(queries.compileClassDefinition).mockReturnValueOnce('Array');
+      vi.mocked(queries.redefineClass).mockReturnValueOnce(redefined('Array'));
       const listener = vi.fn();
       provider.onDidChangeFile(listener);
 
@@ -1291,7 +1321,7 @@ describe('GemStoneFileSystemProvider', () => {
       });
 
       it('syncs the compiled class name after a definition save with unchanged name', () => {
-        vi.mocked(queries.compileClassDefinition).mockReturnValueOnce('Array');
+        vi.mocked(queries.redefineClass).mockReturnValueOnce(redefined('Array'));
         const em = makeExportManager();
         const p = new GemStoneFileSystemProvider(
           makeSessionManager(),
@@ -1310,7 +1340,7 @@ describe('GemStoneFileSystemProvider', () => {
       });
 
       it('syncs the new class name after a definition save that renames the class', () => {
-        vi.mocked(queries.compileClassDefinition).mockReturnValueOnce('RenamedArray');
+        vi.mocked(queries.redefineClass).mockReturnValueOnce(redefined('RenamedArray'));
         const em = makeExportManager();
         const p = new GemStoneFileSystemProvider(
           makeSessionManager(),
@@ -1329,7 +1359,7 @@ describe('GemStoneFileSystemProvider', () => {
       });
 
       it('syncs the compiled class name after a new-class save', () => {
-        vi.mocked(queries.compileClassDefinition).mockReturnValueOnce('Foo');
+        vi.mocked(queries.redefineClass).mockReturnValueOnce(redefined('Foo'));
         const em = makeExportManager();
         const p = new GemStoneFileSystemProvider(
           makeSessionManager(),
@@ -1348,7 +1378,7 @@ describe('GemStoneFileSystemProvider', () => {
       });
 
       it('does not call syncClass when new-class compilation throws', () => {
-        vi.mocked(queries.compileClassDefinition).mockImplementationOnce(() => {
+        vi.mocked(queries.redefineClass).mockImplementationOnce(() => {
           throw new BrowserQueryError('Syntax error', 0);
         });
         const em = makeExportManager();
@@ -1665,7 +1695,7 @@ describe('GemStoneFileSystemProvider', () => {
 
       it.each([
         ['a method', 'gemstone://1/Globals/Array/instance/accessing/at%3A', 'compileMethod'],
-        ['a class definition', 'gemstone://1/Globals/Array/definition', 'compileClassDefinition'],
+        ['a class definition', 'gemstone://1/Globals/Array/definition', 'redefineClass'],
       ] as const)('fails the save of %s, so its changes stay unsaved', (_what, path, query) => {
         vi.mocked(queries[query]).mockImplementationOnce(() => {
           throw busy();
@@ -3027,7 +3057,7 @@ describe('recording a class definition save for revert (#434)', () => {
     vi.clearAllMocks();
     resetUndoStacks();
     provider = new GemStoneFileSystemProvider(makeSessionManager());
-    vi.mocked(queries.compileClassDefinition).mockReturnValue('Array');
+    vi.mocked(queries.redefineClass).mockReturnValue(redefined('Array'));
     vi.mocked(queries.recategorizeClass).mockReturnValue('Recategorized: Array');
     vi.mocked(queries.canClassBeWritten).mockReturnValue(true);
     // `clearAllMocks` clears recorded calls but leaves a `mockReturnValueOnce` queue in place,
@@ -3044,9 +3074,9 @@ describe('recording a class definition save for revert (#434)', () => {
       order.push(keys?.[0] ? 'capture-with-stash' : 'capture-plain');
       return [boundState('1')];
     });
-    vi.mocked(queries.compileClassDefinition).mockImplementation(() => {
+    vi.mocked(queries.redefineClass).mockImplementation(() => {
       order.push('compile');
-      return 'Array';
+      return redefined('Array');
     });
 
     write(definitionUri, DEF);
@@ -3140,7 +3170,7 @@ describe('recording a class definition save for revert (#434)', () => {
     vi.mocked(captureClassSlots)
       .mockReturnValueOnce([unboundState])
       .mockReturnValueOnce([boundState('2')]);
-    vi.mocked(queries.compileClassDefinition).mockReturnValue('Fresh');
+    vi.mocked(queries.redefineClass).mockReturnValue(redefined('Fresh'));
     vi.mocked(queries.getClassesWithCategory)
       .mockReturnValueOnce([])
       .mockReturnValueOnce([{ className: 'Fresh', category: 'NewCat', hasComment: false }]);
@@ -3163,7 +3193,7 @@ describe('recording a class definition save for revert (#434)', () => {
       .mockReturnValueOnce([unboundState])
       .mockReturnValueOnce([boundState('2')]);
     vi.mocked(queries.classExistsInDictionary).mockReturnValue(false);
-    vi.mocked(queries.compileClassDefinition).mockReturnValue('Fresh');
+    vi.mocked(queries.redefineClass).mockReturnValue(redefined('Fresh'));
 
     write(
       Uri.parse('gemstone://1/UserGlobals/new-class'),
@@ -3181,7 +3211,7 @@ describe('recording a class definition save for revert (#434)', () => {
       .mockReturnValueOnce([unboundState])
       .mockReturnValueOnce([boundState('2')]);
     vi.mocked(queries.classExistsInDictionary).mockReturnValue(false);
-    vi.mocked(queries.compileClassDefinition).mockReturnValue('Fresh');
+    vi.mocked(queries.redefineClass).mockReturnValue(redefined('Fresh'));
 
     write(
       Uri.parse('gemstone://1/UserGlobals/new-class'),
@@ -3202,7 +3232,7 @@ describe('recording a class definition save for revert (#434)', () => {
     vi.mocked(captureClassSlots)
       .mockReturnValueOnce([unboundState])
       .mockReturnValueOnce([boundState('2')]);
-    vi.mocked(queries.compileClassDefinition).mockReturnValue('Renamed');
+    vi.mocked(queries.redefineClass).mockReturnValue(redefined('Renamed'));
 
     write(definitionUri, "Object subclass: 'Renamed'\n  instVarNames: #('a')\n  category: 'demo'");
 
@@ -3220,7 +3250,7 @@ describe('recording a class definition save for revert (#434)', () => {
     vi.mocked(captureClassSlots)
       .mockReturnValueOnce([unboundState])
       .mockReturnValueOnce([boundState('2')]);
-    vi.mocked(queries.compileClassDefinition).mockReturnValue('Moved');
+    vi.mocked(queries.redefineClass).mockReturnValue(redefined('Moved'));
 
     write(definitionUri, "Object subclass: 'Moved'\n  inDictionary: OtherDict\n  category: 'demo'");
 
@@ -3239,7 +3269,7 @@ describe('recording a class definition save for revert (#434)', () => {
     vi.mocked(captureClassSlots)
       .mockReturnValueOnce([unboundState])
       .mockReturnValueOnce([boundState('2')]);
-    vi.mocked(queries.compileClassDefinition).mockReturnValue('Renamed');
+    vi.mocked(queries.redefineClass).mockReturnValue(redefined('Renamed'));
 
     write(definitionUri, "Object subclass: 'Renamed'\n  instVarNames: #('a')\n  category: 'demo'");
 
@@ -3252,8 +3282,129 @@ describe('recording a class definition save for revert (#434)', () => {
     });
 
     expect(() => write(definitionUri, DEF)).not.toThrow();
-    expect(queries.compileClassDefinition).toHaveBeenCalled();
+    expect(queries.redefineClass).toHaveBeenCalled();
     expect(peekUndoEntry(session.id)).toBeUndefined();
+  });
+
+  it('records the subclasses with the class, so Revert puts them back as well', () => {
+    vi.mocked(queries.subclassSlotsForRedefinition).mockReturnValue([
+      { dict: 3, className: 'SubArray' },
+    ]);
+    vi.mocked(captureClassSlots)
+      .mockReturnValueOnce([boundState('1'), boundState('5')])
+      .mockReturnValueOnce([boundState('2'), boundState('6')]);
+
+    write(definitionUri, DEF);
+
+    expect(vi.mocked(captureClassSlots).mock.calls[0][1]).toEqual([
+      { dict: 'UserGlobals', className: 'Array' },
+      { dict: 3, className: 'SubArray' },
+    ]);
+    expect(peekUndoEntry(session.id)).toMatchObject({ label: 'Redefine class Array' });
+  });
+
+  it('still saves when the subclasses cannot be listed, recording the class alone', () => {
+    vi.mocked(queries.subclassSlotsForRedefinition).mockImplementation(() => {
+      throw new Error('lookup failed');
+    });
+    vi.mocked(captureClassSlots)
+      .mockReturnValueOnce([boundState('1')])
+      .mockReturnValueOnce([boundState('2')]);
+
+    expect(() => write(definitionUri, DEF)).not.toThrow();
+    expect(peekUndoEntry(session.id)).toMatchObject({ label: 'Redefine class Array' });
+  });
+
+  it('says the methods and subclasses moved to the new version', () => {
+    vi.mocked(captureClassSlots)
+      .mockReturnValueOnce([boundState('1')])
+      .mockReturnValueOnce([boundState('2')]);
+    vi.mocked(queries.redefineClass).mockReturnValue(
+      redefined('Array', { newVersion: true, reversionedSubclasses: ['SubArray'] }),
+    );
+
+    write(definitionUri, DEF);
+
+    expect(window.showInformationMessage).toHaveBeenCalledWith(
+      expect.stringContaining('Its subclass SubArray was given a new version too'),
+      'Revert',
+    );
+    expect(window.showWarningMessage).not.toHaveBeenCalled();
+  });
+
+  it('warns, naming each method left on the earlier version, and offers Revert', () => {
+    vi.mocked(captureClassSlots)
+      .mockReturnValueOnce([boundState('1')])
+      .mockReturnValueOnce([boundState('2')]);
+    vi.mocked(queries.redefineClass).mockReturnValue(
+      redefined('Array', {
+        newVersion: true,
+        notCopied: [
+          {
+            className: 'Array',
+            isMeta: false,
+            selector: 'total',
+            offset: 0,
+            reason: 'undefined symbol: a',
+            source: 'total\n  ^ a',
+          },
+        ],
+      }),
+    );
+
+    write(definitionUri, DEF);
+
+    const [message, ...buttons] = vi.mocked(window.showWarningMessage).mock.calls[0];
+    expect(message).toContain('stays only on the earlier one: Array>>total (undefined symbol: a)');
+    expect(message).toContain('Revert puts every earlier version back.');
+    expect(buttons).toEqual(['Show Details', 'Revert']);
+  });
+
+  it('opens the details page at once, so Revert does not depend on the notice', async () => {
+    vi.mocked(captureClassSlots)
+      .mockReturnValueOnce([boundState('1')])
+      .mockReturnValueOnce([boundState('2')]);
+    vi.mocked(queries.redefineClass).mockReturnValue(
+      redefined('Array', {
+        newVersion: true,
+        notCopied: [
+          {
+            className: 'Array',
+            isMeta: false,
+            selector: 'total',
+            offset: 0,
+            reason: 'undefined symbol: a',
+            source: 'total\n  ^ a',
+          },
+        ],
+      }),
+    );
+    vi.mocked(window.showWarningMessage)
+      .mockResolvedValueOnce('Show Details')
+      .mockResolvedValueOnce(undefined);
+
+    write(definitionUri, DEF);
+    expect(window.createWebviewPanel).toHaveBeenCalledTimes(1);
+    const panel = vi.mocked(window.createWebviewPanel).mock.results[0].value as {
+      reveal: ReturnType<typeof vi.fn>;
+    };
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Show Details brings the open page forward rather than opening a second one.
+    expect(panel.reveal).toHaveBeenCalled();
+    expect(window.createWebviewPanel).toHaveBeenCalledTimes(1);
+    expect(window.showWarningMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('opens no details page when everything came across', () => {
+    vi.mocked(captureClassSlots)
+      .mockReturnValueOnce([boundState('1')])
+      .mockReturnValueOnce([boundState('2')]);
+    vi.mocked(queries.redefineClass).mockReturnValue(redefined('Array', { newVersion: true }));
+
+    write(definitionUri, DEF);
+
+    expect(window.createWebviewPanel).not.toHaveBeenCalled();
   });
 });
 

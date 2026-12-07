@@ -27,8 +27,8 @@ import {
  * a pane that is not open must never fail the undo that was otherwise fine.
  */
 
-function editor(scheme: string, isDirty: boolean, id = scheme) {
-  return { document: { uri: { scheme, toString: () => id }, isDirty } };
+function editor(scheme: string, isDirty: boolean, id = scheme, viewColumn = 1) {
+  return { document: { uri: { scheme, toString: () => id }, isDirty }, viewColumn };
 }
 
 /** Open documents, as `vscode.workspace.textDocuments` reports them. */
@@ -112,6 +112,20 @@ describe('reloadGemstoneEditors', () => {
     await reloadGemstoneEditors();
 
     expect(vscode.window.showTextDocument).not.toHaveBeenCalled();
+  });
+
+  it('reloads each editor in its own group, not in the group that has focus', async () => {
+    // Undo started from a webview beside the editor used to open a second copy of the
+    // editor in the webview's group.
+    const left = editor('gemstone', false, 'definition', 1);
+    Object.defineProperty(vscode.window, 'visibleTextEditors', { value: [left], writable: true });
+
+    await reloadGemstoneEditors();
+
+    expect(vscode.window.showTextDocument).toHaveBeenCalledWith(left.document, {
+      viewColumn: 1,
+      preserveFocus: false,
+    });
   });
 
   it('carries on when one editor cannot be shown', async () => {

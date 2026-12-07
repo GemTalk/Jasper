@@ -18,11 +18,13 @@ import {
 } from './classDefinitionText';
 import { extractSelector } from './methodPattern';
 import { beginMethodEdit, MethodEditRecording, present } from './undo/recordMethodEdit';
-import { notifyUndoable } from './undo/undoableToast';
+import { notifyUndoable, notifyUndoableWarning } from './undo/undoableToast';
+import { describeRedefinition } from './classRedefinitionNotice';
+import { showClassRedefinitionPanel } from './classRedefinitionPanel';
 import { beginClassEdit } from './undo/recordClassEdit';
 import { beginClassCategoryEdit } from './undo/recordClassCategoryEdit';
 import { beginClassCommentEdit } from './undo/recordClassComment';
-import { MethodSlot, slotLabel, UndoEntry } from './undo/undoTypes';
+import { ClassSlot, MethodSlot, slotLabel, UndoEntry } from './undo/undoTypes';
 
 // A binary selector can contain '/', but a slash in a URI path segment (raw or
 // %2F-encoded) is collapsed by VS Code's path normalization, losing the
@@ -1170,8 +1172,12 @@ export class GemStoneFileSystemProvider implements vscode.FileSystemProvider {
     const undoName =
       classNameFromDefinition(defSource) ??
       (parsed.kind === 'definition' ? parsed.className : undefined);
+    // A shape change gives every subclass a new version too, so Revert must rebind those as well.
     const recording = undoName
-      ? beginClassEdit(session, [{ dict: dictRef, className: undoName }])
+      ? beginClassEdit(session, [
+          { dict: dictRef, className: undoName },
+          ...this.subclassSlotsForRedefinition(session, undoName, dictRef),
+        ])
       : undefined;
 
     // And snapshot what every class in the dictionary is filed under, for the save whose ONLY
@@ -1186,7 +1192,13 @@ export class GemStoneFileSystemProvider implements vscode.FileSystemProvider {
     // rebinding the earlier version, which carries its own category with it.
     const categoryRecording = beginClassCategoryEdit(session, dictRef);
 
-    const className = queries.compileClassDefinition(session, defSource);
+    // Without a parsed name there is no earlier version to carry methods from; such a
+    // definition will not compile anyway.
+    const redefinition = undoName
+      ? queries.redefineClass(session, defSource, undoName, dictRef)
+      : undefined;
+    const className = redefinition?.className ?? queries.compileClassDefinition(session, defSource);
+    const notice = redefinition ? describeRedefinition(redefinition) : { detail: '', warn: false };
 
     // Apply the category the subclass message could not carry — always, including an
     // empty value: the editor always shows a `category:` line, so deleting/emptying it
@@ -1224,24 +1236,53 @@ export class GemStoneFileSystemProvider implements vscode.FileSystemProvider {
       // updated" names the wrong thing. Only when nothing was captured does the URI kind
       // have to answer for it.
       const created = recording ? !recording.before[0]?.bound : parsed.kind === 'new-class';
-      const message = created
+      const saved = created
         ? `Class created: ${className}`
         : `Class definition updated for ${className}`;
       const classEntry = recording?.commit(
         created ? `Add class ${className}` : `Redefine class ${className}`,
       );
-      // Labelled exactly as the Explorer's own Move Class to Category labels it: the user files
-      // a class under another category either way, and the Undo tooltip should not care which
-      // of the two they reached for.
-      notifyUndoable(
-        message,
-        classEntry ??
-          categoryRecording?.commit(
-            desiredCategory
-              ? `Move class ${className} to category ${desiredCategory}`
-              : `Clear the class category of ${className}`,
-          ),
-      );
+      const message = notice.detail ? `${saved}. ${notice.detail}` : saved;
+      if (notice.warn && redefinition) {
+        // Opened at once, not only from the notice: the decision it supports should not
+        // depend on the notice still being up.
+        const openPanel = (): vscode.WebviewPanel =>
+          showClassRedefinitionPanel({
+            redefinition,
+            sessionId: session.id,
+            entry: classEntry,
+            selectedSessionId: () => this.sessionManager.getSelectedSession()?.id,
+          });
+        let panel: vscode.WebviewPanel | undefined = openPanel();
+        panel.onDidDispose(() => (panel = undefined));
+        notifyUndoableWarning(
+          classEntry ? `${message} Revert puts every earlier version back.` : message,
+          classEntry,
+          {
+            label: 'Show Details',
+            run: () => {
+              if (panel) panel.reveal();
+              else {
+                panel = openPanel();
+                panel.onDidDispose(() => (panel = undefined));
+              }
+            },
+          },
+        );
+      } else {
+        // Labelled exactly as the Explorer's own Move Class to Category labels it: the user
+        // files a class under another category either way, and the Undo tooltip should not
+        // care which of the two they reached for.
+        notifyUndoable(
+          message,
+          classEntry ??
+            categoryRecording?.commit(
+              desiredCategory
+                ? `Move class ${className} to category ${desiredCategory}`
+                : `Clear the class category of ${className}`,
+            ),
+        );
+      }
     }
 
     // Use the name GemStone returned, not parsed.className: for a new-class URI the segment is
@@ -1272,6 +1313,22 @@ export class GemStoneFileSystemProvider implements vscode.FileSystemProvider {
         previousUriIsTemplate: parsed.kind === 'new-class',
       }),
     );
+  }
+
+  // Best-effort, like the recording it feeds: a failed lookup costs only Revert for subclasses.
+  private subclassSlotsForRedefinition(
+    session: ActiveSession,
+    className: string,
+    dict: number | string,
+  ): ClassSlot[] {
+    try {
+      return queries.subclassSlotsForRedefinition(session, className, dict);
+    } catch (e: unknown) {
+      logInfo(
+        `[FS] subclass lookup for ${className} failed: ${e instanceof Error ? e.message : String(e)}`,
+      );
+      return [];
+    }
   }
 
   // Whether `className` lives in a writable repository segment. A false result

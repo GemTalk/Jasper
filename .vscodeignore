@@ -113,6 +113,7 @@ client/src/**
 !client/src/refactoring/instVarRefactorPanelView.js
 !client/src/refactoring/rowQualifierView.js
 !client/src/undo/undoPlanPanelView.js
+!client/src/classRedefinitionPanelView.js
 !client/src/omniSearch/omniSearchView.js
 !client/src/debugger/debuggerView.js
 !client/src/mcpView.js

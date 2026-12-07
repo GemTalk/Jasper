@@ -1,7 +1,8 @@
 /**
  * The notice that follows an undoable action, with Undo on it (issue #434) -- whether the
- * action succeeded (`notifyUndoable`) or went wrong part-way and still left something to
- * undo (`notifyUndoableFailure`).
+ * action succeeded (`notifyUndoable`), succeeded with something the user must know about
+ * (`notifyUndoableWarning`), or went wrong part-way and still left something to undo
+ * (`notifyUndoableFailure`).
  *
  * This is the affordance that actually gets used, and the only one with no discovery cost:
  * it appears where the user is already looking, at the moment they would want it. Every
@@ -53,21 +54,44 @@ export function notifyUndoableFailure(message: string, entry: UndoEntry | undefi
   offerUndo(vscode.window.showErrorMessage, message, entry);
 }
 
+/** A second button on a notice. Pressing it runs `run`, then the notice comes back, so the
+ *  Undo button is still there for a decision `run` was meant to inform. */
+export interface NoticeAction {
+  label: string;
+  run: () => Thenable<unknown> | void;
+}
+
+/**
+ * The same offer on a WARNING notice, for an action that went through but left something
+ * behind -- a class redefinition whose old methods would not all compile on the new version.
+ */
+export function notifyUndoableWarning(
+  message: string,
+  entry: UndoEntry | undefined,
+  extra?: NoticeAction,
+): void {
+  offerUndo(vscode.window.showWarningMessage, message, entry, extra);
+}
+
 function offerUndo(
   show: (message: string, ...items: string[]) => Thenable<string | undefined>,
   message: string,
   entry: UndoEntry | undefined,
+  extra?: NoticeAction,
 ): void {
-  if (!entry) {
-    void show(message);
-    return;
-  }
   // The button says what pressing it does: "Revert" for a class edit, which binds an
   // earlier version rather than rolling anything back, and "Undo" for everything else.
-  const action = undoVerb(entry);
+  const action = entry ? undoVerb(entry) : undefined;
+  const items = [extra?.label, action].filter((item): item is string => item !== undefined);
   void (async () => {
-    const choice = await show(message, action);
-    if (choice !== action) return;
-    await vscode.commands.executeCommand(UNDO_COMMAND);
+    for (;;) {
+      const choice = await show(message, ...items);
+      if (extra && choice === extra.label) {
+        await extra.run();
+        continue;
+      }
+      if (action && choice === action) await vscode.commands.executeCommand(UNDO_COMMAND);
+      return;
+    }
   })();
 }

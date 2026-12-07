@@ -1,0 +1,208 @@
+import { QueryExecutor } from './types';
+import { clearClassOrganizerStatement } from './classOrganizer';
+import { classLookupExpr, splitLines, symbolListIndexOfClassExpr } from './util';
+import { ClassSlot } from '../undo/undoTypes';
+import {
+  decodeEscaped,
+  SMALLTALK_ESCAPER,
+  SMALLTALK_ESCAPER_TEMPS,
+} from '../undo/queries/methodSlotCodec';
+
+/** A method that would not compile on the class's new version, so it stays only on the old one. */
+export interface MethodNotCopied {
+  className: string;
+  isMeta: boolean;
+  selector: string;
+  /** The compiler's error, e.g. `undefined symbol: count`. */
+  reason: string;
+  /** Where in `source` the compiler stopped, 1-based; 0 when it did not say. */
+  offset: number;
+  /** The method's source on the earlier version, where it still is. */
+  source: string;
+}
+
+/** A subclass left on the earlier superclass version because its own new version failed. */
+export interface SubclassNotReversioned {
+  className: string;
+  reason: string;
+}
+
+export interface ClassRedefinition {
+  className: string;
+  /** Whether the save made a new class version (a shape change), rather than reusing the class. */
+  newVersion: boolean;
+  /** GemStone's definition of the earlier and the new version; empty without a new version. */
+  oldDefinition: string;
+  newDefinition: string;
+  /** Subclasses given a new version under the new one, parents before children. */
+  reversionedSubclasses: string[];
+  notCopied: MethodNotCopied[];
+  notReversioned: SubclassNotReversioned[];
+}
+
+/**
+ * Smalltalk that walks a class's subclasses top-down, visiting only the ones that are the
+ * class currently bound under their own name. An old version of a subclass still hangs off the
+ * old superclass's subclass list; giving it a new version would rebind it over the current one.
+ * `visit` runs with `c` (the subclass) and `slot` (its SymbolList index) bound, and must add
+ * the next level to `queue` itself, so a caller can stop the walk below a class it skipped.
+ */
+function boundSubclassWalk(rootVar: string, visit: string): string {
+  return `queue := OrderedCollection withAll: (${rootVar} subclasses ifNil: [#()]).
+[queue isEmpty] whileFalse: [ | c slot |
+  c := queue removeFirst.
+  slot := ${symbolListIndexOfClassExpr('c')}.
+  slot > 0 ifTrue: [${visit}]]`;
+}
+
+/**
+ * The subclasses a redefinition of `className` would give new versions, as undo slots, taken
+ * before the save so Revert can rebind each one's current version.
+ */
+export function subclassSlotsForRedefinition(
+  execute: QueryExecutor,
+  className: string,
+  dict: number | string,
+): ClassSlot[] {
+  const code = `| root out queue |
+root := ${classLookupExpr(className, dict)}.
+root isBehavior ifFalse: [^ ''].
+out := WriteStream on: String new.
+${boundSubclassWalk(
+  'root',
+  `out print: slot; tab; nextPutAll: c name; lf.
+    queue addAll: (c subclasses ifNil: [#()])`,
+)}.
+out contents`;
+  return splitLines(execute(code)).map((line) => {
+    const [slot, name] = line.split('\t');
+    return { dict: Number(slot), className: name };
+  });
+}
+
+/**
+ * Save a class definition the way the refactoring engine's Add/Remove Instance Variable does,
+ * using only base GemStone so it works on a stone without the engine installed.
+ *
+ * GemStone answers a NEW class version for a shape change, and the new version starts with no
+ * methods; existing subclasses stay under the old version. So, when the definition made a new
+ * version of the class bound as `className` in `dict`:
+ *   1. every method on both sides is recompiled onto it, in its category;
+ *   2. each bound subclass gets a new version under its parent's new version (same shape,
+ *      class variables, options, comment and category), and its methods are copied too.
+ * A method that no longer compiles (it names a removed instance variable, say) is reported, not
+ * dropped. Class-variable and class-instance-variable values carry over: GemStone copies them
+ * into any new version made in the same class history.
+ *
+ * `_extraDictAt: #comment`, not `comment`, which synthesises a placeholder for an uncommented
+ * class that would then be stored as a real comment (see `getStoredClassComment.ts`).
+ * Environment 0 only, like the engine.
+ */
+export function redefineClass(
+  execute: QueryExecutor,
+  source: string,
+  className: string,
+  dict: number | string,
+): ClassRedefinition {
+  const code = `| syms old cls out queue oldToNew copy ${SMALLTALK_ESCAPER_TEMPS} |
+${SMALLTALK_ESCAPER}
+syms := System myUserProfile symbolList.
+old := ${classLookupExpr(className, dict)}.
+cls := (${source}).
+${clearClassOrganizerStatement()}
+out := WriteStream on: String new.
+out nextPutAll: cls name; lf.
+(old isBehavior and: [old ~~ cls and: [cls classHistory includesIdentical: old]]) ifFalse: [^ out contents].
+out nextPutAll: 'newVersion'; lf.
+out nextPutAll: 'definitions'; tab.
+esc value: old definition asString value: out.
+out tab.
+esc value: cls definition asString value: out.
+out lf.
+copy := [:src :dst | src selectors do: [:sel | | text r err |
+  text := src sourceCodeAt: sel.
+  r := dst compileMethod: text dictionaries: syms
+    category: ((src categoryOfSelector: sel) ifNil: ['as yet unclassified']).
+  (r notNil and: [r isEmpty not]) ifTrue: [
+    err := r first.
+    out nextPutAll: 'notCopied'; tab; nextPutAll: dst thisClass name; tab;
+      nextPutAll: (dst isMeta ifTrue: ['1'] ifFalse: ['0']); tab; nextPutAll: sel; tab;
+      print: (((err isKindOf: Array) and: [err size >= 2 and: [((err at: 2) isKindOf: Integer)]])
+        ifTrue: [err at: 2] ifFalse: [0]); tab.
+    esc value: ((err isKindOf: Array)
+        ifTrue: [(err at: 3) asString, ((err size >= 5 and: [(err at: 5) notNil])
+          ifTrue: [': ', (err at: 5) asString] ifFalse: [''])]
+        ifFalse: [err printString])
+      value: out.
+    out tab.
+    esc value: text asString value: out.
+    out lf]]].
+copy value: old value: cls.
+copy value: old class value: cls class.
+oldToNew := IdentityDictionary new.
+oldToNew at: old put: cls.
+${boundSubclassWalk(
+  'old',
+  `| sup nv |
+    sup := oldToNew at: c superclass otherwise: nil.
+    sup ifNotNil: [
+      nv := [sup
+          _subclass: c name asString
+          instVarNames: c instVarNames
+          format: c format
+          classVars: c classVarNames
+          classInstVars: c class instVarNames
+          poolDictionaries: c sharedPools
+          inDictionary: (syms at: slot)
+          inClassHistory: c classHistory
+          description: ([c _extraDictAt: #comment] on: Error do: [:e | nil])
+          options: (c _optionsArray ifNil: [#()])]
+        on: Error do: [:e |
+          out nextPutAll: 'notReversioned'; tab; nextPutAll: c name; tab.
+          esc value: (e messageText ifNil: [e description]) asString value: out.
+          out lf.
+          nil].
+      nv ifNotNil: [
+        nv category: c category.
+        out nextPutAll: 'reversioned'; tab; nextPutAll: c name; lf.
+        copy value: c value: nv.
+        copy value: c class value: nv class.
+        oldToNew at: c put: nv.
+        queue addAll: (c subclasses ifNil: [#()])]]`,
+)}.
+out contents`;
+  return parseRedefinition(execute(code));
+}
+
+export function parseRedefinition(raw: string): ClassRedefinition {
+  const [className = '', ...rest] = splitLines(raw);
+  const result: ClassRedefinition = {
+    className,
+    newVersion: false,
+    oldDefinition: '',
+    newDefinition: '',
+    reversionedSubclasses: [],
+    notCopied: [],
+    notReversioned: [],
+  };
+  for (const line of rest) {
+    const [kind, ...fields] = line.split('\t');
+    if (kind === 'newVersion') result.newVersion = true;
+    else if (kind === 'definitions') {
+      result.oldDefinition = decodeEscaped(fields[0] ?? '');
+      result.newDefinition = decodeEscaped(fields[1] ?? '');
+    } else if (kind === 'reversioned') result.reversionedSubclasses.push(fields[0]);
+    else if (kind === 'notReversioned')
+      result.notReversioned.push({ className: fields[0], reason: decodeEscaped(fields[1] ?? '') });
+    else if (kind === 'notCopied')
+      result.notCopied.push({
+        className: fields[0],
+        isMeta: fields[1] === '1',
+        selector: fields[2],
+        offset: Number(fields[3]) || 0,
+        reason: decodeEscaped(fields[4] ?? ''),
+        source: decodeEscaped(fields[5] ?? ''),
+      });
+  }
+  return result;
+}

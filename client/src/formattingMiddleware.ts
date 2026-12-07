@@ -22,7 +22,7 @@ import { isClassDefinitionUri } from './languageIds';
  * cheap fix is right there and wrong here.
  *
  * So the refusal lives here, in front of the request. Definitions are excluded only
- * until the `compileClassDefinition` round trip is checked (see `docs/formatter.md`);
+ * until the `redefineClass` round trip is checked (see `docs/formatter.md`);
  * when it is, delete this middleware and they format like any other Smalltalk.
  */
 export const CLASS_DEFINITION_NOT_FORMATTABLE =

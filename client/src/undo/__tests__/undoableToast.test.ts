@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
 import * as vscode from 'vscode';
-import { notifyUndoable, notifyUndoableFailure } from '../undoableToast';
+import { notifyUndoable, notifyUndoableFailure, notifyUndoableWarning } from '../undoableToast';
 import { UNDO_COMMAND } from '../undoUi';
 import { UndoEntry } from '../undoTypes';
 
@@ -31,6 +31,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(vscode.window.showInformationMessage).mockResolvedValue(undefined);
   vi.mocked(vscode.window.showErrorMessage).mockResolvedValue(undefined);
+  vi.mocked(vscode.window.showWarningMessage).mockResolvedValue(undefined);
 });
 
 describe('notifyUndoableFailure', () => {
@@ -57,6 +58,46 @@ describe('notifyUndoableFailure', () => {
       'Remove methods — not removed: #a. Removed: none.',
     );
     expect(vscode.commands.executeCommand).not.toHaveBeenCalled();
+  });
+});
+
+describe('notifyUndoableWarning', () => {
+  it('offers Undo on a warning notice for an action that went through with something left behind', async () => {
+    notifyUndoableWarning(
+      'Class definition updated; 1 method stays on the earlier version.',
+      entry,
+    );
+    await settle();
+    expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(
+      'Class definition updated; 1 method stays on the earlier version.',
+      'Undo',
+    );
+  });
+
+  it('runs an extra button and then shows the notice again, so Undo is still offered', async () => {
+    const run = vi.fn();
+    vi.mocked(vscode.window.showWarningMessage)
+      .mockResolvedValueOnce('Show Methods' as never)
+      .mockResolvedValueOnce('Undo' as never);
+    notifyUndoableWarning('1 method stays on the earlier version.', entry, {
+      label: 'Show Methods',
+      run,
+    });
+    await settle();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(vscode.window.showWarningMessage).toHaveBeenNthCalledWith(
+      2,
+      '1 method stays on the earlier version.',
+      'Show Methods',
+      'Undo',
+    );
+    expect(vscode.commands.executeCommand).toHaveBeenCalledWith(UNDO_COMMAND);
+  });
+
+  it('shows the warning plain when nothing was recorded', async () => {
+    notifyUndoableWarning('Class definition updated.', undefined);
+    await settle();
+    expect(vscode.window.showWarningMessage).toHaveBeenCalledWith('Class definition updated.');
   });
 });
 
