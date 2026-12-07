@@ -131,6 +131,32 @@ export function pushUndoEntry(entry: NewUndoEntry): UndoEntry {
   return stored;
 }
 
+/**
+ * Make the entries recorded after `belowId` (all of them when it is undefined) one entry
+ * labelled `label`, so one Undo takes them all back. Answers the entry now on top for them:
+ * the group, the one entry when there was just one, or undefined when none was recorded.
+ * Nothing is released: the entries move into the group, stash and all.
+ */
+export function groupUndoEntries(
+  sessionId: number,
+  belowId: number | undefined,
+  label: string,
+): UndoEntry | undefined {
+  const stack = stacks.get(sessionId);
+  if (!stack) return undefined;
+  const from = belowId === undefined ? 0 : stack.findIndex((e) => e.id === belowId) + 1;
+  // The entry below was evicted while recording: nothing on the stack can be told apart.
+  if (belowId !== undefined && from === 0) return undefined;
+  const entries = stack.slice(from);
+  if (entries.length <= 1) return entries[0];
+  stack.splice(from);
+  const group: UndoEntry = { kind: 'group', sessionId, label, entries, id: nextId };
+  nextId += 1;
+  stack.push(group);
+  notify();
+  return group;
+}
+
 /** The entry an undo would reverse next, without removing it. */
 export function peekUndoEntry(sessionId: number | undefined): UndoEntry | undefined {
   if (sessionId === undefined) return undefined;

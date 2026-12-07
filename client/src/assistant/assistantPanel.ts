@@ -326,7 +326,7 @@ export class AssistantPanel {
         const data = this.deps.answers.get(msg.title);
         const more = data ? formatMenu()[answerKind(data)].more : [];
         const picked = await vscode.window.showQuickPick(
-          more.map((f) => ({ label: f.label, id: f.id })),
+          more.map((f) => ({ label: f.label, detail: f.use, id: f.id })),
           { title: `Show "${msg.title}" as` },
         );
         if (picked) await this.showAnswerAs(msg.title, picked.id);

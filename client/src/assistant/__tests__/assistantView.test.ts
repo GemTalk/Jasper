@@ -144,6 +144,33 @@ describe('the banner under a result shown in Jasper', () => {
     expect(pressed!.textContent).toBe('Timeline');
   });
 
+  it('says on hover what each button does and what its format is good for', () => {
+    mount();
+    post({
+      command: 'answerFormats',
+      menu: {
+        profile: {
+          suggested: [
+            { id: 'flameGraph', label: 'Flame Graph', use: 'Where a run spends its time.' },
+            { id: 'table', label: 'Table', use: 'Rows and columns.' },
+          ],
+          more: [],
+        },
+      },
+    });
+
+    showResult('profile_in_jasper', { title: 'Profile of the commit' });
+
+    expect(
+      Array.from(document.querySelectorAll<HTMLButtonElement>('.show-as button')).map(
+        (b) => b.title,
+      ),
+    ).toEqual([
+      'Shown as Flame Graph: click to bring it up.\nWhere a run spends its time.',
+      'Show it as Table.\nRows and columns.',
+    ]);
+  });
+
   it('has no button for what opens in the Explorer', () => {
     mount();
 

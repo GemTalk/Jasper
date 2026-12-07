@@ -53,11 +53,30 @@ export function notifyUndoableFailure(message: string, entry: UndoEntry | undefi
   offerUndo(vscode.window.showErrorMessage, message, entry);
 }
 
+/** How many runs are holding these notices back (see `withUndoNoticesHeld`). */
+let held = 0;
+
+/**
+ * Run `action` with these notices held back, for an action made of many saves that reports
+ * once, with its own Undo: the Jasper Assistant's Apply. VS Code shows three notices at a time,
+ * so one per save buries the summary, and the Undo that matters, under the bell. The entries
+ * are still recorded; only the notices go.
+ */
+export async function withUndoNoticesHeld<T>(action: () => Promise<T>): Promise<T> {
+  held++;
+  try {
+    return await action();
+  } finally {
+    held--;
+  }
+}
+
 function offerUndo(
   show: (message: string, ...items: string[]) => Thenable<string | undefined>,
   message: string,
   entry: UndoEntry | undefined,
 ): void {
+  if (held > 0) return;
   if (!entry) {
     void show(message);
     return;

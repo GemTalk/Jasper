@@ -63,7 +63,10 @@ async function whileFree<T>(session: ActiveSession, step: () => PromiseLike<T> |
     try {
       return await step();
     } catch (e: unknown) {
-      const busy = e instanceof Error && e.message.includes(SESSION_BUSY_MESSAGE);
+      // A save goes through VS Code, which may reword the provider's error, so a session still
+      // busy after the failure counts as the reason too.
+      const busy =
+        (e instanceof Error && e.message.includes(SESSION_BUSY_MESSAGE)) || session.isBusy();
       if (!busy || Date.now() >= deadline) throw e;
       // GemStone can refuse a call the session does not know it is busy with.
       await pause(RETRY_AFTER_FREE_MS);

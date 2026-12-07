@@ -150,7 +150,12 @@ import { FS_CHANGED_COMMAND, SEARCH_RESYNC_COMMAND } from './undo/afterUndo';
 import { resyncEditorsAfterAbort } from './afterAbort';
 import { GlobalsBrowser } from './globalsBrowser/globalsBrowser';
 import { BasicInspector } from './basicInspector/basicInspector';
-import { clearUndoStack, onUndoStackChanged } from './undo/undoStack';
+import {
+  clearUndoStack,
+  groupUndoEntries,
+  onUndoStackChanged,
+  peekUndoEntry,
+} from './undo/undoStack';
 import {
   AUTO_COMMIT_NEEDS_AUTO_BEGIN,
   autoCommitBlockedByMode,
@@ -758,10 +763,25 @@ export async function dropStoneCaches(deps: {
   if (session) await deps.exportManager.refreshSession(session);
 }
 
+/** Whether `uri` is open in an editor tab, the proposed side of a diff included. A save made
+ *  without one (the Jasper Assistant's Apply) opens nothing afterwards: it would take the user
+ *  away from what they were doing, and its reads would hold the session the next save needs. */
+function isOpenInTab(uri: vscode.Uri): boolean {
+  const target = uri.toString();
+  return vscode.window.tabGroups.all.some((group) =>
+    group.tabs.some(
+      (tab) =>
+        (tab.input instanceof vscode.TabInputText && tab.input.uri.toString() === target) ||
+        (tab.input instanceof vscode.TabInputTextDiff && tab.input.modified.toString() === target),
+    ),
+  );
+}
+
 export async function handleMethodCompiled(event: MethodCompiledEvent) {
   if (event.uri.toString() === event.previousUri.toString()) {
     return;
   }
+  if (!isOpenInTab(event.previousUri)) return;
 
   await openTextEditorOn(event.uri);
 
@@ -771,6 +791,7 @@ export async function handleMethodCompiled(event: MethodCompiledEvent) {
 }
 
 export async function handleClassDefinitionCompiled(event: ClassDefinitionCompiledEvent) {
+  if (!isOpenInTab(event.previousUri)) return;
   if (event.uri.toString() !== event.previousUri.toString()) {
     await openTextEditorOn(event.uri);
   }
@@ -2133,6 +2154,8 @@ export function activate(context: vscode.ExtensionContext) {
    * Factored out of abortSession so the three cannot drift apart — a browser left
    * showing a view that no longer exists is the same bug however it got there.
    */
+  // Set once the Jasper Assistant's proposal tabs exist: an abort reads them again too.
+  let proposalPanels: ProposalPanels | undefined;
   const refreshAfterViewReplaced = async (
     session: ActiveSession,
     // False when the caller cannot be sure the view moved (a mode switch that threw).
@@ -2151,6 +2174,7 @@ export function activate(context: vscode.ExtensionContext) {
     dropCachedClassOrganizer(session);
     omniSearch?.notifySessionSynced(session.id);
     explorer.onSessionAborted(session.id);
+    void proposalPanels?.refresh();
     // The view moved underneath every recorded undo, so each entry now describes a
     // "before" state that never existed in the transaction the session is now in.
     // Offering them would put back source this view never had.
@@ -2635,6 +2659,8 @@ export function activate(context: vscode.ExtensionContext) {
     // which land in the one dispatcher.
     vscode.commands.registerCommand('gemstone.undoLast', async () => {
       await undoLastCommand(sessionManager);
+      // An undo can take back a change a proposal tab shows as applied.
+      void proposalPanels?.refresh();
     }),
 
     // The same dispatcher under a second name, so the palette entry and the keybinding can
@@ -2645,6 +2671,8 @@ export function activate(context: vscode.ExtensionContext) {
     // verb. Nothing else differs: whichever is invoked reverses whatever is on top.
     vscode.commands.registerCommand('gemstone.revertLast', async () => {
       await undoLastCommand(sessionManager);
+      // An undo can take back a change a proposal tab shows as applied.
+      void proposalPanels?.refresh();
     }),
 
     // An undo binds and unbinds classes behind GemStone Search's cached corpora, so without
@@ -3871,8 +3899,18 @@ export function activate(context: vscode.ExtensionContext) {
       applyDeps: () => proposalApplyDeps(selectedSession()),
       reread: async (p) => rereadProposal(queries.defaultQueryExecutorUsing(selectedSession()), p),
       openRow: (row) => omniSearch.openAnswerRow(row),
+      recordAsOne: async (label, apply) => {
+        const sessionId = sessionManager.getSelectedSession()?.id;
+        const below = peekUndoEntry(sessionId)?.id;
+        const result = await apply();
+        return {
+          result,
+          undo: sessionId === undefined ? undefined : groupUndoEntries(sessionId, below, label),
+        };
+      },
     });
     proposals.register(context);
+    proposalPanels = proposals;
     const openMethodHistoryPanel = async (
       className: string,
       selector: string,

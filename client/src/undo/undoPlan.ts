@@ -25,6 +25,7 @@
  */
 import {
   UndoEntry,
+  GroupUndoEntry,
   MethodEditUndoEntry,
   ClassEditUndoEntry,
   ClassCommentUndoEntry,
@@ -267,6 +268,11 @@ export function planUndo(
   live: LiveState = {},
 ): UndoPlan | undefined {
   switch (entry.kind) {
+    case 'group':
+      return planGroup(
+        entry,
+        entry.entries.map((part) => planUndo(part, dictNameFor)),
+      );
     case 'methodEdit':
       return planMethodEdit(entry, dictNameFor, live.slots);
     case 'classEdit':
@@ -284,6 +290,23 @@ export function planUndo(
     case 'refactoring':
       return undefined;
   }
+}
+
+/**
+ * A group's plan: its parts' rows, last recorded first, as they are undone. `plans` is parallel
+ * to `entry.entries`, each planned against the live state when the caller read it.
+ */
+export function planGroup(entry: GroupUndoEntry, plans: (UndoPlan | undefined)[]): UndoPlan {
+  const parts = plans.map((plan, i) => ({ plan, i })).reverse();
+  const notes = parts.flatMap(({ plan }) => (plan?.note ? [plan.note] : []));
+  return {
+    verb: 'Undo',
+    label: entry.label,
+    ...(notes.length ? { note: notes.join(' ') } : {}),
+    rows: parts.flatMap(({ plan, i }) =>
+      (plan?.rows ?? []).map((row) => ({ ...row, id: `${i}-${row.id}` })),
+    ),
+  };
 }
 
 /**

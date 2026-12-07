@@ -503,6 +503,7 @@
       b.type = 'button';
       b.textContent = f.label;
       b.dataset.format = f.id;
+      b.dataset.use = f.use || '';
       b.setAttribute('aria-pressed', pressed ? 'true' : 'false');
       b.addEventListener('click', () =>
         vscode.postMessage(
@@ -514,13 +515,15 @@
       return b;
     }
 
-    /** What each button does, on hover: the pressed one shows the tab as it is. */
+    /** On hover, what each button does and what its format is good for: the pressed one brings
+     *  up the tab showing it. */
     function markTitles(row) {
       row.querySelectorAll('button[data-format]').forEach((b) => {
-        b.title =
+        const does =
           b.getAttribute('aria-pressed') === 'true'
-            ? 'Show it in Assistant Results'
-            : 'Show it as ' + b.textContent;
+            ? 'Shown as ' + b.textContent + ': click to bring it up.'
+            : 'Show it as ' + b.textContent + '.';
+        b.title = b.dataset.use ? does + '\n' + b.dataset.use : does;
       });
     }
 

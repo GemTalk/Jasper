@@ -25,6 +25,8 @@ import {
   readProposal,
   rereadProposal,
 } from '../proposalSources';
+import { applyMethodSlotOps, captureMethodSlots } from '../../../undo/queries/methodSlotQueries';
+import { planReversal } from '../../../undo/methodSlotPlan';
 
 describe("the assistant's queries (integration)", () => {
   let gci: GciLibrary;
@@ -375,6 +377,23 @@ describe("the assistant's queries (integration)", () => {
       definition("  category: 'Demo Things'\n"),
       definition("  category: 'Elsewhere'\n"),
     ]);
+  });
+
+  it('puts back a class-side method that Apply deleted, from the slot Apply records', () => {
+    defineFixture();
+    const slot = {
+      dict: 'UserGlobals',
+      className: CLS,
+      isMeta: true,
+      selector: 'make',
+      environmentId: 0,
+    };
+    const before = captureMethodSlots(execute, [slot]);
+    q.deleteMethod(testActiveSession(gci, handle), CLS, true, 'make', 'UserGlobals');
+
+    applyMethodSlotOps(execute, planReversal([slot], before, captureMethodSlots(execute, [slot])));
+
+    expect([before[0].exists, captureMethodSlots(execute, [slot])[0]]).toEqual([true, before[0]]);
   });
 
   it('reads a proposal again against the stone as it is after a change landed', () => {

@@ -8,6 +8,7 @@ import { newStashKey, releaseStashKeys, resetStashKeys } from '../queries/classS
 import {
   clearUndoStack,
   dropUndoEntry,
+  groupUndoEntries,
   MAX_UNDO_DEPTH,
   popUndoEntry,
   pushUndoEntry,
@@ -84,6 +85,17 @@ describe('releasing the stash as entries leave the stack', () => {
     for (let i = 0; i < MAX_UNDO_DEPTH; i += 1) pushUndoEntry(methodEdit(`edit ${i}`));
 
     expect(releasedKeys()).toEqual([['JasperUndoStash_1']]);
+  });
+
+  it('lets go of what the parts of a spent group were holding, and not while they are grouped', () => {
+    pushUndoEntry(classEdit(['JasperUndoStash_1']));
+    pushUndoEntry(methodEdit('Save Account>>#balance'));
+    groupUndoEntries(1, undefined, 'Apply');
+    const whileGrouped = releasedKeys().length;
+
+    popUndoEntry(1);
+
+    expect([whileGrouped, releasedKeys()]).toEqual([0, [['JasperUndoStash_1']]]);
   });
 
   it('lets go once a reversal has spent the entry', () => {

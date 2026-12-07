@@ -335,7 +335,19 @@ export interface ClassCategoryUndoEntry extends UndoEntryBase {
   changes: ClassCategoryChange[];
 }
 
+/**
+ * Several entries recorded by one action, undone together: the Jasper Assistant's Apply,
+ * which saves a class definition and methods one by one. Undo takes back all of it or, when
+ * one part cannot be taken back, stops there and keeps the rest on offer.
+ */
+export interface GroupUndoEntry extends UndoEntryBase {
+  kind: 'group';
+  /** In the order they were recorded; undone last first. Never a refactoring or a group. */
+  entries: UndoEntry[];
+}
+
 export type UndoEntry =
+  | GroupUndoEntry
   | MethodEditUndoEntry
   | ClassEditUndoEntry
   | ClassCommentUndoEntry
@@ -349,6 +361,7 @@ export type UndoEntry =
  *  a union of Omits rather than `Omit<UndoEntry, 'id'>`, which would flatten the union
  *  into a single object type and lose every kind-specific field. */
 export type NewUndoEntry =
+  | Omit<GroupUndoEntry, 'id'>
   | Omit<MethodEditUndoEntry, 'id'>
   | Omit<ClassEditUndoEntry, 'id'>
   | Omit<ClassCommentUndoEntry, 'id'>

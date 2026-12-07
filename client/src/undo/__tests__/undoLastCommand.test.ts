@@ -45,7 +45,13 @@ import { getDictionaryNames } from '../../browserQueries';
 import { readLiveState, undoLastCommand } from '../undoLastCommand';
 import { captureMethodSlots } from '../queries/methodSlotQueries';
 import { captureClassVar } from '../queries/classVarQueries';
-import { peekUndoEntry, pushUndoEntry, resetUndoStacks, undoStackDepth } from '../undoStack';
+import {
+  groupUndoEntries,
+  peekUndoEntry,
+  pushUndoEntry,
+  resetUndoStacks,
+  undoStackDepth,
+} from '../undoStack';
 import type { NewUndoEntry } from '../undoTypes';
 import type { SessionManager } from '../../sessionManager';
 import {
@@ -198,6 +204,40 @@ describe('undoLastCommand', () => {
     expect(reverseMethodEdit).toHaveBeenCalled();
     expect(undoLastRefactoringCommand).not.toHaveBeenCalled();
     expect(undoStackDepth(session.id)).toBe(0);
+  });
+
+  it('undoes a group in one go, last part first, after one plan panel and with one notice', async () => {
+    pushUndoEntry(classEdit('Redefine class Order'));
+    pushUndoEntry(methodEdit('Save Order>>#tax'));
+    groupUndoEntries(session.id, undefined, 'Apply "Add tax"');
+    const order: string[] = [];
+    vi.mocked(reverseMethodEdit).mockImplementation(async (_s, e) => (order.push(e.label), true));
+    vi.mocked(reverseClassEdit).mockImplementation(async (_s, e) => (order.push(e.label), true));
+
+    await undoLastCommand(sessions);
+
+    expect(order).toEqual(['Save Order>>#tax', 'Redefine class Order']);
+    expect(showUndoPlanPanel).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(reverseMethodEdit).mock.calls[0][2]).toEqual({ quiet: true });
+    expect(vi.mocked(vscode.window.showInformationMessage).mock.calls[0][0]).toMatch(
+      /^Undid Apply "Add tax"\./,
+    );
+    expect(undoStackDepth(session.id)).toBe(0);
+  });
+
+  it('stops a group at a part it cannot undo, and offers the rest again', async () => {
+    pushUndoEntry(classEdit('Redefine class Order'));
+    pushUndoEntry(methodEdit('Save Order>>#tax'));
+    groupUndoEntries(session.id, undefined, 'Apply "Add tax"');
+    vi.mocked(reverseMethodEdit).mockResolvedValue(true);
+    vi.mocked(reverseClassEdit).mockResolvedValue(false);
+
+    await undoLastCommand(sessions);
+
+    const left = peekUndoEntry(session.id);
+    expect(left?.kind === 'group' && left.entries.map((e) => e.label)).toEqual([
+      'Redefine class Order',
+    ]);
   });
 
   it('hands a class edit to the class reverser, after the same plan panel', async () => {

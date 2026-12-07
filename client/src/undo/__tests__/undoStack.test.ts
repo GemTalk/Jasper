@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   clearUndoStack,
   dropUndoEntry,
+  groupUndoEntries,
   MAX_UNDO_DEPTH,
   onUndoEntriesReleased,
   onUndoStackChanged,
@@ -49,6 +50,31 @@ describe('the undo stack', () => {
     expect(peekUndoEntry(1)?.label).toBe('second');
     expect(popUndoEntry(1)?.label).toBe('second');
     expect(peekUndoEntry(1)?.label).toBe('first');
+  });
+
+  it('makes what one action recorded one entry, leaving what came before it alone', () => {
+    pushUndoEntry(methodEdit(1, 'before'));
+    const below = peekUndoEntry(1)?.id;
+    pushUndoEntry(methodEdit(1, 'first save'));
+    pushUndoEntry(methodEdit(1, 'second save'));
+
+    const group = groupUndoEntries(1, below, 'Apply "Add tax"');
+
+    expect(undoStackDepth(1)).toBe(2);
+    expect(peekUndoEntry(1)).toBe(group);
+    expect(group?.kind === 'group' && group.entries.map((e) => e.label)).toEqual([
+      'first save',
+      'second save',
+    ]);
+  });
+
+  it('leaves one recorded entry as it is, and makes nothing of none', () => {
+    pushUndoEntry(methodEdit(1, 'only save'));
+
+    const one = groupUndoEntries(1, undefined, 'Apply');
+    const none = groupUndoEntries(1, one?.id, 'Apply');
+
+    expect([one?.label, none]).toEqual(['only save', undefined]);
   });
 
   it('keeps sessions apart', () => {

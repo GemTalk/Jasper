@@ -114,6 +114,27 @@ describe("applying a proposed change through Jasper's own save", () => {
     ]);
   });
 
+  it('retries a save whose error VS Code reworded, when the session is still busy after it', async () => {
+    let busy = false;
+    const held = fakeActiveSession({
+      id: 3,
+      gci: {},
+      handle: {},
+      stoneVersion: '3.7.5',
+      isBusy: () => busy,
+      onFreed: () => () => {},
+    });
+    writeFile.mockImplementationOnce(async () => {
+      busy = true;
+      setTimeout(() => (busy = false), 50);
+      throw new Error('Unable to write file');
+    });
+
+    await proposalApplyDeps(held).apply(method, method.newSource);
+
+    expect(writeFile).toHaveBeenCalledTimes(2);
+  });
+
   it('waits to save until the session is free', async () => {
     let busy = true;
     let freed = () => {};

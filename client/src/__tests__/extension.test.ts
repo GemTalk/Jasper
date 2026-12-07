@@ -241,6 +241,24 @@ describe('handleMethodCompiled', () => {
     );
   });
 
+  it('opens nothing for a method saved without an editor, as Apply saves one', async () => {
+    await extension.handleMethodCompiled({ uri, previousUri, previousUriIsTemplate: true });
+
+    expect(vscode.workspace.openTextDocument).not.toHaveBeenCalled();
+  });
+
+  it('opens the compiled method in place of a diff whose proposed side was saved', async () => {
+    const document = { uri, getText: vi.fn(() => '') } as unknown as vscode.TextDocument;
+    vi.mocked(vscode.workspace.openTextDocument).mockResolvedValue(document);
+    vi.mocked(vscode.window.showTextDocument).mockResolvedValue({} as vscode.TextEditor);
+    const diff = new vscode.TabInputTextDiff(uri, previousUri);
+    setTabs([{ tabs: [{ input: diff } as unknown as vscode.Tab] }]);
+
+    await extension.handleMethodCompiled({ uri, previousUri, previousUriIsTemplate: false });
+
+    expect(vscode.workspace.openTextDocument).toHaveBeenCalledWith(uri);
+  });
+
   it('does nothing when uri equals previousUri (selector unchanged)', async () => {
     setTabs([]);
 
@@ -281,6 +299,7 @@ describe('handleClassDefinitionCompiled', () => {
     const document = { uri, getText: vi.fn(() => '') } as unknown as vscode.TextDocument;
     vi.mocked(vscode.workspace.openTextDocument).mockResolvedValue(document);
     vi.mocked(vscode.window.showTextDocument).mockResolvedValue({} as vscode.TextEditor);
+    setTabs([{ tabs: [{ input: new vscode.TabInputText(previousUri) } as unknown as vscode.Tab] }]);
 
     await extension.handleClassDefinitionCompiled({
       uri,
@@ -289,6 +308,16 @@ describe('handleClassDefinitionCompiled', () => {
     });
 
     expect(vscode.workspace.openTextDocument).toHaveBeenCalledWith(uri);
+  });
+
+  it('opens nothing for a definition saved without an editor, as Apply saves one', async () => {
+    await extension.handleClassDefinitionCompiled({
+      uri,
+      previousUri: vscode.Uri.parse('gemstone://1/Globals/MyClass/definition/MyClass'),
+      previousUriIsTemplate: false,
+    });
+
+    expect(vscode.workspace.openTextDocument).not.toHaveBeenCalled();
   });
 
   it('does not open an editor when uri equals previousUri', async () => {

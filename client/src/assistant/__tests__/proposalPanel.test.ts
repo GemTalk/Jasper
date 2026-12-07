@@ -2,8 +2,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
 import * as vscode from 'vscode';
-import { APPLY_PROPOSED_CHANGE_COMMAND, ProposalPanels, proposalHtml } from '../proposalPanel';
+import {
+  APPLY_PROPOSED_CHANGE_COMMAND,
+  ProposalPanelDeps,
+  ProposalPanels,
+  proposalHtml,
+} from '../proposalPanel';
+import type { UndoEntry } from '../../undo/undoTypes';
 import type { ApplyDeps, Proposal, ProposedChange } from '../proposedChanges';
+import { notifyUndoable } from '../../undo/undoableToast';
+import { UNDO_COMMAND } from '../../undo/undoUi';
 
 const change = (selector: string, oldSource: string, newSource: string): ProposedChange => ({
   kind: 'method',
@@ -34,6 +42,8 @@ describe('the proposed changes tab', () => {
   let panels: ProposalPanels;
   let reread: ReturnType<typeof vi.fn<(p: Proposal) => Promise<Proposal>>>;
   let openRow: ReturnType<typeof vi.fn<(row: unknown) => Promise<void>>>;
+  let recordAsOne: ReturnType<typeof vi.fn>;
+  const applied: UndoEntry = { kind: 'group', id: 9, sessionId: 1, label: 'Apply', entries: [] };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -47,7 +57,16 @@ describe('the proposed changes tab', () => {
       })),
     }));
     openRow = vi.fn(async () => {});
-    panels = new ProposalPanels({ applyDeps: () => deps, reread, openRow });
+    recordAsOne = vi.fn(async (_label: string, apply: () => Promise<unknown>) => ({
+      result: await apply(),
+      undo: applied,
+    }));
+    panels = new ProposalPanels({
+      applyDeps: () => deps,
+      reread,
+      openRow,
+      recordAsOne: recordAsOne as ProposalPanelDeps['recordAsOne'],
+    });
     panels.register({ subscriptions: [] } as unknown as vscode.ExtensionContext);
   });
 
@@ -101,7 +120,10 @@ describe('the proposed changes tab', () => {
     expect(
       vi.mocked(deps.apply).mock.calls.map(([c]) => (c as { selector: string }).selector),
     ).toEqual(['total', 'tax']);
-    expect(vscode.window.showInformationMessage).toHaveBeenCalledWith('Applied all 2 changes.');
+    expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(
+      'Applied all 2 changes.',
+      'Undo',
+    );
     expect(panel.dispose).not.toHaveBeenCalled();
     expect(panel.webview.html.match(/[a-z ]+: applied/g)).toEqual([
       'changed: applied',
@@ -109,6 +131,89 @@ describe('the proposed changes tab', () => {
     ]);
     expect(panel.webview.html).not.toContain('class="sel"');
     expect(panel.webview.html).toContain('Everything here is in the stone.');
+  });
+
+  it('says everything is in the stone once all is applied, even where the stone words it differently', async () => {
+    panels.show(proposal);
+    const { panel, send } = lastPanel();
+    reread.mockImplementationOnce(async (p: Proposal) => ({
+      ...p,
+      changes: p.changes.map((c) => ({
+        ...c,
+        oldSource: `${c.kind === 'method' ? c.newSource : ''} `,
+      })),
+    }));
+
+    await send({ command: 'apply', ids: ['0', '1'] });
+
+    expect(panel.webview.html).toContain('Everything here is in the stone.');
+  });
+
+  it('records Apply as one undo entry named after the proposal', async () => {
+    panels.show(proposal);
+    const { send } = lastPanel();
+
+    await send({ command: 'apply', ids: ['0', '1'] });
+
+    expect(recordAsOne).toHaveBeenCalledTimes(1);
+    expect(recordAsOne.mock.calls[0][0]).toBe('Apply "Fix rounding"');
+  });
+
+  it("holds back the saves' own notices while applying, and its one notice offers the Undo", async () => {
+    deps.apply = vi.fn(async () => {
+      notifyUndoable('Compiled method Order>>#tax', undefined);
+    });
+    vi.mocked(vscode.window.showInformationMessage).mockResolvedValueOnce('Undo' as never);
+    panels.show(proposal);
+    const { send } = lastPanel();
+
+    await send({ command: 'apply', ids: ['1'] });
+
+    await vi.waitFor(() =>
+      expect(vscode.commands.executeCommand).toHaveBeenCalledWith(UNDO_COMMAND),
+    );
+    expect(vi.mocked(vscode.window.showInformationMessage).mock.calls).toEqual([
+      ['Applied the change.', 'Undo'],
+    ]);
+  });
+
+  it('redraws the tab after Apply even when the stone cannot be read again, and says so', async () => {
+    panels.show(proposal);
+    const { panel, send } = lastPanel();
+    reread.mockRejectedValueOnce(new Error('busy'));
+
+    await send({ command: 'apply', ids: ['0'] });
+
+    expect(panel.webview.html).toContain('changed: applied');
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+      'Could not read the changes again from the stone: busy',
+    );
+  });
+
+  it('offers changes to apply again once an abort took them back, in a tab left open', async () => {
+    panels.show(proposal);
+    const { panel, send } = lastPanel();
+    await send({ command: 'apply', ids: ['0', '1'] });
+    reread.mockImplementationOnce(async (p: Proposal) => ({
+      ...p,
+      changes: proposal.changes,
+    }));
+
+    await panels.refresh();
+
+    expect(panel.webview.html).not.toContain(': applied');
+    expect(panel.webview.html.match(/class="sel"/g)).toHaveLength(2);
+  });
+
+  it('offers changes to apply again when the answer is shown again after an abort', async () => {
+    panels.show(proposal);
+    const { panel, send } = lastPanel();
+    await send({ command: 'apply', ids: ['0'] });
+    panel.dispose();
+
+    panels.show(proposal);
+
+    expect(lastPanel().panel.webview.html).not.toContain(': applied');
   });
 
   it('shows what was applied again when the answer is shown again after its tab was closed', async () => {

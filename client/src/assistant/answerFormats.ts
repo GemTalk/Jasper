@@ -102,6 +102,25 @@ export const FORMAT_LABELS: Record<AnswerFormat, string> = {
   text: 'Text in Chat',
 };
 
+/** What each format is good for, in a line: the chat's buttons and More… say it on hover. */
+export const FORMAT_USES: Record<AnswerFormat, string> = {
+  list: 'The classes or methods found, one per row; each opens in the Explorer.',
+  byClass: 'Methods grouped under their classes: see where the hits are.',
+  hierarchy: 'Classes in their superclass tree: see what inherits from what.',
+  trail: 'Steps in order: follow how code runs, or how to do something.',
+  table: 'Rows and columns: compare several values side by side.',
+  barChart: 'Bars: compare sizes, counts or times of several things.',
+  lineChart: 'A value along a series, such as over time: spot trends and jumps.',
+  flameGraph:
+    'Where a run spends its time: the wider a box, the longer it took; each sits next to its caller.',
+  timeline: 'What happened when: events and how long each took, side by side.',
+  callGraph: 'Which methods call which: follow a chain of sends.',
+  changes: 'Proposed code changes as diffs, to review and apply.',
+  historyPanel: "A method's earlier versions, to compare or put one back.",
+  configPanel: "The stone's and gem's configuration parameters and their values.",
+  text: 'The answer written out here in the chat.',
+};
+
 /** The title of a method's history as an answer; the chat names its card the same way
  *  (assistantView.js), knowing only what the tool was asked. */
 export function methodHistoryTitle(method: string): string {
@@ -184,9 +203,12 @@ export function defaultFormat(data: AnswerData): AnswerFormat {
 /** The buttons for each kind of answer, as the chat draws them. */
 export function formatMenu(): Record<
   AnswerKind,
-  { suggested: { id: AnswerFormat; label: string }[]; more: { id: AnswerFormat; label: string }[] }
+  {
+    suggested: { id: AnswerFormat; label: string; use: string }[];
+    more: { id: AnswerFormat; label: string; use: string }[];
+  }
 > {
-  const entry = (id: AnswerFormat) => ({ id, label: FORMAT_LABELS[id] });
+  const entry = (id: AnswerFormat) => ({ id, label: FORMAT_LABELS[id], use: FORMAT_USES[id] });
   const menu = {} as ReturnType<typeof formatMenu>;
   for (const kind of Object.keys(SUGGESTED_FORMATS) as AnswerKind[]) {
     const suggested = SUGGESTED_FORMATS[kind];

@@ -39,6 +39,7 @@ import {
 export async function reverseMethodEdit(
   session: ActiveSession,
   entry: MethodEditUndoEntry,
+  { quiet = false }: { quiet?: boolean } = {},
 ): Promise<boolean> {
   const execute = defaultQueryExecutorUsing(session);
 
@@ -127,6 +128,8 @@ export async function reverseMethodEdit(
     return succeeded.length > 0;
   }
 
+  // A group says it once for all its parts.
+  if (quiet) return true;
   void vscode.window.showInformationMessage(
     `Undid ${entry.label} — ${describeOps(succeeded)}. ` +
       commitStateNote(session.id, 'Compiled but NOT committed — commit when ready.'),

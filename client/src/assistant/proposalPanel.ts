@@ -2,6 +2,8 @@ import * as vscode from 'vscode';
 import * as crypto from 'crypto';
 import { readPreviewPanelScript } from '../webviewAssets';
 import type { TableRow } from './answerFormats';
+import { notifyUndoable, notifyUndoableFailure, withUndoNoticesHeld } from '../undo/undoableToast';
+import type { UndoEntry } from '../undo/undoTypes';
 import { renderPreviewCard, renderPreviewPage } from '../refactoring/renameInstVarPanelHtml';
 import {
   AppliedChange,
@@ -12,9 +14,9 @@ import {
   changeName,
   changeNewSource,
   changeOpens,
-  hasPending,
   outcomeText,
   proposalCards,
+  stillApplied,
 } from './proposedChanges';
 
 const panelJs = readPreviewPanelScript('renameInstVarPanelView.js', 'refactoring');
@@ -32,6 +34,8 @@ export interface ProposalPanelDeps {
   reread(p: Proposal): Promise<Proposal>;
   /** Opens a method or class as the answer's tables do. */
   openRow(row: TableRow): Promise<void>;
+  /** Runs `apply` and makes the undo entries it records one, labelled `label`: answers it. */
+  recordAsOne<T>(label: string, apply: () => Promise<T>): Promise<{ result: T; undo?: UndoEntry }>;
 }
 
 interface OpenProposal {
@@ -76,6 +80,7 @@ export class ProposalPanels implements vscode.FileSystemProvider {
     // replaces its contents rather than the entry.
     if (proposalKey(entry.proposal) !== proposalKey(proposal)) entry.applied = new Map();
     entry.proposal = proposal;
+    entry.applied = stillApplied(proposal, entry.applied);
     this.open.set(proposal.title, entry);
     if (!entry.panel) {
       const panel = vscode.window.createWebviewPanel(
@@ -94,6 +99,29 @@ export class ProposalPanels implements vscode.FileSystemProvider {
     }
     entry.panel.webview.html = proposalHtml(proposal, entry.applied);
     entry.panel.reveal(undefined, true);
+  }
+
+  /** Read every open tab's changes again from the stone, as after an abort, and redraw it. */
+  async refresh(): Promise<void> {
+    for (const entry of this.open.values()) {
+      if (!entry.panel) continue;
+      if (await this.reread(entry))
+        entry.panel.webview.html = proposalHtml(entry.proposal, entry.applied);
+    }
+  }
+
+  /** Read `entry`'s changes again; false, having said why, when the stone could not answer. */
+  private async reread(entry: OpenProposal): Promise<boolean> {
+    try {
+      entry.proposal = await this.deps.reread(entry.proposal);
+      entry.applied = stillApplied(entry.proposal, entry.applied);
+      return true;
+    } catch (e: unknown) {
+      void vscode.window.showErrorMessage(
+        `Could not read the changes again from the stone: ${e instanceof Error ? e.message : String(e)}`,
+      );
+      return false;
+    }
   }
 
   /** Bring the proposal titled `title` to the front; false when its tab is closed. */
@@ -118,9 +146,20 @@ export class ProposalPanels implements vscode.FileSystemProvider {
   }
 
   private async apply(entry: OpenProposal, ids: number[]): Promise<void> {
+    await this.applyAll(entry, ids);
+  }
+
+  /** Apply `ids` as one action: one undo entry for all of it, and one notice offering it, the
+   *  saves' own notices held back. VS Code shows three notices at a time, so one per save
+   *  would bury the summary under the bell. */
+  private async applyAll(entry: OpenProposal, ids: number[]): Promise<void> {
     const texts = this.edited(entry);
-    const outcome = await applyChanges(entry.proposal, ids, this.deps.applyDeps(), texts);
-    await this.after(entry, outcome, texts);
+    const { result: outcome, undo } = await this.deps.recordAsOne(
+      `Apply "${entry.proposal.title}"`,
+      () =>
+        withUndoNoticesHeld(() => applyChanges(entry.proposal, ids, this.deps.applyDeps(), texts)),
+    );
+    await this.after(entry, outcome, texts, undo);
   }
 
   /** The proposed side of each change the user edited in its diff editor, unsaved edits too. */
@@ -140,15 +179,18 @@ export class ProposalPanels implements vscode.FileSystemProvider {
     entry: OpenProposal,
     outcome: ApplyOutcome,
     texts: ReadonlyMap<number, string>,
+    undo: UndoEntry | undefined,
   ): Promise<void> {
     const text = outcomeText(outcome);
-    if (outcome.failed) void vscode.window.showErrorMessage(text);
-    else void vscode.window.showInformationMessage(text);
+    if (outcome.failed) notifyUndoableFailure(text, undo);
+    else notifyUndoable(text, undo);
     for (const c of outcome.applied) {
       const i = entry.proposal.changes.indexOf(c);
       entry.applied.set(i, { before: c.oldSource, after: texts.get(i) ?? changeNewSource(c) });
     }
-    entry.proposal = await this.deps.reread(entry.proposal);
+    // Redrawn even when the reread fails, from what it knew: a page left waiting on Apply has
+    // nothing to press.
+    await this.reread(entry);
     if (entry.panel) entry.panel.webview.html = proposalHtml(entry.proposal, entry.applied);
   }
 
@@ -182,10 +224,7 @@ export class ProposalPanels implements vscode.FileSystemProvider {
       void vscode.window.showErrorMessage('This is not a change the Jasper Assistant proposed.');
       return;
     }
-    const { entry, at } = found;
-    const texts = this.edited(entry);
-    const outcome = await applyChanges(entry.proposal, [at], this.deps.applyDeps(), texts);
-    await this.after(entry, outcome, texts);
+    await this.applyAll(found.entry, [found.at]);
   }
 
   private uriOf(p: Proposal, at: number, side: 'current' | 'proposed'): vscode.Uri {
@@ -253,7 +292,8 @@ export function proposalHtml(
     count: cards.filter((c) => !c.done).length,
     nonce: crypto.randomBytes(16).toString('hex'),
     script: panelJs,
-    hint: hasPending(p)
+    // By the cards, not the sources: a definition the stone rewords stays unequal once applied.
+    hint: cards.some((c) => !c.done)
       ? 'Click a change to see its diff here, or its name to open it. Untick one to leave it out of Apply.'
       : 'Everything here is in the stone. Click a change to see what it changed, or its name to open it.',
   });

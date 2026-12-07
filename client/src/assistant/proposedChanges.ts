@@ -122,9 +122,15 @@ export interface AppliedChange {
   after: string;
 }
 
-/** Whether the proposal still has a change that would change something. */
-export function hasPending(p: Proposal): boolean {
-  return p.changes.some((c) => c.oldSource !== changeNewSource(c));
+/** The applied changes the stone has not gone back on: one whose source is again what it replaced
+ *  (an abort, or an undo, took it back) is offered to apply again. Judged by what it replaced, both
+ *  read from the stone alike, rather than by the text applied, which GemStone may lay out its own
+ *  way, as it does a class definition. */
+export function stillApplied(
+  p: Proposal,
+  applied: ReadonlyMap<number, AppliedChange>,
+): Map<number, AppliedChange> {
+  return new Map([...applied].filter(([i, done]) => p.changes[i]?.oldSource !== done.before));
 }
 
 /** The changes as the refactorings' preview draws them, in the order they are applied. One still

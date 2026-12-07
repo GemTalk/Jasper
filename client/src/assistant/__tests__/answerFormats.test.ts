@@ -52,6 +52,12 @@ describe('the formats an answer is offered in', () => {
     expect(firsts).toEqual(['list', 'trail', 'list', 'byClass']);
   });
 
+  it('says what every format is good for, in a line', () => {
+    const entries = Object.values(formatMenu()).flatMap((m) => [...m.suggested, ...m.more]);
+
+    expect(entries.every((f) => f.use.length > 0 && !f.use.includes('\n'))).toBe(true);
+  });
+
   it('offers every format for every kind of answer, between its buttons and More…', () => {
     const { methodHistory, configuration, ...ordinary } = formatMenu();
 

@@ -32,7 +32,9 @@ import { UndoEntry } from './undoTypes';
 function stashKeysOf(entries: UndoEntry[]): string[] {
   const keys: string[] = [];
   for (const entry of entries) {
-    if (entry.kind === 'classEdit') {
+    if (entry.kind === 'group') {
+      keys.push(...stashKeysOf(entry.entries));
+    } else if (entry.kind === 'classEdit') {
       for (const key of entry.stashKeys) if (key) keys.push(key);
     } else if (entry.kind === 'dictionaryEdit' && entry.stashKey) {
       keys.push(entry.stashKey);

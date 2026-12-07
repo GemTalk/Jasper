@@ -7,6 +7,7 @@ import {
   applyOrder,
   outcomeText,
   proposalCards,
+  stillApplied,
   selectorOfSource,
 } from '../proposedChanges';
 
@@ -104,6 +105,22 @@ describe('the cards of a proposal', () => {
       'total\n\t^1',
       'total\n\t^1',
     ]);
+  });
+
+  it('keeps an applied change as applied until the stone goes back to what it replaced', () => {
+    const p = {
+      title: 't',
+      changes: [
+        method('total', 'total\n\t^2', 'total\n\t^2'),
+        method('tax', 'tax\n\t^0', 'tax\n\t^0 '),
+      ],
+    };
+    const applied = new Map([
+      [0, { before: 'total\n\t^1', after: 'total\n\t^2' }],
+      [1, { before: 'tax\n\t^0', after: 'tax\n\t^0 ' }],
+    ]);
+
+    expect([...stillApplied(p, applied).keys()]).toEqual([0]);
   });
 
   it('shows an applied change as done, with what it replaced and what replaced it', () => {

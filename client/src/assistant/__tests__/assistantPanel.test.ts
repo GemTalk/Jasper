@@ -131,6 +131,11 @@ describe('Show Answer As, in the chat panel', () => {
     await opened.send({ command: 'showAsMore', title: 'Lending' });
 
     await vi.waitFor(() => expect(opened.deps.showAnswerAs).toHaveBeenCalledWith(methods, 'trail'));
+    const offered = (await vi.mocked(vscode.window.showQuickPick).mock.calls[0][0]) as {
+      label: string;
+      detail?: string;
+    }[];
+    expect(offered.find((i) => i.label === 'Steps')?.detail).toMatch(/^Steps in order/);
   });
 
   it("brings up an answer's chart tab from its card, leaving Assistant Results alone", async () => {

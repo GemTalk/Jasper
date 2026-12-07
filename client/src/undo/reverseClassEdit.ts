@@ -52,6 +52,7 @@ import { refreshExplorer, refreshSearch, reloadGemstoneEditors } from './afterUn
 export async function reverseClassEdit(
   session: ActiveSession,
   entry: ClassEditUndoEntry,
+  { quiet = false }: { quiet?: boolean } = {},
 ): Promise<boolean> {
   const execute = defaultQueryExecutorUsing(session);
 
@@ -140,6 +141,8 @@ export async function reverseClassEdit(
     return succeeded.length > 0;
   }
 
+  // A group says it once for all its parts.
+  if (quiet) return true;
   void vscode.window.showInformationMessage(
     `Reverted ${entry.label} — ${describeClassOps(succeeded)}. The class keeps its history. ` +
       commitStateNote(session.id, 'Compiled but NOT committed — commit when ready.'),
