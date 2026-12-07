@@ -174,6 +174,10 @@ export interface ClassSlotOpResult {
  * Perform the reversal operations in one doit, each guarded on its own so a binding that
  * cannot be restored does not abandon the ones that can.
  *
+ * A rebind also removes the version it replaces from the class history, so the class is left
+ * as it was rather than as an earlier version beside a newer one nobody chose. Instances of
+ * that version keep it as their class.
+ *
  * Nothing commits — the same rule every other Jasper edit follows.
  */
 export function applyClassSlotOps(execute: QueryExecutor, ops: ClassSlotOp[]): ClassSlotOpResult[] {
@@ -196,14 +200,17 @@ export function applyClassSlotOps(execute: QueryExecutor, ops: ClassSlotOp[]): C
            ws nextPutAll: 'E'; tab;
              nextPutAll: 'this session no longer holds the earlier version'; lf]
          ifFalse: [
+           cur := d at: #'${name}' ifAbsent: [nil].
            d at: #'${name}' put: obj.
+           (cur ~~ obj and: [cur isBehavior and: [obj classHistory includesIdentical: cur]])
+             ifTrue: [obj classHistory removeVersion: cur].
            ws nextPutAll: 'O'; lf]]
         on: Error
         do: [:ex |
           ws nextPutAll: 'E'; tab.
           esc value: (ex messageText ifNil: ['failed']) asString value: ws.
           ws lf]`;
-      return `[ | d obj |
+      return `[ | d obj cur |
   d := ${dictLookupExpr(op.slot.dict)}.
   d isNil
     ifTrue: [ws nextPutAll: 'E'; tab; nextPutAll: 'no such dictionary'; lf]
@@ -229,5 +236,68 @@ export function parseClassApply(raw: string, ops: ClassSlotOp[]): ClassSlotOpRes
     if (line === undefined) return { op, error: 'no result reported' };
     if (line[0] === 'O') return { op, error: null };
     return { op, error: decodeEscaped(line.split('\t')[1] ?? 'failed') };
+  });
+}
+
+/** A class slot's definition as bound now, and as the version a revert would bind. */
+export interface ClassDefinitionPair {
+  /** `''` when nothing is bound. */
+  now: string;
+  /** `''` when there is no stashed earlier version. */
+  earlier: string;
+  /** Every instance variable, inherited ones first, space-separated: what a subclass's own
+   *  definition does not show when only its superclass changed. */
+  nowInstVars: string;
+  earlierInstVars: string;
+}
+
+/**
+ * The definitions a class revert moves between, per slot, so its plan can show the change.
+ * Read-only; GemStone's own `definition` text on both sides, so the two compare line for line.
+ */
+export function getClassDefinitionPairs(
+  execute: QueryExecutor,
+  slots: ClassSlot[],
+  stashKeys: (string | null)[],
+): ClassDefinitionPair[] {
+  if (slots.length === 0) return [];
+  const bodies = slots
+    .map((slot, i) => {
+      const key = stashKeys[i];
+      const earlier = key
+        ? `(SessionTemps current at: #'${escapeString(key)}' ifAbsent: [nil])`
+        : 'nil';
+      return `[ | d now earlier |
+  d := ${dictLookupExpr(slot.dict)}.
+  now := d isNil ifTrue: [nil] ifFalse: [d at: #'${escapeString(slot.className)}' ifAbsent: [nil]].
+  earlier := ${earlier}.
+  esc value: (now isBehavior ifTrue: [now definition asString] ifFalse: ['']) value: ws.
+  ws tab.
+  esc value: (earlier isBehavior ifTrue: [earlier definition asString] ifFalse: ['']) value: ws.
+  ws tab.
+  esc value: (allIvars value: now) value: ws.
+  ws tab.
+  esc value: (allIvars value: earlier) value: ws.
+  ws lf] value.`;
+    })
+    .join('\n');
+  const code = `| ws allIvars ${SMALLTALK_ESCAPER_TEMPS} |
+ws := WriteStream on: String new.
+${SMALLTALK_ESCAPER}
+allIvars := [:c | | s |
+  s := WriteStream on: String new.
+  c isBehavior ifTrue: [c allInstVarNames do: [:n | s nextPutAll: n] separatedBy: [s space]].
+  s contents].
+${bodies}
+ws contents`;
+  const lines = execute(code).split('\n');
+  return slots.map((_slot, i) => {
+    const [now = '', earlier = '', nowIvars = '', earlierIvars = ''] = (lines[i] ?? '').split('\t');
+    return {
+      now: decodeEscaped(now),
+      earlier: decodeEscaped(earlier),
+      nowInstVars: decodeEscaped(nowIvars),
+      earlierInstVars: decodeEscaped(earlierIvars),
+    };
   });
 }

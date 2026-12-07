@@ -187,5 +187,7 @@ describe('saving a class definition that changes its shape (integration)', () =>
     expect(results.every((r) => r.error === null)).toBe(true);
     expect(captureClassSlots(exec, slots)).toEqual(before);
     expect(ask(`${SUBSUB} superclass superclass allInstVarNames`)).toBe("anArray( #'balance')");
+    // The versions the save made are gone from each history, not left beside the restored one.
+    for (const name of [CLS, SUB, SUBSUB]) expect(ask(`${name} classHistory size`)).toBe('1');
   });
 });

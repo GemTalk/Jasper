@@ -63,9 +63,7 @@ beforeEach(() => {
 });
 
 describe('reverseClassEdit', () => {
-  it('binds the earlier version back and says the history is kept', () => {
-    // GemStone has no savepoints -- a revert adds a version rather than removing one, and
-    // the notice must not read as a rollback.
+  it('binds the earlier version back and says the change is not committed', () => {
     vi.mocked(captureClassSlots).mockReturnValue([bound('2')]);
 
     return reverseClassEdit(session, entry([bound('1')], [bound('2')])).then((spent) => {
@@ -74,7 +72,6 @@ describe('reverseClassEdit', () => {
         expect.objectContaining({ kind: 'rebind', stashKey: 'k1' }),
       ]);
       const notice = vi.mocked(vscode.window.showInformationMessage).mock.calls[0][0];
-      expect(notice).toContain('keeps its history');
       expect(notice).toContain('NOT committed');
     });
   });

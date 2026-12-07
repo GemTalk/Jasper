@@ -101,6 +101,9 @@ export function showClassRedefinitionPanel(
         post();
         return;
       }
+      // Undo opens its plan in the active group. The panel opened without taking focus, and a
+      // click inside a webview does not always make its group active, so focus it first.
+      panel.reveal(panel.viewColumn, false);
       void Promise.resolve(vscode.commands.executeCommand(UNDO_COMMAND)).finally(post);
     }
   });

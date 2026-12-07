@@ -137,8 +137,8 @@ export interface MethodEditUndoEntry extends UndoEntryBase {
  *
  * Deliberately a REVERT rather than an undo, and named as such where it shows: GemStone has
  * no transaction savepoints and re-versions a class on any shape change, so what this does
- * is bind the earlier version again. The class history grows; it never shrinks. Anything
- * written on the newer version since is left behind, and the reversal says so first.
+ * is bind the earlier version again and remove the newer one from the class history. Anything
+ * written on the newer version since goes with it, and the reversal says so first.
  *
  * The earlier version is held in the stone's SessionTemps for the entry's lifetime —
  * `stashKeys`, parallel to the slots — and let go of when the entry leaves the stack, so the
@@ -384,8 +384,8 @@ export function methodCategorySlotLabel(slot: MethodCategorySlot): string {
 /**
  * What to call reversing this entry: `Revert` for a class edit, `Undo` for everything else.
  *
- * A class edit binds an earlier class version rather than rolling anything back -- the class
- * history grows and anything written since is left behind -- so calling it an undo would
+ * A class edit binds an earlier class version rather than rolling anything back -- anything
+ * written on the newer version since goes with it -- so calling it an undo would
  * overstate what happens. Every affordance that offers the action uses this: the Actions pane
  * button, the tooltip, the toast, and the heading and button of the panel that shows the plan.
  *

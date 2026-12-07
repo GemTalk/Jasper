@@ -90,6 +90,17 @@ describe('the page’s Revert', () => {
     expect(vscode.commands.executeCommand).toHaveBeenCalledWith(UNDO_COMMAND);
   });
 
+  it('focuses the page before Revert, so Undo opens its plan in the page’s group', () => {
+    const entry = push('Redefine class DemoClient');
+    const { panel, send } = open(entry);
+    const reveal = (panel as unknown as { reveal: ReturnType<typeof vi.fn> }).reveal;
+    send({ command: 'revert' });
+    expect(reveal).toHaveBeenCalledWith(expect.anything(), false);
+    expect(reveal.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(vscode.commands.executeCommand).mock.invocationCallOrder[0],
+    );
+  });
+
   it('does nothing but explain when a later change is on top', () => {
     const entry = push('Redefine class DemoClient');
     push('Save DemoClient>>#name');

@@ -3,20 +3,19 @@
  *
  * Called a REVERT, not an undo, wherever the user can see it — and the distinction is real
  * rather than pedantic. Reversing a method edit recompiles source and leaves nothing behind.
- * Reversing a class edit binds an EARLIER VERSION of the class again: the class history
- * grows rather than shrinks, and anything written on the newer version since the edit stays
- * on that version, out of reach under the restored one. That is the same trade the
- * refactoring engine's class-reshape undo makes, and it is stated the same way — name what
- * goes, up front, rather than let the user find out afterwards.
+ * Reversing a class edit binds an EARLIER VERSION of the class again and removes the newer
+ * one from the class history, so anything written on the newer version since the edit goes
+ * with it. The reversal names what goes, up front, rather than let the user find out
+ * afterwards.
  *
  * So this asks first in two cases, not one:
  *
- *  - DISCARD: the revert would leave methods behind. Modal, naming them.
+ *  - DISCARD: the revert would lose methods written since. Modal, naming them.
  *  - DRIFT: someone has rebound the class since. Modal, as for a method edit.
  *
  * Both are warnings, never refusals, and both come AFTER the plan panel every undo now opens:
  * the panel says which classes will be rebound, and these name what it costs -- the methods
- * that would be left behind, or the fact that someone else has moved the class since. They
+ * that would go, or the fact that someone else has moved the class since. They
  * stay separate because the panel is built purely from the recorded entry, while these read
  * the stone as it is now.
  */
@@ -141,7 +140,7 @@ export async function reverseClassEdit(
   }
 
   void vscode.window.showInformationMessage(
-    `Reverted ${entry.label} — ${describeClassOps(succeeded)}. The class keeps its history. ` +
+    `Reverted ${entry.label} — ${describeClassOps(succeeded)}. ` +
       commitStateNote(session.id, 'Compiled but NOT committed — commit when ready.'),
   );
   return true;
@@ -162,14 +161,14 @@ async function confirmDiscard(entry: ClassEditUndoEntry, discarded: string[]): P
   const shown = discarded.slice(0, 10).join('\n');
   const more = discarded.length > 10 ? `\n…and ${discarded.length - 10} more` : '';
   const choice = await vscode.window.showWarningMessage(
-    `Reverting ${entry.label} restores the class as it was before, which leaves ` +
-      `${discarded.length} method${discarded.length === 1 ? '' : 's'} behind.`,
+    `Reverting ${entry.label} restores the class as it was before, which removes ` +
+      `${discarded.length} method${discarded.length === 1 ? '' : 's'} written since.`,
     {
       modal: true,
       detail:
         `${shown}${more}\n\nThese were written after the edit and belong to the newer ` +
         'version. GemStone has no transaction savepoints: the earlier version is bound ' +
-        'again, and the newer one stays in the class history.',
+        'again, and the newer one is removed from the class history, with these methods.',
     },
     'Revert Anyway',
   );

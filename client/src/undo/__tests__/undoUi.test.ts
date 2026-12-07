@@ -118,8 +118,8 @@ beforeEach(() => {
 
 describe('the verb an entry is reversed under', () => {
   it('calls a class edit a REVERT', () => {
-    // Binding an earlier class version is not a rollback: the class keeps its history and
-    // anything written on the newer version is left behind on it.
+    // Binding an earlier class version is not a rollback: anything written on the newer
+    // version goes with it.
     expect(undoVerb(pushUndoEntry(classEdit))).toBe('Revert');
   });
 
