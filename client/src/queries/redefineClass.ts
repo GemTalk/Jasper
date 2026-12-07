@@ -1,7 +1,8 @@
 import { QueryExecutor } from './types';
 import { clearClassOrganizerStatement } from './classOrganizer';
-import { classLookupExpr, splitLines, symbolListIndexOfClassExpr } from './util';
-import { ClassSlot } from '../undo/undoTypes';
+import { classLookupExpr, escapeString, splitLines, symbolListIndexOfClassExpr } from './util';
+import { ClassSlot, ClassSlotState } from '../undo/undoTypes';
+import { parseClassCapture, capturedClassStateExpr } from '../undo/queries/classSlotQueries';
 import {
   decodeEscaped,
   SMALLTALK_ESCAPER,
@@ -21,6 +22,15 @@ export interface MethodNotCopied {
   source: string;
 }
 
+/** A subclass given a new version, with what Revert needs to bind its earlier one back. */
+export interface ReversionedSubclass {
+  slot: ClassSlot;
+  /** The earlier version's state, as a capture before the save would have read it. */
+  before: ClassSlotState;
+  /** Where the earlier version is held, or null when the caller asked for no stash. */
+  stashKey: string | null;
+}
+
 /** A subclass left on the earlier superclass version because its own new version failed. */
 export interface SubclassNotReversioned {
   className: string;
@@ -35,7 +45,7 @@ export interface ClassRedefinition {
   oldDefinition: string;
   newDefinition: string;
   /** Subclasses given a new version under the new one, parents before children. */
-  reversionedSubclasses: string[];
+  reversionedSubclasses: ReversionedSubclass[];
   notCopied: MethodNotCopied[];
   notReversioned: SubclassNotReversioned[];
 }
@@ -56,31 +66,6 @@ function boundSubclassWalk(rootVar: string, visit: string): string {
 }
 
 /**
- * The subclasses a redefinition of `className` would give new versions, as undo slots, taken
- * before the save so Revert can rebind each one's current version.
- */
-export function subclassSlotsForRedefinition(
-  execute: QueryExecutor,
-  className: string,
-  dict: number | string,
-): ClassSlot[] {
-  const code = `| root out queue |
-root := ${classLookupExpr(className, dict)}.
-root isBehavior ifFalse: [^ ''].
-out := WriteStream on: String new.
-${boundSubclassWalk(
-  'root',
-  `out print: slot; tab; nextPutAll: c name; lf.
-    queue addAll: (c subclasses ifNil: [#()])`,
-)}.
-out contents`;
-  return splitLines(execute(code)).map((line) => {
-    const [slot, name] = line.split('\t');
-    return { dict: Number(slot), className: name };
-  });
-}
-
-/**
  * Save a class definition the way the refactoring engine's Add/Remove Instance Variable does,
  * using only base GemStone so it works on a stone without the engine installed.
  *
@@ -91,20 +76,29 @@ out contents`;
  *   2. each bound subclass gets a new version under its parent's new version (same shape,
  *      class variables, options, comment and category), and its methods are copied too.
  * A method that no longer compiles (it names a removed instance variable, say) is reported, not
- * dropped. Class-variable and class-instance-variable values carry over: GemStone copies them
+ * dropped, and so is any other error copying a method or making a subclass's version: once the
+ * class is redefined, nothing may abort the doit, or the save would fail with the class half done
+ * and no Revert recorded. Class-variable and class-instance-variable values carry over: GemStone copies them
  * into any new version made in the same class history.
  *
  * `_extraDictAt: #comment`, not `comment`, which synthesises a placeholder for an uncommented
  * class that would then be stored as a real comment (see `getStoredClassComment.ts`).
  * Environment 0 only, like the engine.
+ *
+ * With `stashPrefix`, each subclass's earlier version is held in SessionTemps under a key made
+ * from it, and reported with its state, so the caller's Revert can bind it back. Recording the
+ * subclasses here, rather than walking them before the save, costs nothing when the shape does
+ * not change and cannot disagree with what the save actually re-versioned.
  */
 export function redefineClass(
   execute: QueryExecutor,
   source: string,
   className: string,
   dict: number | string,
+  stashPrefix?: string,
 ): ClassRedefinition {
-  const code = `| syms old cls out queue oldToNew copy ${SMALLTALK_ESCAPER_TEMPS} |
+  const stashKeyExpr = stashPrefix ? `'${escapeString(stashPrefix)}_s', n printString` : 'nil';
+  const code = `| syms old cls out queue oldToNew copy n ${SMALLTALK_ESCAPER_TEMPS} |
 ${SMALLTALK_ESCAPER}
 syms := System myUserProfile symbolList.
 old := ${classLookupExpr(className, dict)}.
@@ -120,9 +114,12 @@ out tab.
 esc value: cls definition asString value: out.
 out lf.
 copy := [:src :dst | src selectors do: [:sel | | text r err |
-  text := src sourceCodeAt: sel.
-  r := dst compileMethod: text dictionaries: syms
-    category: ((src categoryOfSelector: sel) ifNil: ['as yet unclassified']).
+  text := ''.
+  r := [text := (src sourceCodeAt: sel) asString.
+      dst compileMethod: text dictionaries: syms
+        category: ((src categoryOfSelector: sel) ifNil: ['as yet unclassified'])]
+    on: Error
+    do: [:e | Array with: (Array with: 0 with: 0 with: (e messageText ifNil: [e description]) asString)].
   (r notNil and: [r isEmpty not]) ifTrue: [
     err := r first.
     out nextPutAll: 'notCopied'; tab; nextPutAll: dst thisClass name; tab;
@@ -141,6 +138,7 @@ copy value: old value: cls.
 copy value: old class value: cls class.
 oldToNew := IdentityDictionary new.
 oldToNew at: old put: cls.
+n := 0.
 ${boundSubclassWalk(
   'old',
   `| sup nv |
@@ -162,9 +160,15 @@ ${boundSubclassWalk(
           esc value: (e messageText ifNil: [e description]) asString value: out.
           out lf.
           nil].
-      nv ifNotNil: [
-        nv category: c category.
-        out nextPutAll: 'reversioned'; tab; nextPutAll: c name; lf.
+      nv ifNotNil: [ | key |
+        [nv category: c category] on: Error do: [:e | nil].
+        n := n + 1.
+        key := ${stashKeyExpr}.
+        key ifNotNil: [SessionTemps current at: key asSymbol put: c].
+        out nextPutAll: 'reversioned'; tab; nextPutAll: c name; tab; print: slot; tab;
+          nextPutAll: (key ifNil: ['']); tab.
+        ${capturedClassStateExpr('c', 'out')}
+        out lf.
         copy value: c value: nv.
         copy value: c class value: nv class.
         oldToNew at: c put: nv.
@@ -191,8 +195,14 @@ export function parseRedefinition(raw: string): ClassRedefinition {
     else if (kind === 'definitions') {
       result.oldDefinition = decodeEscaped(fields[0] ?? '');
       result.newDefinition = decodeEscaped(fields[1] ?? '');
-    } else if (kind === 'reversioned') result.reversionedSubclasses.push(fields[0]);
-    else if (kind === 'notReversioned')
+    } else if (kind === 'reversioned') {
+      const [name, slot, key, ...state] = fields;
+      result.reversionedSubclasses.push({
+        slot: { dict: Number(slot), className: name },
+        before: parseClassCapture(state.join('\t'), 1)[0],
+        stashKey: key || null,
+      });
+    } else if (kind === 'notReversioned')
       result.notReversioned.push({ className: fields[0], reason: decodeEscaped(fields[1] ?? '') });
     else if (kind === 'notCopied')
       result.notCopied.push({

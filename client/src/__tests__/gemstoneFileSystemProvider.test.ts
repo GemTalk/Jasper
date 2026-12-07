@@ -27,7 +27,6 @@ vi.mock('../browserQueries', () => ({
   compileMethod: vi.fn(() => 'Compiled: Array >> at:'),
   compileClassDefinition: vi.fn(),
   redefineClass: vi.fn(),
-  subclassSlotsForRedefinition: vi.fn(() => []),
   // Answers what the real query answers on success — the provider now checks it, because
   // setClassComment reports an unresolvable class by RETURNING a status string.
   setClassComment: vi.fn(() => 'Comment set: Array'),
@@ -56,6 +55,7 @@ vi.mock('../undo/queries/classSlotQueries', () => ({
   applyClassSlotOps: vi.fn(),
   forgetStashKeys: vi.fn(),
   newStashKey: vi.fn(() => 'JasperUndoStash_1'),
+  adoptStashKeys: vi.fn(),
   releaseStashKeys: vi.fn(),
 }));
 
@@ -126,7 +126,6 @@ beforeEach(() => {
   vi.mocked(queries.compileMethod).mockReturnValue('Compiled: Array >> at:');
   vi.mocked(queries.compileClassDefinition).mockReset();
   vi.mocked(queries.redefineClass).mockReset();
-  vi.mocked(queries.subclassSlotsForRedefinition).mockReset().mockReturnValue([]);
   _resetAutoCommitStateForTests();
   setAutoCommitFailureHandler(undefined);
   commit = vi.fn(() => COMMIT_OK);
@@ -832,12 +831,7 @@ describe('GemStoneFileSystemProvider', () => {
       const source = "Object subclass: 'Array'\n  instVarNames: #()";
       vi.mocked(queries.redefineClass).mockReturnValueOnce(redefined('Array'));
       provider.writeFile(uri, encode(source), { create: false, overwrite: true });
-      expect(queries.redefineClass).toHaveBeenCalledWith(
-        expect.anything(),
-        source,
-        expect.anything(),
-        expect.anything(),
-      );
+      expect(vi.mocked(queries.redefineClass).mock.calls[0][1]).toBe(source);
     });
 
     it('warns that the save did not persist when an existing class definition recompiles transiently', () => {
@@ -922,12 +916,7 @@ describe('GemStoneFileSystemProvider', () => {
       const source = "Object subclass: 'MyClass'\n  inDictionary: UserGlobals";
       vi.mocked(queries.redefineClass).mockReturnValueOnce(redefined('MyClass'));
       provider.writeFile(uri, encode(source), { create: true, overwrite: true });
-      expect(queries.redefineClass).toHaveBeenCalledWith(
-        expect.anything(),
-        source,
-        expect.anything(),
-        expect.anything(),
-      );
+      expect(vi.mocked(queries.redefineClass).mock.calls[0][1]).toBe(source);
     });
 
     it('shows a success message with the class name when new-class compiles', () => {
@@ -3286,33 +3275,74 @@ describe('recording a class definition save for revert (#434)', () => {
     expect(peekUndoEntry(session.id)).toBeUndefined();
   });
 
-  it('records the subclasses with the class, so Revert puts them back as well', () => {
-    vi.mocked(queries.subclassSlotsForRedefinition).mockReturnValue([
-      { dict: 3, className: 'SubArray' },
-    ]);
+  it('records the subclasses the save re-versioned with the class, so Revert puts them back', () => {
     vi.mocked(captureClassSlots)
-      .mockReturnValueOnce([boundState('1'), boundState('5')])
+      .mockReturnValueOnce([boundState('1')])
       .mockReturnValueOnce([boundState('2'), boundState('6')]);
+    vi.mocked(queries.redefineClass).mockReturnValue(
+      redefined('Array', {
+        newVersion: true,
+        reversionedSubclasses: [
+          {
+            slot: { dict: 3, className: 'SubArray' },
+            before: boundState('5'),
+            stashKey: 'JasperUndoStash_1_s1',
+          },
+        ],
+      }),
+    );
+
+    write(definitionUri, DEF);
+
+    // The save is asked to stash each subclass's earlier version itself.
+    expect(vi.mocked(queries.redefineClass).mock.calls[0][4]).toBe('JasperUndoStash_1');
+    expect(peekUndoEntry(session.id)).toMatchObject({
+      label: 'Redefine class Array',
+      slots: [
+        { dict: 'UserGlobals', className: 'Array' },
+        { dict: 3, className: 'SubArray' },
+      ],
+      before: [boundState('1'), boundState('5')],
+      stashKeys: ['JasperUndoStash_1', 'JasperUndoStash_1_s1'],
+    });
+  });
+
+  it('still names the methods left behind when the class is not writable', () => {
+    vi.mocked(queries.canClassBeWritten).mockReturnValueOnce(false);
+    vi.mocked(captureClassSlots).mockReturnValue([boundState('1')]);
+    vi.mocked(queries.redefineClass).mockReturnValue(
+      redefined('Array', {
+        newVersion: true,
+        notCopied: [
+          {
+            className: 'Array',
+            isMeta: false,
+            selector: 'total',
+            offset: 0,
+            reason: 'undefined symbol: a',
+            source: 'total\n  ^ a',
+          },
+        ],
+      }),
+    );
+
+    write(definitionUri, DEF);
+
+    const [message, ...buttons] = vi.mocked(window.showWarningMessage).mock.calls[0];
+    expect(message).toContain('NOT persisted');
+    expect(message).toContain('Array>>total (undefined symbol: a)');
+    expect(buttons).toEqual(['Show Details']);
+    expect(window.createWebviewPanel).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads no subclasses before a save, so a save that keeps the shape costs nothing extra', () => {
+    vi.mocked(captureClassSlots).mockReturnValue([boundState('1')]);
 
     write(definitionUri, DEF);
 
     expect(vi.mocked(captureClassSlots).mock.calls[0][1]).toEqual([
       { dict: 'UserGlobals', className: 'Array' },
-      { dict: 3, className: 'SubArray' },
     ]);
-    expect(peekUndoEntry(session.id)).toMatchObject({ label: 'Redefine class Array' });
-  });
-
-  it('still saves when the subclasses cannot be listed, recording the class alone', () => {
-    vi.mocked(queries.subclassSlotsForRedefinition).mockImplementation(() => {
-      throw new Error('lookup failed');
-    });
-    vi.mocked(captureClassSlots)
-      .mockReturnValueOnce([boundState('1')])
-      .mockReturnValueOnce([boundState('2')]);
-
-    expect(() => write(definitionUri, DEF)).not.toThrow();
-    expect(peekUndoEntry(session.id)).toMatchObject({ label: 'Redefine class Array' });
   });
 
   it('says the methods and subclasses moved to the new version', () => {
@@ -3320,7 +3350,12 @@ describe('recording a class definition save for revert (#434)', () => {
       .mockReturnValueOnce([boundState('1')])
       .mockReturnValueOnce([boundState('2')]);
     vi.mocked(queries.redefineClass).mockReturnValue(
-      redefined('Array', { newVersion: true, reversionedSubclasses: ['SubArray'] }),
+      redefined('Array', {
+        newVersion: true,
+        reversionedSubclasses: [
+          { slot: { dict: 3, className: 'SubArray' }, before: boundState('5'), stashKey: null },
+        ],
+      }),
     );
 
     write(definitionUri, DEF);

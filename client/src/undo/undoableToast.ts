@@ -29,6 +29,7 @@
 import * as vscode from 'vscode';
 import { UNDO_COMMAND, undoVerb } from './undoUi';
 import { UndoEntry } from './undoTypes';
+import { peekUndoEntry } from './undoStack';
 
 /**
  * Announce a completed action, offering Undo when one was recorded for it.
@@ -82,15 +83,22 @@ function offerUndo(
   // The button says what pressing it does: "Revert" for a class edit, which binds an
   // earlier version rather than rolling anything back, and "Undo" for everything else.
   const action = entry ? undoVerb(entry) : undefined;
-  const items = [extra?.label, action].filter((item): item is string => item !== undefined);
+  // The undo command reverses whatever is on top, so a notice that comes back after its own
+  // change has been undone some other way must not offer it again.
+  const stillOnTop = (): boolean =>
+    entry !== undefined && peekUndoEntry(entry.sessionId)?.id === entry.id;
   void (async () => {
+    let first = true;
     for (;;) {
+      const offer = action !== undefined && (first || stillOnTop()) ? action : undefined;
+      first = false;
+      const items = [extra?.label, offer].filter((item): item is string => item !== undefined);
       const choice = await show(message, ...items);
       if (extra && choice === extra.label) {
         await extra.run();
         continue;
       }
-      if (action && choice === action) await vscode.commands.executeCommand(UNDO_COMMAND);
+      if (offer && choice === offer) await vscode.commands.executeCommand(UNDO_COMMAND);
       return;
     }
   })();

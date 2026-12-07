@@ -5,8 +5,8 @@
  *
  * Styled like the refactoring previews. Pure (no vscode), so it unit-tests directly.
  */
-import { lineDiff } from './lineDiff';
-import { escapeHtml } from './undo/undoPlanPanelHtml';
+import { diffLinesHtml, DIFF_LINES_CSS, escapeHtml } from './diffLinesHtml';
+import { methodName, plural } from './classRedefinitionNotice';
 import type { ClassRedefinition, MethodNotCopied } from './queries/redefineClass';
 
 /** Whether the panel's Revert can run, and if not, why. */
@@ -15,21 +15,6 @@ export type RevertState = { kind: 'available' } | { kind: 'unavailable'; why: st
 export function revertStatusText(state: RevertState): string {
   if (state.kind === 'unavailable') return state.why;
   return '';
-}
-
-function methodName(m: MethodNotCopied): string {
-  return `${m.className}${m.isMeta ? ' class' : ''}>>${m.selector}`;
-}
-
-function plural(n: number, one: string, many: string): string {
-  return n === 1 ? one : many;
-}
-
-function renderDefinitionDiff(r: ClassRedefinition): string {
-  const prefix = { context: ' ', add: '+', del: '-' };
-  return lineDiff(r.oldDefinition, r.newDefinition)
-    .map((l) => `<div class="line ${l.type}">${escapeHtml(prefix[l.type] + l.text)}</div>`)
-    .join('');
 }
 
 /** The method's source, with a caret under the place the compiler stopped and its error. */
@@ -60,7 +45,7 @@ function renderMethodCard(m: MethodNotCopied): string {
         <span class="label">${escapeHtml(methodName(m))}</span>
         <span class="badge error">${escapeHtml(m.reason)}</span>
       </div>
-      <pre class="code">${renderSourceWithError(m)}</pre>
+      <pre class="diff code">${renderSourceWithError(m)}</pre>
     </li>`;
 }
 
@@ -93,7 +78,7 @@ export function renderClassRedefinitionHtml(opts: ClassRedefinitionHtmlOptions):
   const subclasses =
     r.reversionedSubclasses.length > 0
       ? `  <h2>Subclasses given new versions, with their methods</h2>
-  <div class="chips">${r.reversionedSubclasses.map((s) => `<code>${escapeHtml(s)}</code>`).join(' ')}</div>`
+  <div class="chips">${r.reversionedSubclasses.map((s) => `<code>${escapeHtml(s.slot.className)}</code>`).join(' ')}</div>`
       : '';
   const stranded =
     r.notReversioned.length > 0
@@ -191,23 +176,7 @@ ${methods}
       color: var(--vscode-errorForeground);
       border-color: var(--vscode-errorForeground);
     }
-    pre.diff, pre.code {
-      margin: 0;
-      padding: 6px 0;
-      overflow-x: auto;
-      font-family: var(--vscode-editor-font-family, monospace);
-      font-size: var(--vscode-editor-font-size, var(--vscode-font-size));
-      border-top: 1px solid var(--vscode-panel-border, rgba(127,127,127,0.2));
-    }
-    .line { padding: 0 12px; white-space: pre; }
-    .line.add {
-      background: var(--vscode-diffEditor-insertedTextBackground, rgba(0,180,0,0.15));
-      color: var(--vscode-gitDecoration-addedResourceForeground, inherit);
-    }
-    .line.del {
-      background: var(--vscode-diffEditor-removedTextBackground, rgba(220,0,0,0.15));
-      color: var(--vscode-gitDecoration-deletedResourceForeground, inherit);
-    }
+${DIFF_LINES_CSS}
     .line.error-mark { color: var(--vscode-errorForeground); }
   </style>
 </head>
@@ -222,7 +191,7 @@ ${methods}
   </header>
   <div class="summary">${summary(r)}</div>
   <h2>Definition</h2>
-  <div class="card"><pre class="diff">${renderDefinitionDiff(r)}</pre></div>
+  <div class="card"><pre class="diff">${diffLinesHtml(r.oldDefinition, r.newDefinition)}</pre></div>
 ${methodsSection}
 ${subclasses}
 ${stranded}

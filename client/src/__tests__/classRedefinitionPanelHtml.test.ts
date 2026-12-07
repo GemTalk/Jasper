@@ -33,7 +33,13 @@ const redefinition: ClassRedefinition = {
     "Object subclass: 'DemoClient'\n  instVarNames: #( name)\n  inDictionary: UserGlobals",
   newDefinition:
     "Object subclass: 'DemoClient'\n  instVarNames: #( name fnoodle)\n  inDictionary: UserGlobals",
-  reversionedSubclasses: ['DemoVipClient'],
+  reversionedSubclasses: [
+    {
+      slot: { dict: 3, className: 'DemoVipClient' },
+      before: { bound: true, oop: '5', selectors: [] },
+      stashKey: null,
+    },
+  ],
   notCopied: [fnoodle],
   notReversioned: [],
 };

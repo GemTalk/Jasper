@@ -82,6 +82,7 @@ describe('planUndo', () => {
           earlier: 'ivars: #(balance)',
           nowInstVars: 'balance rate',
           earlierInstVars: 'balance',
+          changed: ['interest', 'class>>open', 'kind'],
         },
       ],
     })!;
@@ -90,7 +91,10 @@ describe('planUndo', () => {
       now: 'ivars: #(balance rate)',
       after: 'ivars: #(balance)',
     });
-    expect(plan.rows[0].detail).toBe('removes a method written since: #interest');
+    expect(plan.rows[0].detail).toBe(
+      'removes methods written or changed since: Account>>#interest, Account class>>#open, ' +
+        'Account>>#kind',
+    );
   });
 
   it("shows a subclass's inherited instance variables when its own definition is unchanged", () => {
@@ -113,6 +117,7 @@ describe('planUndo', () => {
             earlier: "Account subclass: 'Savings'",
             nowInstVars: 'spare rate',
             earlierInstVars: 'balance spare rate',
+            changed: [],
           },
         ],
       },

@@ -6,12 +6,14 @@ import { GciLibrary } from '../../gciLibrary';
 import * as q from '../../browserQueries';
 import type { ActiveSession } from '../../sessionManager';
 import { testActiveSession } from '../../__tests__/testActiveSession';
-import { redefineClass, subclassSlotsForRedefinition } from '../redefineClass';
+import { redefineClass } from '../redefineClass';
 import {
   applyClassSlotOps,
   captureClassSlots,
+  getClassDefinitionPairs,
   newStashKey,
 } from '../../undo/queries/classSlotQueries';
+
 import { planClassReversal } from '../../undo/classSlotPlan';
 
 /**
@@ -101,7 +103,7 @@ describe('saving a class definition that changes its shape (integration)', () =>
     defineHierarchy();
     const result = redefineClass(exec, definition(CLS, 'Object', 'balance owner'), CLS, DICT);
 
-    expect(result.reversionedSubclasses).toEqual([SUB, SUBSUB]);
+    expect(result.reversionedSubclasses.map((s) => s.slot.className)).toEqual([SUB, SUBSUB]);
     expect(ask(`${SUB} superclass == ${CLS}`)).toBe('true');
     expect(ask(`${SUBSUB} superclass == ${SUB}`)).toBe('true');
     expect(ask(`${SUB} allInstVarNames`)).toBe("anArray( #'balance', #'owner', #'rate')");
@@ -156,32 +158,50 @@ describe('saving a class definition that changes its shape (integration)', () =>
     define(SUB, CLS, 'rate interest', 'Floor'); // the old SUB version still hangs off CLS
     const result = redefineClass(exec, definition(CLS, 'Object', 'balance owner'), CLS, DICT);
 
-    expect(result.reversionedSubclasses).toEqual([SUB]);
+    expect(result.reversionedSubclasses.map((s) => s.slot.className)).toEqual([SUB]);
     expect(ask(`${SUB} allInstVarNames`)).toBe(
       "anArray( #'balance', #'owner', #'rate', #'interest')",
     );
   });
 
-  it('lists the subclasses a redefinition will give new versions, parents first', () => {
+  it("holds each subclass's earlier version for Revert, and reports what it was", () => {
     defineHierarchy();
-    expect(subclassSlotsForRedefinition(exec, CLS, DICT).map((s) => s.className)).toEqual([
-      SUB,
-      SUBSUB,
-    ]);
-    expect(subclassSlotsForRedefinition(exec, 'JfpRedefNoSuchClass', DICT)).toEqual([]);
+    const earlierSub = captureClassSlots(exec, [{ dict: DICT, className: SUB }])[0];
+    const result = redefineClass(
+      exec,
+      definition(CLS, 'Object', 'balance owner'),
+      CLS,
+      DICT,
+      'JfpRedefStash',
+    );
+
+    const [savings] = result.reversionedSubclasses;
+    expect(savings.stashKey).toBe('JfpRedefStash_s1');
+    expect(savings.before).toEqual(earlierSub);
+    expect(ask(`(SessionTemps current at: #JfpRedefStash_s1) asOop printString`)).toBe(
+      `'${earlierSub.oop}'`,
+    );
   });
 
   it('can be reverted, putting the class and all its subclasses back as they were', () => {
     defineHierarchy();
-    const slots = [
-      { dict: DICT, className: CLS },
-      ...subclassSlotsForRedefinition(exec, CLS, DICT),
-    ];
-    const keys = slots.map(() => newStashKey(1));
-    const before = captureClassSlots(exec, slots, keys);
+    const rootKey = newStashKey(1);
+    const rootSlot = { dict: DICT, className: CLS };
+    const [rootBefore] = captureClassSlots(exec, [rootSlot], [rootKey]);
 
-    redefineClass(exec, definition(CLS, 'Object', 'balance owner'), CLS, DICT);
-    const ops = planClassReversal(slots, before, captureClassSlots(exec, slots), keys);
+    const result = redefineClass(
+      exec,
+      definition(CLS, 'Object', 'balance owner'),
+      CLS,
+      DICT,
+      'JfpRedefStash',
+    );
+    const subs = result.reversionedSubclasses;
+    const slots = [rootSlot, ...subs.map((s) => s.slot)];
+    const before = [rootBefore, ...subs.map((s) => s.before)];
+    const keys = [rootKey, ...subs.map((s) => s.stashKey)];
+    const after = captureClassSlots(exec, slots);
+    const ops = planClassReversal(slots, before, after, keys, after);
     const results = applyClassSlotOps(exec, ops);
 
     expect(results.every((r) => r.error === null)).toBe(true);
@@ -189,5 +209,39 @@ describe('saving a class definition that changes its shape (integration)', () =>
     expect(ask(`${SUBSUB} superclass superclass allInstVarNames`)).toBe("anArray( #'balance')");
     // The versions the save made are gone from each history, not left beside the restored one.
     for (const name of [CLS, SUB, SUBSUB]) expect(ask(`${name} classHistory size`)).toBe('1');
+  });
+
+  it('names a method fixed or edited on the new version as something Revert would lose', () => {
+    defineHierarchy();
+    const rootKey = newStashKey(1);
+    const rootSlot = { dict: DICT, className: CLS };
+    captureClassSlots(exec, [rootSlot], [rootKey]);
+    redefineClass(exec, definition(CLS, 'Object', 'balance owner'), CLS, DICT);
+    compile(CLS, 'kind\n  ^ #savingsAccount'); // edited after the save
+    compile(CLS, 'owner\n  ^ owner'); // added after the save
+
+    const [pair] = getClassDefinitionPairs(exec, [rootSlot], [rootKey]);
+
+    expect(pair.changed.sort()).toEqual(['kind', 'owner']);
+  });
+
+  it("leaves someone else's later version in the history when Revert removes the save's own", () => {
+    defineHierarchy();
+    const rootKey = newStashKey(1);
+    const slots = [{ dict: DICT, className: CLS }];
+    const before = captureClassSlots(exec, slots, [rootKey]);
+    redefineClass(exec, definition(CLS, 'Object', 'balance owner'), CLS, DICT);
+    const after = captureClassSlots(exec, slots);
+    define(CLS, 'Object', 'balance owner extra'); // somebody else's change
+    const theirs = captureClassSlots(exec, slots)[0].oop;
+
+    applyClassSlotOps(
+      exec,
+      planClassReversal(slots, before, captureClassSlots(exec, slots), [rootKey], after),
+    );
+
+    const history = ask(`${CLS} classHistory collect: [:v | v asOop printString]`);
+    expect(history).toContain(`'${theirs}'`);
+    expect(history).not.toContain(`'${after[0].oop}'`);
   });
 });

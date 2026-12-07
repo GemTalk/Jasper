@@ -3,6 +3,7 @@ import { announceMethodsChanged } from './methodsChanged';
 import { ActiveSession, SessionManager } from './sessionManager';
 import * as queries from './browserQueries';
 import { BrowserQueryError } from './browserQueries';
+import type { ClassRedefinition } from './browserQueries';
 import { GCI_ERR_OP_IN_PROGRESS } from './gciConstants';
 import { ExportManager } from './exportManager';
 import { logInfo } from './gciLog';
@@ -18,13 +19,13 @@ import {
 } from './classDefinitionText';
 import { extractSelector } from './methodPattern';
 import { beginMethodEdit, MethodEditRecording, present } from './undo/recordMethodEdit';
-import { notifyUndoable, notifyUndoableWarning } from './undo/undoableToast';
+import { NoticeAction, notifyUndoable, notifyUndoableWarning } from './undo/undoableToast';
 import { describeRedefinition } from './classRedefinitionNotice';
 import { showClassRedefinitionPanel } from './classRedefinitionPanel';
 import { beginClassEdit } from './undo/recordClassEdit';
 import { beginClassCategoryEdit } from './undo/recordClassCategoryEdit';
 import { beginClassCommentEdit } from './undo/recordClassComment';
-import { ClassSlot, MethodSlot, slotLabel, UndoEntry } from './undo/undoTypes';
+import { MethodSlot, slotLabel, UndoEntry } from './undo/undoTypes';
 
 // A binary selector can contain '/', but a slash in a URI path segment (raw or
 // %2F-encoded) is collapsed by VS Code's path normalization, losing the
@@ -1172,12 +1173,8 @@ export class GemStoneFileSystemProvider implements vscode.FileSystemProvider {
     const undoName =
       classNameFromDefinition(defSource) ??
       (parsed.kind === 'definition' ? parsed.className : undefined);
-    // A shape change gives every subclass a new version too, so Revert must rebind those as well.
     const recording = undoName
-      ? beginClassEdit(session, [
-          { dict: dictRef, className: undoName },
-          ...this.subclassSlotsForRedefinition(session, undoName, dictRef),
-        ])
+      ? beginClassEdit(session, [{ dict: dictRef, className: undoName }])
       : undefined;
 
     // And snapshot what every class in the dictionary is filed under, for the save whose ONLY
@@ -1194,9 +1191,14 @@ export class GemStoneFileSystemProvider implements vscode.FileSystemProvider {
 
     // Without a parsed name there is no earlier version to carry methods from; such a
     // definition will not compile anyway.
+    // The save stashes the earlier version of each subclass it re-versions, so Revert can bind
+    // them back along with the class.
     const redefinition = undoName
-      ? queries.redefineClass(session, defSource, undoName, dictRef)
+      ? queries.redefineClass(session, defSource, undoName, dictRef, recording?.stashPrefix)
       : undefined;
+    if (redefinition && recording) {
+      recording.include(redefinition.reversionedSubclasses.filter((s) => s.stashKey !== null));
+    }
     const className = redefinition?.className ?? queries.compileClassDefinition(session, defSource);
     const notice = redefinition ? describeRedefinition(redefinition) : { detail: '', warn: false };
 
@@ -1226,10 +1228,20 @@ export class GemStoneFileSystemProvider implements vscode.FileSystemProvider {
     // of a misleading "updated" toast. A new class that couldn't be written to
     // its target dictionary would have thrown above, so it's always a success.
     if (parsed.kind === 'definition' && !this.classIsWritable(session, className, dictRef)) {
-      vscode.window.showWarningMessage(
+      const transient =
         `${className} recompiled transiently — NOT persisted (the class is not writable). ` +
-          `The change will be lost when the session ends.`,
-      );
+        `The change will be lost when the session ends.`;
+      if (notice.warn && redefinition) {
+        notifyUndoableWarning(
+          `${transient} ${notice.detail}`,
+          undefined,
+          this.offerRedefinitionDetails(redefinition, session, undefined),
+        );
+      } else {
+        vscode.window.showWarningMessage(
+          notice.detail ? `${transient} ${notice.detail}` : transient,
+        );
+      }
     } else {
       // Created or redefined is what the CAPTURE saw, not what the URI said: a definition
       // tab whose class name was edited creates a class too, and calling that "definition
@@ -1244,30 +1256,10 @@ export class GemStoneFileSystemProvider implements vscode.FileSystemProvider {
       );
       const message = notice.detail ? `${saved}. ${notice.detail}` : saved;
       if (notice.warn && redefinition) {
-        // Opened at once, not only from the notice: the decision it supports should not
-        // depend on the notice still being up.
-        const openPanel = (): vscode.WebviewPanel =>
-          showClassRedefinitionPanel({
-            redefinition,
-            sessionId: session.id,
-            entry: classEntry,
-            selectedSessionId: () => this.sessionManager.getSelectedSession()?.id,
-          });
-        let panel: vscode.WebviewPanel | undefined = openPanel();
-        panel.onDidDispose(() => (panel = undefined));
         notifyUndoableWarning(
           classEntry ? `${message} Revert puts every earlier version back.` : message,
           classEntry,
-          {
-            label: 'Show Details',
-            run: () => {
-              if (panel) panel.reveal();
-              else {
-                panel = openPanel();
-                panel.onDidDispose(() => (panel = undefined));
-              }
-            },
-          },
+          this.offerRedefinitionDetails(redefinition, session, classEntry),
         );
       } else {
         // Labelled exactly as the Explorer's own Move Class to Category labels it: the user
@@ -1315,20 +1307,36 @@ export class GemStoneFileSystemProvider implements vscode.FileSystemProvider {
     );
   }
 
-  // Best-effort, like the recording it feeds: a failed lookup costs only Revert for subclasses.
-  private subclassSlotsForRedefinition(
+  /**
+   * Open the page about what a redefinition left behind, and answer the notice's button that
+   * brings it back. Opened at once, not only from the notice: the decision it supports should
+   * not depend on the notice still being up.
+   */
+  private offerRedefinitionDetails(
+    redefinition: ClassRedefinition,
     session: ActiveSession,
-    className: string,
-    dict: number | string,
-  ): ClassSlot[] {
-    try {
-      return queries.subclassSlotsForRedefinition(session, className, dict);
-    } catch (e: unknown) {
-      logInfo(
-        `[FS] subclass lookup for ${className} failed: ${e instanceof Error ? e.message : String(e)}`,
-      );
-      return [];
-    }
+    entry: UndoEntry | undefined,
+  ): NoticeAction {
+    const open = (): vscode.WebviewPanel => {
+      const opened = showClassRedefinitionPanel({
+        redefinition,
+        sessionId: session.id,
+        entry,
+        selectedSessionId: () => this.sessionManager.getSelectedSession()?.id,
+      });
+      opened.onDidDispose(() => {
+        if (panel === opened) panel = undefined;
+      });
+      return opened;
+    };
+    let panel: vscode.WebviewPanel | undefined = open();
+    return {
+      label: 'Show Details',
+      run: () => {
+        if (panel) panel.reveal();
+        else panel = open();
+      },
+    };
   }
 
   // Whether `className` lives in a writable repository segment. A false result

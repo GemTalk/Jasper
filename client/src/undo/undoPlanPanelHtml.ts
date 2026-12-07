@@ -13,7 +13,7 @@
  * Pure (no vscode), so it unit-tests directly.
  */
 import { UndoPlan, UndoPlanRow } from './undoPlan';
-import { lineDiff } from '../lineDiff';
+import { diffLinesHtml, DIFF_LINES_CSS } from '../diffLinesHtml';
 
 /**
  * Why the change named may not be the last thing you did.
@@ -38,11 +38,7 @@ export function escapeHtml(s: string): string {
 }
 
 function renderRowDiff(diff: NonNullable<UndoPlanRow['diff']>): string {
-  const prefix = { context: ' ', add: '+', del: '-' };
-  const lines = lineDiff(diff.now, diff.after)
-    .map((l) => `<div class="line ${l.type}">${escapeHtml(prefix[l.type] + l.text)}</div>`)
-    .join('');
-  return `\n      <pre class="diff">${lines}</pre>`;
+  return `\n      <pre class="diff">${diffLinesHtml(diff.now, diff.after)}</pre>`;
 }
 
 export interface UndoPlanHtmlOptions {
@@ -141,22 +137,7 @@ export function renderUndoPlanHtml(opts: UndoPlanHtmlOptions): string {
     .change-head .sel { cursor: default; }
     .change-head .action { opacity: 0.8; }
     .change-head .label { font-family: var(--vscode-editor-font-family, monospace); flex: 1; }
-    .detail { padding: 0 10px 8px 34px; opacity: 0.75; }
-    pre.diff {
-      margin: 0; padding: 6px 0; overflow-x: auto;
-      font-family: var(--vscode-editor-font-family, monospace);
-      font-size: var(--vscode-editor-font-size, var(--vscode-font-size));
-      border-top: 1px solid var(--vscode-panel-border, rgba(127,127,127,0.2));
-    }
-    .line { padding: 0 12px; white-space: pre; }
-    .line.add {
-      background: var(--vscode-diffEditor-insertedTextBackground, rgba(0,180,0,0.15));
-      color: var(--vscode-gitDecoration-addedResourceForeground, inherit);
-    }
-    .line.del {
-      background: var(--vscode-diffEditor-removedTextBackground, rgba(220,0,0,0.15));
-      color: var(--vscode-gitDecoration-deletedResourceForeground, inherit);
-    }
+    .detail { padding: 0 10px 8px 34px; opacity: 0.75; }${DIFF_LINES_CSS}
   </style>
 </head>
 <body>

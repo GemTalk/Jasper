@@ -476,10 +476,8 @@ ws contents`;
 
       defineClass(CLS, 'Object', "'balance' 'extra'");
       expect(exec(`${CLS} classHistory size printString`)).toBe('2');
-      applyClassSlotOps(
-        exec,
-        planClassReversal(slots, before, captureClassSlots(exec, slots), [key]),
-      );
+      const after = captureClassSlots(exec, slots);
+      applyClassSlotOps(exec, planClassReversal(slots, before, after, [key], after));
 
       expect(exec(`${CLS} classHistory size printString`)).toBe('1');
     });

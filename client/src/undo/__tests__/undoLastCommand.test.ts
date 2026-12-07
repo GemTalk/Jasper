@@ -667,12 +667,14 @@ describe('readLiveState', () => {
       { bound: true, oop: '2', selectors: ['balance', 'extra'] },
     ]);
     vi.mocked(getClassDefinitionPairs).mockReturnValueOnce([
-      { now: 'new', earlier: 'old', nowInstVars: 'a b', earlierInstVars: 'a' },
+      { now: 'new', earlier: 'old', nowInstVars: 'a b', earlierInstVars: 'a', changed: [] },
     ]);
 
     expect(readLiveState({ id: 10, ...classEdit('Edit Account') }, session)).toEqual({
       classSlots: [{ bound: true, oop: '2', selectors: ['balance', 'extra'] }],
-      classDefinitions: [{ now: 'new', earlier: 'old', nowInstVars: 'a b', earlierInstVars: 'a' }],
+      classDefinitions: [
+        { now: 'new', earlier: 'old', nowInstVars: 'a b', earlierInstVars: 'a', changed: [] },
+      ],
     });
   });
 

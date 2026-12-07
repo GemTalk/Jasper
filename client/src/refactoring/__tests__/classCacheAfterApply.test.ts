@@ -32,7 +32,7 @@ const loadQueryModules = async (): Promise<Record<string, Record<string, unknown
 };
 
 const READER =
-  /^(get|parse|start|page|clear|capture|analyze|candidatesFor|methods|is[A-Z]|globalNameInUse|decode|resolve|accessorSpecsFor|classDefiningDictionaryName|dictionariesShadowedByRename|renameTemporaryDeclineReason|dictionaryEntryCount|refactoringUndoStatus|pushEngineClass|recordedApplyExpr|(new|forget|take|reset|release)\w*StashKeys?$)/;
+  /^(get|parse|start|page|clear|capture|analyze|candidatesFor|methods|is[A-Z]|globalNameInUse|decode|resolve|accessorSpecsFor|classDefiningDictionaryName|dictionariesShadowedByRename|renameTemporaryDeclineReason|dictionaryEntryCount|refactoringUndoStatus|pushEngineClass|recordedApplyExpr|(new|forget|take|reset|release|adopt)\w*StashKeys?$)/;
 const isApplyBuilder = (name: string): boolean => !READER.test(name);
 
 const slot = { dict: 1, className: 'Foo' };

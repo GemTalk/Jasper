@@ -1,6 +1,16 @@
 import { describe, it, expect } from 'vitest';
 import { describeRedefinition } from '../classRedefinitionNotice';
-import { ClassRedefinition, parseRedefinition } from '../queries/redefineClass';
+import {
+  ClassRedefinition,
+  parseRedefinition,
+  ReversionedSubclass,
+} from '../queries/redefineClass';
+
+const sub = (className: string): ReversionedSubclass => ({
+  slot: { dict: 3, className },
+  before: { bound: true, oop: '5', selectors: [] },
+  stashKey: `JasperUndoStash_9_s1`,
+});
 
 const result = (changes: Partial<ClassRedefinition> = {}): ClassRedefinition => ({
   className: 'Account',
@@ -37,11 +47,11 @@ describe('the notice after a class definition save', () => {
   });
 
   it('names the subclasses that were given new versions, in singular or plural', () => {
-    expect(describeRedefinition(result({ reversionedSubclasses: ['Savings'] })).detail).toContain(
-      'Its subclass Savings was given a new version too, with its methods.',
-    );
     expect(
-      describeRedefinition(result({ reversionedSubclasses: ['Savings', 'Isa'] })).detail,
+      describeRedefinition(result({ reversionedSubclasses: [sub('Savings')] })).detail,
+    ).toContain('Its subclass Savings was given a new version too, with its methods.');
+    expect(
+      describeRedefinition(result({ reversionedSubclasses: [sub('Savings'), sub('Isa')] })).detail,
     ).toContain('Its subclasses Savings, Isa were given new versions too, with their methods.');
   });
 
@@ -81,7 +91,7 @@ describe("reading the definition save's answer", () => {
       'Account',
       'newVersion',
       "definitions\tObject subclass: 'Account'\\u000A  instVarNames: #( x)\tObject subclass: 'Account'",
-      'reversioned\tSavings',
+      'reversioned\tSavings\t3\tk_s1\t1\t55\tdeposit: class>>open ',
       'notCopied\tAccount\t1\topen\t9\tundefined symbol: x\topen\\u000A  ^ x \\\\\\\\ 2',
       'notReversioned\tIsa\tno write permission',
       '',
@@ -91,7 +101,13 @@ describe("reading the definition save's answer", () => {
       newVersion: true,
       oldDefinition: "Object subclass: 'Account'\n  instVarNames: #( x)",
       newDefinition: "Object subclass: 'Account'",
-      reversionedSubclasses: ['Savings'],
+      reversionedSubclasses: [
+        {
+          slot: { dict: 3, className: 'Savings' },
+          before: { bound: true, oop: '55', selectors: ['deposit:', 'class>>open'] },
+          stashKey: 'k_s1',
+        },
+      ],
       notCopied: [
         {
           className: 'Account',

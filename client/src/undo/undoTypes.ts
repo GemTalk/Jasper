@@ -95,6 +95,9 @@ export interface ClassSlotOp {
   /** Selectors the currently-bound version has that the one being restored does not —
    *  what a rebind would leave behind. Empty for `unbind`. */
   discarded: string[];
+  /** For `rebind`: the OOP of the version the edit made, which the rebind removes from the
+   *  class history. Null leaves the history alone. */
+  newerOop?: string | null;
 }
 
 interface UndoEntryBase {

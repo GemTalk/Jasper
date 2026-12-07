@@ -323,12 +323,7 @@ import { methodsAccessingClassVar as sharedMethodsAccessingClassVar } from './re
 // Write-path shared queries.
 import { compileMethod as sharedCompileMethod } from './queries/compileMethod';
 import { compileClassDefinition as sharedCompileClassDefinition } from './queries/compileClassDefinition';
-import {
-  ClassRedefinition,
-  redefineClass as sharedRedefineClass,
-  subclassSlotsForRedefinition as sharedSubclassSlotsForRedefinition,
-} from './queries/redefineClass';
-import type { ClassSlot } from './undo/undoTypes';
+import { ClassRedefinition, redefineClass as sharedRedefineClass } from './queries/redefineClass';
 import { setClassComment as sharedSetClassComment } from './queries/setClassComment';
 import { deleteMethod as sharedDeleteMethod } from './queries/deleteMethod';
 import { recategorizeMethod as sharedRecategorizeMethod } from './queries/recategorizeMethod';
@@ -361,7 +356,11 @@ import {
 // Re-export shared types so existing callers (extension.ts, systemBrowser.ts, etc.)
 // can continue to import them from './browserQueries'.
 export type { DictEntry } from './queries/getDictionaryEntries';
-export type { ClassRedefinition, MethodNotCopied } from './queries/redefineClass';
+export type {
+  ClassRedefinition,
+  MethodNotCopied,
+  ReversionedSubclass,
+} from './queries/redefineClass';
 export type { GlobalEntry } from './globalsBrowser/queries/getGlobalsForDictionary';
 export type { ClassNameEntry } from './queries/getAllClassNames';
 export type { ClassCategoryEntry } from './queries/getClassesWithCategory';
@@ -2865,18 +2864,11 @@ export function redefineClass(
   source: string,
   className: string,
   dict: number | string,
+  stashPrefix?: string,
 ): ClassRedefinition {
   return writing(session, 'class definition', () =>
-    sharedRedefineClass(defaultQueryExecutorUsing(session), source, className, dict),
+    sharedRedefineClass(defaultQueryExecutorUsing(session), source, className, dict, stashPrefix),
   );
-}
-
-export function subclassSlotsForRedefinition(
-  session: ActiveSession,
-  className: string,
-  dict: number | string,
-): ClassSlot[] {
-  return sharedSubclassSlotsForRedefinition(defaultQueryExecutorUsing(session), className, dict);
 }
 
 export function compileMethod(

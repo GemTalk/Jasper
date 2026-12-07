@@ -26,14 +26,20 @@ import { dictionaryNameFor } from '../refactoring/dictionaryLabel';
 import { ActiveSession } from '../sessionManager';
 import { defaultQueryExecutorUsing } from '../browserQueries';
 import { logInfo } from '../gciLog';
-import { applyClassSlotOps, captureClassSlots } from './queries/classSlotQueries';
 import {
+  applyClassSlotOps,
+  captureClassSlots,
+  getClassDefinitionPairs,
+} from './queries/classSlotQueries';
+import {
+  capturedMethodLabel,
   describeClassOps,
   discardedByReversal,
   driftedClassSlots,
   planClassReversal,
 } from './classSlotPlan';
-import { ClassEditUndoEntry, classSlotLabel } from './undoTypes';
+import { ClassEditUndoEntry, ClassSlotOp, classSlotLabel } from './undoTypes';
+import { QueryExecutor } from '../queries/types';
 import { refreshExplorer, refreshSearch, reloadGemstoneEditors } from './afterUndo';
 
 /**
@@ -66,7 +72,7 @@ export async function reverseClassEdit(
   }
 
   // Plan BEFORE asking anything, so a class already back the way it was costs no modal.
-  const ops = planClassReversal(entry.slots, entry.before, now, entry.stashKeys);
+  const ops = planClassReversal(entry.slots, entry.before, now, entry.stashKeys, entry.after);
   if (ops.length === 0) {
     void vscode.window.setStatusBarMessage(
       `Nothing to revert for ${entry.label} — it is already as it was.`,
@@ -81,7 +87,7 @@ export async function reverseClassEdit(
     return false;
   }
 
-  const discarded = discardedByReversal(ops);
+  const discarded = discardedOnRevert(execute, entry, ops);
   if (discarded.length > 0 && !(await confirmDiscard(entry, discarded))) {
     logInfo(`[undo] #${entry.id} declined at the discard prompt`);
     return false;
@@ -146,6 +152,42 @@ export async function reverseClassEdit(
   return true;
 }
 
+/**
+ * The methods a revert would lose, named for its confirmation. Read from the stone, so a method
+ * edited on the newer version is named as well as one added there -- including a method the
+ * user fixed after a save left it behind. When that read fails, the recorded selectors stand in,
+ * which name only the added ones.
+ */
+function discardedOnRevert(
+  execute: QueryExecutor,
+  entry: ClassEditUndoEntry,
+  ops: ClassSlotOp[],
+): string[] {
+  const rebinds = ops.filter((op) => op.kind === 'rebind');
+  let pairs;
+  try {
+    pairs = getClassDefinitionPairs(
+      execute,
+      rebinds.map((op) => op.slot),
+      rebinds.map((op) => op.stashKey),
+    );
+  } catch (e: unknown) {
+    logInfo(
+      `[undo] #${entry.id} could not compare methods with the earlier versions; naming only ` +
+        `added ones (${e instanceof Error ? e.message : String(e)})`,
+    );
+    return discardedByReversal(ops);
+  }
+  const out: string[] = [];
+  rebinds.forEach((op, i) => {
+    for (const sel of pairs[i]?.changed ?? []) {
+      const label = capturedMethodLabel(op.slot.className, sel);
+      if (!out.includes(label)) out.push(label);
+    }
+  });
+  return out;
+}
+
 async function confirmDrift(entry: ClassEditUndoEntry, names: string[]): Promise<boolean> {
   const list = names.length === 1 ? names[0] : `${names.length} classes (${names.join(', ')})`;
   const choice = await vscode.window.showWarningMessage(
@@ -162,11 +204,11 @@ async function confirmDiscard(entry: ClassEditUndoEntry, discarded: string[]): P
   const more = discarded.length > 10 ? `\n…and ${discarded.length - 10} more` : '';
   const choice = await vscode.window.showWarningMessage(
     `Reverting ${entry.label} restores the class as it was before, which removes ` +
-      `${discarded.length} method${discarded.length === 1 ? '' : 's'} written since.`,
+      `${discarded.length} method${discarded.length === 1 ? '' : 's'} written or changed since.`,
     {
       modal: true,
       detail:
-        `${shown}${more}\n\nThese were written after the edit and belong to the newer ` +
+        `${shown}${more}\n\nThese were written or changed after the edit, on the newer ` +
         'version. GemStone has no transaction savepoints: the earlier version is bound ' +
         'again, and the newer one is removed from the class history, with these methods.',
     },

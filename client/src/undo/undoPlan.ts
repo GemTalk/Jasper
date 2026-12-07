@@ -41,6 +41,7 @@ import {
   undoVerb,
 } from './undoTypes';
 import { slotNeedsReversal } from './methodSlotPlan';
+import { capturedMethodLabel } from './classSlotPlan';
 import type { ClassDefinitionPair } from './queries/classSlotQueries';
 import { planClassVarReversal } from './classVarPlan';
 import { qualifiedClassName as qualify } from '../refactoring/qualifiedClassName';
@@ -170,31 +171,40 @@ function planClassEdit(e: ClassEditUndoEntry, d?: DictNameLookup, live: LiveStat
       ? 'Binds the earlier version of the class again and removes the newer one from the ' +
         'class history, so anything written on the newer version since goes with it.'
       : undefined,
-    rows: e.slots.map((slot, i) => {
-      const had = e.before[i]?.bound === true;
-      const { diff, note } = had ? classRevertDiff(live.classDefinitions?.[i]) : {};
-      const lost = had
-        ? (live.classSlots?.[i]?.selectors ?? []).filter(
-            (sel) => !(e.before[i]?.selectors ?? []).includes(sel),
-          )
-        : [];
-      return {
-        id: `c${i}`,
-        action: had ? 'rebind earlier version' : 'remove',
-        target: qualify(slot.className, d?.(slot.dict)),
-        detail: had
-          ? [
-              note,
-              lost.length > 0
-                ? `removes ${lost.length === 1 ? 'a method' : 'methods'} written since: ${lost.map((s) => `#${s}`).join(', ')}`
-                : undefined,
-            ]
-              .filter((s): s is string => s !== undefined)
-              .join('; ') || undefined
-          : 'it was not bound before the change',
-        diff,
-      };
-    }),
+    rows: e.slots
+      .map((slot, i) => {
+        const had = e.before[i]?.bound === true;
+        const { diff, note } = had ? classRevertDiff(live.classDefinitions?.[i]) : {};
+        const defs = live.classDefinitions?.[i];
+        const lost = !had
+          ? []
+          : (defs?.changed ??
+            (live.classSlots?.[i]?.selectors ?? []).filter(
+              (sel) => !(e.before[i]?.selectors ?? []).includes(sel),
+            ));
+        return {
+          id: `c${i}`,
+          action: had ? 'rebind earlier version' : 'remove',
+          target: qualify(slot.className, d?.(slot.dict)),
+          detail: had
+            ? [
+                note,
+                lost.length > 0
+                  ? `removes ${lost.length === 1 ? 'a method' : 'methods'} written or changed since: ${lost.map((s) => capturedMethodLabel(slot.className, s)).join(', ')}`
+                  : undefined,
+              ]
+                .filter((s): s is string => s !== undefined)
+                .join('; ') || undefined
+            : 'it was not bound before the change',
+          diff,
+        };
+      })
+      // A slot the edit left bound to the same version has nothing to revert, and
+      // planClassReversal makes no op for it, so it is not a row either.
+      .filter(
+        (_row, i) =>
+          !(e.before[i]?.bound && e.after[i]?.bound && e.before[i].oop === e.after[i].oop),
+      ),
   };
 }
 

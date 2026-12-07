@@ -12,7 +12,8 @@ export interface RedefinitionNotice {
   warn: boolean;
 }
 
-function methodName(m: MethodNotCopied): string {
+/** `Account>>balance`, or `Account class>>open`. */
+export function methodName(m: MethodNotCopied): string {
   return `${m.className}${m.isMeta ? ' class' : ''}>>${m.selector}`;
 }
 
@@ -21,7 +22,7 @@ function listed(names: string[], max = MAX_LISTED): string {
   return `${names.slice(0, max).join(', ')} and ${names.length - max} more`;
 }
 
-function plural(n: number, one: string, many: string): string {
+export function plural(n: number, one: string, many: string): string {
   return n === 1 ? one : many;
 }
 
@@ -34,7 +35,7 @@ export function describeRedefinition(r: ClassRedefinition): RedefinitionNotice {
   if (r.reversionedSubclasses.length > 0) {
     const n = r.reversionedSubclasses.length;
     parts.push(
-      `${plural(n, 'Its subclass', 'Its subclasses')} ${listed(r.reversionedSubclasses)} ` +
+      `${plural(n, 'Its subclass', 'Its subclasses')} ${listed(r.reversionedSubclasses.map((s) => s.slot.className))} ` +
         `${plural(n, 'was', 'were')} given ${plural(n, 'a new version', 'new versions')} too, with ${plural(n, 'its', 'their')} methods.`,
     );
   }
