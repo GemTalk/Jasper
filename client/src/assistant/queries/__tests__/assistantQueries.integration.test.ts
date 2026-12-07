@@ -346,17 +346,35 @@ describe("the assistant's queries (integration)", () => {
         c.kind,
         c.className,
         c.dictName,
-        c.kind === 'method' ? c.category : '',
+        c.kind === 'classDefinition' ? '' : c.category,
         c.oldSource,
       ]),
     ).toEqual([
       ['method', CLS, 'UserGlobals', 'running', 'run\n\t^self step'],
       ['method', CLS, 'UserGlobals', 'extra', ''],
-      ['deleteMethod', CLS, 'UserGlobals', '', 'step\n\t^1'],
+      ['deleteMethod', CLS, 'UserGlobals', 'running', 'step\n\t^1'],
       ['classDefinition', NEW, 'UserGlobals', '', ''],
       ['method', NEW, 'UserGlobals', 'as yet unclassified', ''],
     ]);
     expect(problems).toEqual([`the deletion of ${CLS}>>neverThere, which does not exist`]);
+  });
+
+  it("keeps the class's category in a proposed definition that leaves it out, unless it names one", () => {
+    defineFixture();
+    execute(`(UserGlobals at: #${CLS}) category: 'Demo Things'. 'ok'`);
+    const definition = (category: string) =>
+      `Object subclass: '${CLS}'\n  instVarNames: #( tax )\n  classVars: #()\n  classInstVars: #()\n` +
+      `  poolDictionaries: #()\n  inDictionary: UserGlobals\n${category}  options: #()`;
+
+    const { proposal } = readProposal(execute, 'Shape', undefined, [
+      { kind: 'classDefinition', definition: definition('') },
+      { kind: 'classDefinition', definition: definition("  category: 'Elsewhere'\n") },
+    ]);
+
+    expect(proposal.changes.map((c) => c.kind === 'classDefinition' && c.newSource)).toEqual([
+      definition("  category: 'Demo Things'\n"),
+      definition("  category: 'Elsewhere'\n"),
+    ]);
   });
 
   it('reads a proposal again against the stone as it is after a change landed', () => {

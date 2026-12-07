@@ -306,10 +306,13 @@ export class AssistantPanel {
         await vscode.commands.executeCommand(`${OMNI_VIEW_ID}.focus`);
         return;
       case 'revealResults': {
-        // A chart, and proposed changes, open in an editor tab of their own.
-        const isChart =
-          !!msg.format && (CHART_FORMATS.includes(msg.format) || msg.format === 'changes');
-        if (msg.title && isChart && this.deps.revealChart(msg.title)) return;
+        // A chart, and proposed changes, open in an editor tab of their own; a tab the user
+        // closed is drawn again.
+        const tab = msg.format;
+        if (msg.title && tab && (CHART_FORMATS.includes(tab) || tab === 'changes')) {
+          if (!this.deps.revealChart(msg.title)) await this.showAnswerAs(msg.title, tab);
+          return;
+        }
         await vscode.commands.executeCommand(`${ASSISTANT_RESULTS_VIEW_ID}.focus`);
         if (msg.title) this.deps.selectAnswerTab(msg.title);
         return;

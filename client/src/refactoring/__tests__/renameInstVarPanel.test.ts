@@ -3,6 +3,7 @@ import { describe, it, expect, beforeAll, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
+  PreviewCard,
   renderPreviewCard,
   renderPreviewPage,
   renderRenamePanelHtml,
@@ -64,7 +65,7 @@ function mount(changes: RenameChange[]): { vscode: { postMessage: ReturnType<typ
     nonce: 'test',
     script: '',
   });
-  document.body.innerHTML = html.split('<body>')[1].split('</body>')[0];
+  document.body.innerHTML = html.split(/<body[^>]*>/)[1].split('</body>')[0];
   const vscode = { postMessage: vi.fn() };
   api().wire(document, vscode);
   return { vscode };
@@ -294,17 +295,18 @@ describe('the preview page shared with other previews', () => {
     newSource: 'total\n\t^x rounded',
     required: false,
     openDiff: true,
+    opens: true,
   };
-  const mountPage = () => {
+  const mountPage = (cards: PreviewCard[] = [card]) => {
     const html = renderPreviewPage({
       pageTitle: 'Fix rounding',
       headingHtml: 'Fix rounding',
-      cardsHtml: renderPreviewCard(card),
-      count: 1,
+      cardsHtml: cards.map(renderPreviewCard).join('\n'),
+      count: cards.length,
       nonce: 'test',
       script: '',
     });
-    document.body.innerHTML = html.split('<body>')[1].split('</body>')[0];
+    document.body.innerHTML = html.split(/<body[^>]*>/)[1].split('</body>')[0];
     const vscode = { postMessage: vi.fn() };
     api().wire(document, vscode);
     return vscode;
@@ -320,10 +322,43 @@ describe('the preview page shared with other previews', () => {
     expect(document.querySelector('pre.diff')!.classList.contains('hidden')).toBe(true);
   });
 
-  it('offers no note and no Open diff on a refactoring preview', () => {
+  it('opens what a change is to from its name, without expanding the card', () => {
+    const vscode = mountPage();
+
+    document.querySelector<HTMLButtonElement>('.open-entity')!.click();
+
+    expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'open', id: '4' });
+    expect(document.querySelector('pre.diff')!.classList.contains('hidden')).toBe(true);
+  });
+
+  it('leaves a change already made out of Apply, with no tick box to put it back', () => {
+    const vscode = mountPage([{ ...card, id: '2', done: true, openDiff: false }, card]);
+
+    (document.getElementById('apply') as HTMLButtonElement).click();
+
+    expect(document.querySelector('li.change[data-id="2"] .sel')).toBeNull();
+    expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'apply', ids: ['4'] });
+  });
+
+  it('offers no Cut, Copy and Paste menu, which a preview has nothing to use for', () => {
+    const html = renderPreviewPage({
+      pageTitle: 't',
+      headingHtml: 't',
+      cardsHtml: '',
+      count: 0,
+      nonce: 'n',
+      script: '',
+    });
+
+    expect(html).toContain(`<body data-vscode-context='{"preventDefaultContextMenuItems": true}'>`);
+  });
+
+  it('offers no note, no hint and no Open diff on a refactoring preview', () => {
     mount([method()]);
 
     expect(document.querySelector('.note')).toBeNull();
+    expect(document.querySelector('.hint')).toBeNull();
     expect(document.querySelector('.open-diff')).toBeNull();
+    expect(document.querySelector('.open-entity')).toBeNull();
   });
 });

@@ -33,6 +33,7 @@ describe('the proposed changes tab', () => {
   let deps: ApplyDeps;
   let panels: ProposalPanels;
   let reread: ReturnType<typeof vi.fn<(p: Proposal) => Promise<Proposal>>>;
+  let openRow: ReturnType<typeof vi.fn<(row: unknown) => Promise<void>>>;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -45,7 +46,8 @@ describe('the proposed changes tab', () => {
         oldSource: c.kind === 'deleteMethod' ? '' : c.newSource,
       })),
     }));
-    panels = new ProposalPanels({ applyDeps: () => deps, reread });
+    openRow = vi.fn(async () => {});
+    panels = new ProposalPanels({ applyDeps: () => deps, reread, openRow });
     panels.register({ subscriptions: [] } as unknown as vscode.ExtensionContext);
   });
 
@@ -59,17 +61,77 @@ describe('the proposed changes tab', () => {
     expect(html).toContain('new method');
   });
 
-  it('applies the ticked changes and closes once nothing is left to apply', async () => {
+  it('tells the user a change opens its diff where it is, besides the button for a new tab', () => {
+    const html = proposalHtml(proposal);
+
+    expect(html).toContain('Click a change to see its diff here, or its name to open it.');
+    expect(html).toContain('Open diff in new tab');
+  });
+
+  it("opens a change's method as the stone has it, and nothing for one not there yet", async () => {
+    panels.show(proposal);
+    const { send } = lastPanel();
+
+    await send({ command: 'open', id: '0' });
+    await send({ command: 'open', id: '1' });
+
+    expect(openRow).toHaveBeenCalledTimes(1);
+    expect(openRow).toHaveBeenCalledWith({
+      cells: [],
+      opens: {
+        kind: 'method',
+        method: {
+          dictName: 'UserGlobals',
+          className: 'Order',
+          isMeta: false,
+          selector: 'total',
+          category: 'accessing',
+          environmentId: 0,
+        },
+      },
+    });
+  });
+
+  it('applies the ticked changes and keeps the tab, showing them applied and nothing to tick', async () => {
     panels.show(proposal);
     const { panel, send } = lastPanel();
 
-    await send({ command: 'apply', ids: ['1'] });
+    await send({ command: 'apply', ids: ['0', '1'] });
 
     expect(
       vi.mocked(deps.apply).mock.calls.map(([c]) => (c as { selector: string }).selector),
-    ).toEqual(['tax']);
-    expect(vscode.window.showInformationMessage).toHaveBeenCalledWith('Applied the change.');
-    expect(panel.dispose).toHaveBeenCalled();
+    ).toEqual(['total', 'tax']);
+    expect(vscode.window.showInformationMessage).toHaveBeenCalledWith('Applied all 2 changes.');
+    expect(panel.dispose).not.toHaveBeenCalled();
+    expect(panel.webview.html.match(/[a-z ]+: applied/g)).toEqual([
+      'changed: applied',
+      'new method: applied',
+    ]);
+    expect(panel.webview.html).not.toContain('class="sel"');
+    expect(panel.webview.html).toContain('Everything here is in the stone.');
+  });
+
+  it('shows what was applied again when the answer is shown again after its tab was closed', async () => {
+    panels.show(proposal);
+    const { panel, send } = lastPanel();
+    await send({ command: 'apply', ids: ['0'] });
+    panel.dispose();
+
+    panels.show(await reread(proposal));
+
+    const html = lastPanel().panel.webview.html;
+    expect(html).toContain('changed: applied');
+    expect(html).toContain('^x rounded');
+  });
+
+  it('forgets what was applied when a different proposal comes under the same title', async () => {
+    panels.show(proposal);
+    const { send } = lastPanel();
+    await send({ command: 'apply', ids: ['0'] });
+
+    panels.show({ ...proposal, changes: [change('total', 'total\n\t^x rounded', 'total\n\t^y')] });
+
+    expect(lastPanel().panel.webview.html).not.toContain('applied');
   });
 
   it('opens a change in the diff editor, the stone on the left and the proposal on the right', async () => {

@@ -836,6 +836,7 @@ describe('proposed changes', () => {
         isMeta: true,
         dictName: 'UserGlobals',
         selector: 'old',
+        category: 'deprecated',
         oldSource: 'old',
       },
     ],
@@ -847,15 +848,20 @@ describe('proposed changes', () => {
     expect(needsAssistant(methods, 'changes')).toBe(true);
   });
 
-  it('list a row per change saying what it does, opening a method that is there now', () => {
+  it('list a row per change saying what it does, opening each method that is there now', () => {
     const { rows } = answerTable(changes);
 
     expect(rows.map((r) => r.cells)).toEqual([
       ['Order>>total', 'changed', 'rounds'],
       ['Order class>>old', 'delete', ''],
     ]);
-    expect(rows[0].opens?.kind).toBe('method');
-    expect(rows[1].opens).toBeUndefined();
+    expect(
+      rows.map(
+        (r) =>
+          r.opens?.kind === 'method' &&
+          `${r.opens.method.isMeta ? 'class ' : ''}${r.opens.method.category}/${r.opens.method.selector}`,
+      ),
+    ).toEqual(['accessing/total', 'class deprecated/old']);
   });
 
   it('write each change in chat with its new source, after the reason', () => {

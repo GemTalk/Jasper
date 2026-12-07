@@ -34,6 +34,7 @@ const deletion: ProposedChange = {
   isMeta: true,
   dictName: 'UserGlobals',
   selector: 'old',
+  category: 'deprecated',
   oldSource: 'old\n\t^nil',
 };
 const proposal: Proposal = {
@@ -92,10 +93,48 @@ describe('the cards of a proposal', () => {
     expect(cards[3].newSource).toBe('');
   });
 
-  it('leaves out a change that would change nothing', () => {
+  it('shows a change the stone already has as done, with just its source', () => {
     const same = { title: 't', changes: [method('total', 'total\n\t^1', 'total\n\t^1')] };
 
-    expect(proposalCards(same)).toEqual([]);
+    const [card] = proposalCards(same);
+
+    expect([card.done, card.badge?.text, card.oldSource, card.newSource]).toEqual([
+      true,
+      'already in the stone',
+      'total\n\t^1',
+      'total\n\t^1',
+    ]);
+  });
+
+  it('shows an applied change as done, with what it replaced and what replaced it', () => {
+    const now = { title: 't', changes: [method('total', 'total\n\t^2', 'total\n\t^2')] };
+
+    const [card] = proposalCards(
+      now,
+      new Map([[0, { before: 'total\n\t^1', after: 'total\n\t^2' }]]),
+    );
+
+    expect([card.done, card.badge?.text, card.oldSource, card.newSource, card.openDiff]).toEqual([
+      true,
+      'changed: applied',
+      'total\n\t^1',
+      'total\n\t^2',
+      undefined,
+    ]);
+  });
+
+  it('lets the name of a change open what it is to only when the stone has it', () => {
+    const p = {
+      title: 't',
+      changes: [method('total', 'total\n\t^1', 'total\n\t^2'), method('tax', '', 'tax\n\t^0')],
+    };
+
+    const cards = proposalCards(p);
+
+    expect(cards.map((c) => [c.label, c.opens])).toEqual([
+      ['Order>>total', true],
+      ['Order>>tax', false],
+    ]);
   });
 });
 

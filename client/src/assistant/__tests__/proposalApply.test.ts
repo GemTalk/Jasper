@@ -13,12 +13,24 @@ import * as queries from '../../browserQueries';
 import { proposalApplyDeps } from '../proposalApply';
 import type { ProposedChange } from '../proposedChanges';
 import { fakeActiveSession } from '../../__tests__/fakeActiveSession';
+import { SESSION_BUSY_MESSAGE } from '../../gciLibraryError';
 
 let execute = vi.fn((_code: string) => '');
 const writeFile = vi.fn(async (_uri: vscode.Uri, _bytes: Uint8Array) => {});
 const session = fakeActiveSession({ id: 3, gci: {}, handle: {}, stoneVersion: '3.7.5' });
 const written = () =>
   writeFile.mock.calls.map(([uri, bytes]) => [uri.toString(), new TextDecoder().decode(bytes)]);
+
+const method: ProposedChange = {
+  kind: 'method',
+  className: 'Order',
+  isMeta: false,
+  dictName: 'UserGlobals',
+  selector: 'tax',
+  category: 'accessing',
+  oldSource: '',
+  newSource: 'tax\n\t^tax',
+};
 
 describe("applying a proposed change through Jasper's own save", () => {
   beforeEach(() => {
@@ -53,6 +65,7 @@ describe("applying a proposed change through Jasper's own save", () => {
       isMeta: true,
       dictName: 'UserGlobals',
       selector: 'old',
+      category: 'deprecated',
       oldSource: 'old',
     };
     await proposalApplyDeps(session).apply(change, '');
@@ -82,11 +95,75 @@ describe("applying a proposed change through Jasper's own save", () => {
 
     const note = await proposalApplyDeps(session).apply(change, change.newSource);
 
-    expect(written()[0][0]).toBe('gemstone://3/UserGlobals/Order/definition/Order');
+    expect(written()[0][0]).toBe('gemstone://3/UserGlobals/Order/definition');
     expect(execute.mock.calls.some(([code]) => code.includes('_objectForOop: 12345'))).toBe(true);
     expect(note).toBe(
       'These methods do not compile against the new shape of Order and stay on its old ' +
         'version: Order>>tax. OrderLine still descends from the old version of Order.',
+    );
+  });
+
+  it('retries a save the busy session refused, once it is free, and saves it once', async () => {
+    writeFile.mockRejectedValueOnce(new Error(SESSION_BUSY_MESSAGE));
+
+    await proposalApplyDeps(session).apply(method, method.newSource);
+
+    expect(written()).toEqual([
+      ['gemstone://3/UserGlobals/Order/instance/accessing/new-method', method.newSource],
+      ['gemstone://3/UserGlobals/Order/instance/accessing/new-method', method.newSource],
+    ]);
+  });
+
+  it('waits to save until the session is free', async () => {
+    let busy = true;
+    let freed = () => {};
+    const held = fakeActiveSession({
+      id: 3,
+      gci: {},
+      handle: {},
+      stoneVersion: '3.7.5',
+      isBusy: () => busy,
+      onFreed: (listener: () => void) => {
+        freed = listener;
+        return () => {};
+      },
+    });
+
+    const applying = proposalApplyDeps(held).apply(method, method.newSource);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const savedWhileBusy = writeFile.mock.calls.length;
+    busy = false;
+    freed();
+    await applying;
+
+    expect([savedWhileBusy, writeFile.mock.calls.length]).toEqual([0, 1]);
+  });
+
+  it('retries only the method copy of a definition the busy session refused, from the version before', async () => {
+    let refused = false;
+    execute.mockImplementation((code: string) => {
+      if (code.includes('_objectForOop:') && !refused) {
+        refused = true;
+        throw new Error(SESSION_BUSY_MESSAGE);
+      }
+      return code.includes('_objectForOop:') ? `0${'\u0002'}${'\u0002'}` : '12345';
+    });
+    const change: ProposedChange = {
+      kind: 'classDefinition',
+      className: 'Order',
+      dictName: 'UserGlobals',
+      oldSource: "Object subclass: 'Order'",
+      newSource: "Object subclass: 'Order' instVarNames: #(lines)",
+    };
+
+    await proposalApplyDeps(session).apply(change, change.newSource);
+
+    expect(written()).toHaveLength(1);
+    expect(
+      execute.mock.calls.filter(([code]) => code.includes('_objectForOop: 12345')),
+    ).toHaveLength(2);
+    expect(execute.mock.calls.filter(([code]) => code.includes('asOop printString'))).toHaveLength(
+      1,
     );
   });
 

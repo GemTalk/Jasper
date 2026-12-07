@@ -153,7 +153,9 @@ export function buildOmniHandlers(openOptions?: OmniOpenOptions): OmniActionHand
           `gemstone://${a.sessionId}` +
             `/${encodeURIComponent(a.dictName)}` +
             `/${encodeURIComponent(a.className)}` +
-            `/definition?dict=${a.dictIndex}`,
+            // An answer's class may know only its dictionary's name (index 0); the provider then
+            // finds it by that name, where `?dict=0` names no dictionary and opens nothing.
+            `/definition${a.dictIndex > 0 ? `?dict=${a.dictIndex}` : ''}`,
         );
         void openResultDocument(uri, openOptions);
       }

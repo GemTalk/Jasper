@@ -38,6 +38,10 @@ export interface PreviewCard {
   required: boolean;
   /** Offer a button that opens the change in VS Code's diff editor. */
   openDiff?: boolean;
+  /** The label opens what the change is to, as it is now. */
+  opens?: boolean;
+  /** Already made: shown with a mark instead of a tick box, so Apply leaves it out. */
+  done?: boolean;
 }
 
 export function renderPreviewCard(card: PreviewCard): string {
@@ -46,19 +50,25 @@ export function renderPreviewCard(card: PreviewCard): string {
     ? `<span class="badge${card.badge.dashed ? ' def' : ''}">${escapeHtml(card.badge.text)}</span>`
     : '';
   const diff = renderDiff(lineDiff(card.oldSource, card.newSource));
-  const cb = card.required
-    ? `<input type="checkbox" class="sel" checked disabled title="required" aria-label="${label} (required)">`
-    : `<input type="checkbox" class="sel" checked aria-label="Include ${label}">`;
+  const cb = card.done
+    ? '<span class="done-mark" title="applied" aria-label="applied">✓</span>'
+    : card.required
+      ? `<input type="checkbox" class="sel" checked disabled title="required" aria-label="${label} (required)">`
+      : `<input type="checkbox" class="sel" checked aria-label="Include ${label}">`;
   const openDiff = card.openDiff
-    ? '<button class="open-diff linkish" title="Open in the diff editor, to edit and apply it there">Open diff</button>'
+    ? '<button class="open-diff linkish" title="Open it in the diff editor, to edit it and apply it there">Open diff in new tab</button>'
     : '';
   const note = card.note ? `\n  <div class="note">${escapeHtml(card.note)}</div>` : '';
   // Diffs start collapsed so the list is a scannable set of change headers;
   // click a row (or its chevron) to expand its before/after.
-  return `<li class="change" data-id="${escapeHtml(card.id)}">
+  return `<li class="change${card.done ? ' done' : ''}" data-id="${escapeHtml(card.id)}">
   <div class="change-head">
     ${cb}
-    <span class="label">${label}</span>
+    ${
+      card.opens
+        ? `<span class="label"><button class="open-entity linkish" title="Open ${label}">${label}</button></span>`
+        : `<span class="label">${label}</span>`
+    }
     ${badge}${openDiff}
     <button class="toggle" title="Show/hide diff" aria-expanded="false">▸</button>
   </div>${note}
@@ -114,8 +124,10 @@ export function renderPreviewPage(opts: {
   count: number;
   nonce: string;
   script: string;
+  /** A line under the count, such as how to see a change's diff. */
+  hint?: string;
 }): string {
-  const { pageTitle, headingHtml, cardsHtml: cards, count: n, nonce, script } = opts;
+  const { pageTitle, headingHtml, cardsHtml: cards, count: n, nonce, script, hint } = opts;
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -135,6 +147,8 @@ export function renderPreviewPage(opts: {
     header {
       position: sticky;
       top: 0;
+      /* Above the cards: a note's opacity puts it in a layer of its own, painted over an unraised header. */
+      z-index: 1;
       background: var(--vscode-editor-background);
       border-bottom: 1px solid var(--vscode-panel-border, transparent);
       padding: 12px 16px;
@@ -216,6 +230,14 @@ export function renderPreviewPage(opts: {
       font-family: var(--vscode-editor-font-family, monospace);
       flex: 1;
     }
+    button.open-entity {
+      font-family: var(--vscode-editor-font-family, monospace);
+      font-size: inherit;
+      color: var(--vscode-foreground);
+    }
+    button.open-entity:hover { color: var(--vscode-textLink-foreground); }
+    .done-mark { width: 13px; text-align: center; color: var(--vscode-testing-iconPassed, #388a34); }
+    li.change.done .label { opacity: 0.8; }
     .badge {
       font-size: 0.8em;
       opacity: 0.75;
@@ -224,6 +246,7 @@ export function renderPreviewPage(opts: {
       padding: 1px 8px;
     }
     .badge.def { border-style: dashed; }
+    .hint { padding: 0 16px 4px; font-size: 0.9em; opacity: 0.75; }
     .note { padding: 0 12px 8px 36px; opacity: 0.85; }
     .reason { font-size: 0.85em; opacity: 0.85; margin-top: 4px; }
     pre.diff {
@@ -246,7 +269,7 @@ export function renderPreviewPage(opts: {
     }
   </style>
 </head>
-<body>
+<body data-vscode-context='{"preventDefaultContextMenuItems": true}'>
   <header>
     <div class="title">${headingHtml}</div>
     <div class="actions">
@@ -257,7 +280,7 @@ export function renderPreviewPage(opts: {
   <div class="summary">
     <span id="selcount">${n}</span> of ${n} change${n === 1 ? '' : 's'} selected
     <button id="toggleAll" class="linkish" aria-expanded="false">Expand all</button>
-  </div>
+  </div>${hint ? `\n  <div class="hint">${escapeHtml(hint)}</div>` : ''}
   <ul class="changes">
 ${cards}
   </ul>

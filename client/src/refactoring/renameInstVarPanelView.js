@@ -88,13 +88,17 @@
     });
 
     // Clicking anywhere on a change header expands/collapses its diff — except
-    // the checkbox itself, which just toggles selection.
+    // the checkbox, which just toggles selection, and the buttons that open something.
     cards().forEach(function (li) {
       const head = li.querySelector('.change-head');
       if (!head) return;
       head.addEventListener('click', function (event) {
         const cls = event.target && event.target.classList;
-        if (cls && (cls.contains('sel') || cls.contains('open-diff'))) return;
+        if (
+          cls &&
+          (cls.contains('sel') || cls.contains('open-diff') || cls.contains('open-entity'))
+        )
+          return;
         setExpanded(li, !isExpanded(li));
         syncToggleAll();
       });
@@ -130,8 +134,15 @@
       });
     }
 
-    // Optional (the Jasper Assistant's proposed changes only): a change's "Open diff" asks the
+    // Optional (the Jasper Assistant's proposed changes only): a change's "Open diff in new tab" asks the
     // host to open it in VS Code's diff editor. Panels that render no such button are unaffected.
+    // Optional too: a change's name opens the method or class it is to.
+    doc.querySelectorAll('li.change .open-entity').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const li = btn.closest('li.change');
+        if (li) vscode.postMessage({ command: 'open', id: li.getAttribute('data-id') });
+      });
+    });
     doc.querySelectorAll('li.change .open-diff').forEach(function (btn) {
       btn.addEventListener('click', function () {
         const li = btn.closest('li.change');

@@ -1,3 +1,4 @@
+import type { TableRow } from './answerFormats';
 import type { PreviewCard } from '../refactoring/renameInstVarPanelHtml';
 
 /**
@@ -23,6 +24,8 @@ export type ProposedChange =
       isMeta: boolean;
       dictName: string;
       selector: string;
+      /** Where the method is filed: a method's editor is opened by it. */
+      category: string;
       oldSource: string;
       why?: string;
     }
@@ -90,25 +93,86 @@ export function applyOrder(changes: readonly ProposedChange[]): number[] {
     .map((e) => e.i);
 }
 
-/** The changes as the refactorings' preview draws them, in the order they are applied. Each is
- *  optional, and each can be opened in the diff editor; a change that would not change
- *  anything is left out. */
-export function proposalCards(p: Proposal): PreviewCard[] {
-  return applyOrder(p.changes)
-    .filter((i) => p.changes[i].oldSource !== changeNewSource(p.changes[i]))
-    .map((i) => {
-      const c = p.changes[i];
+/** The class or method a proposed change is to, as the stone has it now: nothing when it is not
+ *  there yet, or no longer. */
+export function changeOpens(c: ProposedChange): TableRow['opens'] {
+  if (!c.oldSource) return undefined;
+  if (c.kind === 'classDefinition') {
+    return {
+      kind: 'class',
+      entry: { dictIndex: 0, dictName: c.dictName, className: c.className },
+    };
+  }
+  return {
+    kind: 'method',
+    method: {
+      dictName: c.dictName,
+      className: c.className,
+      isMeta: c.isMeta,
+      selector: c.selector,
+      category: c.category,
+      environmentId: 0,
+    },
+  };
+}
+
+/** What applying a change did: the source it replaced, and the text that replaced it. */
+export interface AppliedChange {
+  before: string;
+  after: string;
+}
+
+/** Whether the proposal still has a change that would change something. */
+export function hasPending(p: Proposal): boolean {
+  return p.changes.some((c) => c.oldSource !== changeNewSource(c));
+}
+
+/** The changes as the refactorings' preview draws them, in the order they are applied. One still
+ *  to apply is optional and can be opened in the diff editor. One already applied (`applied`,
+ *  by index) stays, to show what it changed, but cannot be ticked; so does one the stone already
+ *  has some other way, showing just its source. The name of a change to something the stone has
+ *  opens it. */
+export function proposalCards(
+  p: Proposal,
+  applied: ReadonlyMap<number, AppliedChange> = new Map(),
+): PreviewCard[] {
+  return applyOrder(p.changes).map((i) => {
+    const c = p.changes[i];
+    const common = {
+      id: String(i),
+      label: changeName(c),
+      ...(c.why ? { note: c.why } : {}),
+      required: false,
+      opens: !!changeOpens(c),
+    };
+    const done = applied.get(i);
+    if (done) {
       return {
-        id: String(i),
-        label: changeName(c),
-        badge: { text: changeAction(c), dashed: c.kind !== 'method' },
-        ...(c.why ? { note: c.why } : {}),
-        oldSource: c.oldSource,
-        newSource: changeNewSource(c),
-        required: false,
-        openDiff: true,
+        ...common,
+        // Named as it was before it was applied: a new method is "changed" once it is there.
+        badge: { text: `${changeAction({ ...c, oldSource: done.before })}: applied` },
+        oldSource: done.before,
+        newSource: done.after,
+        done: true,
       };
-    });
+    }
+    if (c.oldSource === changeNewSource(c)) {
+      return {
+        ...common,
+        badge: { text: 'already in the stone' },
+        oldSource: c.oldSource,
+        newSource: c.oldSource,
+        done: true,
+      };
+    }
+    return {
+      ...common,
+      badge: { text: changeAction(c), dashed: c.kind !== 'method' },
+      oldSource: c.oldSource,
+      newSource: changeNewSource(c),
+      openDiff: true,
+    };
+  });
 }
 
 /** What applying one change needs from Jasper; each throws with a message the user can read. */

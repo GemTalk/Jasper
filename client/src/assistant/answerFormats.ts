@@ -5,7 +5,13 @@ import type { FoundStep } from './queries/trail';
 import { ClassChain, hierarchyTree } from './queries/hierarchy';
 import { Profile, ProfileNode, profileNodeName } from './queries/profileFromCode';
 import { CallGraph, callTree } from './queries/callGraph';
-import { Proposal, changeAction, changeName, changeNewSource } from './proposedChanges';
+import {
+  Proposal,
+  changeAction,
+  changeName,
+  changeNewSource,
+  changeOpens,
+} from './proposedChanges';
 
 /** What one of the Jasper Assistant's list tools found, kept so it can be shown again another way. */
 export type AnswerData =
@@ -361,29 +367,7 @@ export function answerTable(data: AnswerData): { columns: string[]; rows: TableR
       columns: ['Change', 'Action', 'Why'],
       rows: data.changes.map((c) => ({
         cells: [changeName(c), changeAction(c), c.why ?? ''],
-        // A method opens as the stone has it, so one not yet there, or deleted, opens nothing.
-        ...(c.kind === 'classDefinition'
-          ? {
-              opens: {
-                kind: 'class' as const,
-                entry: { dictIndex: 0, dictName: c.dictName, className: c.className },
-              },
-            }
-          : c.kind === 'method' && c.oldSource
-            ? {
-                opens: {
-                  kind: 'method' as const,
-                  method: {
-                    dictName: c.dictName,
-                    className: c.className,
-                    isMeta: c.isMeta,
-                    selector: c.selector,
-                    category: c.category,
-                    environmentId: 0,
-                  },
-                },
-              }
-            : {}),
+        ...(changeOpens(c) ? { opens: changeOpens(c) } : {}),
       })),
     };
   }

@@ -1,14 +1,18 @@
 import * as vscode from 'vscode';
 import * as crypto from 'crypto';
 import { readPreviewPanelScript } from '../webviewAssets';
+import type { TableRow } from './answerFormats';
 import { renderPreviewCard, renderPreviewPage } from '../refactoring/renameInstVarPanelHtml';
 import {
+  AppliedChange,
   ApplyDeps,
   ApplyOutcome,
   Proposal,
   applyChanges,
   changeName,
   changeNewSource,
+  changeOpens,
+  hasPending,
   outcomeText,
   proposalCards,
 } from './proposedChanges';
@@ -26,11 +30,20 @@ export interface ProposalPanelDeps {
   applyDeps(): ApplyDeps;
   /** The proposal again, each change against the stone's source now. */
   reread(p: Proposal): Promise<Proposal>;
+  /** Opens a method or class as the answer's tables do. */
+  openRow(row: TableRow): Promise<void>;
 }
 
 interface OpenProposal {
   proposal: Proposal;
   panel?: vscode.WebviewPanel;
+  /** What each applied change did, by index, so its tab can still show it. */
+  applied: Map<number, AppliedChange>;
+}
+
+/** The changes a proposal makes, without the stone's side, which a reread replaces. */
+function proposalKey(p: Proposal): string {
+  return JSON.stringify(p.changes.map((c) => ({ ...c, oldSource: undefined })));
 }
 
 /**
@@ -55,9 +68,13 @@ export class ProposalPanels implements vscode.FileSystemProvider {
     );
   }
 
-  /** Show `proposal` in its tab, a tab already open under its title showing it instead. */
+  /** Show `proposal` in its tab, a tab already open under its title showing it instead. Shown
+   *  again after some of it was applied, the tab still shows what those changes did. */
   show(proposal: Proposal): void {
-    const entry = this.open.get(proposal.title) ?? { proposal };
+    const entry: OpenProposal = this.open.get(proposal.title) ?? { proposal, applied: new Map() };
+    // The tab's message handler holds this entry, so a different proposal under the same title
+    // replaces its contents rather than the entry.
+    if (proposalKey(entry.proposal) !== proposalKey(proposal)) entry.applied = new Map();
     entry.proposal = proposal;
     this.open.set(proposal.title, entry);
     if (!entry.panel) {
@@ -75,7 +92,7 @@ export class ProposalPanels implements vscode.FileSystemProvider {
         entry.panel = undefined;
       });
     }
-    entry.panel.webview.html = proposalHtml(proposal);
+    entry.panel.webview.html = proposalHtml(proposal, entry.applied);
     entry.panel.reveal(undefined, true);
   }
 
@@ -92,6 +109,7 @@ export class ProposalPanels implements vscode.FileSystemProvider {
   ): Promise<void> {
     try {
       if (m.command === 'cancel') entry.panel?.dispose();
+      else if (m.command === 'open') await this.openEntity(entry.proposal, Number(m.id));
       else if (m.command === 'openDiff') await this.openDiff(entry.proposal, Number(m.id));
       else if (m.command === 'apply') await this.apply(entry, (m.ids ?? []).map(Number));
     } catch (e: unknown) {
@@ -100,13 +118,9 @@ export class ProposalPanels implements vscode.FileSystemProvider {
   }
 
   private async apply(entry: OpenProposal, ids: number[]): Promise<void> {
-    const outcome = await applyChanges(
-      entry.proposal,
-      ids,
-      this.deps.applyDeps(),
-      this.edited(entry),
-    );
-    await this.after(entry, outcome);
+    const texts = this.edited(entry);
+    const outcome = await applyChanges(entry.proposal, ids, this.deps.applyDeps(), texts);
+    await this.after(entry, outcome, texts);
   }
 
   /** The proposed side of each change the user edited in its diff editor, unsaved edits too. */
@@ -120,14 +134,28 @@ export class ProposalPanels implements vscode.FileSystemProvider {
     return texts;
   }
 
-  /** Say how it went; show what is left against the stone as it is now, or close when nothing is. */
-  private async after(entry: OpenProposal, outcome: ApplyOutcome): Promise<void> {
+  /** Say how it went, and show the proposal against the stone as it is now, with what was
+   *  applied kept for the user to look back at. */
+  private async after(
+    entry: OpenProposal,
+    outcome: ApplyOutcome,
+    texts: ReadonlyMap<number, string>,
+  ): Promise<void> {
     const text = outcomeText(outcome);
     if (outcome.failed) void vscode.window.showErrorMessage(text);
     else void vscode.window.showInformationMessage(text);
+    for (const c of outcome.applied) {
+      const i = entry.proposal.changes.indexOf(c);
+      entry.applied.set(i, { before: c.oldSource, after: texts.get(i) ?? changeNewSource(c) });
+    }
     entry.proposal = await this.deps.reread(entry.proposal);
-    if (proposalCards(entry.proposal).length === 0) entry.panel?.dispose();
-    else if (entry.panel) entry.panel.webview.html = proposalHtml(entry.proposal);
+    if (entry.panel) entry.panel.webview.html = proposalHtml(entry.proposal, entry.applied);
+  }
+
+  private async openEntity(p: Proposal, at: number): Promise<void> {
+    const c = p.changes[at];
+    const opens = c && changeOpens(c);
+    if (opens) await this.deps.openRow({ cells: [], opens });
   }
 
   private async openDiff(p: Proposal, at: number): Promise<void> {
@@ -155,13 +183,9 @@ export class ProposalPanels implements vscode.FileSystemProvider {
       return;
     }
     const { entry, at } = found;
-    const outcome = await applyChanges(
-      entry.proposal,
-      [at],
-      this.deps.applyDeps(),
-      this.edited(entry),
-    );
-    await this.after(entry, outcome);
+    const texts = this.edited(entry);
+    const outcome = await applyChanges(entry.proposal, [at], this.deps.applyDeps(), texts);
+    await this.after(entry, outcome, texts);
   }
 
   private uriOf(p: Proposal, at: number, side: 'current' | 'proposed'): vscode.Uri {
@@ -216,15 +240,21 @@ function escapeHtml(s: string): string {
 }
 
 /** The proposal's tab: the refactorings' preview page with its title, reason and cards. */
-export function proposalHtml(p: Proposal): string {
-  const cards = proposalCards(p);
+export function proposalHtml(
+  p: Proposal,
+  applied: ReadonlyMap<number, AppliedChange> = new Map(),
+): string {
+  const cards = proposalCards(p, applied);
   return renderPreviewPage({
     pageTitle: p.title,
     headingHtml:
       escapeHtml(p.title) + (p.reason ? `<div class="reason">${escapeHtml(p.reason)}</div>` : ''),
     cardsHtml: cards.map(renderPreviewCard).join('\n'),
-    count: cards.length,
+    count: cards.filter((c) => !c.done).length,
     nonce: crypto.randomBytes(16).toString('hex'),
     script: panelJs,
+    hint: hasPending(p)
+      ? 'Click a change to see its diff here, or its name to open it. Untick one to leave it out of Apply.'
+      : 'Everything here is in the stone. Click a change to see what it changed, or its name to open it.',
   });
 }

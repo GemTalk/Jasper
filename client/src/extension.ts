@@ -3870,6 +3870,7 @@ export function activate(context: vscode.ExtensionContext) {
     const proposals = new ProposalPanels({
       applyDeps: () => proposalApplyDeps(selectedSession()),
       reread: async (p) => rereadProposal(queries.defaultQueryExecutorUsing(selectedSession()), p),
+      openRow: (row) => omniSearch.openAnswerRow(row),
     });
     proposals.register(context);
     const openMethodHistoryPanel = async (

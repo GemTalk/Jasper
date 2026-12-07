@@ -3,6 +3,7 @@ import { classLookupExpr, escapeString } from '../../queries/util';
 import {
   classNameFromDefinition,
   dictNameFromDefinition,
+  splitOutCategory,
   withCategoryLine,
 } from '../../classDefinitionText';
 import { Proposal, ProposedChange, selectorOfSource } from '../proposedChanges';
@@ -224,7 +225,7 @@ export function readProposal(
         className,
         dictName: defined.get(className) ?? '',
         oldSource: found.found ? found.source : '',
-        newSource: spec.definition,
+        newSource: keepingCategory(spec.definition, found.found ? found.source : ''),
         ...why,
       });
       return;
@@ -246,6 +247,7 @@ export function readProposal(
         isMeta: !!spec.classSide,
         dictName,
         selector: spec.selector,
+        category: found.category,
         oldSource: found.source,
         ...why,
       });
@@ -264,6 +266,13 @@ export function readProposal(
     });
   });
   return { proposal: { title, ...(reason ? { reason } : {}), changes }, problems };
+}
+
+/** A definition the model wrote without a category line keeps the class's category: saving it
+ *  as written would move the class out of its category. */
+function keepingCategory(definition: string, current: string): string {
+  if (splitOutCategory(definition).category !== undefined) return definition;
+  return withCategoryLine(definition, splitOutCategory(current).category ?? '');
 }
 
 /** `p` with each change's stone side read again: after some were applied, or the stone moved. */

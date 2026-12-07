@@ -140,6 +140,17 @@ describe('Show Answer As, in the chat panel', () => {
     expect(opened.deps.selectAnswerTab).not.toHaveBeenCalled();
   });
 
+  it("draws an answer's chart tab again from its card when the user closed it", async () => {
+    vi.mocked(opened.deps.revealChart).mockReturnValueOnce(false);
+
+    await opened.send({ command: 'revealResults', title: 'Lending', format: 'barChart' });
+
+    await vi.waitFor(() =>
+      expect(opened.deps.showAnswerAs).toHaveBeenCalledWith(methods, 'barChart'),
+    );
+    expect(opened.deps.selectAnswerTab).not.toHaveBeenCalled();
+  });
+
   it("brings up an answer's tab from its card", async () => {
     await opened.send({ command: 'revealResults', title: 'Lending' });
 
