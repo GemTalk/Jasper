@@ -150,12 +150,7 @@ import { FS_CHANGED_COMMAND, SEARCH_RESYNC_COMMAND } from './undo/afterUndo';
 import { resyncEditorsAfterAbort } from './afterAbort';
 import { GlobalsBrowser } from './globalsBrowser/globalsBrowser';
 import { BasicInspector } from './basicInspector/basicInspector';
-import {
-  clearUndoStack,
-  groupUndoEntries,
-  onUndoStackChanged,
-  peekUndoEntry,
-} from './undo/undoStack';
+import { clearUndoStack, onUndoStackChanged, recordAsOne } from './undo/undoStack';
 import {
   AUTO_COMMIT_NEEDS_AUTO_BEGIN,
   autoCommitBlockedByMode,
@@ -163,6 +158,7 @@ import {
 } from './autoCommit/autoCommitState';
 import {
   autoCommitTransactionSettled,
+  runWithAutoCommitDeferred,
   setAutoCommitCommittedHandler,
   setAutoCommitFailureHandler,
 } from './autoCommit/autoCommitRunner';
@@ -3896,17 +3892,18 @@ export function activate(context: vscode.ExtensionContext) {
       return session;
     };
     const proposals = new ProposalPanels({
-      applyDeps: () => proposalApplyDeps(selectedSession()),
+      applyDeps: (p) => proposalApplyDeps(selectedSession(), p),
       reread: async (p) => rereadProposal(queries.defaultQueryExecutorUsing(selectedSession()), p),
       openRow: (row) => omniSearch.openAnswerRow(row),
+      // One undo entry, and one auto-commit at the end: committed save by save, a reshaped
+      // class would be committed before the methods copied onto its new version.
       recordAsOne: async (label, apply) => {
-        const sessionId = sessionManager.getSelectedSession()?.id;
-        const below = peekUndoEntry(sessionId)?.id;
-        const result = await apply();
-        return {
-          result,
-          undo: sessionId === undefined ? undefined : groupUndoEntries(sessionId, below, label),
-        };
+        const session = sessionManager.getSelectedSession();
+        if (!session) return { result: await apply() };
+        const { result, entry } = await recordAsOne(session.id, label, () =>
+          runWithAutoCommitDeferred(session, 'apply', apply),
+        );
+        return { result, undo: entry };
       },
     });
     proposals.register(context);

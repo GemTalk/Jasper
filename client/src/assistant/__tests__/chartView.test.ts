@@ -1007,6 +1007,25 @@ describe('a call graph in its own tab', () => {
     expect(tip().textContent).toContain('did not find this send');
   });
 
+  it('keeps a call back and a call to itself inside the picture when laid out left to right', () => {
+    mount({
+      ...graph,
+      calls: [...graph.calls, { from: 2, to: 0, found: true }, { from: 1, to: 1, found: true }],
+    });
+    document.querySelector<HTMLButtonElement>('[data-graphdir="across"]')!.click();
+    const svg = document.querySelector('#plot svg')!;
+    const width = Number(svg.getAttribute('width'));
+
+    const xs = [...document.querySelectorAll('#plot [data-call] path')].flatMap((path) =>
+      [...(path.getAttribute('d') ?? '').matchAll(/(-?[\d.]+),(-?[\d.]+)/g)].map((m) =>
+        Number(m[1]),
+      ),
+    );
+
+    expect(xs.length).toBeGreaterThan(0);
+    expect(xs.filter((x) => x < 0 || x > width)).toEqual([]);
+  });
+
   it('scrolls within the tab, so its sideways scroll bar is never below the fold', () => {
     const filled = document.documentElement.classList.contains('fill-tab');
     mount(methods);

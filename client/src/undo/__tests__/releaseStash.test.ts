@@ -8,13 +8,14 @@ import { newStashKey, releaseStashKeys, resetStashKeys } from '../queries/classS
 import {
   clearUndoStack,
   dropUndoEntry,
-  groupUndoEntries,
   MAX_UNDO_DEPTH,
   popUndoEntry,
   pushUndoEntry,
+  recordAsOne,
+  spendLastPart,
   resetUndoStacks,
 } from '../undoStack';
-import type { NewUndoEntry } from '../undoTypes';
+import type { NewUndoEntry, UndoEntry } from '../undoTypes';
 import type { ActiveSession, SessionManager } from '../../sessionManager';
 
 vi.mock('../queries/classSlotQueries', async (importOriginal) => {
@@ -87,15 +88,29 @@ describe('releasing the stash as entries leave the stack', () => {
     expect(releasedKeys()).toEqual([['JasperUndoStash_1']]);
   });
 
-  it('lets go of what the parts of a spent group were holding, and not while they are grouped', () => {
-    pushUndoEntry(classEdit(['JasperUndoStash_1']));
-    pushUndoEntry(methodEdit('Save Account>>#balance'));
-    groupUndoEntries(1, undefined, 'Apply');
+  it('lets go of what the parts of a spent group were holding, and not while they are grouped', async () => {
+    await recordAsOne(1, 'Apply', async () => {
+      pushUndoEntry(classEdit(['JasperUndoStash_1']));
+      pushUndoEntry(methodEdit('Save Account>>#balance'));
+    });
     const whileGrouped = releasedKeys().length;
 
     popUndoEntry(1);
 
     expect([whileGrouped, releasedKeys()]).toEqual([0, [['JasperUndoStash_1']]]);
+  });
+
+  it('lets go of a group part as soon as it is undone, so a group undone part by part leaks nothing', async () => {
+    const { entry } = await recordAsOne(1, 'Apply', async () => {
+      pushUndoEntry(classEdit(['JasperUndoStash_1']));
+      pushUndoEntry(methodEdit('Save Account>>#balance'));
+    });
+    const group = entry as Extract<UndoEntry, { kind: 'group' }>;
+
+    spendLastPart(group);
+    spendLastPart(group);
+
+    expect(releasedKeys()).toEqual([['JasperUndoStash_1']]);
   });
 
   it('lets go once a reversal has spent the entry', () => {

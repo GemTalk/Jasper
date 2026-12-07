@@ -46,9 +46,9 @@ import { readLiveState, undoLastCommand } from '../undoLastCommand';
 import { captureMethodSlots } from '../queries/methodSlotQueries';
 import { captureClassVar } from '../queries/classVarQueries';
 import {
-  groupUndoEntries,
   peekUndoEntry,
   pushUndoEntry,
+  recordAsOne,
   resetUndoStacks,
   undoStackDepth,
 } from '../undoStack';
@@ -207,9 +207,10 @@ describe('undoLastCommand', () => {
   });
 
   it('undoes a group in one go, last part first, after one plan panel and with one notice', async () => {
-    pushUndoEntry(classEdit('Redefine class Order'));
-    pushUndoEntry(methodEdit('Save Order>>#tax'));
-    groupUndoEntries(session.id, undefined, 'Apply "Add tax"');
+    await recordAsOne(session.id, 'Apply "Add tax"', async () => {
+      pushUndoEntry(classEdit('Redefine class Order'));
+      pushUndoEntry(methodEdit('Save Order>>#tax'));
+    });
     const order: string[] = [];
     vi.mocked(reverseMethodEdit).mockImplementation(async (_s, e) => (order.push(e.label), true));
     vi.mocked(reverseClassEdit).mockImplementation(async (_s, e) => (order.push(e.label), true));
@@ -225,10 +226,25 @@ describe('undoLastCommand', () => {
     expect(undoStackDepth(session.id)).toBe(0);
   });
 
+  it('says nothing of a group as a whole when a part of it was undone only partly', async () => {
+    await recordAsOne(session.id, 'Apply "Add tax"', async () => {
+      pushUndoEntry(classEdit('Redefine class Order'));
+      pushUndoEntry(methodEdit('Save Order>>#tax'));
+    });
+    vi.mocked(reverseMethodEdit).mockResolvedValue('partial');
+    vi.mocked(reverseClassEdit).mockResolvedValue(true);
+
+    await undoLastCommand(sessions);
+
+    expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+    expect(undoStackDepth(session.id)).toBe(0);
+  });
+
   it('stops a group at a part it cannot undo, and offers the rest again', async () => {
-    pushUndoEntry(classEdit('Redefine class Order'));
-    pushUndoEntry(methodEdit('Save Order>>#tax'));
-    groupUndoEntries(session.id, undefined, 'Apply "Add tax"');
+    await recordAsOne(session.id, 'Apply "Add tax"', async () => {
+      pushUndoEntry(classEdit('Redefine class Order'));
+      pushUndoEntry(methodEdit('Save Order>>#tax'));
+    });
     vi.mocked(reverseMethodEdit).mockResolvedValue(true);
     vi.mocked(reverseClassEdit).mockResolvedValue(false);
 

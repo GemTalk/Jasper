@@ -949,10 +949,16 @@
       setPressed('data-graphdir', across ? 'across' : 'down');
       var fit = across ? acrossFit : downFit;
       var plotTop = 72 + (across ? 0 : 6);
+      // Across, a call back runs into the first layer from the left and out of the last to the
+      // right, and a call to itself loops past its box: room on both sides for them.
+      var left = across && anyBack ? 18 : 0;
       var spots = fit.spots.map(function (p) {
-        return { x: p.x, y: p.y + plotTop, w: p.w, h: p.h };
+        return { x: p.x + left, y: p.y + plotTop, w: p.w, h: p.h };
       });
-      var width = Math.max(c.width, fit.width + (across ? 0 : loop) + 4);
+      var bands = fit.bands.map(function (b) {
+        return across ? { lo: b.lo + left, hi: b.hi + left } : b;
+      });
+      var width = Math.max(c.width, fit.width + (across ? left + (anyBack ? 30 : 0) : loop) + 4);
       // A call back from the last layer runs through the gap past it: room for that too.
       var plotBottom = plotTop + fit.height + (across ? loop : anyBack ? 20 : 0);
 
@@ -1002,7 +1008,7 @@
       var exitOf = function (i) {
         var p = spots[i];
         if (i >= nodes.length) {
-          var band = fit.bands[layout.layer[i]];
+          var band = bands[layout.layer[i]];
           return across
             ? { x: band.hi, y: p.y + p.h / 2 }
             : { x: p.x + p.w / 2, y: band.hi + plotTop };
@@ -1012,7 +1018,7 @@
       var entryOf = function (i) {
         var p = spots[i];
         if (i >= nodes.length) {
-          var band = fit.bands[layout.layer[i]];
+          var band = bands[layout.layer[i]];
           return across
             ? { x: band.lo, y: p.y + p.h / 2 }
             : { x: p.x + p.w / 2, y: band.lo + plotTop };
@@ -1072,8 +1078,8 @@
         // A call back runs only through the gaps: out of the caller into the gap past its layer,
         // round the outside of the graph, and into the callee from the gap before its layer.
         if (layout.back[k]) {
-          var from = fit.bands[layout.layer[call.from]];
-          var to = fit.bands[layout.layer[call.to]];
+          var from = bands[layout.layer[call.from]];
+          var to = bands[layout.layer[call.to]];
           if (across) {
             var low = plotTop + fit.height + 30;
             var ay = a.y + a.h * 0.75;

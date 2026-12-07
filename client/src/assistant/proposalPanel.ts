@@ -29,7 +29,7 @@ export const APPLY_PROPOSED_CHANGE_COMMAND = 'jasper.applyProposedChange';
 
 export interface ProposalPanelDeps {
   /** How to read and apply changes on the selected session; throws when none is logged in. */
-  applyDeps(): ApplyDeps;
+  applyDeps(p: Proposal): ApplyDeps;
   /** The proposal again, each change against the stone's source now. */
   reread(p: Proposal): Promise<Proposal>;
   /** Opens a method or class as the answer's tables do. */
@@ -78,8 +78,10 @@ export class ProposalPanels implements vscode.FileSystemProvider {
     const entry: OpenProposal = this.open.get(proposal.title) ?? { proposal, applied: new Map() };
     // The tab's message handler holds this entry, so a different proposal under the same title
     // replaces its contents rather than the entry.
-    if (proposalKey(entry.proposal) !== proposalKey(proposal)) entry.applied = new Map();
+    const revised = proposalKey(entry.proposal) !== proposalKey(proposal);
+    if (revised) entry.applied = new Map();
     entry.proposal = proposal;
+    if (revised) this.redrawDiffs(proposal);
     entry.applied = stillApplied(proposal, entry.applied);
     this.open.set(proposal.title, entry);
     if (!entry.panel) {
@@ -149,17 +151,54 @@ export class ProposalPanels implements vscode.FileSystemProvider {
     await this.applyAll(entry, ids);
   }
 
+  /** Give the diffs open on a proposal revised under the same title its new text: left as they
+   *  were, Apply would take the earlier proposal's text for an edit of the user's. */
+  private redrawDiffs(p: Proposal): void {
+    const changed: vscode.Uri[] = [];
+    for (const key of [...this.docs.keys()]) {
+      const uri = vscode.Uri.parse(key);
+      const [, title, at, side] = uri.path.split('/');
+      if (decodeURIComponent(title ?? '') !== p.title) continue;
+      const c = p.changes[Number(at)];
+      if (
+        c &&
+        uri.toString() ===
+          this.uriOf(p, Number(at), side === 'current' ? 'current' : 'proposed').toString()
+      ) {
+        this.docs.set(
+          key,
+          new TextEncoder().encode(side === 'current' ? c.oldSource : changeNewSource(c)),
+        );
+      } else {
+        this.docs.delete(key);
+      }
+      changed.push(uri);
+    }
+    if (changed.length)
+      this.changed.fire(changed.map((uri) => ({ type: vscode.FileChangeType.Changed, uri })));
+  }
+
   /** Apply `ids` as one action: one undo entry for all of it, and one notice offering it, the
    *  saves' own notices held back. VS Code shows three notices at a time, so one per save
    *  would bury the summary under the bell. */
   private async applyAll(entry: OpenProposal, ids: number[]): Promise<void> {
+    // The proposal as Apply found it: an abort or an undo while it runs rereads the tab's.
+    const proposal = entry.proposal;
     const texts = this.edited(entry);
-    const { result: outcome, undo } = await this.deps.recordAsOne(
-      `Apply "${entry.proposal.title}"`,
-      () =>
-        withUndoNoticesHeld(() => applyChanges(entry.proposal, ids, this.deps.applyDeps(), texts)),
-    );
-    await this.after(entry, outcome, texts, undo);
+    let run;
+    try {
+      run = await this.deps.recordAsOne(`Apply "${proposal.title}"`, () =>
+        withUndoNoticesHeld(() =>
+          applyChanges(proposal, ids, this.deps.applyDeps(proposal), texts),
+        ),
+      );
+    } catch (e: unknown) {
+      // The page disabled Apply on the click; drawn again, it can be pressed once the cause
+      // (no session, say) is put right.
+      if (entry.panel) entry.panel.webview.html = proposalHtml(entry.proposal, entry.applied);
+      throw e;
+    }
+    await this.after(entry, proposal, run.result, texts, run.undo);
   }
 
   /** The proposed side of each change the user edited in its diff editor, unsaved edits too. */
@@ -177,6 +216,7 @@ export class ProposalPanels implements vscode.FileSystemProvider {
    *  applied kept for the user to look back at. */
   private async after(
     entry: OpenProposal,
+    proposal: Proposal,
     outcome: ApplyOutcome,
     texts: ReadonlyMap<number, string>,
     undo: UndoEntry | undefined,
@@ -185,7 +225,7 @@ export class ProposalPanels implements vscode.FileSystemProvider {
     if (outcome.failed) notifyUndoableFailure(text, undo);
     else notifyUndoable(text, undo);
     for (const c of outcome.applied) {
-      const i = entry.proposal.changes.indexOf(c);
+      const i = proposal.changes.indexOf(c);
       entry.applied.set(i, { before: c.oldSource, after: texts.get(i) ?? changeNewSource(c) });
     }
     // Redrawn even when the reread fails, from what it knew: a page left waiting on Apply has

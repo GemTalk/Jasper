@@ -227,7 +227,7 @@ describe('reverseMethodEdit', () => {
 
     const spent = await reverseMethodEdit(session, twoSlots);
 
-    expect(spent).toBe(true);
+    expect(spent).toBe('partial');
     expect(vi.mocked(vscode.window.showErrorMessage).mock.calls[0][0]).toContain('was partial');
   });
 

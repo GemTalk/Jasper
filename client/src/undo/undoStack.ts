@@ -29,7 +29,7 @@
  * removal each pin an object in the stone's SessionTemps, and dropping the entry does not
  * release it. See `releaseStash.ts`.
  */
-import { NewUndoEntry, UndoEntry } from './undoTypes';
+import { GroupUndoEntry, NewUndoEntry, UndoEntry } from './undoTypes';
 
 /** Why entries left the stack. Only `cleared` says the SESSION's whole record is gone, which
  *  is what lets a release listener sweep up state no surviving entry can name. */
@@ -121,40 +121,72 @@ export function pushUndoEntry(entry: NewUndoEntry): UndoEntry {
   }
   const stored = { ...entry, id: nextId };
   nextId += 1;
-  stack.push(stored);
+  const held = collecting.get(entry.sessionId);
+  if (held) {
+    held.push(stored);
+    if (gone.length > 0) {
+      released(entry.sessionId, gone, 'evicted');
+      notify();
+    }
+    return stored;
+  }
+  push(stored, gone);
+  return stored;
+}
+
+/** Put `entry` on its session's stack, evicting the oldest past the bound. */
+function push(entry: UndoEntry, gone: UndoEntry[] = []): void {
+  const stack = stackFor(entry.sessionId);
+  stack.push(entry);
   while (stack.length > MAX_UNDO_DEPTH) {
     const evicted = stack.shift();
     if (evicted) gone.push(evicted);
   }
   released(entry.sessionId, gone, 'evicted');
   notify();
-  return stored;
+}
+
+/** Per session, the entries an action recording as one has made so far (see `recordAsOne`). */
+const collecting = new Map<number, UndoEntry[]>();
+
+/**
+ * Run `action`, and make what it records in `sessionId` one entry labelled `label`, so one Undo
+ * takes it all back. Its entries are held aside while it runs, not pushed: pushed one by one,
+ * an action that records more than the stack holds would evict its own first entries. Answers
+ * the action's answer, and the entry now on top for it: the group, the one entry when there was
+ * just one, or undefined when it recorded nothing.
+ */
+export async function recordAsOne<T>(
+  sessionId: number,
+  label: string,
+  action: () => Promise<T>,
+): Promise<{ result: T; entry?: UndoEntry }> {
+  if (collecting.has(sessionId)) return { result: await action() };
+  const entries: UndoEntry[] = [];
+  collecting.set(sessionId, entries);
+  let result: T;
+  try {
+    result = await action();
+  } finally {
+    collecting.delete(sessionId);
+  }
+  if (entries.length === 0) return { result };
+  const entry =
+    entries.length === 1
+      ? entries[0]
+      : ({ kind: 'group', sessionId, label, entries, id: nextId++ } as UndoEntry);
+  push(entry);
+  return { result, entry };
 }
 
 /**
- * Make the entries recorded after `belowId` (all of them when it is undefined) one entry
- * labelled `label`, so one Undo takes them all back. Answers the entry now on top for them:
- * the group, the one entry when there was just one, or undefined when none was recorded.
- * Nothing is released: the entries move into the group, stash and all.
+ * Take the last part off `group`, once it has been undone, and let go of what it held: a part
+ * no longer in its group is not released with it.
  */
-export function groupUndoEntries(
-  sessionId: number,
-  belowId: number | undefined,
-  label: string,
-): UndoEntry | undefined {
-  const stack = stacks.get(sessionId);
-  if (!stack) return undefined;
-  const from = belowId === undefined ? 0 : stack.findIndex((e) => e.id === belowId) + 1;
-  // The entry below was evicted while recording: nothing on the stack can be told apart.
-  if (belowId !== undefined && from === 0) return undefined;
-  const entries = stack.slice(from);
-  if (entries.length <= 1) return entries[0];
-  stack.splice(from);
-  const group: UndoEntry = { kind: 'group', sessionId, label, entries, id: nextId };
-  nextId += 1;
-  stack.push(group);
+export function spendLastPart(group: GroupUndoEntry): void {
+  const part = group.entries.pop();
+  if (part) released(group.sessionId, [part], 'spent');
   notify();
-  return group;
 }
 
 /** The entry an undo would reverse next, without removing it. */
@@ -206,6 +238,7 @@ export function undoStackDepth(sessionId: number | undefined): number {
 /** Test seam: drop every stack and every listener. */
 export function resetUndoStacks(): void {
   stacks.clear();
+  collecting.clear();
   listeners.clear();
   releaseListeners.clear();
   nextId = 1;

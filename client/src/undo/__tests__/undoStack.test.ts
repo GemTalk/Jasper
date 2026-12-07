@@ -2,13 +2,13 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   clearUndoStack,
   dropUndoEntry,
-  groupUndoEntries,
   MAX_UNDO_DEPTH,
   onUndoEntriesReleased,
   onUndoStackChanged,
   peekUndoEntry,
   popUndoEntry,
   pushUndoEntry,
+  recordAsOne,
   resetUndoStacks,
   undoStackDepth,
   UndoReleaseReason,
@@ -52,29 +52,38 @@ describe('the undo stack', () => {
     expect(peekUndoEntry(1)?.label).toBe('first');
   });
 
-  it('makes what one action recorded one entry, leaving what came before it alone', () => {
+  it('makes what one action recorded one entry, leaving what came before it alone', async () => {
     pushUndoEntry(methodEdit(1, 'before'));
-    const below = peekUndoEntry(1)?.id;
-    pushUndoEntry(methodEdit(1, 'first save'));
-    pushUndoEntry(methodEdit(1, 'second save'));
 
-    const group = groupUndoEntries(1, below, 'Apply "Add tax"');
+    const { entry } = await recordAsOne(1, 'Apply "Add tax"', async () => {
+      pushUndoEntry(methodEdit(1, 'first save'));
+      pushUndoEntry(methodEdit(1, 'second save'));
+    });
 
     expect(undoStackDepth(1)).toBe(2);
-    expect(peekUndoEntry(1)).toBe(group);
-    expect(group?.kind === 'group' && group.entries.map((e) => e.label)).toEqual([
+    expect(peekUndoEntry(1)).toBe(entry);
+    expect(entry?.kind === 'group' && entry.entries.map((e) => e.label)).toEqual([
       'first save',
       'second save',
     ]);
   });
 
-  it('leaves one recorded entry as it is, and makes nothing of none', () => {
-    pushUndoEntry(methodEdit(1, 'only save'));
+  it('leaves one recorded entry as it is, and makes nothing of none', async () => {
+    const one = await recordAsOne(1, 'Apply', async () => {
+      pushUndoEntry(methodEdit(1, 'only save'));
+    });
+    const none = await recordAsOne(1, 'Apply', async () => {});
 
-    const one = groupUndoEntries(1, undefined, 'Apply');
-    const none = groupUndoEntries(1, one?.id, 'Apply');
+    expect([one.entry?.label, none.entry, undoStackDepth(1)]).toEqual(['only save', undefined, 1]);
+  });
 
-    expect([one?.label, none]).toEqual(['only save', undefined]);
+  it('keeps every entry of an action that records more than the stack holds', async () => {
+    const { entry } = await recordAsOne(1, 'Apply', async () => {
+      for (let i = 0; i < MAX_UNDO_DEPTH + 5; i += 1) pushUndoEntry(methodEdit(1, `save ${i}`));
+    });
+
+    expect(entry?.kind === 'group' && entry.entries.length).toBe(MAX_UNDO_DEPTH + 5);
+    expect(undoStackDepth(1)).toBe(1);
   });
 
   it('keeps sessions apart', () => {

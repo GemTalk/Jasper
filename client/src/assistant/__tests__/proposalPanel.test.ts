@@ -239,6 +239,45 @@ describe('the proposed changes tab', () => {
     expect(lastPanel().panel.webview.html).not.toContain('applied');
   });
 
+  it('gives an open diff the new text when a proposal is revised under the same title', async () => {
+    panels.show(proposal);
+    await lastPanel().send({ command: 'openDiff', id: '0' });
+    const right = vi.mocked(vscode.commands.executeCommand).mock.calls.at(-1)![2] as vscode.Uri;
+
+    panels.show({
+      ...proposal,
+      changes: [change('total', 'total\n\t^x', 'total\n\t^x roundTo: 1/100'), proposal.changes[1]],
+    });
+
+    expect(new TextDecoder().decode(panels.readFile(right))).toBe('total\n\t^x roundTo: 1/100');
+  });
+
+  it('draws the tab again when Apply cannot start, so Apply can be pressed once that is put right', async () => {
+    recordAsOne.mockRejectedValueOnce(new Error('Log in to GemStone to apply the changes.'));
+    panels.show(proposal);
+    const { panel, send } = lastPanel();
+    panel.webview.html = '';
+
+    await send({ command: 'apply', ids: ['0'] });
+
+    expect(panel.webview.html).toContain('Apply');
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+      'Log in to GemStone to apply the changes.',
+    );
+  });
+
+  it('shows what Apply applied even when the tab was read again while it ran', async () => {
+    panels.show(proposal);
+    const { panel, send } = lastPanel();
+    deps.apply = vi.fn(async () => {
+      await panels.refresh();
+    });
+
+    await send({ command: 'apply', ids: ['0'] });
+
+    expect(panel.webview.html).toContain('changed: applied');
+  });
+
   it('opens a change in the diff editor, the stone on the left and the proposal on the right', async () => {
     panels.show(proposal);
 

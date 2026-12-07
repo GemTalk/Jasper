@@ -35,6 +35,8 @@ const method: ProposedChange = {
 describe("applying a proposed change through Jasper's own save", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    writeFile.mockReset();
+    writeFile.mockImplementation(async () => {});
     execute = vi.fn((_code: string) => '');
     (vscode.workspace as unknown as { fs: unknown }).fs = { writeFile };
   });
@@ -186,6 +188,65 @@ describe("applying a proposed change through Jasper's own save", () => {
     expect(execute.mock.calls.filter(([code]) => code.includes('asOop printString'))).toHaveLength(
       1,
     );
+  });
+
+  it('applies the fixes for methods a reshaped class left behind, and does not report them stranded', async () => {
+    const R = '\u0002';
+    const F = '\u0001';
+    execute.mockImplementation((code: string) =>
+      code.includes('_objectForOop:')
+        ? `3${R}Order>>total${F}Order>>rate${F}${R}`
+        : code.includes('asOop printString')
+          ? '12345'
+          : '',
+    );
+    const definition: ProposedChange = {
+      kind: 'classDefinition',
+      className: 'Order',
+      dictName: 'UserGlobals',
+      oldSource: "Object subclass: 'Order' instVarNames: #(lines rate)",
+      newSource: "Object subclass: 'Order' instVarNames: #(lines)",
+    };
+    const fix: ProposedChange = { ...method, selector: 'total', oldSource: 'total\n\t^rate' };
+    const drop: ProposedChange = {
+      ...fix,
+      kind: 'deleteMethod',
+      selector: 'rate',
+      oldSource: 'rate\n\t^rate',
+    };
+    const deps = proposalApplyDeps(session, { title: 't', changes: [definition, fix, drop] });
+
+    const note = await deps.apply(definition, definition.newSource);
+    execute.mockClear();
+    const reads = [await deps.currentSource(fix), await deps.currentSource(drop)];
+    await deps.apply(drop, '');
+
+    expect(note).toBeUndefined();
+    expect(reads).toEqual([fix.oldSource, drop.oldSource]);
+    expect(execute).not.toHaveBeenCalled();
+    expect(queries.deleteMethod).not.toHaveBeenCalled();
+  });
+
+  it('gives up on a failure it cannot name as busy after two tries, though the session is busy each time', async () => {
+    let busy = false;
+    const held = fakeActiveSession({
+      id: 3,
+      gci: {},
+      handle: {},
+      stoneVersion: '3.7.5',
+      isBusy: () => busy,
+      onFreed: () => () => {},
+    });
+    writeFile.mockImplementation(async () => {
+      busy = true;
+      setTimeout(() => (busy = false), 20);
+      throw new Error('Unable to write file: line 2: expected expression');
+    });
+
+    const attempt = proposalApplyDeps(held).apply(method, method.newSource);
+
+    await expect(attempt).rejects.toThrow('expected expression');
+    expect(writeFile).toHaveBeenCalledTimes(3);
   });
 
   it('creates a new class through the new-class document, with nothing to carry over', async () => {

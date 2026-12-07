@@ -36,7 +36,7 @@
 import * as vscode from 'vscode';
 import { ActiveSession, SessionManager } from '../sessionManager';
 import { logInfo } from '../gciLog';
-import { dropUndoEntry, peekUndoEntry } from './undoStack';
+import { dropUndoEntry, peekUndoEntry, spendLastPart } from './undoStack';
 import { refreshUndoUi } from './undoUi';
 import { LiveState, liveMethodSlots, planGroup, planUndo } from './undoPlan';
 import { captureMethodSlots } from './queries/methodSlotQueries';
@@ -154,7 +154,7 @@ async function reverseRecorded(
   session: ActiveSession,
   entry: Exclude<UndoEntry, GroupUndoEntry | RefactoringUndoEntry>,
   quiet = false,
-): Promise<boolean> {
+): Promise<boolean | 'partial'> {
   switch (entry.kind) {
     case 'methodEdit':
       return await reverseMethodEdit(session, entry, { quiet });
@@ -176,18 +176,23 @@ async function reverseRecorded(
 /**
  * Reverse a group's parts, last recorded first, and say so once. Whether it is spent: true when
  * every part was. A part that cannot be taken back stops it there (that part has said why), and
- * the group keeps the parts not yet taken back, so Undo offers just those again.
+ * the group keeps the parts not yet taken back, so Undo offers just those again. A part taken
+ * back only partly has said so too, so the group does not then claim the whole was undone.
  */
 async function reverseGroup(session: ActiveSession, group: GroupUndoEntry): Promise<boolean> {
+  let partial = false;
   while (group.entries.length > 0) {
     const part = group.entries[group.entries.length - 1];
     if (part.kind === 'group' || part.kind === 'refactoring') {
       logInfo(`[undo] #${group.id} holds a ${part.kind}, which a group cannot reverse`);
       return false;
     }
-    if (!(await reverseRecorded(session, part, true))) return false;
-    group.entries.pop();
+    const spent = await reverseRecorded(session, part, true);
+    if (!spent) return false;
+    if (spent === 'partial') partial = true;
+    spendLastPart(group);
   }
+  if (partial) return true;
   void vscode.window.showInformationMessage(
     `Undid ${group.label}. ` +
       commitStateNote(session.id, 'Compiled but NOT committed — commit when ready.'),
