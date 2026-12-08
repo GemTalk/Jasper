@@ -11,10 +11,9 @@
 // installed inside each test's own transaction, so the harness's per-test abort
 // cleans it up. Nothing commits.
 //
-// Each test logs in to a gem of its own, and so does each retry inside a test,
-// so no run starts on a gem that an earlier one stopped. On 3.6.x to 3.7.4.3 a
-// break that lands just as a call starts can be lost (#1024,
-// stopLostAsCallStarts in knownGemStoneBugs.ts).
+// Each test logs in to a gem of its own, so no run starts on a gem that an
+// earlier one stopped. On 3.6.x to 3.7.4.3 a break that lands just as a call
+// starts can be lost (#1024, stopLostAsCallStarts in knownGemStoneBugs.ts).
 
 import { describe, it, expect, vi, beforeEach, afterEach, type TestContext } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
@@ -309,13 +308,18 @@ describe('stopping a run while the gem is slow to answer (integration)', () => {
     skipForKnownGemStoneBug(knownGemStoneBugs.stopLostAsCallStarts, ctx, session());
     // The run code sends selector: to the test class before it sets up any
     // handler, so a stop that lands in this loop is answered as a raw Break. The
-    // loop's limit only matters if the stop is lost: the gem then frees itself
-    // before afterEach gives up.
+    // test method itself is quick, so if the stop is lost the gem frees itself
+    // when the loop ends, before afterEach gives up.
+    const heldSelector = 'testHeldBeforeStart';
     exec(
-      `(UserGlobals at: #'${SUNIT_PROBE_TEST_CLASS}') class
+      `(UserGlobals at: #'${SUNIT_PROBE_TEST_CLASS}')
+         compileMethod: '${heldSelector}  self assert: true'
+         dictionaries: System myUserProfile symbolList
+         category: 'tests'.
+       (UserGlobals at: #'${SUNIT_PROBE_TEST_CLASS}') class
          compileMethod: 'selector: aSymbol
            | t |
-           aSymbol == #${SLOW_SELECTOR} ifTrue: [
+           aSymbol == #${heldSelector} ifTrue: [
              t := Time millisecondClockValue.
              [(Time millisecondClockValue - t) < ${FREED_WITHIN_MS - 5000}] whileTrue: []].
            ^super selector: aSymbol'
@@ -328,7 +332,7 @@ describe('stopping a run while the gem is slow to answer (integration)', () => {
       const run = runTestMethodNb(
         session(),
         SUNIT_PROBE_TEST_CLASS,
-        SLOW_SELECTOR,
+        heldSelector,
         undefined,
         (c) => {
           cancel = c;
