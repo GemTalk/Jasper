@@ -3,6 +3,7 @@ import { announceMethodsChanged } from './methodsChanged';
 import { ActiveSession, SessionManager } from './sessionManager';
 import * as queries from './browserQueries';
 import { BrowserQueryError } from './browserQueries';
+import type { ClassRedefinition } from './browserQueries';
 import { GCI_ERR_OP_IN_PROGRESS } from './gciConstants';
 import { ExportManager } from './exportManager';
 import { logInfo } from './gciLog';
@@ -18,7 +19,9 @@ import {
 } from './classDefinitionText';
 import { extractSelector } from './methodPattern';
 import { beginMethodEdit, MethodEditRecording, present } from './undo/recordMethodEdit';
-import { notifyUndoable } from './undo/undoableToast';
+import { NoticeAction, notifyUndoable, notifyUndoableWarning } from './undo/undoableToast';
+import { describeRedefinition } from './classRedefinition/classRedefinitionNotice';
+import { showClassRedefinitionPanel } from './classRedefinition/classRedefinitionPanel';
 import { beginClassEdit } from './undo/recordClassEdit';
 import { beginClassCategoryEdit } from './undo/recordClassCategoryEdit';
 import { beginClassCommentEdit } from './undo/recordClassComment';
@@ -1186,7 +1189,25 @@ export class GemStoneFileSystemProvider implements vscode.FileSystemProvider {
     // rebinding the earlier version, which carries its own category with it.
     const categoryRecording = beginClassCategoryEdit(session, dictRef);
 
-    const className = queries.compileClassDefinition(session, defSource);
+    // Without a parsed name there is no earlier version to carry methods from; such a
+    // definition will not compile anyway.
+    // The save stashes the earlier version of each subclass it re-versions, so Revert can bind
+    // them back along with the class.
+    let redefinition;
+    try {
+      redefinition = undoName
+        ? queries.redefineClass(session, defSource, undoName, dictRef, recording?.stashPrefix)
+        : undefined;
+    } catch (e: unknown) {
+      // A definition that does not compile changed nothing; release what was held for Revert.
+      recording?.abandon();
+      throw e;
+    }
+    if (redefinition && recording) {
+      recording.include(redefinition.reversionedSubclasses.filter((s) => s.stashKey !== null));
+    }
+    const className = redefinition?.className ?? queries.compileClassDefinition(session, defSource);
+    const notice = redefinition ? describeRedefinition(redefinition) : { detail: '', warn: false };
 
     // Apply the category the subclass message could not carry — always, including an
     // empty value: the editor always shows a `category:` line, so deleting/emptying it
@@ -1214,34 +1235,56 @@ export class GemStoneFileSystemProvider implements vscode.FileSystemProvider {
     // of a misleading "updated" toast. A new class that couldn't be written to
     // its target dictionary would have thrown above, so it's always a success.
     if (parsed.kind === 'definition' && !this.classIsWritable(session, className, dictRef)) {
-      vscode.window.showWarningMessage(
+      // Nothing is recorded for a save that will not last, so release what it held for Revert.
+      recording?.abandon();
+      const transient =
         `${className} recompiled transiently — NOT persisted (the class is not writable). ` +
-          `The change will be lost when the session ends.`,
-      );
+        `The change will be lost when the session ends.`;
+      if (notice.warn && redefinition) {
+        notifyUndoableWarning(
+          `${transient} ${notice.detail}`,
+          undefined,
+          this.offerRedefinitionDetails(redefinition, session, undefined),
+        );
+      } else {
+        vscode.window.showWarningMessage(
+          notice.detail ? `${transient} ${notice.detail}` : transient,
+        );
+      }
     } else {
       // Created or redefined is what the CAPTURE saw, not what the URI said: a definition
       // tab whose class name was edited creates a class too, and calling that "definition
       // updated" names the wrong thing. Only when nothing was captured does the URI kind
       // have to answer for it.
       const created = recording ? !recording.before[0]?.bound : parsed.kind === 'new-class';
-      const message = created
+      const saved = created
         ? `Class created: ${className}`
         : `Class definition updated for ${className}`;
       const classEntry = recording?.commit(
         created ? `Add class ${className}` : `Redefine class ${className}`,
       );
-      // Labelled exactly as the Explorer's own Move Class to Category labels it: the user files
-      // a class under another category either way, and the Undo tooltip should not care which
-      // of the two they reached for.
-      notifyUndoable(
-        message,
+      const message = notice.detail ? `${saved}. ${notice.detail}` : saved;
+      // Labelled exactly as the Explorer's own Move Class to Category labels it: the user
+      // files a class under another category either way, and the Undo tooltip should not
+      // care which of the two they reached for.
+      const entry =
         classEntry ??
-          categoryRecording?.commit(
-            desiredCategory
-              ? `Move class ${className} to category ${desiredCategory}`
-              : `Clear the class category of ${className}`,
-          ),
-      );
+        categoryRecording?.commit(
+          desiredCategory
+            ? `Move class ${className} to category ${desiredCategory}`
+            : `Clear the class category of ${className}`,
+        );
+      if (notice.warn && redefinition) {
+        // The details page's Revert is for the class edit only; a category entry would put
+        // back the category and leave the new version.
+        notifyUndoableWarning(
+          classEntry ? `${message} Revert puts every earlier version back.` : message,
+          entry,
+          this.offerRedefinitionDetails(redefinition, session, classEntry),
+        );
+      } else {
+        notifyUndoable(message, entry);
+      }
     }
 
     // Use the name GemStone returned, not parsed.className: for a new-class URI the segment is
@@ -1272,6 +1315,38 @@ export class GemStoneFileSystemProvider implements vscode.FileSystemProvider {
         previousUriIsTemplate: parsed.kind === 'new-class',
       }),
     );
+  }
+
+  /**
+   * Open the page about what a redefinition left behind, and answer the notice's button that
+   * brings it back. Opened at once, not only from the notice: the decision it supports should
+   * not depend on the notice still being up.
+   */
+  private offerRedefinitionDetails(
+    redefinition: ClassRedefinition,
+    session: ActiveSession,
+    entry: UndoEntry | undefined,
+  ): NoticeAction {
+    const open = (): vscode.WebviewPanel => {
+      const opened = showClassRedefinitionPanel({
+        redefinition,
+        sessionId: session.id,
+        entry,
+        selectedSessionId: () => this.sessionManager.getSelectedSession()?.id,
+      });
+      opened.onDidDispose(() => {
+        if (panel === opened) panel = undefined;
+      });
+      return opened;
+    };
+    let panel: vscode.WebviewPanel | undefined = open();
+    return {
+      label: 'Show Details',
+      run: () => {
+        if (panel) panel.reveal();
+        else panel = open();
+      },
+    };
   }
 
   // Whether `className` lives in a writable repository segment. A false result

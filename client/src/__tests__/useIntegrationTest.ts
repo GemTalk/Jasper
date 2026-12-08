@@ -12,6 +12,9 @@ import {
   releaseSessions,
 } from './sessionGateClient';
 
+// The session gate's wait, plus time to log in and set up once it lets the file in.
+const SETUP_TIMEOUT_MS = inject('sessionGateWaitLimitMs') + 10_000;
+
 /** The live GCI state handed to a `useIntegrationTest` callback on every login. */
 export type GciTestContext = {
   nativeSocketLibrary: NativeSocketLibrary;
@@ -163,7 +166,7 @@ export function useIntegrationTest(
       );
       login();
     });
-  }, 70_000);
+  }, SETUP_TIMEOUT_MS);
 
   afterAll(async () => {
     try {

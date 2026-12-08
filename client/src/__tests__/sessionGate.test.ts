@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, inject, vi } from 'vitest';
 import { createConnection, type Socket } from 'node:net';
 import type { ActiveSession } from '../activeSession';
 import type { GciError } from '../gciLibrary';
-import {
+import setup, {
   gateSocketPath,
   startGate,
   type StartWatcher,
@@ -47,9 +47,9 @@ describe('the session gate', () => {
     };
   };
 
-  const start = async (overrides: Partial<Watcher> = {}) => {
+  const start = async (overrides: Partial<Watcher> = {}, waitLimitMs = 60_000) => {
     watcher = overrides;
-    teardown = await startGate(socketPath, startWatcher);
+    teardown = await startGate(socketPath, startWatcher, { waitLimitMs });
   };
 
   const connect = async (): Promise<Socket> => {
@@ -74,6 +74,24 @@ describe('the session gate', () => {
   };
 
   const booked = async (n = 1): Promise<Socket> => (await ask(n)).socket;
+
+  /** Every answer the gate sends `socket`, in order. */
+  const answersOf = (socket: Socket): Record<string, unknown>[] => {
+    const answers: Record<string, unknown>[] = [];
+    let buffer = '';
+    socket.on('data', (chunk) => {
+      buffer += chunk.toString();
+      for (let nl; (nl = buffer.indexOf('\n')) >= 0; buffer = buffer.slice(nl + 1)) {
+        answers.push(JSON.parse(buffer.slice(0, nl)));
+      }
+    });
+    return answers;
+  };
+
+  // Refused at once without touching the bookings, so its answer proves that
+  // every message sent before it on the same socket has arrived.
+  const overLimit = { op: 'acquire', file: 'a.test.ts', pid: process.pid, n: 99 };
+  const overLimitAnswer = { error: expect.stringContaining('declares 99 stone sessions') };
 
   beforeEach(() => {
     socketPath = gateSocketPath(`jasper-gate-test-${process.pid}-${Date.now()}`);
@@ -125,10 +143,14 @@ describe('the session gate', () => {
 
     describe('when its watcher cannot log in', () => {
       beforeEach(async () => {
-        teardown = await startGate(socketPath, () => {
-          watchersStarted++;
-          throw new Error('no such stone');
-        });
+        teardown = await startGate(
+          socketPath,
+          () => {
+            watchersStarted++;
+            throw new Error('no such stone');
+          },
+          { waitLimitMs: 60_000 },
+        );
       });
 
       it('refuses the booking, saying why', async () => {
@@ -155,6 +177,83 @@ describe('the session gate', () => {
 
         await expect(ending).rejects.toThrow(/session gate: could not start.*no such stone/);
       });
+    });
+  });
+
+  describe('when the stone is full', () => {
+    // sessionLimit 2 leaves 1 for tests, once the watcher has its own.
+    // Wrapped, so awaiting the connection doesn't also await the answer.
+    const waitingFor = async (file: string) => {
+      const waiting = await connect();
+      const answer = nextAnswer(waiting);
+      send(waiting, { op: 'acquire', file, pid: process.pid, n: 1 });
+      return { answer };
+    };
+
+    it('gives a file that is waiting the slots of a test worker that went away', async () => {
+      await start();
+      const holder = await booked(1);
+      const waiting = await connect();
+      const answers = answersOf(waiting);
+      send(waiting, { op: 'acquire', file: 'b.test.ts', pid: process.pid, n: 1 });
+      send(waiting, overLimit);
+      await vi.waitFor(() => expect(answers).toHaveLength(1));
+
+      holder.destroy();
+
+      await vi.waitFor(() => expect(answers).toHaveLength(2));
+      expect(answers).toEqual([overLimitAnswer, { granted: true }]);
+    });
+
+    it('tells a file that waited too long how many slots are taken and which files hold them', async () => {
+      await start({}, 50);
+      await booked(1);
+
+      const { answer } = await waitingFor('b.test.ts');
+
+      expect(await answer).toEqual({
+        error: 'waited 0.05 s for 1 stone session(s); 1 of 1 taken, held by a.test.ts (1)',
+      });
+    });
+  });
+
+  it("answers a file's end-of-file check only after its next look at the stone", async () => {
+    await start({ sessionLimit: 3 });
+    const file = await booked();
+    const answers = answersOf(file);
+
+    send(file, { op: 'check' });
+    send(file, overLimit);
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    look(new Map());
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+
+    expect(answers).toEqual([overLimitAnswer, { unreported: [], loginsAround: [] }]);
+  });
+
+  describe("its wait limit, from vitest's config", () => {
+    it('is given to test files from the root of the config, which every project inherits', () => {
+      const limit = inject('sessionGateWaitLimitMs');
+
+      expect(limit).toBeGreaterThan(0);
+    });
+
+    it.each([
+      ['left out', undefined],
+      ['not a number', '60000'],
+      ['zero', 0],
+      ['negative', -1],
+      ['not whole', 1.5],
+    ])('stops the run before any file books when it is %s', async (_, limit) => {
+      const project = {
+        viteConfig: { env: {} },
+        provide: () => {},
+        getProvidedContext: () => ({ sessionGateWaitLimitMs: limit }),
+      };
+
+      const starting = setup(project);
+
+      await expect(starting).rejects.toThrow(/sessionGateWaitLimitMs as .*expected a whole number/);
     });
   });
 

@@ -30,7 +30,12 @@ import { CreatedDatabase, DatabaseManager } from './databaseManager';
 import { VersionManager, CatalogEntry } from './versionManager';
 import { DiscoveredServer, ProcessManager, versionsMatch } from './processManager';
 import { REGISTERED_REASON, isRegisteredDatabase, registeredPaths } from './registeredDatabase';
-import { needsWsl, getWslInfoAsync, invalidateWslNetworkCache } from '../wslBridge';
+import {
+  needsWsl,
+  getWslInfoAsync,
+  inBothPathForms,
+  invalidateWslNetworkCache,
+} from '../wslBridge';
 import { recheckWsl } from '../wslRecheck';
 import { wslStatFilesSync } from '../wslFs';
 import { GemStoneVersion, GemStoneDatabase, GemStoneProcess } from '../sysadminTypes';
@@ -1828,9 +1833,15 @@ export class DatabasesPanel {
       platform: this.deps.storage.getPlatformKey() ?? process.platform,
       windows: needsWsl(),
       installBlocked: await serverInstallBlocker(),
-      rootPath: this.deps.storage.getRootPath(),
+      // On Windows, C:\GemStone with its WSL path, rather than the \\wsl$\…\mnt\c
+      // form getRootPath gives for Jasper's own use, which is not what the user typed.
+      rootPath: needsWsl()
+        ? inBothPathForms(this.deps.storage.getWslRootPath())
+        : this.deps.storage.getRootPath(),
       rootProblem: this.deps.storage.rootPathProblem(),
-      rootFrom: settingLayer('rootPath').label,
+      rootFrom: this.deps.storage.rootPathSettingIsEmpty()
+        ? `${settingLayer('rootPath').label}: empty, so the default`
+        : settingLayer('rootPath').label,
       versions,
       databases,
       logins: this.buildLoginTargets(databases),

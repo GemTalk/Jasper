@@ -73,6 +73,9 @@ export default defineConfig({
       seed: shuffleSeed,
       sequencer: SeededSequencer,
     },
+    // A file waiting longer at the session gate fails, naming who holds the
+    // sessions. useIntegrationTest's beforeAll timeout is this plus 10 s.
+    provide: { sessionGateWaitLimitMs: 60_000 },
     // CI sets VITEST_JSON_OUTPUT (an absolute path — workspaces run in their
     // own cwd, so a relative outputFile resolved against the config dir would
     // be fragile) to also emit a machine-readable JSON report alongside the

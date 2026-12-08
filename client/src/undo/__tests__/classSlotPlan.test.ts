@@ -29,7 +29,13 @@ const unbound: ClassSlotState = { bound: false, oop: null, selectors: [] };
 describe('planClassReversal', () => {
   it('rebinds the earlier version after a redefinition', () => {
     const ops = planClassReversal([slot], [bound('1')], [bound('2')], ['k1']);
-    expect(ops).toEqual([{ kind: 'rebind', slot, stashKey: 'k1', discarded: [] }]);
+    expect(ops).toEqual([{ kind: 'rebind', slot, stashKey: 'k1', discarded: [], newerOop: null }]);
+  });
+
+  it('removes the version the edit made, not whatever is bound now', () => {
+    // Someone rebound the class to version 3 after the edit made version 2.
+    const ops = planClassReversal([slot], [bound('1')], [bound('3')], ['k1'], [bound('2')]);
+    expect(ops[0].newerOop).toBe('2');
   });
 
   it('rebinds the class after it was removed', () => {

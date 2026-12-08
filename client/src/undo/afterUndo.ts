@@ -196,7 +196,12 @@ export async function reloadGemstoneEditors(): Promise<void> {
   );
   for (const editor of targets) {
     try {
-      await vscode.window.showTextDocument(editor.document, { preserveFocus: false });
+      // In its own group: without a column, VS Code opens a second copy in the focused group,
+      // which is a webview's group when the undo was started from a panel.
+      await vscode.window.showTextDocument(editor.document, {
+        viewColumn: editor.viewColumn,
+        preserveFocus: false,
+      });
       await vscode.commands.executeCommand('workbench.action.files.revert');
     } catch {
       /* best-effort: a closed or unrevertable editor must not fail the undo */
@@ -204,7 +209,10 @@ export async function reloadGemstoneEditors(): Promise<void> {
   }
   if (active && active !== vscode.window.activeTextEditor) {
     try {
-      await vscode.window.showTextDocument(active.document, { preserveFocus: false });
+      await vscode.window.showTextDocument(active.document, {
+        viewColumn: active.viewColumn,
+        preserveFocus: false,
+      });
     } catch {
       /* best-effort */
     }

@@ -20,7 +20,7 @@
  *  - a METHOD EDIT reverses straight away, because the user just made it and it is one
  *    method;
  *  - a CLASS EDIT reverses straight away too, but calls itself a REVERT and asks a SECOND
- *    time when binding the earlier version would leave methods behind — that question is
+ *    time when binding the earlier version would discard methods — that question is
  *    what the reversal costs, rather than which change it is, and GemStone re-versions a
  *    class rather than rolling it back, so the user has to know before it happens;
  *  - a CLASS COMMENT and a CLASS VARIABLE reverse straight away and stay UNDOs: neither
@@ -41,6 +41,7 @@ import { refreshUndoUi } from './undoUi';
 import { LiveState, liveMethodSlots, planUndo } from './undoPlan';
 import { captureMethodSlots } from './queries/methodSlotQueries';
 import { captureClassVar } from './queries/classVarQueries';
+import { captureClassSlots, getClassDefinitionPairs } from './queries/classSlotQueries';
 import { defaultQueryExecutorUsing } from '../browserQueries';
 import { dictionaryNameLookup } from '../refactoring/dictionaryLabel';
 import { showUndoPlanPanel } from './undoPlanPanel';
@@ -182,9 +183,23 @@ async function reverseTopEntry(sessions: SessionManager, session: ActiveSession)
  * which is right whenever nothing has drifted, and the reversal reads the stone again anyway.
  */
 export function readLiveState(entry: UndoEntry, session: ActiveSession): LiveState | undefined {
+  const execute = defaultQueryExecutorUsing(session);
+  if (entry.kind === 'classEdit') {
+    try {
+      return {
+        classSlots: captureClassSlots(execute, entry.slots),
+        classDefinitions: getClassDefinitionPairs(execute, entry.slots, entry.stashKeys),
+      };
+    } catch (e: unknown) {
+      logInfo(
+        `[undo] #${entry.id} could not read its classes for the plan; showing it without ` +
+          `definitions (${e instanceof Error ? e.message : String(e)})`,
+      );
+      return undefined;
+    }
+  }
   const slots = liveMethodSlots(entry);
   if (slots === undefined) return undefined;
-  const execute = defaultQueryExecutorUsing(session);
   try {
     return {
       slots: captureMethodSlots(execute, slots),

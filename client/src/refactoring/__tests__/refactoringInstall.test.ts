@@ -7,6 +7,7 @@ vi.mock('../../browserQueries', () => ({
 }));
 
 vi.mock('../../wslBridge', () => ({
+  wslDriveRoot: () => '/mnt/',
   needsWsl: vi.fn(() => false),
 }));
 

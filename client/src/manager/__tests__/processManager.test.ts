@@ -638,7 +638,7 @@ describe('ProcessManager', () => {
             'GEMSTONE_GLOBAL_DIR=/var/theirs/locks GEMSTONE_SYS_CONF=/etc/theirs/stone.conf'
           );
         }
-        if (cmd.startsWith('"/opt/theirs/product/bin/gslist"')) return GSLIST;
+        if (cmd.startsWith("'/opt/theirs/product/bin/gslist'")) return GSLIST;
         throw Object.assign(new Error('Command failed'), { status: 1, stderr: 'no such file' });
       };
     }
@@ -759,7 +759,7 @@ describe('ProcessManager', () => {
         getDatabases: vi.fn(() => [makeRegisteredDatabase()]),
       } as unknown as SysadminStorage;
       vi.mocked(wslBridge.wslExecSync).mockImplementation((cmd: string) =>
-        cmd.startsWith('"/opt/theirs/product/bin/gslist"') ? theirs : '',
+        cmd.startsWith("'/opt/theirs/product/bin/gslist'") ? theirs : '',
       );
 
       const manager = new ProcessManager(storage);
@@ -843,7 +843,7 @@ describe('ProcessManager', () => {
         getDatabases: vi.fn(() => [makeRegisteredDatabase()]),
       } as unknown as SysadminStorage;
       vi.mocked(wslBridge.wslExecSync).mockImplementation((cmd: string) =>
-        cmd.startsWith('"/opt/theirs/product/bin/gslist"') ? theirs : '',
+        cmd.startsWith("'/opt/theirs/product/bin/gslist'") ? theirs : '',
       );
 
       const manager = new ProcessManager(storage);
@@ -876,7 +876,7 @@ describe('ProcessManager', () => {
         getDatabases: vi.fn(() => [makeRegisteredDatabase()]),
       } as unknown as SysadminStorage;
       vi.mocked(wslBridge.wslExecSync).mockImplementation((cmd: string) =>
-        cmd.startsWith('"/opt/theirs/product/bin/gslist"') ? theirs : '',
+        cmd.startsWith("'/opt/theirs/product/bin/gslist'") ? theirs : '',
       );
 
       const manager = new ProcessManager(storage);
@@ -899,7 +899,7 @@ describe('ProcessManager', () => {
         getDatabases: vi.fn(() => [makeRegisteredDatabase()]),
       } as unknown as SysadminStorage;
       vi.mocked(wslBridge.wslExecSync).mockImplementation((cmd: string) =>
-        cmd.startsWith('"/opt/theirs/product/bin/gslist"') ? theirs : '',
+        cmd.startsWith("'/opt/theirs/product/bin/gslist'") ? theirs : '',
       );
 
       const manager = new ProcessManager(storage);
@@ -914,7 +914,7 @@ describe('ProcessManager', () => {
         getDatabases: vi.fn(() => [makeRegisteredDatabase()]),
       } as unknown as SysadminStorage;
       vi.mocked(wslBridge.wslExecSync).mockImplementation((cmd: string) => {
-        if (cmd.startsWith('"/opt/theirs/product/bin/gslist"'))
+        if (cmd.startsWith("'/opt/theirs/product/bin/gslist'"))
           throw new Error('no such directory');
         return 'OK     3.7.4     me      1 2 Sep 03 11:34 Stone       gs64stone';
       });

@@ -10,7 +10,7 @@ import * as vscode from 'vscode';
 import { exec } from 'child_process';
 import { runQuickSetup, QuickSetupDeps } from '../quickSetup';
 import { GemStoneVersion } from '../sysadminTypes';
-import { SysadminStorage } from '../sysadminStorage';
+import { RootPathError, SysadminStorage } from '../sysadminStorage';
 import { InstallCancelledError, VersionManager } from '../manager/versionManager';
 import { DatabaseManager } from '../manager/databaseManager';
 import { ProcessManager } from '../manager/processManager';
@@ -392,6 +392,24 @@ describe('runQuickSetup', () => {
       'gs64stone',
       'gs64ldi',
       expect.anything(),
+    );
+  });
+
+  it('offers to choose another folder when the GemStone folder stops the database being made', async () => {
+    const version = makeVersion({ extracted: true });
+    mockShowQuickPick.mockResolvedValue({ label: '3.7.4', version });
+    const deps = makeDeps();
+    vi.mocked(deps.databaseManager.createDatabaseDirect).mockRejectedValue(
+      new RootPathError('/opt/gs', 'you have no permission to write into it'),
+    );
+    // As VS Code does: the message resolves to the button pressed, here none.
+    vi.mocked(vscode.window.showErrorMessage).mockResolvedValue(undefined);
+
+    await runQuickSetup(deps);
+
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+      expect.stringMatching(/^Database creation failed: .*set in gemstone\.rootPath/),
+      'Choose Folder…',
     );
   });
 
