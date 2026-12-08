@@ -32,21 +32,27 @@ import {
   type UnseenLogin,
 } from './sessionGateLedger';
 
-const WAIT_LIMIT_MS = 60_000;
-
 interface TestProject {
   viteConfig: { env: Record<string, unknown> };
   provide: (key: string, value: unknown) => void;
+  getProvidedContext: () => { sessionGateWaitLimitMs?: unknown };
 }
 
 export default async function setup(project: TestProject) {
+  const waitLimitMs = project.getProvidedContext().sessionGateWaitLimitMs;
+  // A missing limit would make every waiting file fail at once (setTimeout treats NaN as 0).
+  if (typeof waitLimitMs !== 'number' || !Number.isInteger(waitLimitMs) || waitLimitMs <= 0) {
+    throw new Error(
+      `session gate: vitest.config.ts provides sessionGateWaitLimitMs as ${String(waitLimitMs)}; expected a whole number of milliseconds above 0`,
+    );
+  }
   const env = project.viteConfig.env as Record<string, string>;
   const socketPath = gateSocketPath(`jasper-session-gate-${process.pid}`);
   const lookPath = join(tmpdir(), `jasper-session-gate-${process.pid}.look.json`);
   const teardown = await startGate(
     socketPath,
     (onSample, onFail) => startGciWatcher(env, onSample, onFail),
-    { lookPath },
+    { lookPath, waitLimitMs },
   );
   project.provide('sessionGateSocket', socketPath);
   project.provide('sessionGateLook', lookPath);
@@ -72,12 +78,17 @@ export type StartWatcher = (
  * Serves the gate on `socketPath`; answers the teardown, which fails the run if
  * a rule was broken. The watcher starts on the first booking. Tests get the
  * stone's session limit less the watcher's own session, unless `capacity` says
- * otherwise. Each look is written to `lookPath`, for the client's `waitForRoomToLogIn`.
+ * otherwise. A booking still waiting after `waitLimitMs` is refused. Each look
+ * is written to `lookPath`, for the client's `waitForRoomToLogIn`.
  */
 export async function startGate(
   socketPath: string,
   startWatcher: StartWatcher,
-  { capacity, lookPath }: { capacity?: number; lookPath?: string } = {},
+  {
+    capacity,
+    lookPath,
+    waitLimitMs,
+  }: { capacity?: number; lookPath?: string; waitLimitMs: number },
 ): Promise<() => Promise<void>> {
   const ledger = new SessionLedger<Socket>(capacity ?? 0);
   const waitTimers = new Map<Socket, NodeJS.Timeout>();
@@ -141,9 +152,9 @@ export async function startGate(
             setTimeout(() => {
               if (!ledger.withdraw(socket)) return;
               reply(socket, {
-                error: `waited ${WAIT_LIMIT_MS / 1000} s for ${msg.n} stone session(s); ${ledger.committed()} of ${ledger.capacity} taken, held by ${ledger.describeHolders()}`,
+                error: `waited ${waitLimitMs / 1000} s for ${msg.n} stone session(s); ${ledger.committed()} of ${ledger.capacity} taken, held by ${ledger.describeHolders()}`,
               });
-            }, WAIT_LIMIT_MS),
+            }, waitLimitMs),
           );
           tryGrant();
         } else if (msg.op === 'opened') {

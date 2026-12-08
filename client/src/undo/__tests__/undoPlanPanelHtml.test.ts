@@ -144,6 +144,26 @@ describe('renderUndoPlanHtml', () => {
     });
   });
 
+  it("shows a row's diff, what goes marked removed and what comes back marked added", () => {
+    const doc = new DOMParser().parseFromString(
+      html({
+        verb: 'Revert',
+        label: 'Redefine class Account',
+        rows: [
+          {
+            id: 'c0',
+            action: 'rebind earlier version',
+            target: 'Account (UserGlobals)',
+            diff: { now: 'x\n  ivars: #(a b)', after: 'x\n  ivars: #(a)' },
+          },
+        ],
+      }),
+      'text/html',
+    );
+    expect(doc.querySelector('pre.diff .line.del')?.textContent).toBe('-  ivars: #(a b)');
+    expect(doc.querySelector('pre.diff .line.add')?.textContent).toBe('+  ivars: #(a)');
+  });
+
   it('escapes a label rather than letting it reach the DOM as markup', () => {
     const out = html({ ...plan, label: '<img src=x>' });
     expect(out).not.toContain('<img src=x>');

@@ -24,6 +24,11 @@ vi.mock('../../refactoring/undoRefactoringCommand', () => ({
 vi.mock('../undoPlanPanel', () => ({ showUndoPlanPanel: vi.fn() }));
 vi.mock('../queries/methodSlotQueries', () => ({ captureMethodSlots: vi.fn() }));
 vi.mock('../queries/classVarQueries', () => ({ captureClassVar: vi.fn() }));
+vi.mock('../queries/classSlotQueries', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../queries/classSlotQueries')>()),
+  captureClassSlots: vi.fn(() => []),
+  getClassDefinitionPairs: vi.fn(() => []),
+}));
 // Only the dictionary-name read is stood in for; it is what the plan's row labels cost.
 vi.mock('../../browserQueries', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../browserQueries')>()),
@@ -31,6 +36,7 @@ vi.mock('../../browserQueries', async (importOriginal) => ({
 }));
 
 import * as vscode from 'vscode';
+import { captureClassSlots, getClassDefinitionPairs } from '../queries/classSlotQueries';
 import { reverseMethodEdit } from '../reverseMethodEdit';
 import { reverseClassEdit } from '../reverseClassEdit';
 import { reverseClassComment } from '../reverseClassComment';
@@ -647,10 +653,35 @@ describe('readLiveState', () => {
     ).toBeUndefined();
   });
 
-  it('reads nothing for a kind with no method slots', () => {
+  it('reads nothing for a kind with no live state to plan from', () => {
     vi.mocked(captureMethodSlots).mockClear();
 
-    expect(readLiveState({ id: 10, ...classEdit('Edit Account') }, session)).toBeUndefined();
+    expect(
+      readLiveState({ id: 10, ...classComment('Save comment for Account') }, session),
+    ).toBeUndefined();
     expect(captureMethodSlots).not.toHaveBeenCalled();
+  });
+
+  it("reads a class edit's bindings and definitions, so its plan can show the change", () => {
+    vi.mocked(captureClassSlots).mockReturnValueOnce([
+      { bound: true, oop: '2', selectors: ['balance', 'extra'] },
+    ]);
+    vi.mocked(getClassDefinitionPairs).mockReturnValueOnce([
+      { now: 'new', earlier: 'old', nowInstVars: 'a b', earlierInstVars: 'a', changed: [] },
+    ]);
+
+    expect(readLiveState({ id: 10, ...classEdit('Edit Account') }, session)).toEqual({
+      classSlots: [{ bound: true, oop: '2', selectors: ['balance', 'extra'] }],
+      classDefinitions: [
+        { now: 'new', earlier: 'old', nowInstVars: 'a b', earlierInstVars: 'a', changed: [] },
+      ],
+    });
+  });
+
+  it('plans a class edit without definitions when they cannot be read', () => {
+    vi.mocked(captureClassSlots).mockImplementationOnce(() => {
+      throw new Error('session busy');
+    });
+    expect(readLiveState({ id: 10, ...classEdit('Edit Account') }, session)).toBeUndefined();
   });
 });

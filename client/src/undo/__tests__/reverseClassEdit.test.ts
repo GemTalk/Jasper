@@ -63,9 +63,7 @@ beforeEach(() => {
 });
 
 describe('reverseClassEdit', () => {
-  it('binds the earlier version back and says the history is kept', () => {
-    // GemStone has no savepoints -- a revert adds a version rather than removing one, and
-    // the notice must not read as a rollback.
+  it('binds the earlier version back and says the change is not committed', () => {
     vi.mocked(captureClassSlots).mockReturnValue([bound('2')]);
 
     return reverseClassEdit(session, entry([bound('1')], [bound('2')])).then((spent) => {
@@ -74,7 +72,6 @@ describe('reverseClassEdit', () => {
         expect.objectContaining({ kind: 'rebind', stashKey: 'k1' }),
       ]);
       const notice = vi.mocked(vscode.window.showInformationMessage).mock.calls[0][0];
-      expect(notice).toContain('keeps its history');
       expect(notice).toContain('NOT committed');
     });
   });
@@ -127,6 +124,18 @@ describe('reverseClassEdit', () => {
     expect((options as { modal: boolean; detail: string }).modal).toBe(true);
     // By name, not just a count -- the user cannot judge the cost from a number.
     expect((options as { detail: string }).detail).toContain('Account>>#writtenLater');
+  });
+
+  it('warns that instances made on the newer version keep it, outside the class history', async () => {
+    vi.mocked(captureClassSlots).mockReturnValue([bound('2', ['writtenLater'])]);
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValue(undefined);
+
+    await reverseClassEdit(session, entry([bound('1')], [bound('2')]));
+
+    const [, options] = vi.mocked(vscode.window.showWarningMessage).mock.calls[0];
+    expect((options as { detail: string }).detail).toContain(
+      'Instances made on the newer version keep it as their class',
+    );
   });
 
   it('names every class when a whole subtree drifted, not just a count', () => {

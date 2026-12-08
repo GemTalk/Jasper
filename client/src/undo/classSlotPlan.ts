@@ -24,6 +24,7 @@ export function planClassReversal(
   before: ClassSlotState[],
   now: ClassSlotState[],
   stashKeys: (string | null)[],
+  after: ClassSlotState[] = [],
 ): ClassSlotOp[] {
   const ops: ClassSlotOp[] = [];
 
@@ -45,6 +46,9 @@ export function planClassReversal(
       slot,
       stashKey: stashKeys[i] ?? null,
       discarded: is.bound ? is.selectors.filter((sel) => !was.selectors.includes(sel)) : [],
+      // The version THIS edit made, not whatever is bound now: after someone else's change
+      // the bound version is theirs, and removing it would discard their work, not ours.
+      newerOop: after[i]?.bound ? after[i].oop : null,
     });
   });
 
@@ -71,12 +75,21 @@ export function driftedClassSlots(
   });
 }
 
-/** Everything a set of rebinds would leave behind, de-duplicated and labelled by class. */
+/** `Account>>#balance`, or `Account class>>#open` for a captured `class>>open`. */
+export function capturedMethodLabel(className: string, selector: string): string {
+  return selector.startsWith('class>>')
+    ? `${className} class>>#${selector.slice('class>>'.length)}`
+    : `${className}>>#${selector}`;
+}
+
+/** The methods a set of rebinds would discard with the newer versions, de-duplicated and
+ *  labelled by class. Only methods the newer versions added: Revert falls back on this when it
+ *  cannot compare the two versions' sources, which also finds the edited ones. */
 export function discardedByReversal(ops: ClassSlotOp[]): string[] {
   const out: string[] = [];
   for (const op of ops) {
     for (const selector of op.discarded) {
-      const label = `${op.slot.className}>>#${selector}`;
+      const label = capturedMethodLabel(op.slot.className, selector);
       if (!out.includes(label)) out.push(label);
     }
   }
