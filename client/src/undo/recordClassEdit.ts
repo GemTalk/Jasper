@@ -18,6 +18,7 @@ import { ActiveSession } from '../sessionManager';
 import { defaultQueryExecutorUsing } from '../browserQueries';
 import { logInfo } from '../gciLog';
 import {
+  adoptStashKeys,
   captureClassSlots,
   forgetStashKeys,
   newStashKey,
@@ -30,9 +31,16 @@ export interface ClassEditRecording {
   /** The state captured before the edit — the FS provider uses it to tell "created" from
    *  "redefined" when naming the entry. */
   readonly before: ClassSlotState[];
+  /** A key for the edit itself to stash more earlier versions under, as `<key>_s<n>`. */
+  readonly stashPrefix: string;
+  /** Add classes the edit captured itself (a redefinition's re-versioned subclasses), each with
+   *  its state before the edit and the key it stashed that version under. */
+  include(extra: { slot: ClassSlot; before: ClassSlotState; stashKey: string | null }[]): void;
   /** Record the edit, reading back what it left. Answers the stored entry, or `undefined`
    *  when nothing was recorded, so the caller can offer Revert on its own notice. */
   commit(label: string): UndoEntry | undefined;
+  /** Record nothing, and release every earlier version the capture and the edit held. */
+  abandon(): void;
 }
 
 function same(a: ClassSlotState, b: ClassSlotState): boolean {
@@ -52,7 +60,9 @@ export function beginClassEdit(
   slots: ClassSlot[],
 ): ClassEditRecording | undefined {
   if (slots.length === 0) return undefined;
-  const stashKeys = slots.map(() => newStashKey(session.id));
+  slots = [...slots];
+  const stashKeys: (string | null)[] = slots.map(() => newStashKey(session.id));
+  const stashPrefix = newStashKey(session.id);
 
   // Everything that touches the session goes inside the guard, the executor lookup
   // included: recording must never be the reason an edit fails.
@@ -74,8 +84,9 @@ export function beginClassEdit(
   // name those keys if this recording is declined, so the decline releases them itself —
   // `releaseStash.ts` only sees keys that made it onto an entry.
   const abandon = (): undefined => {
-    const pinned = stashKeys.filter((_key, i) => before[i].bound);
-    forgetStashKeys(session.id, stashKeys);
+    const keys = stashKeys.filter((key): key is string => key !== null);
+    const pinned = stashKeys.filter((key, i): key is string => key !== null && before[i].bound);
+    forgetStashKeys(session.id, [...keys, stashPrefix]);
     if (pinned.length === 0) return undefined;
     try {
       releaseStashKeys(execute, pinned);
@@ -87,6 +98,19 @@ export function beginClassEdit(
 
   return {
     before,
+    stashPrefix,
+    abandon,
+    include(extra) {
+      adoptStashKeys(
+        session.id,
+        extra.flatMap((x) => (x.stashKey ? [x.stashKey] : [])),
+      );
+      for (const x of extra) {
+        slots.push(x.slot);
+        before.push(x.before);
+        stashKeys.push(x.stashKey);
+      }
+    },
     commit(label: string): UndoEntry | undefined {
       let after: ClassSlotState[];
       try {
@@ -112,6 +136,7 @@ export function beginClassEdit(
         // under its key — say so, rather than leave a key that resolves to nil.
         stashKeys: stashKeys.map((key, i) => (before[i].bound ? key : null)),
       });
+      forgetStashKeys(session.id, [stashPrefix]);
       logInfo(`[undo] recorded #${entry.id} "${label}" (${slots.length} class(es))`);
       return entry;
     },

@@ -12,7 +12,8 @@
  *
  * Pure (no vscode), so it unit-tests directly.
  */
-import { UndoPlan } from './undoPlan';
+import { UndoPlan, UndoPlanRow } from './undoPlan';
+import { diffLinesHtml, DIFF_LINES_CSS, escapeHtml } from '../diffLinesHtml';
 
 /**
  * Why the change named may not be the last thing you did.
@@ -28,12 +29,8 @@ const WHY_THIS_CHANGE =
   'the last thing you did: an action that cannot be reversed records nothing, so the change ' +
   'before it is what this reverses.';
 
-export function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+function renderRowDiff(diff: NonNullable<UndoPlanRow['diff']>): string {
+  return `\n      <pre class="diff">${diffLinesHtml(diff.now, diff.after)}</pre>`;
 }
 
 export interface UndoPlanHtmlOptions {
@@ -52,7 +49,9 @@ export function renderUndoPlanHtml(opts: UndoPlanHtmlOptions): string {
         <input class="sel" type="checkbox" checked disabled aria-label="always applied">
         <span class="action">${escapeHtml(r.action)}</span>
         <span class="label">${escapeHtml(r.target)}</span>
-      </div>${r.detail ? `\n      <div class="detail">${escapeHtml(r.detail)}</div>` : ''}
+      </div>${r.detail ? `\n      <div class="detail">${escapeHtml(r.detail)}</div>` : ''}${
+        r.diff ? renderRowDiff(r.diff) : ''
+      }
     </li>`,
     )
     .join('\n');
@@ -130,7 +129,7 @@ export function renderUndoPlanHtml(opts: UndoPlanHtmlOptions): string {
     .change-head .sel { cursor: default; }
     .change-head .action { opacity: 0.8; }
     .change-head .label { font-family: var(--vscode-editor-font-family, monospace); flex: 1; }
-    .detail { padding: 0 10px 8px 34px; opacity: 0.75; }
+    .detail { padding: 0 10px 8px 34px; opacity: 0.75; }${DIFF_LINES_CSS}
   </style>
 </head>
 <body>

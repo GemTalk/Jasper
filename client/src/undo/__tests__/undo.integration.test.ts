@@ -9,6 +9,7 @@ import {
   applyClassSlotOps,
   captureClassSlots,
   newStashKey,
+  getClassDefinitionPairs,
   releaseStashKeys,
 } from '../queries/classSlotQueries';
 import {
@@ -450,6 +451,35 @@ ws contents`;
       expect(
         captureMethodSlots(exec, [slot('inst'), slot('make', true)]).map((s) => s.exists),
       ).toEqual([true, true]);
+    });
+
+    it('reads the definition bound now and the one a revert would bind back', () => {
+      defineClass(CLS);
+      const slots = [classSlot()];
+      const key = newStashKey(1);
+      captureClassSlots(exec, slots, [key]);
+      defineClass(CLS, 'Object', "'balance' 'extra'");
+
+      const [pair] = getClassDefinitionPairs(exec, slots, [key]);
+
+      expect(pair.now).toContain('instVarNames: #( balance extra)');
+      expect(pair.earlier).toContain('instVarNames: #( balance)');
+      expect(pair.nowInstVars).toBe('balance extra');
+      expect(pair.earlierInstVars).toBe('balance');
+    });
+
+    it('removes the newer version from the class history, so only the earlier one is left', () => {
+      defineClass(CLS);
+      const slots = [classSlot()];
+      const key = newStashKey(1);
+      const before = captureClassSlots(exec, slots, [key]);
+
+      defineClass(CLS, 'Object', "'balance' 'extra'");
+      expect(exec(`${CLS} classHistory size printString`)).toBe('2');
+      const after = captureClassSlots(exec, slots);
+      applyClassSlotOps(exec, planClassReversal(slots, before, after, [key], after));
+
+      expect(exec(`${CLS} classHistory size printString`)).toBe('1');
     });
 
     it('names the methods written on the newer version that a revert would leave behind', () => {

@@ -323,6 +323,7 @@ import { methodsAccessingClassVar as sharedMethodsAccessingClassVar } from './re
 // Write-path shared queries.
 import { compileMethod as sharedCompileMethod } from './queries/compileMethod';
 import { compileClassDefinition as sharedCompileClassDefinition } from './queries/compileClassDefinition';
+import { ClassRedefinition, redefineClass as sharedRedefineClass } from './queries/redefineClass';
 import { setClassComment as sharedSetClassComment } from './queries/setClassComment';
 import { deleteMethod as sharedDeleteMethod } from './queries/deleteMethod';
 import { recategorizeMethod as sharedRecategorizeMethod } from './queries/recategorizeMethod';
@@ -355,6 +356,11 @@ import {
 // Re-export shared types so existing callers (extension.ts, systemBrowser.ts, etc.)
 // can continue to import them from './browserQueries'.
 export type { DictEntry } from './queries/getDictionaryEntries';
+export type {
+  ClassRedefinition,
+  MethodNotCopied,
+  ReversionedSubclass,
+} from './queries/redefineClass';
 export type { GlobalEntry } from './globalsBrowser/queries/getGlobalsForDictionary';
 export type { ClassNameEntry } from './queries/getAllClassNames';
 export type { ClassCategoryEntry } from './queries/getClassesWithCategory';
@@ -2850,6 +2856,18 @@ function writing<T>(session: ActiveSession, what: string, run: () => T): T {
 export function compileClassDefinition(session: ActiveSession, source: string): string {
   return writing(session, 'class definition', () =>
     sharedCompileClassDefinition(defaultQueryExecutorUsing(session), source),
+  );
+}
+
+export function redefineClass(
+  session: ActiveSession,
+  source: string,
+  className: string,
+  dict: number | string,
+  stashPrefix?: string,
+): ClassRedefinition {
+  return writing(session, 'class definition', () =>
+    sharedRedefineClass(defaultQueryExecutorUsing(session), source, className, dict, stashPrefix),
   );
 }
 
