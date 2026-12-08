@@ -16,6 +16,7 @@ vi.mock('fs', () => ({
 }));
 
 vi.mock('../wslBridge', () => ({
+  wslDriveRoot: () => '/mnt/',
   needsWsl: vi.fn(),
   windowsPathToWsl: vi.fn((p: string) => {
     const m = p.match(/^\\\\wsl(?:\$|\.localhost)\\[^\\]+(.*)$/i);

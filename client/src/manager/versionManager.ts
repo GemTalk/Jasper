@@ -4,10 +4,11 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { ChildProcess, execSync, spawn } from 'child_process';
-import { SysadminStorage, ExtractedVersionInfo } from '../sysadminStorage';
+import { SysadminStorage, ExtractedVersionInfo, RootPathError } from '../sysadminStorage';
 import { GemStoneVersion } from '../sysadminTypes';
 import { appendSysadmin } from '../sysadminChannel';
 import { needsWsl, wslSpawn, wslExecSync } from '../wslBridge';
+import { shellQuote } from '../shellQuote';
 import { wslExistsSync } from '../wslFs';
 import { bundledWindowsClientVersions, bundledGciArchSupported } from '../bundledGci';
 import { compareGemStoneVersions, isComparableGemStoneVersion } from '../gemStoneVersion';
@@ -27,6 +28,21 @@ export class InstallCancelledError extends Error {
 }
 
 /**
+ * The network let a download down: the server could not be reached, the
+ * connection dropped, or nothing arrived for too long. Trying again may work,
+ * and the message says so.
+ */
+export class DownloadInterruptedError extends Error {
+  constructor(reason: string) {
+    super(`${reason}. Check the network connection, then try again`);
+    this.name = 'DownloadInterruptedError';
+  }
+}
+
+/** A download that goes this long without a byte is given up on, rather than waited for forever. */
+export const DOWNLOAD_STALL_MS = 60_000;
+
+/**
  * What to say when an install step did not finish: a cancel's own message, or
  * `failure` with the error's. Every call site that runs an install goes
  * through this, so a cancel never reads as a failure.
@@ -36,14 +52,34 @@ export function installOutcomeText(e: unknown, failure: string): string {
   return `${failure}: ${e instanceof Error ? e.message : String(e)}`;
 }
 
-/** Show {@link installOutcomeText}: a cancel as information, anything else as an error. */
+const CHOOSE_FOLDER = 'Choose Folder…';
+
+/**
+ * Show {@link installOutcomeText}: a cancel as information, anything else as an
+ * error, with a way to pick another folder when the folder was the problem.
+ */
 export function showInstallOutcome(e: unknown, failure: string): void {
   const text = installOutcomeText(e, failure);
-  if (e instanceof InstallCancelledError) vscode.window.showInformationMessage(text);
-  else vscode.window.showErrorMessage(text);
+  if (e instanceof InstallCancelledError) {
+    vscode.window.showInformationMessage(text);
+  } else if (e instanceof RootPathError) {
+    void vscode.window.showErrorMessage(text, CHOOSE_FOLDER).then((choice) => {
+      if (choice === CHOOSE_FOLDER) void vscode.commands.executeCommand('gemstone.chooseRootPath');
+    });
+  } else {
+    vscode.window.showErrorMessage(text);
+  }
 }
 
 const DOWNLOAD_CANCELLED = 'Download cancelled. The partly downloaded file was removed.';
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
 
 /**
  * Put before a command run through WSL, so Jasper learns its Linux pid:
@@ -460,27 +496,55 @@ export class VersionManager {
     progress: vscode.Progress<{ message?: string; increment?: number }>,
     token: vscode.CancellationToken,
   ): Promise<void> {
+    // Called from stream and request handlers, where a throw would go uncaught
+    // and leave the download waiting: a partial file that cannot be removed
+    // stays, and the download's own failure is what gets reported.
     const cleanup = () => {
-      if (fs.existsSync(targetPath)) {
-        fs.unlinkSync(targetPath);
+      try {
+        fs.rmSync(targetPath, { force: true });
+      } catch {
+        // Left behind; the next download of it replaces it.
       }
     };
 
     const doDownload = (downloadUrl: string): Promise<void> => {
       return new Promise<void>((resolve, reject) => {
+        if (token.isCancellationRequested) {
+          reject(new InstallCancelledError(DOWNLOAD_CANCELLED));
+          return;
+        }
+        const host = hostOf(downloadUrl);
         const file = fs.createWriteStream(targetPath);
-        let cancelled = false;
+        let settled = false;
+        let opened = false;
+        file.on('open', () => (opened = true));
 
-        const cancel = token.onCancellationRequested(() => {
-          cancelled = true;
-          request.destroy();
+        /** Ends the download once, whichever of the request, the response or the file fails first. */
+        const fail = (err: Error, { fileBroken = false } = {}) => {
+          if (settled) return;
+          settled = true;
           cancel.dispose();
-          // Rejected only once the file is gone, because the message says it is.
+          request.destroy();
+          if (fileBroken) {
+            // A file that never opened was never ours to remove.
+            if (opened) cleanup();
+            reject(err);
+            return;
+          }
+          // Rejected only once the file is gone, because the messages say it is.
           file.close(() => {
             cleanup();
-            reject(new InstallCancelledError(DOWNLOAD_CANCELLED));
+            reject(err);
           });
-        });
+        };
+
+        // From the start: a file that cannot be opened fails before any
+        // response arrives, and unheard that error leaves the download waiting.
+        file.on('error', (err) => fail(err, { fileBroken: true }));
+
+        const cancel = token.onCancellationRequested(() =>
+          fail(new InstallCancelledError(DOWNLOAD_CANCELLED)),
+        );
 
         const request = https.get(downloadUrl, (res) => {
           if (
@@ -489,16 +553,23 @@ export class VersionManager {
             res.statusCode < 400 &&
             res.headers.location
           ) {
+            settled = true;
+            cancel.dispose();
+            res.resume();
             file.close(() => {
-              if (!cancelled) {
-                doDownload(res.headers.location!).then(resolve, reject);
+              // Cancelled while the file closed: nothing is listening for it any more.
+              if (token.isCancellationRequested) {
+                cleanup();
+                reject(new InstallCancelledError(DOWNLOAD_CANCELLED));
+                return;
               }
+              doDownload(res.headers.location!).then(resolve, reject);
             });
             return;
           }
           if (res.statusCode !== 200) {
-            file.close(() => cleanup());
-            reject(new Error(`HTTP ${res.statusCode} downloading ${downloadUrl}`));
+            res.resume();
+            fail(new Error(`HTTP ${res.statusCode} downloading ${downloadUrl}`));
             return;
           }
 
@@ -511,32 +582,36 @@ export class VersionManager {
               progress.report({ message: `${Math.round((received / total) * 100)}%` });
             }
           });
+          // A connection that drops partway closes the response before all of it
+          // arrived; pipe() passes no error on, so the file would wait forever.
+          const dropped = () =>
+            fail(new DownloadInterruptedError(`the connection to ${host} dropped partway through`));
+          res.on('error', dropped);
+          res.on('close', () => {
+            if (!res.complete) dropped();
+          });
 
           res.pipe(file);
 
           file.on('finish', () => {
-            // A cancel closes the file too, which finishes it: that is not a download.
-            if (cancelled) return;
+            if (settled) return;
+            settled = true;
             cancel.dispose();
             resolve();
           });
-
-          file.on('error', (err) => {
-            if (cancelled) return;
-            cleanup();
-            cancel.dispose();
-            reject(err);
-          });
         });
 
-        request.on('error', (err) => {
-          // Destroying a request before its response arrives fails it with
-          // "socket hang up": the cancel's own doing, which it reports.
-          if (cancelled) return;
-          file.close(() => cleanup());
-          cancel.dispose();
-          reject(err);
-        });
+        // Covers the wait for an answer and every gap between pieces of the body.
+        request.setTimeout(DOWNLOAD_STALL_MS, () =>
+          fail(
+            new DownloadInterruptedError(
+              `nothing arrived from ${host} for ${DOWNLOAD_STALL_MS / 1000} seconds`,
+            ),
+          ),
+        );
+        request.on('error', (err) =>
+          fail(new DownloadInterruptedError(`Jasper could not reach ${host} (${err.message})`)),
+        );
       });
     };
 
@@ -985,7 +1060,7 @@ export class VersionManager {
     if (needsWsl()) {
       const wslFilePath = `${this.storage.getWslRootPath()}/${version.fileName}`;
       try {
-        wslExecSync(`rm -f "${wslFilePath}"`);
+        wslExecSync(`rm -f ${shellQuote(wslFilePath)}`);
         appendSysadmin(`Deleted download: ${version.fileName}`);
       } catch {
         /* file may not exist */
@@ -1007,7 +1082,7 @@ export class VersionManager {
       if (this.storage.isLocalVersion(version.version)) {
         if (needsWsl()) {
           const wslPath = this.storage.getWslGemstonePath(version.version);
-          if (wslPath) wslExecSync(`rm -f "${wslPath}"`);
+          if (wslPath) wslExecSync(`rm -f ${shellQuote(wslPath)}`);
         } else {
           fs.unlinkSync(gsPath);
         }
@@ -1018,11 +1093,11 @@ export class VersionManager {
       if (needsWsl()) {
         const wslPath = this.storage.getWslGemstonePath(version.version);
         if (wslPath) {
-          wslExecSync(`chmod -R u+w "${wslPath}" && rm -rf "${wslPath}"`);
+          wslExecSync(`chmod -R u+w ${shellQuote(wslPath)} && rm -rf ${shellQuote(wslPath)}`);
         }
       } else {
         // Make writable first (GemStone sets some files read-only)
-        execSync(`chmod -R u+w "${gsPath}"`);
+        execSync(`chmod -R u+w ${shellQuote(gsPath)}`);
         fs.rmSync(gsPath, { recursive: true });
       }
       this.storage.invalidateExtractedCache();

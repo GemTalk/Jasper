@@ -38,8 +38,8 @@ export function gsStringLiteral(s: string): string {
  * Translate an absolute path into the form the gem process must open it as. On
  * Windows the gem always runs inside WSL (see docs/windows-wsl.md) — a checkout
  * path like `D:\...` is only visible to it via WSL's DrvFs automount at
- * `/mnt/d/...`, so payload paths must be translated before crossing the GCI
- * connection. No-op on every other platform, and harmless when the stone really
+ * `/mnt/d/...` (or wherever WSL mounts drives), so payload paths must be
+ * translated before crossing the GCI connection. No-op on every other platform, and harmless when the stone really
  * is remote: the translated path is just as unreadable to a truly remote gem.
  */
 export function toLocalGemPath(path: string): string {
