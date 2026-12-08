@@ -10,8 +10,10 @@ vi.mock('../../browserQueries', () => ({
     ],
   })),
 }));
+vi.mock('../../inspectRouter', () => ({ routeInspect: vi.fn() }));
 
 import * as vscode from 'vscode';
+import { routeInspect } from '../../inspectRouter';
 import { ActiveSession, SessionManager } from '../../sessionManager';
 import { fakeActiveSession } from '../../__tests__/fakeActiveSession';
 import * as queries from '../../browserQueries';
@@ -300,6 +302,39 @@ describe('recovering from a failed commit', () => {
 
     expect(queries.transactionConflicts).toHaveBeenCalledWith(session);
     expect(getAutoCommitStatus(1)).toBe('failed');
+  });
+
+  it('offers Inspect for a refusal, but not for a commit that got no answer', async () => {
+    await offerAutoCommitRecovery(makeSession(), 'conflicts', vi.fn());
+    expect(warn.mock.calls.at(-1)).toContain('Inspect…');
+
+    reportAutoCommitFailure(makeSession(), 'the session is busy', 'threw');
+    expect(warn.mock.calls.at(-1)).not.toContain('Inspect…');
+  });
+
+  it('opens the object the refused commit collided on, without changing the state', async () => {
+    const session = makeSession();
+    registerSessionAutoCommit(1, true);
+    setAutoCommitStatus(1, 'failed');
+    warn.mockResolvedValue('Inspect…');
+
+    await offerAutoCommitRecovery(session, 'conflicts', vi.fn());
+
+    expect(routeInspect).toHaveBeenCalledWith(session, 12200449n, 'Account (oop 12200449)');
+    expect(getAutoCommitStatus(1)).toBe('failed');
+  });
+
+  it('says so, rather than failing silently, when the conflict set cannot be read', async () => {
+    vi.mocked(queries.transactionConflicts).mockReturnValueOnce(undefined);
+    vi.mocked(routeInspect).mockClear();
+    warn.mockResolvedValue('Inspect…');
+
+    await offerAutoCommitRecovery(makeSession(), 'conflicts', vi.fn());
+
+    expect(routeInspect).not.toHaveBeenCalled();
+    expect(vi.mocked(vscode.window.showErrorMessage).mock.calls.at(-1)?.[0]).toBe(
+      'Could not read the conflict report.',
+    );
   });
 
   it('turns auto-commit off when that is what the user picks', async () => {

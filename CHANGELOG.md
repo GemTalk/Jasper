@@ -4,6 +4,14 @@ All notable changes to the **GemStone Smalltalk** extension will be documented i
 
 ## [Unreleased]
 
+### Added
+
+- **A refused commit can open what it collided on.** The refusal toast, and auto-commit's refusal prompt, now offer **Inspect…** beside **Show Conflicts**. With one conflicting object it opens in the Inspector straight away; with several, a list shows each by its print, class and oop, and the kind of conflict it was named in. The object still opens after you abort, showing what the other session committed. Before, the only way in was pasting an `Object _objectForOop:` line into a workspace. ([#1044](https://github.com/GemTalk/Jasper/issues/1044))
+
+### Fixed
+
+- **A refused commit on GemStone 3.7.5 no longer blames a failed replay.** 3.7.5 reports an ordinary collision with another session as `retryFailure`, because its commit retries once before giving up, and Jasper explained that as "the attempt before it failed to replay reduced-conflict changes". The message now just names what collided, as it does on 3.6, and the conflict report reads "the commit conflicted with another session". ([#1044](https://github.com/GemTalk/Jasper/issues/1044))
+
 ## [1.21.0] - 2026-12-04
 
 ### Added

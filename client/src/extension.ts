@@ -260,6 +260,7 @@ import { showTranscript, getTranscriptChannel } from './transcriptChannel';
 import { getLogpointChannel, showLogpointChannel } from './debugger/logpointChannel';
 import { getGciLog, logError, logWarning } from './gciLog';
 import { commitFailureMessage, isCommitConflict } from './commitFailure';
+import { INSPECT_CONFLICT, conflictInspectAction } from './conflictInspect';
 import { CODE_LENS_SELECTORS, GemStoneCodeLensProvider } from './gemstoneCodeLensProvider';
 import { announceMethodsChanged } from './methodsChanged';
 import * as queries from './browserQueries';
@@ -711,23 +712,35 @@ export function announceSessionAction(
   sessionDescription: string,
   result:
     | { success: true }
-    | { success: false; reason: string; verb?: 'refused' | 'failed'; details?: string },
+    | {
+        success: false;
+        reason: string;
+        verb?: 'refused' | 'failed';
+        details?: string;
+        /** Opens an object the refusal named; offered as a button when present. */
+        inspect?: () => Promise<void>;
+      },
 ): void {
   if (result.success) {
     vscode.window.showInformationMessage(`${sessionDescription}: ${action} succeeded.`);
     return;
   }
   const message = `${sessionDescription}: ${action} ${result.verb ?? 'failed'} — ${result.reason}`;
-  if (!result.details) {
+  const { details, inspect } = result;
+  if (!details && !inspect) {
     vscode.window.showErrorMessage(message);
     return;
   }
-  const details = result.details;
+  const buttons = [...(details ? [SHOW_CONFLICTS] : []), ...(inspect ? [INSPECT_CONFLICT] : [])];
   // `Promise.resolve` rather than `.then` on the return value: a toast that has
   // no one to answer it resolves to undefined, and so does a stub in a test that
   // never set one.
-  void Promise.resolve(vscode.window.showErrorMessage(message, SHOW_CONFLICTS)).then((choice) => {
-    if (choice !== SHOW_CONFLICTS) return;
+  void Promise.resolve(vscode.window.showErrorMessage(message, ...buttons)).then((choice) => {
+    if (choice === INSPECT_CONFLICT) {
+      void inspect?.();
+      return;
+    }
+    if (choice !== SHOW_CONFLICTS || !details) return;
     // Show BEFORE appending. The channel holds routine GCI traffic, so opening it
     // first and writing second is what puts the report on screen: VS Code scrolls
     // the Output view on new content, and there is no command to scroll it after
@@ -2106,6 +2119,7 @@ export function activate(context: vscode.ExtensionContext) {
           verb: failure.verb,
           reason: failure.reason,
           details: failure.details,
+          inspect: conflictInspectAction(session, conflicts),
         });
       }
     } catch (e: unknown) {
