@@ -62,13 +62,23 @@ const ON_NETWORK_SHARE =
   'it is a network share, and WSL, where GemStone runs, cannot reach one; choose a folder on a drive of this computer';
 const driveNotInWsl = (drive: string) =>
   `WSL, where GemStone runs, cannot see drive ${drive.toUpperCase()}:, and it never sees a mapped network drive`;
-/** The exit status the folder check gives when WSL has no mount for the drive. */
-const NO_DRIVE_IN_WSL = 21;
+const inOtherDistro = (distro: string, defaultDistro: string) =>
+  `it is in the WSL distro ${distro}, but Jasper runs GemStone in ${defaultDistro}, WSL's ` +
+  `default; choose a folder in ${defaultDistro}, or a Windows folder`;
+/**
+ * How the folder check run in WSL ends when the folder is the problem. Any other
+ * failure is WSL's own (not starting, timed out), and is not blamed on the folder.
+ */
+const FOLDER_CHECK = { noDrive: 21, cannotCreate: 22, cannotWrite: 23 } as const;
 
 /** Used when the setting is missing, and when it is set but empty. */
 export const DEFAULT_ROOT_PATH = '~/Documents/GemStone';
 
-/** `C:\\…`, `C:/…` or `\\\\server\\…`: a path Windows names, not WSL. */
+/**
+ * `C:\\…`, `C:/…` or `\\\\server\\…`. Node on Windows already reads these as full
+ * paths; this lets tests that fake Windows on Linux do the same. Elsewhere such a
+ * path is relative, and is refused as one.
+ */
 function isWindowsStylePath(p: string): boolean {
   return /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\');
 }
@@ -79,14 +89,17 @@ function isWindowsStylePath(p: string): boolean {
  * Code happened to start in.
  */
 function ensureWritableFolder(dir: string): void {
-  if (!path.isAbsolute(dir) && !isWindowsStylePath(dir)) {
+  if (!path.isAbsolute(dir) && !(process.platform === 'win32' && isWindowsStylePath(dir))) {
     throw new RootPathError(dir, NOT_FULL_PATH);
   }
   let stat: fs.Stats | undefined;
   try {
     stat = fs.statSync(dir);
-  } catch {
-    // Missing, or a link to something missing: told apart below.
+  } catch (e) {
+    // Every later existence check would read VS Code's refusal as "not there".
+    const blocked = uncHostBlocked(e);
+    if (blocked) throw new RootPathError(dir, blocked);
+    // Otherwise missing, or a link to something missing: told apart below.
   }
   if (!stat && isLink(dir))
     throw new RootPathError(dir, "it is a link to a folder that isn't there");
@@ -98,6 +111,19 @@ function ensureWritableFolder(dir: string): void {
   } catch (e) {
     throw new RootPathError(dir, folderFailure(e, stat !== undefined));
   }
+}
+
+/**
+ * VS Code refuses a `\\\\server\\…` path whose server is not in its
+ * `security.allowedUNCHosts` setting ("UNC host 'server' access is not allowed").
+ * The reason to give for that, or undefined for any other error.
+ */
+function uncHostBlocked(e: unknown): string | undefined {
+  const host = /UNC host '([^']*)' access is not allowed/.exec(String((e as Error)?.message))?.[1];
+  return host === undefined
+    ? undefined
+    : `VS Code is not allowed to reach the server ${host}; add ${host} to the ` +
+        'security.allowedUNCHosts setting, or choose a folder on this computer';
 }
 
 function isLink(p: string): boolean {
@@ -131,6 +157,8 @@ function makeFolders(dir: string): void {
 
 /** Why creating or writing into the folder failed, in words rather than an errno. */
 function folderFailure(e: unknown, existed: boolean): string {
+  const blocked = uncHostBlocked(e);
+  if (blocked) return blocked;
   switch ((e as NodeJS.ErrnoException).code) {
     case 'EACCES':
     case 'EPERM':
@@ -252,26 +280,37 @@ export class SysadminStorage {
         throw new RootPathError(setting, ON_NETWORK_SHARE);
       }
       if (!this.getWslRootPath().startsWith('/')) throw new RootPathError(setting, NOT_FULL_PATH);
+      // Every WSL command runs in the default distro, and the Linux path loses the
+      // distro's name, so another distro's folder would be made in the default one.
+      const distro = /^\\\\wsl(?:\$|\.localhost)\\([^\\]+)/i.exec(setting)?.[1];
+      const defaultDistro = getWslInfo().defaultDistro;
+      if (distro && defaultDistro && distro.toLowerCase() !== defaultDistro.toLowerCase()) {
+        throw new RootPathError(setting, inOtherDistro(distro, defaultDistro));
+      }
       // Without this, mkdir -p makes /mnt/z on WSL's own disk for a drive WSL can't see;
       // an empty /mnt/z can be there unmounted, so the mount list is what's asked.
       const drive = /^([A-Za-z]):/.exec(setting)?.[1];
       const driveCheck = drive
-        ? `{ grep -qs ${shellQuote(` ${wslDriveRoot()}${drive.toLowerCase()} `)} /proc/mounts || exit ${NO_DRIVE_IN_WSL}; } && `
+        ? `{ grep -qs ${shellQuote(` ${wslDriveRoot()}${drive.toLowerCase()} `)} /proc/mounts || exit ${FOLDER_CHECK.noDrive}; } && `
         : '';
       // Through WSL, so the UNC allowlist plays no part.
       const wslRoot = shellQuote(this.getWslRootPath());
       try {
         wslExecSync(
-          `${driveCheck}mkdir -p ${wslRoot} ${wslRoot}/locks && ` +
-            `{ test -w ${wslRoot} || { echo "${CANNOT_WRITE}" >&2; exit 1; }; }`,
+          `${driveCheck}{ mkdir -p ${wslRoot} ${wslRoot}/locks || exit ${FOLDER_CHECK.cannotCreate}; } && ` +
+            `{ test -w ${wslRoot} || exit ${FOLDER_CHECK.cannotWrite}; }`,
         );
       } catch (e) {
-        // WSL itself missing is not the folder's fault.
-        if (!(e instanceof Error) || !('status' in e)) throw e;
-        if (drive && e.status === NO_DRIVE_IN_WSL)
+        const status = (e as { status?: unknown }).status;
+        if (drive && status === FOLDER_CHECK.noDrive) {
           throw new RootPathError(setting, driveNotInWsl(drive));
-        const stderr = String((e as { stderr?: unknown }).stderr ?? '').trim();
-        throw new RootPathError(setting, stderr || e.message);
+        }
+        if (status === FOLDER_CHECK.cannotCreate) {
+          const stderr = String((e as { stderr?: unknown }).stderr ?? '').trim();
+          throw new RootPathError(setting, stderr || 'it could not be created');
+        }
+        if (status === FOLDER_CHECK.cannotWrite) throw new RootPathError(setting, CANNOT_WRITE);
+        throw e;
       }
       return;
     }

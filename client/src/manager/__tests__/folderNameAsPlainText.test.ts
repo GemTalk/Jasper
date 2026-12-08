@@ -17,6 +17,7 @@ vi.mock('../../wslFs', async (importOriginal) => ({
 }));
 
 import { execSync } from 'child_process';
+import * as vscode from 'vscode';
 import { needsWsl, wslExecSync } from '../../wslBridge';
 import type { SysadminStorage } from '../../sysadminStorage';
 import { DatabaseManager } from '../databaseManager';
@@ -27,9 +28,10 @@ import { VersionManager } from '../versionManager';
  * The GemStone folder comes from settings, which a workspace can supply. Every
  * command that names a path under it must hand that path to the shell as plain
  * text: inside double quotes the shell would still run `$(…)` and backquotes,
- * expand `$NAME`, and end the quoting at a `"`.
+ * expand `$NAME`, and end the quoting at a `"`; inside single quotes, a `'`
+ * ends the quoting.
  */
-const ROOT = '/home/ann/gs "$(touch pwned)" `id` $HOME';
+const ROOT = "/home/ann/gs \"$(touch pwned)\" `id` $HOME 'it''s'";
 const PRODUCT = `${ROOT}/GemStone64Bit3.7.5-x86_64.Linux`;
 
 /** The path as a single-quoted shell word, which the shell reads as plain text. */
@@ -109,6 +111,32 @@ describe('a GemStone folder name with shell characters in it reaches the shell a
     expect(commands()).toContainEqual(`${asPlainText(`${PRODUCT}/bin/gslist`)} -cvl`);
   });
 
+  /** What Jasper typed into the terminal it opened. */
+  function typed(): string {
+    const terminal = vi.mocked(vscode.window.createTerminal).mock.results.at(-1)!.value as {
+      sendText: ReturnType<typeof vi.fn>;
+    };
+    return terminal.sendText.mock.calls[0][0] as string;
+  }
+
+  it("when opening a terminal in a version's folder", () => {
+    new ProcessManager(storage()).openVersionTerminal('3.7.5');
+
+    expect(typed()).toMatch(new RegExp(`^cd ${escapeRegExp(asPlainText(PRODUCT))} && `));
+    expect(typed()).toContain(`export GEMSTONE=${asPlainText(PRODUCT)}`);
+  });
+
+  it("when opening a terminal in a database's folder", () => {
+    const dbPath = `${ROOT}/db-1`;
+    new ProcessManager(storage()).openTerminal({
+      path: dbPath,
+      config: { stoneName: 'gs64stone', ldiName: 'gs64ldi', version: '3.7.5' },
+    } as never);
+
+    expect(typed()).toMatch(new RegExp(`^cd ${escapeRegExp(asPlainText(dbPath))} && `));
+    expect(typed()).toContain(`export GEMSTONE=${asPlainText(PRODUCT)}`);
+  });
+
   it('when removing a stale lock file', () => {
     const lock = `${ROOT}/locks/stone..LCK`;
 
@@ -116,3 +144,7 @@ describe('a GemStone folder name with shell characters in it reaches the shell a
     expect(commands()).toEqual([`rm -f ${asPlainText(lock)}`]);
   });
 });
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}

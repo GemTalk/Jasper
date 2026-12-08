@@ -311,7 +311,7 @@ describe('the GemStone folder on Windows', () => {
     // Shaped like execSync's failure: the exit status, and what the command wrote to stderr.
     vi.mocked(wslExecSync).mockImplementation(() => {
       throw Object.assign(new Error('Command failed: wsl.exe -e sh -c "mkdir -p …"'), {
-        status: 1,
+        status: 22,
         stderr: "mkdir: cannot create directory '/opt/gs': Permission denied\n",
       });
     });
@@ -378,10 +378,7 @@ describe('the GemStone folder on Windows', () => {
     onWindows();
     __setConfig('gemstone', 'rootPath', '/opt/gs');
     vi.mocked(wslExecSync).mockImplementation(() => {
-      throw Object.assign(new Error('Command failed'), {
-        status: 1,
-        stderr: 'you have no permission to write into it\n',
-      });
+      throw Object.assign(new Error('Command failed'), { status: 23, stderr: '' });
     });
 
     expect(() => new SysadminStorage().ensureRootPath()).toThrow(
@@ -407,7 +404,7 @@ describe('the GemStone folder on Windows', () => {
 
     const command = vi.mocked(wslExecSync).mock.calls[0][0];
     expect(command).toMatch(
-      /^\{ grep -qs ' \/mnt\/z ' \/proc\/mounts \|\| exit 21; \} && mkdir -p/,
+      /^\{ grep -qs ' \/mnt\/z ' \/proc\/mounts \|\| exit 21; \} && \{ mkdir -p/,
     );
   });
 
@@ -439,7 +436,7 @@ describe('the GemStone folder on Windows', () => {
     __setConfig('gemstone', 'rootPath', 'C:\\GemStone');
     vi.mocked(wslExecSync).mockImplementation(() => {
       throw Object.assign(new Error('Command failed'), {
-        status: 1,
+        status: 22,
         stderr: 'Permission denied\n',
       });
     });
@@ -454,7 +451,7 @@ describe('the GemStone folder on Windows', () => {
     new SysadminStorage().ensureRootPath();
 
     const command = vi.mocked(wslExecSync).mock.calls[0][0];
-    expect(command).toMatch(/^mkdir -p '\/home\/ann\/GemStone'/);
+    expect(command).toMatch(/^\{ mkdir -p '\/home\/ann\/GemStone'/);
     expect(command).not.toContain('/proc/mounts');
   });
 
@@ -512,6 +509,43 @@ describe('the GemStone folder on Windows', () => {
     const finds = vi.mocked(wslExecSync).mock.calls.map(([cmd]) => cmd);
     expect(finds).toHaveLength(2);
     for (const cmd of finds) expect(cmd).toMatch(new RegExp(`^find ${escapeRegExp(quoted)} `));
+  });
+
+  it.each([
+    ['an exit status of its own', 1],
+    ['no exit status, as when wsl.exe could not start or timed out', null],
+  ])('blames WSL, not the folder, when WSL fails with %s', (_name, status) => {
+    onWindows();
+    __setConfig('gemstone', 'rootPath', '/opt/gs');
+    const wslFailed = Object.assign(new Error('The Windows Subsystem for Linux has stopped'), {
+      status,
+      stderr: 'The Windows Subsystem for Linux has stopped\n',
+    });
+    vi.mocked(wslExecSync).mockImplementation(() => {
+      throw wslFailed;
+    });
+
+    expect(() => new SysadminStorage().ensureRootPath()).toThrow(wslFailed);
+    expect(() => new SysadminStorage().ensureRootPath()).not.toThrow(RootPathError);
+  });
+
+  it("refuses a folder in a WSL distro other than the default, before WSL makes it in the default's", () => {
+    onWindows();
+    __setConfig('gemstone', 'rootPath', '\\\\wsl$\\Debian\\home\\ann\\GemStone');
+
+    expect(() => new SysadminStorage().ensureRootPath()).toThrow(
+      /in the WSL distro Debian, but Jasper runs GemStone in Ubuntu, WSL's default/,
+    );
+    expect(wslExecSync).not.toHaveBeenCalled();
+  });
+
+  it('accepts a folder in the default distro however its name is capitalised', () => {
+    onWindows();
+    __setConfig('gemstone', 'rootPath', '\\\\wsl.localhost\\ubuntu\\home\\ann\\GemStone');
+
+    new SysadminStorage().ensureRootPath();
+
+    expect(wslExecSync).toHaveBeenCalledTimes(1);
   });
 
   it('leaves a missing WSL to its own message rather than blaming the folder', () => {
@@ -574,6 +608,18 @@ describe('an empty GemStone folder setting', () => {
 });
 
 describe('the GemStone folder on Linux and macOS', () => {
+  // Settings Sync can carry a Windows value to a Mac, where it is a relative path.
+  it.runIf(process.platform !== 'win32')(
+    'refuses a Windows drive path as not a full path, making nothing',
+    () => {
+      __setConfig('gemstone', 'rootPath', 'C:\\GemStone');
+
+      expect(() => new SysadminStorage().ensureRootPath()).toThrow(/not a full path/);
+      expect(() => new SysadminStorage().ensureNativeRootPath()).toThrow(/not a full path/);
+      expect(fs.existsSync(path.join(process.cwd(), 'C:\\GemStone'))).toBe(false);
+    },
+  );
+
   posixIt('refuses a folder it cannot write before downloading the login files', async () => {
     __setConfig('gemstone', 'rootPath', readOnlyFolder());
     const manager = new VersionManager(new SysadminStorage());

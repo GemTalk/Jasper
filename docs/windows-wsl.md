@@ -25,16 +25,16 @@ The `gemstone.rootPath` setting names a folder on the computer running VS Code, 
 
 On Linux and macOS both live in the same folder on the same disk. On Windows they live on two sides, Windows and WSL, so the same setting is read two ways:
 
-| The setting is                                          | Login files go in                         | Versions and databases go in                            |
-| ------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------- |
-| empty, or the default `~/Documents/GemStone`            | `Documents\GemStone` in your Windows home | `~/Documents/GemStone` in your WSL home                 |
-| a Windows folder, such as `C:\GemStone`                 | that folder                               | the same folder, which WSL reaches as `/mnt/c/GemStone` |
-| a WSL folder, such as `\\wsl$\Ubuntu\home\you\GemStone` | refused: they must be in a Windows folder | that folder, as `/home/you/GemStone`                    |
-| a network share or a mapped network drive               | that folder                               | refused: WSL can't reach it                             |
+| The setting is                                          | Login files go in                                                                     | Versions and databases go in                                           |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| empty, or the default `~/Documents/GemStone`            | `Documents\GemStone` in your Windows home                                             | `~/Documents/GemStone` in your WSL home                                |
+| a Windows folder, such as `C:\GemStone`                 | that folder                                                                           | the same folder, which WSL reaches as `/mnt/c/GemStone`                |
+| a WSL folder, such as `\\wsl$\Ubuntu\home\you\GemStone` | refused: they must be in a Windows folder                                             | that folder, as `/home/you/GemStone`, if it is in WSL's default distro |
+| a network share or a mapped network drive               | that folder, once VS Code's `security.allowedUNCHosts` setting lists a share's server | refused: WSL can't reach it                                            |
 
 A Windows folder is the one choice that serves both sides. Jasper asks WSL where it mounts Windows drives, so a drive folder still works if `/etc/wsl.conf` moves the mounts away from `/mnt`. Clearing the setting goes back to the default folder. The versions and databases in the folder you had before stay on disk, but the panel stops listing them until you set the folder back.
 
-When the folder can't be used (Windows or WSL won't let Jasper write there, a part of the path is a file, the drive is missing), Jasper says which folder, names the setting and gives the reason, with a **Choose Folder…** button, before downloading anything.
+When the folder can't be used (Windows or WSL won't let Jasper write there, a part of the path is a file, the drive is missing, VS Code isn't allowed to reach the server), Jasper says which folder, names the setting and gives the reason, before downloading anything. A download, install or Quick Setup message offers a **Choose Folder…** button; in the Databases & Versions panel, the pencil beside the folder changes it.
 
 ## Windows with WSL — Full server management
 
