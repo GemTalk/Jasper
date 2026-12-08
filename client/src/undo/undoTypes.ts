@@ -72,8 +72,8 @@ export interface ClassSlot {
  * GemStone re-versions a class on any shape change, so "the class" before an edit and
  * after it are different objects, and reversing means binding the earlier one again.
  *
- * `selectors` is that version's own method list, so a reversal can name what returning to
- * it would leave behind.
+ * `selectors` is that version's own method list, so a reversal can name the methods that
+ * returning to it would discard.
  */
 export interface ClassSlotState {
   bound: boolean;
@@ -93,7 +93,7 @@ export interface ClassSlotOp {
   /** For `rebind`: the SessionTemps key holding the class version to bind. */
   stashKey: string | null;
   /** Selectors the currently-bound version has that the one being restored does not —
-   *  what a rebind would leave behind. Empty for `unbind`. */
+   *  what a rebind would discard with the newer version. Empty for `unbind`. */
   discarded: string[];
   /** For `rebind`: the OOP of the version the edit made, which the rebind removes from the
    *  class history. Null leaves the history alone. */

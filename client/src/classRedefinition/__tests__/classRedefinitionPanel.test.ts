@@ -1,17 +1,17 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-vi.mock('vscode', () => import('../__mocks__/vscode.js'));
-vi.mock('../webviewAssets', () => ({ readWebviewScript: vi.fn(() => '') }));
+vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
+vi.mock('../../webviewAssets', () => ({ readWebviewScript: vi.fn(() => '') }));
 
 import * as vscode from 'vscode';
 import {
   classRedefinitionRevertState,
   showClassRedefinitionPanel,
 } from '../classRedefinitionPanel';
-import { clearUndoStack, popUndoEntry, pushUndoEntry, resetUndoStacks } from '../undo/undoStack';
-import { UNDO_COMMAND } from '../undo/undoUi';
-import type { ClassRedefinition } from '../queries/redefineClass';
-import type { UndoEntry } from '../undo/undoTypes';
+import { clearUndoStack, popUndoEntry, pushUndoEntry, resetUndoStacks } from '../../undo/undoStack';
+import { UNDO_COMMAND } from '../../undo/undoUi';
+import type { ClassRedefinition } from '../../queries/redefineClass';
+import type { UndoEntry } from '../../undo/undoTypes';
 
 const redefinition: ClassRedefinition = {
   className: 'DemoClient',
@@ -108,6 +108,18 @@ describe('the page’s Revert', () => {
     send({ command: 'revert' });
     expect(vscode.commands.executeCommand).not.toHaveBeenCalled();
     expect(lastState()).toMatchObject({ available: false });
+  });
+
+  it('leaves the closed page alone when the Revert it started finishes', async () => {
+    const entry = push('Redefine class DemoClient');
+    const { panel, send } = open(entry);
+    vi.mocked(vscode.commands.executeCommand).mockImplementationOnce(async () => {
+      popUndoEntry(1);
+    });
+    const posted = panel.webview.postMessage.mock.calls.length;
+    send({ command: 'revert' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(panel.webview.postMessage.mock.calls.length).toBe(posted);
   });
 
   it('closes once the save is reverted, however it was reverted', () => {

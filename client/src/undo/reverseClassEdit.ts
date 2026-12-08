@@ -210,7 +210,8 @@ async function confirmDiscard(entry: ClassEditUndoEntry, discarded: string[]): P
       detail:
         `${shown}${more}\n\nThese were written or changed after the edit, on the newer ` +
         'version. GemStone has no transaction savepoints: the earlier version is bound ' +
-        'again, and the newer one is removed from the class history, with these methods.',
+        'again, and the newer one is removed from the class history, with these methods. ' +
+        'Instances made on the newer version keep it as their class, outside the class history.',
     },
     'Revert Anyway',
   );

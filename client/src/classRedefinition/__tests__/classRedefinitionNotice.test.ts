@@ -4,7 +4,7 @@ import {
   ClassRedefinition,
   parseRedefinition,
   ReversionedSubclass,
-} from '../queries/redefineClass';
+} from '../../queries/redefineClass';
 
 const sub = (className: string): ReversionedSubclass => ({
   slot: { dict: 3, className },

@@ -7,18 +7,18 @@
  */
 import * as vscode from 'vscode';
 import * as crypto from 'crypto';
-import type { ClassRedefinition } from './queries/redefineClass';
+import type { ClassRedefinition } from '../queries/redefineClass';
 import {
   renderClassRedefinitionHtml,
   revertStatusText,
   RevertState,
 } from './classRedefinitionPanelHtml';
-import { readWebviewScript } from './webviewAssets';
-import { onUndoEntriesReleased, onUndoStackChanged, peekUndoEntry } from './undo/undoStack';
-import { UNDO_COMMAND } from './undo/undoUi';
-import { UndoEntry } from './undo/undoTypes';
+import { readWebviewScript } from '../webviewAssets';
+import { onUndoEntriesReleased, onUndoStackChanged, peekUndoEntry } from '../undo/undoStack';
+import { UNDO_COMMAND } from '../undo/undoUi';
+import { UndoEntry } from '../undo/undoTypes';
 
-const panelJs = readWebviewScript('classRedefinitionPanelView.js');
+const panelJs = readWebviewScript('classRedefinitionPanelView.js', 'classRedefinition');
 
 export interface ClassRedefinitionPanelOptions {
   redefinition: ClassRedefinition;
@@ -72,7 +72,15 @@ export function showClassRedefinitionPanel(
     script: panelJs,
   });
 
+  // A closed panel's webview throws when touched, and Undo's promise settles after the page
+  // has closed itself on the reverted save.
+  let disposed = false;
+  const close = (): void => {
+    disposed = true;
+    panel.dispose();
+  };
   const post = (): void => {
+    if (disposed) return;
     const s = state();
     void panel.webview.postMessage({
       type: 'revertState',
@@ -85,7 +93,7 @@ export function showClassRedefinitionPanel(
     if (!entry || sid !== sessionId || !entries.some((e) => e.id === entry.id)) return;
     // Reverted, the decision this page supports is made, and the notice confirms it.
     if (reason === 'spent' || reason === 'dropped') {
-      panel.dispose();
+      close();
       return;
     }
     released = true;
@@ -95,7 +103,7 @@ export function showClassRedefinitionPanel(
 
   panel.webview.onDidReceiveMessage((m: unknown) => {
     const command = (m as { command?: string } | undefined)?.command;
-    if (command === 'close') panel.dispose();
+    if (command === 'close') close();
     if (command === 'revert') {
       if (state().kind !== 'available') {
         post();
@@ -108,6 +116,7 @@ export function showClassRedefinitionPanel(
     }
   });
   panel.onDidDispose(() => {
+    disposed = true;
     stopStack();
     stopReleased();
   });

@@ -82,7 +82,9 @@ export function capturedMethodLabel(className: string, selector: string): string
     : `${className}>>#${selector}`;
 }
 
-/** Everything a set of rebinds would leave behind, de-duplicated and labelled by class. */
+/** The methods a set of rebinds would discard with the newer versions, de-duplicated and
+ *  labelled by class. Only methods the newer versions added: Revert falls back on this when it
+ *  cannot compare the two versions' sources, which also finds the edited ones. */
 export function discardedByReversal(ops: ClassSlotOp[]): string[] {
   const out: string[] = [];
   for (const op of ops) {

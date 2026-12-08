@@ -20,8 +20,8 @@ import {
 import { extractSelector } from './methodPattern';
 import { beginMethodEdit, MethodEditRecording, present } from './undo/recordMethodEdit';
 import { NoticeAction, notifyUndoable, notifyUndoableWarning } from './undo/undoableToast';
-import { describeRedefinition } from './classRedefinitionNotice';
-import { showClassRedefinitionPanel } from './classRedefinitionPanel';
+import { describeRedefinition } from './classRedefinition/classRedefinitionNotice';
+import { showClassRedefinitionPanel } from './classRedefinition/classRedefinitionPanel';
 import { beginClassEdit } from './undo/recordClassEdit';
 import { beginClassCategoryEdit } from './undo/recordClassCategoryEdit';
 import { beginClassCommentEdit } from './undo/recordClassComment';
@@ -1193,9 +1193,16 @@ export class GemStoneFileSystemProvider implements vscode.FileSystemProvider {
     // definition will not compile anyway.
     // The save stashes the earlier version of each subclass it re-versions, so Revert can bind
     // them back along with the class.
-    const redefinition = undoName
-      ? queries.redefineClass(session, defSource, undoName, dictRef, recording?.stashPrefix)
-      : undefined;
+    let redefinition;
+    try {
+      redefinition = undoName
+        ? queries.redefineClass(session, defSource, undoName, dictRef, recording?.stashPrefix)
+        : undefined;
+    } catch (e: unknown) {
+      // A definition that does not compile changed nothing; release what was held for Revert.
+      recording?.abandon();
+      throw e;
+    }
     if (redefinition && recording) {
       recording.include(redefinition.reversionedSubclasses.filter((s) => s.stashKey !== null));
     }
@@ -1228,6 +1235,8 @@ export class GemStoneFileSystemProvider implements vscode.FileSystemProvider {
     // of a misleading "updated" toast. A new class that couldn't be written to
     // its target dictionary would have thrown above, so it's always a success.
     if (parsed.kind === 'definition' && !this.classIsWritable(session, className, dictRef)) {
+      // Nothing is recorded for a save that will not last, so release what it held for Revert.
+      recording?.abandon();
       const transient =
         `${className} recompiled transiently — NOT persisted (the class is not writable). ` +
         `The change will be lost when the session ends.`;
@@ -1255,25 +1264,26 @@ export class GemStoneFileSystemProvider implements vscode.FileSystemProvider {
         created ? `Add class ${className}` : `Redefine class ${className}`,
       );
       const message = notice.detail ? `${saved}. ${notice.detail}` : saved;
+      // Labelled exactly as the Explorer's own Move Class to Category labels it: the user
+      // files a class under another category either way, and the Undo tooltip should not
+      // care which of the two they reached for.
+      const entry =
+        classEntry ??
+        categoryRecording?.commit(
+          desiredCategory
+            ? `Move class ${className} to category ${desiredCategory}`
+            : `Clear the class category of ${className}`,
+        );
       if (notice.warn && redefinition) {
+        // The details page's Revert is for the class edit only; a category entry would put
+        // back the category and leave the new version.
         notifyUndoableWarning(
           classEntry ? `${message} Revert puts every earlier version back.` : message,
-          classEntry,
+          entry,
           this.offerRedefinitionDetails(redefinition, session, classEntry),
         );
       } else {
-        // Labelled exactly as the Explorer's own Move Class to Category labels it: the user
-        // files a class under another category either way, and the Undo tooltip should not
-        // care which of the two they reached for.
-        notifyUndoable(
-          message,
-          classEntry ??
-            categoryRecording?.commit(
-              desiredCategory
-                ? `Move class ${className} to category ${desiredCategory}`
-                : `Clear the class category of ${className}`,
-            ),
-        );
+        notifyUndoable(message, entry);
       }
     }
 

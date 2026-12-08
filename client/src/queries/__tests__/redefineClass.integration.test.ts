@@ -82,6 +82,18 @@ describe('saving a class definition that changes its shape (integration)', () =>
     expect(ask(`(${CLS} new deposit: 5; yourself) balance`)).toBe('5');
   });
 
+  it('copies a method the compiler only warns about, and keeps going', () => {
+    defineHierarchy();
+    compile(CLS, 'sum: c\n  ^ c inject: 0 into: [:acc :each | acc + each]');
+    compile(CLS, 'spare\n  | unused |\n  ^ 1');
+    const result = redefineClass(exec, definition(CLS, 'Object', 'balance each'), CLS, DICT);
+
+    expect(result.notCopied).toEqual([]);
+    expect(ask(`${CLS} new sum: #(1 2)`)).toBe('3');
+    expect(ask(`${CLS} new spare`)).toBe('1');
+    expect(result.reversionedSubclasses.map((s) => s.slot.className)).toEqual([SUB, SUBSUB]);
+  });
+
   it('reports a method that no longer compiles, by name, instead of dropping it silently', () => {
     defineHierarchy();
     const result = redefineClass(exec, definition(CLS, 'Object', 'owner'), CLS, DICT);
@@ -109,6 +121,17 @@ describe('saving a class definition that changes its shape (integration)', () =>
     expect(ask(`${SUB} allInstVarNames`)).toBe("anArray( #'balance', #'owner', #'rate')");
     expect(ask(`${SUB} categoryOfSelector: #rate`)).toBe("#'reading'");
     expect(ask(`${SUBSUB} new tax`)).toBe('0');
+  });
+
+  it('reports a current subclass bound only under another name, instead of skipping it silently', () => {
+    defineHierarchy();
+    exec(`${DICT} at: #JfpRedefAlias put: ${SUB}. ${DICT} removeKey: #${SUB}. 'ok'`);
+    const result = redefineClass(exec, definition(CLS, 'Object', 'balance owner'), CLS, DICT);
+
+    expect(result.reversionedSubclasses).toEqual([]);
+    expect(result.notReversioned).toEqual([
+      { className: SUB, reason: 'not bound under its own name in your symbol list' },
+    ]);
   });
 
   it("keeps a subclass's class-variable values, comment and class category", () => {

@@ -5,9 +5,9 @@
  *
  * Styled like the refactoring previews. Pure (no vscode), so it unit-tests directly.
  */
-import { diffLinesHtml, DIFF_LINES_CSS, escapeHtml } from './diffLinesHtml';
+import { diffLinesHtml, DIFF_LINES_CSS, escapeHtml } from '../diffLinesHtml';
 import { methodName, plural } from './classRedefinitionNotice';
-import type { ClassRedefinition, MethodNotCopied } from './queries/redefineClass';
+import type { ClassRedefinition, MethodNotCopied } from '../queries/redefineClass';
 
 /** Whether the panel's Revert can run, and if not, why. */
 export type RevertState = { kind: 'available' } | { kind: 'unavailable'; why: string };
@@ -28,7 +28,9 @@ export function renderSourceWithError(m: MethodNotCopied): string {
     out.push(`<div class="line">${escapeHtml(line) || ' '}</div>`);
     if (!marked && m.offset - 1 <= end) {
       const column = Math.max(0, m.offset - 1 - start);
-      out.push(`<div class="line error-mark">${' '.repeat(column)}^ ${escapeHtml(m.reason)}</div>`);
+      // The line's own tabs, so the caret lines up under a tab-indented line too.
+      const pad = line.slice(0, column).replace(/[^\t]/g, ' ').padEnd(column);
+      out.push(`<div class="line error-mark">${pad}^ ${escapeHtml(m.reason)}</div>`);
       marked = true;
     }
     start = end + 1;

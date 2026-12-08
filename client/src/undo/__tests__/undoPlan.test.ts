@@ -64,6 +64,20 @@ describe('planUndo', () => {
     expect(plan.note).toContain('removes the newer one');
   });
 
+  it('warns that instances made on the newer version keep it, outside the class history', () => {
+    const plan = planUndo({
+      ...base,
+      kind: 'classEdit',
+      label: 'Redefine class Account',
+      slots: [{ dict: 'UserGlobals', className: 'Account' }],
+      before: [{ bound: true, oop: '1', selectors: [] }],
+      after: [{ bound: true, oop: '2', selectors: [] }],
+      stashKeys: ['k1'],
+    })!;
+
+    expect(plan.note).toContain('Instances made on the newer version keep it as their class');
+  });
+
   it("shows a class revert's definition change and names the methods written since", () => {
     const entry: UndoEntry = {
       ...base,

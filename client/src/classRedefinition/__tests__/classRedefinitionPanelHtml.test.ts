@@ -3,7 +3,7 @@ import { describe, it, expect, beforeAll, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import { renderClassRedefinitionHtml, RevertState } from '../classRedefinitionPanelHtml';
-import type { ClassRedefinition, MethodNotCopied } from '../queries/redefineClass';
+import type { ClassRedefinition, MethodNotCopied } from '../../queries/redefineClass';
 
 beforeAll(() => {
   const source = fs.readFileSync(
@@ -76,6 +76,13 @@ describe('the page a class definition save opens when it left methods behind', (
       '    ^ variable has already been declared',
       '  ^fnoodle + 1',
     ]);
+  });
+
+  it('lines the mark up under the error on a tab-indented line', () => {
+    const tabbed = { ...fnoodle, offset: 12, source: 'fnoodle\n\t| fnoodle |\n\t^fnoodle + 1' };
+    expect(lines(render({ notCopied: [tabbed] }), 'pre.code')[2]).toBe(
+      '\t  ^ variable has already been declared',
+    );
   });
 
   it('puts the error after the source when the compiler did not say where it stopped', () => {

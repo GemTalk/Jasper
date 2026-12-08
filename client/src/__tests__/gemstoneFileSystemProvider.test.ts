@@ -106,7 +106,7 @@ import { BrowserQueryError } from '../browserQueries';
 import type { ClassRedefinition } from '../browserQueries';
 import type { ExportManager } from '../exportManager';
 import { captureMethodSlots } from '../undo/queries/methodSlotQueries';
-import { captureClassSlots } from '../undo/queries/classSlotQueries';
+import { captureClassSlots, releaseStashKeys } from '../undo/queries/classSlotQueries';
 import { peekUndoEntry, popUndoEntry, resetUndoStacks } from '../undo/undoStack';
 import { fakeActiveSession } from './fakeActiveSession';
 import { onDidChangeMethods } from '../methodsChanged';
@@ -3333,6 +3333,71 @@ describe('recording a class definition save for revert (#434)', () => {
     expect(message).toContain('Array>>total (undefined symbol: a)');
     expect(buttons).toEqual(['Show Details']);
     expect(window.createWebviewPanel).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases the earlier versions it held when the class is not writable, since nothing can revert', () => {
+    vi.mocked(queries.canClassBeWritten).mockReturnValueOnce(false);
+    vi.mocked(captureClassSlots).mockReturnValue([boundState('1')]);
+    vi.mocked(queries.redefineClass).mockReturnValue(
+      redefined('Array', {
+        newVersion: true,
+        reversionedSubclasses: [
+          {
+            slot: { dict: 3, className: 'SubArray' },
+            before: boundState('5'),
+            stashKey: 'JasperUndoStash_1_s1',
+          },
+        ],
+      }),
+    );
+
+    write(definitionUri, DEF);
+
+    expect(vi.mocked(releaseStashKeys).mock.calls.at(-1)?.[1]).toEqual([
+      'JasperUndoStash_1',
+      'JasperUndoStash_1_s1',
+    ]);
+  });
+
+  it('releases the earlier version it held when the definition does not compile', () => {
+    vi.mocked(captureClassSlots).mockReturnValue([boundState('1')]);
+    vi.mocked(queries.redefineClass).mockImplementation(() => {
+      throw new Error('CompileError');
+    });
+
+    expect(() => write(definitionUri, DEF)).toThrow();
+    expect(vi.mocked(releaseStashKeys).mock.calls.at(-1)?.[1]).toEqual(['JasperUndoStash_1']);
+  });
+
+  it('still offers Undo of a category change when methods were left behind and the class went unrecorded', () => {
+    vi.mocked(captureClassSlots).mockImplementation(() => {
+      throw new Error('session busy');
+    });
+    vi.mocked(queries.getClassesWithCategory)
+      .mockReturnValueOnce([{ className: 'Array', category: 'NewCat', hasComment: false }])
+      .mockReturnValueOnce([{ className: 'Array', category: 'NewCat2', hasComment: false }]);
+    vi.mocked(queries.redefineClass).mockReturnValue(
+      redefined('Array', {
+        newVersion: true,
+        notCopied: [
+          {
+            className: 'Array',
+            isMeta: false,
+            selector: 'total',
+            offset: 0,
+            reason: 'undefined symbol: a',
+            source: 'total\n  ^ a',
+          },
+        ],
+      }),
+    );
+
+    write(definitionUri, "Object subclass: 'Array'\n  instVarNames: #('a')\n  category: 'NewCat2'");
+
+    expect(peekUndoEntry(session.id)).toMatchObject({
+      kind: 'classCategoryEdit',
+      label: 'Move class Array to category NewCat2',
+    });
   });
 
   it('reads no subclasses before a save, so a save that keeps the shape costs nothing extra', () => {

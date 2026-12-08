@@ -55,14 +55,25 @@ export interface ClassRedefinition {
  * class currently bound under their own name. An old version of a subclass still hangs off the
  * old superclass's subclass list; giving it a new version would rebind it over the current one.
  * `visit` runs with `c` (the subclass) and `slot` (its SymbolList index) bound, and must add
- * the next level to `queue` itself, so a caller can stop the walk below a class it skipped.
+ * the next level to `queue` itself (through `subs`), so a caller can stop the walk below a class
+ * it skipped. `unbound` runs for a subclass that is its class's current version but is not bound
+ * under its own name in the symbol list, so it cannot be given a new version in place.
+ *
+ * One organizer for the whole walk: `Class>>subclasses` builds a fresh one over the entire image
+ * per call, and running out of memory partway would leave the class redefined with no Revert.
+ * Read through `hierarchy`, never `subclassesOf:`, which can drop classes (see `readableExpr` in
+ * classOrganizer.ts). Built here, not taken from the cache, which this doit has just cleared.
  */
-function boundSubclassWalk(rootVar: string, visit: string): string {
-  return `queue := OrderedCollection withAll: (${rootVar} subclasses ifNil: [#()]).
+function boundSubclassWalk(rootVar: string, visit: string, unbound: string): string {
+  return `org := ClassOrganizer new.
+subs := [:x | (org hierarchy at: x otherwise: nil) ifNil: [#()]].
+queue := OrderedCollection withAll: (subs value: ${rootVar}).
 [queue isEmpty] whileFalse: [ | c slot |
   c := queue removeFirst.
   slot := ${symbolListIndexOfClassExpr('c')}.
-  slot > 0 ifTrue: [${visit}]]`;
+  slot > 0
+    ifTrue: [${visit}]
+    ifFalse: [c classHistory last == c ifTrue: [${unbound}]]]`;
 }
 
 /**
@@ -75,6 +86,10 @@ function boundSubclassWalk(rootVar: string, visit: string): string {
  *   1. every method on both sides is recompiled onto it, in its category;
  *   2. each bound subclass gets a new version under its parent's new version (same shape,
  *      class variables, options, comment and category), and its methods are copied too.
+ *      Only subclasses in the user's symbol list are found: GemStone keeps no list of a class's
+ *      subclasses, and the organizer that stands in for one reads only that symbol list.
+ * A compile warning (an unused temp, a block argument that now shadows a new instance variable)
+ * is resumed: the method is already installed when it is signalled.
  * A method that no longer compiles (it names a removed instance variable, say) is reported, not
  * dropped, and so is any other error copying a method or making a subclass's version: once the
  * class is redefined, nothing may abort the doit, or the save would fail with the class half done
@@ -98,7 +113,7 @@ export function redefineClass(
   stashPrefix?: string,
 ): ClassRedefinition {
   const stashKeyExpr = stashPrefix ? `'${escapeString(stashPrefix)}_s', n printString` : 'nil';
-  const code = `| syms old cls out queue oldToNew copy n ${SMALLTALK_ESCAPER_TEMPS} |
+  const code = `| syms old cls out queue oldToNew copy n org subs ${SMALLTALK_ESCAPER_TEMPS} |
 ${SMALLTALK_ESCAPER}
 syms := System myUserProfile symbolList.
 old := ${classLookupExpr(className, dict)}.
@@ -116,11 +131,12 @@ out lf.
 copy := [:src :dst | src selectors do: [:sel | | text r err |
   text := ''.
   r := [text := (src sourceCodeAt: sel) asString.
-      dst compileMethod: text dictionaries: syms
+      [dst compileMethod: text dictionaries: syms
         category: ((src categoryOfSelector: sel) ifNil: ['as yet unclassified'])]
+        on: CompileWarning do: [:w | w resume: nil]]
     on: Error
     do: [:e | Array with: (Array with: 0 with: 0 with: (e messageText ifNil: [e description]) asString)].
-  (r notNil and: [r isEmpty not]) ifTrue: [
+  ((r isKindOf: Array) and: [r isEmpty not]) ifTrue: [
     err := r first.
     out nextPutAll: 'notCopied'; tab; nextPutAll: dst thisClass name; tab;
       nextPutAll: (dst isMeta ifTrue: ['1'] ifFalse: ['0']); tab; nextPutAll: sel; tab;
@@ -172,7 +188,10 @@ ${boundSubclassWalk(
         copy value: c value: nv.
         copy value: c class value: nv class.
         oldToNew at: c put: nv.
-        queue addAll: (c subclasses ifNil: [#()])]]`,
+        queue addAll: (subs value: c)]]`,
+  `out nextPutAll: 'notReversioned'; tab; nextPutAll: c name; tab.
+      esc value: 'not bound under its own name in your symbol list' value: out.
+      out lf`,
 )}.
 out contents`;
   return parseRedefinition(execute(code));

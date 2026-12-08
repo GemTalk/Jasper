@@ -13,7 +13,7 @@
  * Pure (no vscode), so it unit-tests directly.
  */
 import { UndoPlan, UndoPlanRow } from './undoPlan';
-import { diffLinesHtml, DIFF_LINES_CSS } from '../diffLinesHtml';
+import { diffLinesHtml, DIFF_LINES_CSS, escapeHtml } from '../diffLinesHtml';
 
 /**
  * Why the change named may not be the last thing you did.
@@ -28,14 +28,6 @@ const WHY_THIS_CHANGE =
   'Undo takes the most recent change Jasper RECORDED in this session, which is not necessarily ' +
   'the last thing you did: an action that cannot be reversed records nothing, so the change ' +
   'before it is what this reverses.';
-
-export function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
 
 function renderRowDiff(diff: NonNullable<UndoPlanRow['diff']>): string {
   return `\n      <pre class="diff">${diffLinesHtml(diff.now, diff.after)}</pre>`;

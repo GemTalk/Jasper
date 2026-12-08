@@ -80,10 +80,10 @@ describe('a warning notice after a change that went through with something left 
     const run = vi.fn();
     const onTop = pushUndoEntry({ ...entry, id: undefined } as unknown as NewUndoEntry);
     vi.mocked(vscode.window.showWarningMessage)
-      .mockResolvedValueOnce('Show Methods' as never)
+      .mockResolvedValueOnce('Show Details' as never)
       .mockResolvedValueOnce('Undo' as never);
     notifyUndoableWarning('1 method stays on the earlier version.', onTop, {
-      label: 'Show Methods',
+      label: 'Show Details',
       run,
     });
     await settle();
@@ -91,7 +91,7 @@ describe('a warning notice after a change that went through with something left 
     expect(vscode.window.showWarningMessage).toHaveBeenNthCalledWith(
       2,
       '1 method stays on the earlier version.',
-      'Show Methods',
+      'Show Details',
       'Undo',
     );
     expect(vscode.commands.executeCommand).toHaveBeenCalledWith(UNDO_COMMAND);
@@ -103,18 +103,18 @@ describe('a warning notice after a change that went through with something left 
     vi.mocked(vscode.window.showWarningMessage)
       .mockImplementationOnce((async () => {
         popUndoEntry(onTop.sessionId); // reverted from somewhere else meanwhile
-        return 'Show Methods';
+        return 'Show Details';
       }) as never)
       .mockResolvedValueOnce(undefined);
     notifyUndoableWarning('1 method stays on the earlier version.', onTop, {
-      label: 'Show Methods',
+      label: 'Show Details',
       run,
     });
     await settle();
     expect(vscode.window.showWarningMessage).toHaveBeenNthCalledWith(
       2,
       '1 method stays on the earlier version.',
-      'Show Methods',
+      'Show Details',
     );
   });
 

@@ -126,6 +126,18 @@ describe('reverseClassEdit', () => {
     expect((options as { detail: string }).detail).toContain('Account>>#writtenLater');
   });
 
+  it('warns that instances made on the newer version keep it, outside the class history', async () => {
+    vi.mocked(captureClassSlots).mockReturnValue([bound('2', ['writtenLater'])]);
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValue(undefined);
+
+    await reverseClassEdit(session, entry([bound('1')], [bound('2')]));
+
+    const [, options] = vi.mocked(vscode.window.showWarningMessage).mock.calls[0];
+    expect((options as { detail: string }).detail).toContain(
+      'Instances made on the newer version keep it as their class',
+    );
+  });
+
   it('names every class when a whole subtree drifted, not just a count', () => {
     vi.mocked(captureClassSlots).mockReturnValue([bound('9'), bound('9')]);
     vi.mocked(vscode.window.showWarningMessage).mockResolvedValue(undefined);

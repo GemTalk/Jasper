@@ -39,6 +39,8 @@ export interface ClassEditRecording {
   /** Record the edit, reading back what it left. Answers the stored entry, or `undefined`
    *  when nothing was recorded, so the caller can offer Revert on its own notice. */
   commit(label: string): UndoEntry | undefined;
+  /** Record nothing, and release every earlier version the capture and the edit held. */
+  abandon(): void;
 }
 
 function same(a: ClassSlotState, b: ClassSlotState): boolean {
@@ -97,6 +99,7 @@ export function beginClassEdit(
   return {
     before,
     stashPrefix,
+    abandon,
     include(extra) {
       adoptStashKeys(
         session.id,

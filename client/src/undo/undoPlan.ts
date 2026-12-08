@@ -66,7 +66,7 @@ export interface UndoPlan {
   verb: 'Undo' | 'Revert';
   /** The recorded label, already dictionary-qualified by whoever recorded it. */
   label: string;
-  /** What this reversal leaves behind or cannot put back. Shown above the rows. */
+  /** What this reversal discards or cannot put back. Shown above the rows. */
   note?: string;
   rows: UndoPlanRow[];
 }
@@ -162,14 +162,15 @@ function classRevertDiff(defs: ClassDefinitionPair | undefined): {
 
 function planClassEdit(e: ClassEditUndoEntry, d?: DictNameLookup, live: LiveState = {}): UndoPlan {
   // A class edit is a REVERT and is named as such: GemStone re-versions a class rather than
-  // rolling it back, so binding the earlier version leaves anything written since behind.
-  const leavesBehind = e.slots.some((_, i) => e.before[i]?.bound === true && e.after[i]?.bound);
+  // rolling it back, and the newer version leaves the class history with anything written on it.
+  const removesNewer = e.slots.some((_, i) => e.before[i]?.bound === true && e.after[i]?.bound);
   return {
     verb: undoVerb(e),
     label: e.label,
-    note: leavesBehind
+    note: removesNewer
       ? 'Binds the earlier version of the class again and removes the newer one from the ' +
-        'class history, so anything written on the newer version since goes with it.'
+        'class history, so anything written on the newer version since goes with it. ' +
+        'Instances made on the newer version keep it as their class, outside the class history.'
       : undefined,
     rows: e.slots
       .map((slot, i) => {

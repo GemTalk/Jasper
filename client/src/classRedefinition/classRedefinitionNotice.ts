@@ -1,8 +1,8 @@
-import type { ClassRedefinition, MethodNotCopied } from './queries/redefineClass';
+import type { ClassRedefinition, MethodNotCopied } from '../queries/redefineClass';
 
 /** How many names a notice lists before it says "and N more". */
 const MAX_LISTED = 8;
-/** Fewer for methods, which carry their compiler error; Show Methods lists them all. */
+/** Fewer for methods, which carry their compiler error; Show Details lists them all. */
 const MAX_METHODS_LISTED = 3;
 
 export interface RedefinitionNotice {
