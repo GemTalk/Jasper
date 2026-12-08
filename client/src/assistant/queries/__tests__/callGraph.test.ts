@@ -59,6 +59,22 @@ describe('naming a method in a call graph', () => {
     });
   });
 
+  it("reads a method written Pharo's way, its selector as a Symbol", () => {
+    expect(parseMethodRef('Order>>#priceWith:')).toEqual({
+      className: 'Order',
+      classSide: false,
+      selector: 'priceWith:',
+    });
+  });
+
+  it('reads a selector holding ">>" by its first ">>"', () => {
+    expect(parseMethodRef('Integer>>>>')).toEqual({
+      className: 'Integer',
+      classSide: false,
+      selector: '>>',
+    });
+  });
+
   it('refuses text that does not name a method', () => {
     expect(parseMethodRef('Order priceWith:')).toBeUndefined();
     expect(parseMethodRef('>>new')).toBeUndefined();

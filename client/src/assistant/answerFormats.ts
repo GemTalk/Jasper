@@ -947,7 +947,7 @@ export function answerText(data: AnswerData): string {
       const g = data.methods[t.at];
       const unfound = t.call && !t.call.found ? " (not found in its caller's code)" : '';
       const text = t.again
-        ? `${methodName(g.method)} (see above)`
+        ? `${methodName(g.method)} (see above)${unfound}`
         : withNote(methodName(g.method), g.note) + unfound;
       lines.push(`${'   '.repeat(t.depth)}- ${text}`);
     }

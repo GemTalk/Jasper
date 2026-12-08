@@ -930,7 +930,8 @@
       var calls = chart.calls;
       var layout = graphLayout(nodes.length, calls);
       var parts = nodes.map(function (n) {
-        var cut = n.name.lastIndexOf('>>');
+        // The first `>>`: a selector may hold one (`Behavior>>>>`, `Number>>>=`), a class never.
+        var cut = n.name.indexOf('>>');
         return { cls: n.name.slice(0, cut), sel: n.name.slice(cut + 2) };
       });
       var boxW = parts.map(function (p) {
@@ -939,7 +940,15 @@
       var anyBack = layout.back.some(function (b) {
         return b;
       });
-      var loop = anyBack ? 44 : 0;
+      // Each call back gets its own lane round the outside and its own line in the gaps, so two
+      // of them never share a line and leave the reader guessing which goes where.
+      var LANE = 8;
+      var lanes = [];
+      var laneCount = 0;
+      calls.forEach(function (call, k) {
+        if (layout.back[k] && call.from !== call.to) lanes[k] = laneCount++;
+      });
+      var loop = anyBack ? 44 + LANE * Math.max(0, laneCount - 1) : 0;
       var acrossFit = placeGraph(layout, boxW, true);
       var downFit = placeGraph(layout, boxW, false);
       var across =
@@ -951,7 +960,7 @@
       var plotTop = 72 + (across ? 0 : 6);
       // Across, a call back runs into the first layer from the left and out of the last to the
       // right, and a call to itself loops past its box: room on both sides for them.
-      var left = across && anyBack ? 18 : 0;
+      var left = across && anyBack ? 32 : 0;
       var spots = fit.spots.map(function (p) {
         return { x: p.x + left, y: p.y + plotTop, w: p.w, h: p.h };
       });
@@ -960,7 +969,7 @@
       });
       var width = Math.max(c.width, fit.width + (across ? left + (anyBack ? 30 : 0) : loop) + 4);
       // A call back from the last layer runs through the gap past it: room for that too.
-      var plotBottom = plotTop + fit.height + (across ? loop : anyBack ? 20 : 0);
+      var plotBottom = plotTop + fit.height + (across ? loop : anyBack ? 32 : 0);
 
       var svg = el('svg', {
         xmlns: NS,
@@ -1080,28 +1089,31 @@
         if (layout.back[k]) {
           var from = bands[layout.layer[call.from]];
           var to = bands[layout.layer[call.to]];
+          var lane = lanes[k];
+          var gap = 10 + 6 * (lane % 4);
           if (across) {
-            var low = plotTop + fit.height + 30;
+            var low = plotTop + fit.height + 30 + LANE * lane;
             var ay = a.y + a.h * 0.75;
             var by = b.y + b.h * 0.75;
             return corners([
               [a.x + a.w, ay],
-              [from.hi + 14, ay],
-              [from.hi + 14, low],
-              [to.lo - 14, low],
-              [to.lo - 14, by],
+              [from.hi + gap, ay],
+              [from.hi + gap, low],
+              [to.lo - gap, low],
+              [to.lo - gap, by],
               [b.x, by],
             ]);
           }
-          var right = fit.width + 30;
-          var ax = a.x + a.w * 0.75;
-          var bx = b.x + b.w * 0.75;
+          // Left of the three-quarter mark, clear of a call to itself at the box's corner.
+          var right = fit.width + 30 + LANE * lane;
+          var ax = a.x + a.w * 0.65;
+          var bx = b.x + b.w * 0.65;
           return corners([
             [ax, a.y + a.h],
-            [ax, from.hi + plotTop + 14],
-            [right, from.hi + plotTop + 14],
-            [right, to.lo + plotTop - 14],
-            [bx, to.lo + plotTop - 14],
+            [ax, from.hi + plotTop + gap],
+            [right, from.hi + plotTop + gap],
+            [right, to.lo + plotTop - gap],
+            [bx, to.lo + plotTop - gap],
             [bx, b.y],
           ]);
         }

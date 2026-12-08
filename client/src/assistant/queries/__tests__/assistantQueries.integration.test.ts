@@ -224,6 +224,31 @@ describe("the assistant's queries (integration)", () => {
     expect(unknown).toEqual([`${CLS}>>noSuchMethod`]);
   });
 
+  it('finds the sends the compiler treats specially, sends in blocks and to super', () => {
+    defineFixture();
+    const session = testActiveSession(gci, handle);
+    const sources = [
+      'add: x\n\t^x + 1',
+      'test: x\n\t^x ifTrue: [1]',
+      'loop\n\t[false] whileTrue: [nil]',
+      'each: c\n\t^c do: [:e | e printString]',
+      'reset\n\tsuper initialize',
+      'computed: x\n\t^x perform: (#print , #String) asSymbol',
+    ];
+    for (const source of sources) q.compileMethod(session, CLS, false, 'probe', source);
+
+    const { graph } = callGraphFromCalls(execute, [
+      { caller: `${CLS}>>add:`, callee: 'SmallInteger>>+' },
+      { caller: `${CLS}>>test:`, callee: 'Boolean>>ifTrue:' },
+      { caller: `${CLS}>>loop`, callee: 'ExecBlock>>whileTrue:' },
+      { caller: `${CLS}>>each:`, callee: 'Object>>printString' },
+      { caller: `${CLS}>>reset`, callee: 'Object>>initialize' },
+      { caller: `${CLS}>>computed:`, callee: 'Object>>printString' },
+    ]);
+
+    expect(graph.calls.map((c) => c.found)).toEqual([true, true, true, true, true, false]);
+  });
+
   it('reads what a proposed change would replace: a method, a missing one, and a definition', () => {
     defineFixture();
 

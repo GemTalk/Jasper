@@ -811,6 +811,17 @@ describe('a call graph', () => {
     ]);
   });
 
+  it('says a call was not found in the code where its method is met again too', () => {
+    const calls = graph.kind === 'callGraph' ? graph.calls : [];
+
+    const text = answerText({
+      ...graph,
+      calls: calls.map((c) => ({ ...c, found: c.from !== 0 || c.to !== 2 })),
+    });
+
+    expect(text).toContain("   - `Money>>*` (see above) (not found in its caller's code)");
+  });
+
   it('offers its methods, with their notes, to the other formats', () => {
     const { methods: found, notes } = answerMethods(graph);
 

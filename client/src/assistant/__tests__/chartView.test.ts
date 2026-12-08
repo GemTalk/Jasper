@@ -1026,6 +1026,49 @@ describe('a call graph in its own tab', () => {
     expect(xs.filter((x) => x < 0 || x > width)).toEqual([]);
   });
 
+  it('names a method whose selector holds a ">" by its class and its whole selector', () => {
+    mount({
+      ...graph,
+      nodes: [m('Behavior', '>>'), m('Number', '>=')],
+      calls: [{ from: 0, to: 1, found: true }],
+    });
+
+    const boxes = [...document.querySelectorAll('#plot [data-node]')];
+
+    expect(boxes.map((b) => [...b.querySelectorAll('text')].map((t) => t.textContent))).toEqual([
+      ['Behavior', '>>'],
+      ['Number', '>='],
+    ]);
+  });
+
+  it('runs each call back round the outside on a line of its own, in either layout', () => {
+    mount({
+      ...graph,
+      nodes: [...graph.nodes, m('Order', 'reset')],
+      calls: [
+        { from: 0, to: 1, found: true },
+        { from: 1, to: 2, found: true },
+        { from: 2, to: 3, found: true },
+        { from: 3, to: 1, found: true },
+        { from: 2, to: 0, found: true },
+      ],
+    });
+    const lanes = (dir: 'across' | 'down') => {
+      document.querySelector<HTMLButtonElement>(`[data-graphdir="${dir}"]`)!.click();
+      return [3, 4].map((k) => {
+        const d = document.querySelector(`#plot [data-call="${k}"] path`)!.getAttribute('d')!;
+        const points = [...d.matchAll(/(-?[\d.]+),(-?[\d.]+)/g)];
+        return Math.max(...points.map((p) => Number(p[dir === 'across' ? 2 : 1])));
+      });
+    };
+
+    const across = lanes('across');
+    const down = lanes('down');
+
+    expect(new Set(across).size).toBe(2);
+    expect(new Set(down).size).toBe(2);
+  });
+
   it('scrolls within the tab, so its sideways scroll bar is never below the fold', () => {
     const filled = document.documentElement.classList.contains('fill-tab');
     mount(methods);

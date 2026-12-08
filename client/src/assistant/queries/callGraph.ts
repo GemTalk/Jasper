@@ -39,10 +39,10 @@ export interface CallGraph {
   calls: GraphCall[];
 }
 
-/** `Class>>selector` or `Class class>>selector`, as the assistant writes a method (backticks and
- *  spaces around `>>` allowed); undefined for anything else. */
+/** `Class>>selector` or `Class class>>selector`, as the assistant writes a method (backticks,
+ *  spaces around `>>` and Pharo's `>>#selector` allowed); undefined for anything else. */
 export function parseMethodRef(text: string): MethodRef | undefined {
-  const m = /^`?\s*([A-Za-z_][A-Za-z0-9_]*)(\s+class)?\s*>>\s*(\S+?)\s*`?$/.exec(text.trim());
+  const m = /^`?\s*([A-Za-z_][A-Za-z0-9_]*)(\s+class)?\s*>>\s*#?(\S+?)\s*`?$/.exec(text.trim());
   return m ? { className: m[1], classSide: !!m[2], selector: m[3] } : undefined;
 }
 
