@@ -29,6 +29,18 @@ The harness wraps each test in a transaction it always aborts, and arms GemStone
 
 They are part of `npm test`. This is deliberate and has a consequence worth internalizing: **`npm test` fails, rather than skips, when no stone is reachable.** Provision one with `npm run test:server:start`.
 
+### Sharing the stone: the session gate
+
+Integration files run in parallel, but the test stone takes only 10 sessions at once. So before a file logs in, it books the sessions it will use from the **session gate**, and waits its turn while the stone is full. The gate runs once per test run (the `gci` suite has none) and watches the stone through a session of its own. To know whose sessions are whose, it must hear of every login a test makes; a login it can't account for fails the file, or the run.
+
+What that means when you write an integration test:
+
+- A suite that has more than one session logged in at once says how many: `useIntegrationTest(callback, { sessions: 2 })`.
+- Logins through the GCI library are reported for you. A gem the test forks, or ends some way other than a logout, has to be reported by hand.
+- A file waits at most `sessionGateWaitLimitMs` (60 s, in `client/vitest.config.ts`) for its sessions, then fails. The harness's `beforeAll` timeout follows it, so change it only there.
+
+The full contract and every message the gate fails with are in [the harness reference](../reference/integration-test-harness.md#the-session-gate).
+
 CI runs this tier the widest: a matrix over every GemStone release in `client/.gemstone-integration-releases.json`, and within each cell, twice — once against a bare stone, once after installing the Jasper Server Plugin.
 
 The convention is to name the file `*.integration.test.ts` and co-locate it in the `__tests__/` dir next to the code it exercises. Both halves are load-bearing:
