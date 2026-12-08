@@ -497,6 +497,23 @@ describe('the GemStone folder on Windows', () => {
     expect(storage.getNativeRootPath()).toBe(`${os.homedir()}/Documents/GemStone`);
   });
 
+  // The folder comes from settings, which a workspace can supply: a name the shell
+  // would act on inside double quotes must reach WSL as plain text.
+  it('passes a folder name with shell characters in it to WSL as plain text', () => {
+    onWindows();
+    __setConfig('gemstone', 'rootPath', '~/gs "$(touch pwned)" `id`');
+    vi.mocked(wslExecSync).mockReturnValue('');
+    const storage = new SysadminStorage();
+
+    storage.getExtractedVersionInfos(true);
+    storage.getDownloadedFiles();
+
+    const quoted = '\'/home/ann/gs "$(touch pwned)" `id`\'';
+    const finds = vi.mocked(wslExecSync).mock.calls.map(([cmd]) => cmd);
+    expect(finds).toHaveLength(2);
+    for (const cmd of finds) expect(cmd).toMatch(new RegExp(`^find ${escapeRegExp(quoted)} `));
+  });
+
   it('leaves a missing WSL to its own message rather than blaming the folder', () => {
     onWindows();
     __setConfig('gemstone', 'rootPath', '~/Documents/GemStone');
@@ -583,3 +600,7 @@ describe('the GemStone folder on Linux and macOS', () => {
     expect(fs.statSync(path.join(root, 'locks')).isDirectory()).toBe(true);
   });
 });
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}

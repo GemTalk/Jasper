@@ -8,6 +8,7 @@ import { SysadminStorage, ExtractedVersionInfo, RootPathError } from '../sysadmi
 import { GemStoneVersion } from '../sysadminTypes';
 import { appendSysadmin } from '../sysadminChannel';
 import { needsWsl, wslSpawn, wslExecSync } from '../wslBridge';
+import { shellQuote } from '../shellQuote';
 import { wslExistsSync } from '../wslFs';
 import { bundledWindowsClientVersions, bundledGciArchSupported } from '../bundledGci';
 import { compareGemStoneVersions, isComparableGemStoneVersion } from '../gemStoneVersion';
@@ -1059,7 +1060,7 @@ export class VersionManager {
     if (needsWsl()) {
       const wslFilePath = `${this.storage.getWslRootPath()}/${version.fileName}`;
       try {
-        wslExecSync(`rm -f "${wslFilePath}"`);
+        wslExecSync(`rm -f ${shellQuote(wslFilePath)}`);
         appendSysadmin(`Deleted download: ${version.fileName}`);
       } catch {
         /* file may not exist */
@@ -1081,7 +1082,7 @@ export class VersionManager {
       if (this.storage.isLocalVersion(version.version)) {
         if (needsWsl()) {
           const wslPath = this.storage.getWslGemstonePath(version.version);
-          if (wslPath) wslExecSync(`rm -f "${wslPath}"`);
+          if (wslPath) wslExecSync(`rm -f ${shellQuote(wslPath)}`);
         } else {
           fs.unlinkSync(gsPath);
         }
@@ -1092,11 +1093,11 @@ export class VersionManager {
       if (needsWsl()) {
         const wslPath = this.storage.getWslGemstonePath(version.version);
         if (wslPath) {
-          wslExecSync(`chmod -R u+w "${wslPath}" && rm -rf "${wslPath}"`);
+          wslExecSync(`chmod -R u+w ${shellQuote(wslPath)} && rm -rf ${shellQuote(wslPath)}`);
         }
       } else {
         // Make writable first (GemStone sets some files read-only)
-        execSync(`chmod -R u+w "${gsPath}"`);
+        execSync(`chmod -R u+w ${shellQuote(gsPath)}`);
         fs.rmSync(gsPath, { recursive: true });
       }
       this.storage.invalidateExtractedCache();

@@ -277,7 +277,7 @@ export class ProcessManager {
   private readGslist(gsPath: string, globalDir: string): GemStoneProcess[] | undefined {
     try {
       const env = this.versionEnvironment(gsPath, globalDir);
-      return parseGslist(wslExecSync(`"${gsPath}/bin/gslist" -cvl`, env));
+      return parseGslist(wslExecSync(`${shellQuote(`${gsPath}/bin/gslist`)} -cvl`, env));
     } catch (e) {
       return saysNoServers(e) ? [] : undefined;
     }
@@ -544,7 +544,7 @@ export class ProcessManager {
    *  Callers must inspect safety first; this method does not re-check. */
   deleteStaleLock(lockPath: string): boolean {
     try {
-      wslExecSync(`rm -f "${lockPath.replace(/"/g, '\\"')}"`);
+      wslExecSync(`rm -f ${shellQuote(lockPath)}`);
       return true;
     } catch {
       return false;
@@ -863,7 +863,7 @@ export class ProcessManager {
       if (gsPath) {
         const gslistPath = `${gsPath}/bin/gslist`;
         try {
-          wslExecSync(`test -x "${gslistPath}"`);
+          wslExecSync(`test -x ${shellQuote(gslistPath)}`);
           return gslistPath;
         } catch {
           continue;

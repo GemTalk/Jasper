@@ -458,7 +458,7 @@ export class SysadminStorage {
         // %y = type char (d=dir, l=symlink, f=file); %f = basename.
         // One wsl.exe call returns everything we need.
         const out = wslExecSync(
-          `find "${root}" -maxdepth 1 -mindepth 1 -name '${pattern}' -printf '%y\\t%f\\n' 2>/dev/null || true`,
+          `find ${shellQuote(root)} -maxdepth 1 -mindepth 1 -name '${pattern}' -printf '%y\\t%f\\n' 2>/dev/null || true`,
         );
         return parseExtractedRows(out, prefix, suffix);
       } catch {
@@ -687,7 +687,7 @@ export class SysadminStorage {
         // Single `find ... -printf '%s\t%f\n'` replaces one wsl.exe spawn
         // per zip (existsSync + isFile + fileSize each).
         const out = wslExecSync(
-          `find "${root}" -maxdepth 1 -type f -name '${pattern}' -printf '%s\\t%f\\n' 2>/dev/null || true`,
+          `find ${shellQuote(root)} -maxdepth 1 -type f -name '${pattern}' -printf '%s\\t%f\\n' 2>/dev/null || true`,
         );
         for (const line of out.split('\n')) {
           const trimmed = line.replace(/\r$/, '').trim();
