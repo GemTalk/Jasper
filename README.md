@@ -35,6 +35,8 @@ The **GemStone Version** dropdown lists every version Jasper supports. Pick the 
 - **On Windows** this is GemTalk's Windows client distribution.
 - **On macOS and Linux** it is GemTalk's `GemStoneClientLibs` package, published for GemStone 3.7.0 and later. It unpacks into its own `GemStoneClientLibs<version>-<platform>` folder, so it and a full install of the same version can sit side by side, and removing either leaves the other. For an older version, install the full version with **Install Version…**; Jasper finds its library on its own.
 
+These files go in the folder the `gemstone.rootPath` setting names, `~/Documents/GemStone` unless you change it. It is a folder on the computer running VS Code, never one on the server. On Windows the same folder also serves any local databases run in WSL; see [The GemStone folder](docs/windows-wsl.md#the-gemstone-folder-gemstonerootpath) for how the setting is read there.
+
 You can also point Jasper at a library you already have, with the `gemstone.gciLibraries` setting.
 
 **VS Code Remote-SSH isn't supported.** Run VS Code on your own machine and reach the stone on the other machine with a login, as above. A Remote-SSH window installs and runs Jasper on the remote machine instead, which is slow to set up and isn't tested.
@@ -620,7 +622,7 @@ The Smalltalk formatter has eleven knobs under `gemstoneSmalltalk.formatter.*` (
 
 | Setting                                | Default                | Description                                                                                                                                                                                        |
 | -------------------------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gemstone.rootPath`                    | `~/Documents/GemStone` | Root directory for GemStone installations and databases                                                                                                                                            |
+| `gemstone.rootPath`                    | `~/Documents/GemStone` | Folder on this computer: not on the server, and on Windows not inside WSL. Holds GemStone installations, databases and the files a login downloads; left empty, it means the default               |
 | `gemstone.gciLibraries`                | `{}`                   | Map of GemStone versions to GCI library paths                                                                                                                                                      |
 | `gemstone.mirrorFolder`                | `""`                   | Folder for the class mirror; empty uses Jasper's private storage                                                                                                                                   |
 | `gemstone.classSync.readOnlyMirror`    | true                   | Write exported `.gs` mirror files as read-only; turn off to speed up syncing on slow or network filesystems                                                                                        |

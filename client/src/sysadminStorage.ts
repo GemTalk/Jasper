@@ -3,9 +3,12 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { DatabaseYaml, GemStoneDatabase } from './sysadminTypes';
-import { needsWsl, getWslInfo, wslPathToWindows, wslExecSync } from './wslBridge';
+import { needsWsl, getWslInfo, wslDriveRoot, wslPathToWindows, wslExecSync } from './wslBridge';
 import { appendSysadmin } from './sysadminChannel';
+import { shellQuote } from './shellQuote';
 import {
+  isWslUncPath,
+  toWslPath,
   wslExistsSync,
   wslIsDirectory,
   wslIsSymlink,
@@ -33,6 +36,116 @@ function parseExtractedRows(out: string, prefix: string, suffix: string): Extrac
   }
   result.sort((a, b) => b.version.localeCompare(a.version, undefined, { numeric: true }));
   return result;
+}
+
+/**
+ * The folder `gemstone.rootPath` names cannot be used. The message names the
+ * setting, so the user knows what to change, and callers that show it offer
+ * to choose another folder.
+ */
+export class RootPathError extends Error {
+  constructor(
+    readonly folder: string,
+    reason: string,
+  ) {
+    super(
+      `Jasper can't use the GemStone folder ${folder}, set in gemstone.rootPath: ${reason}. ` +
+        'Choose a folder on this computer that you can write to, then try again.',
+    );
+    this.name = 'RootPathError';
+  }
+}
+
+const CANNOT_WRITE = 'you have no permission to write into it';
+const NOT_FULL_PATH = 'it is not a full path; start it with ~ or /, or a drive letter on Windows';
+const ON_NETWORK_SHARE =
+  'it is a network share, and WSL, where GemStone runs, cannot reach one; choose a folder on a drive of this computer';
+const driveNotInWsl = (drive: string) =>
+  `WSL, where GemStone runs, cannot see drive ${drive.toUpperCase()}:, and it never sees a mapped network drive`;
+/** The exit status the folder check gives when WSL has no mount for the drive. */
+const NO_DRIVE_IN_WSL = 21;
+
+/** Used when the setting is missing, and when it is set but empty. */
+export const DEFAULT_ROOT_PATH = '~/Documents/GemStone';
+
+/** `C:\\…`, `C:/…` or `\\\\server\\…`: a path Windows names, not WSL. */
+function isWindowsStylePath(p: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\');
+}
+
+/**
+ * Create `dir` if it is missing, and check it is a folder Jasper can write to.
+ * A relative path is refused rather than resolved against whatever folder VS
+ * Code happened to start in.
+ */
+function ensureWritableFolder(dir: string): void {
+  if (!path.isAbsolute(dir) && !isWindowsStylePath(dir)) {
+    throw new RootPathError(dir, NOT_FULL_PATH);
+  }
+  let stat: fs.Stats | undefined;
+  try {
+    stat = fs.statSync(dir);
+  } catch {
+    // Missing, or a link to something missing: told apart below.
+  }
+  if (!stat && isLink(dir))
+    throw new RootPathError(dir, "it is a link to a folder that isn't there");
+  if (stat && !stat.isDirectory()) throw new RootPathError(dir, 'it is a file, not a folder');
+  try {
+    if (!stat) makeFolders(dir);
+    // A real write, not fs.accessSync: on Windows that ignores a folder's ACL.
+    fs.rmdirSync(fs.mkdtempSync(path.join(dir, '.jasper-write-check-')));
+  } catch (e) {
+    throw new RootPathError(dir, folderFailure(e, stat !== undefined));
+  }
+}
+
+function isLink(p: string): boolean {
+  try {
+    return fs.lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Create `dir` and any missing folders above it, one level at a time.
+ * `fs.mkdirSync(..., { recursive: true })` never returns for some paths it
+ * cannot create (measured: anywhere under /proc on Linux), which would hang
+ * the extension host.
+ */
+function makeFolders(dir: string): void {
+  const missing: string[] = [];
+  let p = dir;
+  while (!fs.existsSync(p)) {
+    missing.push(p);
+    const parent = path.dirname(p);
+    if (parent === p) throw Object.assign(new Error(`no such drive: ${p}`), { code: 'ENOENT' });
+    p = parent;
+  }
+  if (!fs.statSync(p).isDirectory()) {
+    throw Object.assign(new Error(`not a directory: ${p}`), { code: 'ENOTDIR' });
+  }
+  for (const folder of missing.reverse()) fs.mkdirSync(folder);
+}
+
+/** Why creating or writing into the folder failed, in words rather than an errno. */
+function folderFailure(e: unknown, existed: boolean): string {
+  switch ((e as NodeJS.ErrnoException).code) {
+    case 'EACCES':
+    case 'EPERM':
+      return existed ? CANNOT_WRITE : 'you have no permission to create it';
+    case 'ENOTDIR':
+      return 'part of the path is a file, not a folder';
+    case 'ENOENT':
+      return 'the drive or a folder above it is not there';
+    case 'EROFS':
+      return 'it is on a read-only disk';
+    case 'ENOSPC':
+      return 'the disk is full';
+    default:
+      return e instanceof Error ? e.message : String(e);
+  }
 }
 
 export class SysadminStorage {
@@ -94,11 +207,13 @@ export class SysadminStorage {
   }
 
   getRootPath(): string {
-    const config = vscode.workspace.getConfiguration('gemstone');
-    const raw = config.get<string>('rootPath', '~/Documents/GemStone');
+    const raw = this.rootPathSetting();
     if (needsWsl()) {
-      const wslHome = getWslInfo().homeDir || '/root';
-      return wslPathToWindows(raw.replace(/^~/, wslHome));
+      if (isWslUncPath(raw)) return raw;
+      // A drive folder too goes through its WSL mount: the database and process
+      // code converts back to Linux paths with windowsPathToWsl, which reads only
+      // \\wsl$ paths.
+      return wslPathToWindows(this.getWslRootPath());
     }
     return raw.replace(/^~/, os.homedir());
   }
@@ -106,29 +221,63 @@ export class SysadminStorage {
   /** Get the root path as a WSL Linux path (for use in WSL commands) */
   getWslRootPath(): string {
     if (!needsWsl()) return this.getRootPath();
-    const config = vscode.workspace.getConfiguration('gemstone');
-    const raw = config.get<string>('rootPath', '~/Documents/GemStone');
     const wslHome = getWslInfo().homeDir || '/root';
-    return raw.replace(/^~/, wslHome);
+    return toWslPath(this.rootPathSetting().replace(/^~/, wslHome));
   }
 
+  private rootPathSetting(): string {
+    return this.rootPathSettingIsEmpty() ? DEFAULT_ROOT_PATH : this.rawRootPathSetting();
+  }
+
+  /** Clearing the box in Settings stores an empty value, not the default. */
+  rootPathSettingIsEmpty(): boolean {
+    const value: unknown = this.rawRootPathSetting();
+    return typeof value !== 'string' || value.trim() === '';
+  }
+
+  private rawRootPathSetting(): string {
+    return vscode.workspace.getConfiguration('gemstone').get<string>('rootPath', DEFAULT_ROOT_PATH);
+  }
+
+  /**
+   * Make sure the root folder is there and can be written to, or throw a
+   * {@link RootPathError} naming the setting. Without the write check an
+   * unwritable folder only fails once a download is already under way.
+   */
   ensureRootPath(): void {
     if (needsWsl()) {
-      // On Windows with WSL, the root path is a \\wsl$\... UNC path. VS Code's
-      // UNC enforcement can block fs.mkdirSync even when the host is in
-      // security.allowedUNCHosts, so create the directory via WSL directly.
-      const wslRoot = this.getWslRootPath();
-      wslExecSync(`mkdir -p "${wslRoot}" "${wslRoot}/locks"`);
+      // Named as the user wrote it: the \\wsl$ form of C:\gs would only puzzle them.
+      const setting = this.rootPathSetting();
+      if (setting.startsWith('\\\\') && !isWslUncPath(setting)) {
+        throw new RootPathError(setting, ON_NETWORK_SHARE);
+      }
+      if (!this.getWslRootPath().startsWith('/')) throw new RootPathError(setting, NOT_FULL_PATH);
+      // Without this, mkdir -p makes /mnt/z on WSL's own disk for a drive WSL can't see;
+      // an empty /mnt/z can be there unmounted, so the mount list is what's asked.
+      const drive = /^([A-Za-z]):/.exec(setting)?.[1];
+      const driveCheck = drive
+        ? `{ grep -qs ${shellQuote(` ${wslDriveRoot()}${drive.toLowerCase()} `)} /proc/mounts || exit ${NO_DRIVE_IN_WSL}; } && `
+        : '';
+      // Through WSL, so the UNC allowlist plays no part.
+      const wslRoot = shellQuote(this.getWslRootPath());
+      try {
+        wslExecSync(
+          `${driveCheck}mkdir -p ${wslRoot} ${wslRoot}/locks && ` +
+            `{ test -w ${wslRoot} || { echo "${CANNOT_WRITE}" >&2; exit 1; }; }`,
+        );
+      } catch (e) {
+        // WSL itself missing is not the folder's fault.
+        if (!(e instanceof Error) || !('status' in e)) throw e;
+        if (drive && e.status === NO_DRIVE_IN_WSL)
+          throw new RootPathError(setting, driveNotInWsl(drive));
+        const stderr = String((e as { stderr?: unknown }).stderr ?? '').trim();
+        throw new RootPathError(setting, stderr || e.message);
+      }
       return;
     }
     const rootPath = this.getRootPath();
-    if (!fs.existsSync(rootPath)) {
-      fs.mkdirSync(rootPath, { recursive: true });
-    }
-    const locksDir = path.join(rootPath, 'locks');
-    if (!fs.existsSync(locksDir)) {
-      fs.mkdirSync(locksDir, { recursive: true });
-    }
+    ensureWritableFolder(rootPath);
+    ensureWritableFolder(path.join(rootPath, 'locks'));
   }
 
   /** Returns the platform key for downloads, e.g. "arm64.Darwin" */
@@ -380,17 +529,24 @@ export class SysadminStorage {
 
   /** Root path resolved via native os.homedir() (no WSL translation) */
   getNativeRootPath(): string {
-    const config = vscode.workspace.getConfiguration('gemstone');
-    const raw = config.get<string>('rootPath', '~/Documents/GemStone');
-    return raw.replace(/^~/, os.homedir());
+    return this.rootPathSetting().replace(/^~/, os.homedir());
   }
 
-  /** Ensure the native root directory exists (for Windows client downloads) */
+  /**
+   * Make sure the folder the login files go in is there and can be written to,
+   * or throw a {@link RootPathError}. On Windows those files are a Windows DLL,
+   * so a folder inside WSL is refused before anything is downloaded.
+   */
   ensureNativeRootPath(): void {
     const rootPath = this.getNativeRootPath();
-    if (!fs.existsSync(rootPath)) {
-      fs.mkdirSync(rootPath, { recursive: true });
+    if (process.platform === 'win32' && isWslUncPath(rootPath)) {
+      throw new RootPathError(
+        rootPath,
+        'it is inside WSL, and the files a login needs on Windows must go in a Windows ' +
+          'folder, such as C:\\Users\\<you>\\Documents\\GemStone',
+      );
     }
+    ensureWritableFolder(rootPath);
   }
 
   private static readonly WIN_CLIENT_SUFFIX = '-x86.Windows_NT';

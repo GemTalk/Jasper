@@ -4,6 +4,10 @@ All notable changes to the **GemStone Smalltalk** extension will be documented i
 
 ## [Unreleased]
 
+### Fixed
+
+- **A GemStone folder Jasper can't use now says so, and which setting to change.** Downloading the files a login needs, or installing a version, into the folder `gemstone.rootPath` names used to fail with a bare system error such as _UNC host 'wsl$' access is not allowed_ or _EACCES: permission denied_, which never said where the folder came from. In a folder you can't write to, or where the setting names a file, the download never ended at all: the notification kept spinning and no error came. Each case now stops at once with a message naming the folder, the setting and the reason, and a **Choose Folder…** button. A relative path is refused, rather than resolved against whatever folder VS Code started in. On Windows, a folder inside WSL is refused for the login files, which must go in a Windows folder; databases and versions now work with a `C:\…` folder (through WSL's `/mnt/c`, or wherever `/etc/wsl.conf` mounts drives) or a `\\wsl$\…` folder chosen from Windows, which used to send them to a path that didn't exist. A network share, or a drive WSL can't see such as a mapped network drive, is refused with a message saying so, rather than a folder being made on WSL's own disk. An empty setting now means the default `~/Documents/GemStone`, and the **Databases & Versions** panel says it does. The panel shows a `C:\…` folder as you typed it, with its path in WSL beside it, rather than as `\\wsl$\…\mnt\c\…`. A download whose connection drops, or that gets nothing for 60 seconds, now stops, removes the partial file and says to try again, where it used to wait forever. The setting's description now opens by saying the folder is on this computer: not on the server you log in to, and on Windows not inside WSL. ([#1047](https://github.com/GemTalk/Jasper/issues/1047))
+
 ## [1.21.0] - 2026-12-04
 
 ### Added

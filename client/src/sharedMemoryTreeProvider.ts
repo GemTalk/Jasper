@@ -507,7 +507,7 @@ export class OsConfigTreeProvider implements vscode.TreeDataProvider<OsConfigNod
 
   /**
    * Open a terminal ready to run a bash setup script with sudo. On Windows
-   * the terminal is a WSL shell so the script (delivered as /mnt/<drive>/...)
+   * the terminal is a WSL shell so the script (delivered through its drive mount)
    * executes inside the Linux distro GemStone actually runs under.
    */
   private createSetupTerminal(name: string, scriptPath: string): vscode.Terminal {

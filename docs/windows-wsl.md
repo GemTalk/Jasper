@@ -16,6 +16,26 @@ Without WSL, the Databases & Versions panel remains usable (its Versions list ho
 
 On a machine without WSL, Jasper never opens WSL's "Press any key to install" window. Windows keeps a `wsl.exe` launcher in System32 even when WSL is missing, and most commands sent to it open that window, so the only one Jasper runs before it knows WSL is there is `wsl --status`, which doesn't. On Windows 10 builds older than Windows 11, where `--status` may not exist, Jasper looks for the WSL engine's files instead. If you install WSL and a distribution later, press Refresh in the Databases & Versions panel and Jasper picks them up. You don't need to reload.
 
+## The GemStone folder (`gemstone.rootPath`)
+
+The `gemstone.rootPath` setting names a folder on the computer running VS Code, never one on the server you log in to. It holds two things:
+
+1. **The files a login downloads**, the Windows client distribution above. Every user needs these, with or without WSL.
+2. **Installed GemStone versions and local databases**, which run inside WSL. Only full server management (below) uses these.
+
+On Linux and macOS both live in the same folder on the same disk. On Windows they live on two sides, Windows and WSL, so the same setting is read two ways:
+
+| The setting is                                          | Login files go in                         | Versions and databases go in                            |
+| ------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------- |
+| empty, or the default `~/Documents/GemStone`            | `Documents\GemStone` in your Windows home | `~/Documents/GemStone` in your WSL home                 |
+| a Windows folder, such as `C:\GemStone`                 | that folder                               | the same folder, which WSL reaches as `/mnt/c/GemStone` |
+| a WSL folder, such as `\\wsl$\Ubuntu\home\you\GemStone` | refused: they must be in a Windows folder | that folder, as `/home/you/GemStone`                    |
+| a network share or a mapped network drive               | that folder                               | refused: WSL can't reach it                             |
+
+A Windows folder is the one choice that serves both sides. Jasper asks WSL where it mounts Windows drives, so a drive folder still works if `/etc/wsl.conf` moves the mounts away from `/mnt`. Clearing the setting goes back to the default folder. The versions and databases in the folder you had before stay on disk, but the panel stops listing them until you set the folder back.
+
+When the folder can't be used (Windows or WSL won't let Jasper write there, a part of the path is a file, the drive is missing), Jasper says which folder, names the setting and gives the reason, with a **Choose Folder…** button, before downloading anything.
+
 ## Windows with WSL — Full server management
 
 With WSL installed and a Linux distribution configured, Jasper can manage GemStone servers running inside WSL while the VS Code extension runs natively on Windows. The GemStone server distribution is downloaded and extracted inside WSL, while the Windows client distribution provides the native DLL for VS Code to communicate with the server.

@@ -54,6 +54,7 @@ beforeEach(() => {
   vi.mocked(https.get).mockImplementation(((_url: string, onResponse: (res: unknown) => void) => {
     let answered = false;
     const request = Object.assign(new EventEmitter(), {
+      setTimeout: () => request,
       // As Node does: destroyed before its response, a request fails with
       // "socket hang up"; after it, the response is torn down instead.
       destroy: () => {
@@ -70,7 +71,15 @@ beforeEach(() => {
     if (responds) {
       setImmediate(() => {
         answered = true;
-        onResponse(Object.assign(body, { statusCode: 200, headers: { 'content-length': '1000' } }));
+        // Complete, as http marks it, once the whole body has been read.
+        body.once('end', () => Object.assign(body, { complete: true }));
+        onResponse(
+          Object.assign(body, {
+            statusCode: 200,
+            headers: { 'content-length': '1000' },
+            complete: false,
+          }),
+        );
       });
     }
     return request;
