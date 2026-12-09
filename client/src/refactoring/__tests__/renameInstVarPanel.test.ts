@@ -297,7 +297,7 @@ describe('the preview page shared with other previews', () => {
     openDiff: true,
     opens: true,
   };
-  const mountPage = (cards: PreviewCard[] = [card]) => {
+  const mountPage = (cards: PreviewCard[] = [card], tickAll = false) => {
     const html = renderPreviewPage({
       pageTitle: 'Fix rounding',
       headingHtml: 'Fix rounding',
@@ -305,6 +305,7 @@ describe('the preview page shared with other previews', () => {
       count: cards.length,
       nonce: 'test',
       script: '',
+      tickAll,
     });
     document.body.innerHTML = html.split(/<body[^>]*>/)[1].split('</body>')[0];
     const vscode = { postMessage: vi.fn() };
@@ -353,9 +354,62 @@ describe('the preview page shared with other previews', () => {
     expect(html).toContain(`<body data-vscode-context='{"preventDefaultContextMenuItems": true}'>`);
   });
 
-  it('offers no note, no hint and no Open diff on a refactoring preview', () => {
-    mount([method()]);
+  const many = (n: number): PreviewCard[] =>
+    Array.from({ length: n }, (_, i) => ({ ...card, id: String(i), label: `Order>>m${i}` }));
+  const tickAllButton = () => document.getElementById('toggleSelect') as HTMLButtonElement;
+  const apply = () => (document.getElementById('apply') as HTMLButtonElement).click();
 
+  it('unticks every change at once, leaving Apply off until one is ticked again', () => {
+    mountPage(many(40), true);
+
+    tickAllButton().click();
+
+    expect(document.querySelectorAll('li.change .sel:checked')).toHaveLength(0);
+    expect(document.getElementById('selcount')!.textContent).toBe('0');
+    expect((document.getElementById('apply') as HTMLButtonElement).disabled).toBe(true);
+    expect(tickAllButton().textContent).toBe('Tick all');
+  });
+
+  it('applies only the few changes ticked again after unticking all', () => {
+    const vscode = mountPage(many(40), true);
+    tickAllButton().click();
+
+    for (const id of ['3', '17']) {
+      const cb = document.querySelector(`li.change[data-id="${id}"] .sel`) as HTMLInputElement;
+      cb.click();
+    }
+    apply();
+
+    expect(document.getElementById('count')!.textContent).toBe('2');
+    expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'apply', ids: ['3', '17'] });
+  });
+
+  it('ticks every change again once any is unticked, so the button always says what it does', () => {
+    mountPage(many(3), true);
+    const first = document.querySelector('li.change[data-id="0"] .sel') as HTMLInputElement;
+    first.click();
+    expect(tickAllButton().textContent).toBe('Tick all');
+
+    tickAllButton().click();
+
+    expect(document.querySelectorAll('li.change .sel:checked')).toHaveLength(3);
+    expect(tickAllButton().textContent).toBe('Untick all');
+  });
+
+  it('keeps a required change ticked when everything else is unticked', () => {
+    const vscode = mountPage([{ ...card, id: 'r', required: true }, ...many(2)], true);
+
+    tickAllButton().click();
+    apply();
+
+    expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'apply', ids: ['r'] });
+    expect(tickAllButton().textContent).toBe('Tick all');
+  });
+
+  it('offers no note, no hint, no Open diff and no Untick all on a refactoring preview', () => {
+    mount([method(), method({ id: '2', selector: 'baz' })]);
+
+    expect(document.getElementById('toggleSelect')).toBeNull();
     expect(document.querySelector('.note')).toBeNull();
     expect(document.querySelector('.hint')).toBeNull();
     expect(document.querySelector('.open-diff')).toBeNull();

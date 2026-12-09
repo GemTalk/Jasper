@@ -28,6 +28,7 @@
     const countEl = doc.getElementById('count');
     const selCountEl = doc.getElementById('selcount');
     const toggleAllBtn = doc.getElementById('toggleAll');
+    const toggleSelectBtn = doc.getElementById('toggleSelect');
 
     // Applying is one-shot. The host already ignores a second `apply` (its `finish` is
     // latched), but disabling Apply stops the panel from looking live while it closes, and
@@ -72,8 +73,22 @@
         });
     };
 
+    // A required change's box is disabled, so ticking or unticking all leaves it ticked.
+    const optionalBoxes = function () {
+      return checkboxes().filter(function (cb) {
+        return !cb.disabled;
+      });
+    };
+    const allOptionalTicked = function () {
+      return optionalBoxes().every(function (cb) {
+        return cb.checked;
+      });
+    };
+
     const refresh = function () {
       const n = selectedIds().length;
+      if (toggleSelectBtn)
+        toggleSelectBtn.textContent = allOptionalTicked() ? 'Untick all' : 'Tick all';
       if (countEl) countEl.textContent = String(n);
       if (selCountEl) selCountEl.textContent = String(n);
       if (applyBtn) applyBtn.disabled = applying || n === 0;
@@ -86,6 +101,18 @@
     checkboxes().forEach(function (cb) {
       cb.addEventListener('change', refresh);
     });
+
+    // Optional (the Jasper Assistant's proposed changes only): Untick all, then tick the few
+    // wanted out of a long list; once anything is unticked, the same button ticks them all again.
+    if (toggleSelectBtn) {
+      toggleSelectBtn.addEventListener('click', function () {
+        const tick = !allOptionalTicked();
+        optionalBoxes().forEach(function (cb) {
+          cb.checked = tick;
+        });
+        refresh();
+      });
+    }
 
     // Clicking anywhere on a change header expands/collapses its diff — except
     // the checkbox, which just toggles selection, and the buttons that open something.

@@ -330,6 +330,7 @@ export function proposalHtml(
       escapeHtml(p.title) + (p.reason ? `<div class="reason">${escapeHtml(p.reason)}</div>` : ''),
     cardsHtml: cards.map(renderPreviewCard).join('\n'),
     count: cards.filter((c) => !c.done).length,
+    tickAll: cards.filter((c) => !c.done && !c.required).length > 1,
     nonce: crypto.randomBytes(16).toString('hex'),
     script: panelJs,
     // By the cards, not the sources: a definition the stone rewords stays unequal once applied.

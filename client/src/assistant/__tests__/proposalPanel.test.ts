@@ -80,6 +80,24 @@ describe('the proposed changes tab', () => {
     expect(html).toContain('new method');
   });
 
+  it('offers Untick all when there are several changes to choose among, and not for one', () => {
+    const one: Proposal = { ...proposal, changes: proposal.changes.slice(0, 1) };
+
+    const several = proposalHtml(proposal);
+    const single = proposalHtml(one);
+
+    expect(several).toContain('id="toggleSelect"');
+    expect(single).not.toContain('id="toggleSelect"');
+  });
+
+  it('offers no Untick all once all but one change is applied', () => {
+    const appliedOne = new Map([[0, { before: 'total\n\t^x', after: 'total\n\t^x rounded' }]]);
+
+    const html = proposalHtml(proposal, appliedOne);
+
+    expect(html).not.toContain('id="toggleSelect"');
+  });
+
   it('tells the user a change opens its diff where it is, besides the button for a new tab', () => {
     const html = proposalHtml(proposal);
 

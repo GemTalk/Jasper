@@ -82,9 +82,9 @@ describe('applying proposed changes that reshape a class (integration)', () => {
     return proposal;
   };
 
-  const apply = async (specs: ChangeSpec[]) => {
+  const apply = async (specs: ChangeSpec[], only?: number[]) => {
     const proposal = propose(specs);
-    const all = proposal.changes.map((_, i) => i);
+    const all = only ?? proposal.changes.map((_, i) => i);
     const { result, entry } = await recordAsOne(session.id, 'Apply', () =>
       withUndoNoticesHeld(() => applyChanges(proposal, all, proposalApplyDeps(session, proposal))),
     );
@@ -141,5 +141,73 @@ describe('applying proposed changes that reshape a class (integration)', () => {
     expect(ask(`${CLS} includesSelector: #rate`)).toBe('true');
     expect(ask(`${SUB} superclass == ${CLS}`)).toBe('true');
     expect(ask(`${CLS} classHistory size`)).toBe('1');
+  });
+
+  describe('a proposal with many changes', () => {
+    /** A reshape, then 20 methods changed and 20 added, on the class and its subclass. */
+    const manyChanges = (): ChangeSpec[] => {
+      for (let i = 0; i < 10; i++) {
+        compile(CLS, `m${i}\n\t^${i}`);
+        compile(SUB, `s${i}\n\t^${i}`);
+      }
+      const method = (cls: string, src: string): ChangeSpec => ({
+        kind: 'method',
+        className: cls,
+        category: 'accessing',
+        source: src,
+      });
+      return [
+        { kind: 'classDefinition', definition: definition('lines rate note') },
+        ...Array.from({ length: 10 }, (_, i) => method(CLS, `m${i}\n\t^${i} + 100`)),
+        ...Array.from({ length: 10 }, (_, i) => method(SUB, `s${i}\n\t^${i} + 100`)),
+        ...Array.from({ length: 10 }, (_, i) => method(CLS, `n${i}\n\t^note`)),
+        ...Array.from({ length: 10 }, (_, i) => method(SUB, `t${i}\n\t^note`)),
+      ];
+    };
+    const values = (cls: string, prefix: string) =>
+      ask(`(0 to: 9) collect: [:i | ${cls} new perform: ('${prefix}', i printString) asSymbol]`);
+
+    it('applies every one of them, each on the right class, and says so', async () => {
+      defineOrder();
+
+      const { text } = await apply(manyChanges());
+
+      expect(text).toBe('Applied all 41 changes.');
+      expect(values(CLS, 'm')).toBe('anArray( 100, 101, 102, 103, 104, 105, 106, 107, 108, 109)');
+      expect(values(SUB, 's')).toBe('anArray( 100, 101, 102, 103, 104, 105, 106, 107, 108, 109)');
+      expect(ask(`${SUB} includesSelector: #t9`)).toBe('true');
+      expect(ask(`${CLS} new n0`)).toBe('nil');
+      expect(ask(`${CLS} includesSelector: #withTax`)).toBe('true');
+    });
+
+    it('applies only the changes left ticked, and leaves the rest as the stone had them', async () => {
+      defineOrder();
+      const specs = manyChanges();
+
+      await apply(specs, [0, 1, 25]);
+
+      expect(ask(`${CLS} new m0`)).toBe('100');
+      expect(ask(`${CLS} new m1`)).toBe('1');
+      expect(ask(`${SUB} new s0`)).toBe('0');
+      expect(ask(`${CLS} includesSelector: #n4`)).toBe('true');
+      expect(ask(`${CLS} includesSelector: #n3`)).toBe('false');
+    });
+
+    it('undoes all of them at once', async () => {
+      clearUndoStack(session.id);
+      defineOrder();
+      const specs = manyChanges();
+      const before = ask(`${CLS} asOop`);
+      await apply(specs);
+
+      await undoLastCommand({ getSelectedSession: () => session } as unknown as SessionManager);
+
+      expect(ask(`${CLS} asOop`)).toBe(before);
+      expect(ask(`${CLS} instVarNames`)).toBe("anArray( #'lines', #'rate')");
+      expect(values(CLS, 'm')).toBe('anArray( 0, 1, 2, 3, 4, 5, 6, 7, 8, 9)');
+      expect(values(SUB, 's')).toBe('anArray( 0, 1, 2, 3, 4, 5, 6, 7, 8, 9)');
+      expect(ask(`${CLS} includesSelector: #n0`)).toBe('false');
+      expect(ask(`${SUB} includesSelector: #t0`)).toBe('false');
+    });
   });
 });
