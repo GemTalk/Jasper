@@ -77,8 +77,8 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
      | A class compiled locally | `notifyClassCompiled` → `applyChange` | re-fetch that ONE class name |
      | A class removed (Explorer → Remove Class) | `notifyClassRemoved` → `applyChange`, fired **once per class** because the delete takes the subtree | re-fetch per name; the lookup comes back empty and the entry drops |
      | Dictionary add / remove / rename | `onSymbolListChanged` → `notifySessionSynced` | full `resync` |
-     | Commit / abort / file-in | `notifySessionSynced` | full `resync`, deferred while hidden |
-     | The user presses ⟳ / runs `gemstone.search.refresh` | `refresh` | the session's cached `ClassOrganizer` is dropped first, then a full reload + the references list; deferred only while the docked panel is collapsed |
+     | Commit / abort / file-in | `notifySessionSynced` | full `resync`, deferred while hidden or on the Settings tab |
+     | The user presses ⟳ / runs `gemstone.search.refresh` | `refresh` | the session's cached `ClassOrganizer` is dropped first, then a full reload + the references list; deferred while the docked panel is collapsed, and on the Settings tab |
 
      Everything else — a global created by evaluating code, a class or method compiled by a workspace
      doit, a class removed by another session — announces nothing this panel can listen for, so short of
@@ -94,7 +94,10 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
      but running the command while the docked panel is COLLAPSED is: its view is disposed, so the reload
      would pay three image-wide executes to post results to nobody. That request is remembered
      (`refreshPending`) and paid on the next reveal, so the panel you come back to is the fresh one you
-     asked for. The control lives in the webview chrome (so both surfaces have it) AND in the view's
+     asked for. On the **Settings** tab, `refresh` and `resync` only redraw the settings and mark the
+     stone's lists stale: Settings reads nothing from the stone, so nobody should wait for those image-wide
+     executes while looking at it. The next search on another tab reloads them first
+     ([#1053](https://github.com/GemTalk/Jasper/issues/1053)). The control lives in the webview chrome (so both surfaces have it) AND in the view's
      title bar (so it is discoverable where VS Code users look for a refresh).
 
      It is a SEPARATE engine call from `resync`, not the same one wired to a button, and the difference

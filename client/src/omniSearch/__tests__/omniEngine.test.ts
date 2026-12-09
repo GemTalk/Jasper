@@ -1368,3 +1368,72 @@ describe('createOmniEngine — a corpus load a busy session refused', () => {
     expect(onError).toHaveBeenCalledWith(refusal.message);
   });
 });
+
+describe('createOmniEngine — refreshing while the Settings tab shows', () => {
+  /** A stone-backed corpus that counts its reloads, beside a Settings corpus that never reloads. */
+  function setup() {
+    const reloads = { classes: 0, regexProbes: 0 };
+    const classes: OmniProvider = {
+      category: CATEGORY_BY_ID.classes,
+      prime: () => {},
+      reprime: () => void reloads.classes++,
+      search: () => [classResult('Foo')],
+    };
+    const settings: OmniProvider = {
+      category: CATEGORY_BY_ID.settings,
+      search: () => [
+        {
+          categoryId: 'settings',
+          label: 'gemstone.omniSearch.ui',
+          score: 1,
+          ranges: [],
+          action: { kind: 'openSetting', settingId: 'gemstone.omniSearch.ui' },
+        } as unknown as OmniResult,
+      ],
+    };
+    const onError = vi.fn();
+    const engine = createOmniEngine({
+      providers: [classes, settings],
+      config: cfg(),
+      refreshRegexAvailable: () => void reloads.regexProbes++,
+    });
+    return { engine, reloads, onError };
+  }
+
+  it('asks the stone nothing on ⟳ or a commit, and still redraws the settings', async () => {
+    const { engine, reloads, onError } = setup();
+    await engine.prime();
+    await engine.setScope('settings');
+    const probesBefore = reloads.regexProbes;
+
+    const refreshed = await engine.refresh(onError);
+    await engine.resync(onError);
+
+    expect(reloads.classes).toBe(0);
+    expect(reloads.regexProbes).toBe(probesBefore);
+    expect(refreshed!.rows.map((r) => r.label)).toEqual(['gemstone.omniSearch.ui']);
+  });
+
+  it('reloads the stone lists once, when the user moves to a tab that searches them', async () => {
+    const { engine, reloads, onError } = setup();
+    await engine.prime();
+    await engine.setScope('settings');
+    await engine.refresh(onError);
+    await engine.search('gem');
+    expect(reloads.classes).toBe(0);
+
+    await engine.setScope('classes');
+    await engine.search('Fo');
+
+    expect(reloads.classes).toBe(1);
+  });
+
+  it('reloads at once on any other tab, as before', async () => {
+    const { engine, reloads, onError } = setup();
+    await engine.prime();
+
+    await engine.refresh(onError);
+
+    expect(reloads.classes).toBe(1);
+  });
+});
