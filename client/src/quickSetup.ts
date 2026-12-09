@@ -167,9 +167,7 @@ export async function runQuickSetup(deps: QuickSetupDeps): Promise<void> {
     );
     refreshAdminViews();
   } catch (e) {
-    vscode.window.showErrorMessage(
-      `Database creation failed: ${e instanceof Error ? e.message : e}`,
-    );
+    showInstallOutcome(e, 'Database creation failed');
     return;
   }
   // ── Step 7: Start stone ─────────────────────────────────

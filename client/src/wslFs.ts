@@ -1,7 +1,13 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
-import { needsWsl, requireWslInstalled, windowsPathToWsl, wslExecSync } from './wslBridge';
+import {
+  needsWsl,
+  requireWslInstalled,
+  windowsPathToWsl,
+  wslDriveRoot,
+  wslExecSync,
+} from './wslBridge';
 import { shellQuote } from './shellQuote';
 
 /**
@@ -15,7 +21,7 @@ import { shellQuote } from './shellQuote';
  * helper falls through to the standard fs call.
  */
 
-function isWslUncPath(p: string): boolean {
+export function isWslUncPath(p: string): boolean {
   return /^\\\\wsl(\$|\.localhost)\\/i.test(p);
 }
 
@@ -190,9 +196,9 @@ export function wslCopyFileSync(src: string, dst: string): void {
  * Copy a file when either endpoint may live on the Windows filesystem
  * (C:\...) or the WSL filesystem (\\wsl$\...). On Windows the copy runs as
  * `cp -p` inside WSL with both endpoints translated via toWslPath (Windows
- * drives map to /mnt/<drive>), so a user-selected extent on C:\ can land in a
- * WSL-side database — the cross-filesystem case wslCopyFileSync rejects.
- * On non-Windows hosts this is a plain fs.copyFileSync.
+ * drives map to their WSL mount, /mnt/<drive> by default), so a user-selected
+ * extent on C:\ can land in a WSL-side database — the cross-filesystem case
+ * wslCopyFileSync rejects. On non-Windows hosts this is a plain fs.copyFileSync.
  */
 export function wslImportFileSync(src: string, dst: string): void {
   if (!needsWsl()) {
@@ -223,14 +229,14 @@ export function wslRmSync(p: string, options?: { recursive?: boolean; force?: bo
 /**
  * Translate a path into something usable from inside WSL.
  *   \\wsl$\Ubuntu\home\x   → /home/x
- *   C:\Users\x             → /mnt/c/Users/x
+ *   C:\Users\x             → /mnt/c/Users/x (or wherever WSL mounts drives)
  *   /already/linux         → unchanged
  * Only meaningful on Windows; on other platforms returns the input.
  */
 export function toWslPath(p: string): string {
   if (isWslUncPath(p)) return windowsPathToWsl(p);
   const drive = p.match(/^([A-Za-z]):[\\/](.*)$/);
-  if (drive) return `/mnt/${drive[1].toLowerCase()}/${drive[2].replace(/\\/g, '/')}`;
+  if (drive) return `${wslDriveRoot()}${drive[1].toLowerCase()}/${drive[2].replace(/\\/g, '/')}`;
   return p;
 }
 

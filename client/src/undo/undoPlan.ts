@@ -7,8 +7,10 @@
  * depending on machinery the user has no reason to know about. Adding an instance variable and
  * adding a class variable are sibling commands off the same menu; their undos looked nothing alike.
  *
- * A plan is a PURE function of the recorded entry, plus -- for the kinds that hold method slots or
- * a class variable -- their live state, read by the caller (`LiveState`). It runs no queries
+ * A plan is a PURE function of the recorded entry, plus -- for the kinds that hold method slots,
+ * a class variable or class bindings -- their live state, read by the caller (`LiveState`). A
+ * class edit's live state is what lets its rows show the definition change and name the methods
+ * written since; without it they show neither. It runs no queries
  * itself. A method slot is listed only when `slotNeedsReversal` says the reversal will act on it,
  * the same test the reversal makes, so a slot the change left alone (an accessor that already
  * existed, say) is not counted. The class variable's declaration follows `planClassVarReversal`
@@ -35,9 +37,12 @@ import {
   MethodSlot,
   MethodSlotState,
   ClassVarState,
+  ClassSlotState,
   undoVerb,
 } from './undoTypes';
 import { slotNeedsReversal } from './methodSlotPlan';
+import { capturedMethodLabel } from './classSlotPlan';
+import type { ClassDefinitionPair } from './queries/classSlotQueries';
 import { planClassVarReversal } from './classVarPlan';
 import { qualifiedClassName as qualify } from '../refactoring/qualifiedClassName';
 
@@ -51,6 +56,8 @@ export interface UndoPlanRow {
   target: string;
   /** A second line when the row needs one -- what the value goes back to, or what it costs. */
   detail?: string;
+  /** Text the row changes, shown as a diff: what is there now, and what the reversal leaves. */
+  diff?: { now: string; after: string };
 }
 
 export interface UndoPlan {
@@ -59,7 +66,7 @@ export interface UndoPlan {
   verb: 'Undo' | 'Revert';
   /** The recorded label, already dictionary-qualified by whoever recorded it. */
   label: string;
-  /** What this reversal leaves behind or cannot put back. Shown above the rows. */
+  /** What this reversal discards or cannot put back. Shown above the rows. */
   note?: string;
   rows: UndoPlanRow[];
 }
@@ -79,6 +86,10 @@ export interface LiveState {
   slots?: MethodSlotState[];
   /** A class-variable edit's declaration. */
   classVar?: ClassVarState;
+  /** A class edit's bindings now, parallel to its slots. */
+  classSlots?: ClassSlotState[];
+  /** A class edit's definitions, now and as reverted, parallel to its slots. */
+  classDefinitions?: ClassDefinitionPair[];
 }
 
 /** `Foo (Dict) >> #bar`, or `Foo (Dict) class >> #bar` for the meta side. */
@@ -128,26 +139,73 @@ function planMethodEdit(
   };
 }
 
-function planClassEdit(e: ClassEditUndoEntry, d?: DictNameLookup): UndoPlan {
+/**
+ * What a class revert changes, as a diff: the definition when it differs, otherwise the full
+ * instance-variable list -- a subclass's own definition reads the same when only its
+ * superclass's shape changed, and what it inherits is the change.
+ */
+function classRevertDiff(defs: ClassDefinitionPair | undefined): {
+  diff?: UndoPlanRow['diff'];
+  note?: string;
+} {
+  if (!defs?.now || !defs.earlier) return {};
+  if (defs.now !== defs.earlier) return { diff: { now: defs.now, after: defs.earlier } };
+  if (defs.nowInstVars === defs.earlierInstVars) return {};
+  return {
+    diff: {
+      now: `instance variables, inherited ones first: #( ${defs.nowInstVars} )`,
+      after: `instance variables, inherited ones first: #( ${defs.earlierInstVars} )`,
+    },
+    note: 'its own definition is unchanged; what it inherits goes back',
+  };
+}
+
+function planClassEdit(e: ClassEditUndoEntry, d?: DictNameLookup, live: LiveState = {}): UndoPlan {
   // A class edit is a REVERT and is named as such: GemStone re-versions a class rather than
-  // rolling it back, so binding the earlier version leaves anything written since behind.
-  const leavesBehind = e.slots.some((_, i) => e.before[i]?.bound === true && e.after[i]?.bound);
+  // rolling it back, and the newer version leaves the class history with anything written on it.
+  const removesNewer = e.slots.some((_, i) => e.before[i]?.bound === true && e.after[i]?.bound);
   return {
     verb: undoVerb(e),
     label: e.label,
-    note: leavesBehind
-      ? 'Binds the earlier version of the class again. The class history grows rather than ' +
-        'shrinking, so anything written on the newer version since is left behind.'
+    note: removesNewer
+      ? 'Binds the earlier version of the class again and removes the newer one from the ' +
+        'class history, so anything written on the newer version since goes with it. ' +
+        'Instances made on the newer version keep it as their class, outside the class history.'
       : undefined,
-    rows: e.slots.map((slot, i) => {
-      const had = e.before[i]?.bound === true;
-      return {
-        id: `c${i}`,
-        action: had ? 'rebind earlier version' : 'remove',
-        target: qualify(slot.className, d?.(slot.dict)),
-        detail: had ? undefined : 'it was not bound before the change',
-      };
-    }),
+    rows: e.slots
+      .map((slot, i) => {
+        const had = e.before[i]?.bound === true;
+        const { diff, note } = had ? classRevertDiff(live.classDefinitions?.[i]) : {};
+        const defs = live.classDefinitions?.[i];
+        const lost = !had
+          ? []
+          : (defs?.changed ??
+            (live.classSlots?.[i]?.selectors ?? []).filter(
+              (sel) => !(e.before[i]?.selectors ?? []).includes(sel),
+            ));
+        return {
+          id: `c${i}`,
+          action: had ? 'rebind earlier version' : 'remove',
+          target: qualify(slot.className, d?.(slot.dict)),
+          detail: had
+            ? [
+                note,
+                lost.length > 0
+                  ? `removes ${lost.length === 1 ? 'a method' : 'methods'} written or changed since: ${lost.map((s) => capturedMethodLabel(slot.className, s)).join(', ')}`
+                  : undefined,
+              ]
+                .filter((s): s is string => s !== undefined)
+                .join('; ') || undefined
+            : 'it was not bound before the change',
+          diff,
+        };
+      })
+      // A slot the edit left bound to the same version has nothing to revert, and
+      // planClassReversal makes no op for it, so it is not a row either.
+      .filter(
+        (_row, i) =>
+          !(e.before[i]?.bound && e.after[i]?.bound && e.before[i].oop === e.after[i].oop),
+      ),
   };
 }
 
@@ -270,7 +328,7 @@ export function planUndo(
     case 'methodEdit':
       return planMethodEdit(entry, dictNameFor, live.slots);
     case 'classEdit':
-      return planClassEdit(entry, dictNameFor);
+      return planClassEdit(entry, dictNameFor, live);
     case 'classComment':
       return planClassComment(entry, dictNameFor);
     case 'classVarEdit':

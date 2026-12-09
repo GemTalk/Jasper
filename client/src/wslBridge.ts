@@ -174,6 +174,7 @@ export function getWslInfo(): WslInfo {
  *  uninstall that happened since. */
 export function invalidateWslCache(): void {
   cachedWslInfo = undefined;
+  cachedDriveRoot = undefined;
   forgetWslInstalled();
 }
 
@@ -513,10 +514,38 @@ export function windowsPathToWsl(windowsPath: string): string {
   return windowsPath;
 }
 
+const DEFAULT_DRIVE_ROOT = '/mnt/';
+let cachedDriveRoot: string | undefined;
+
+/** Prints where WSL mounts drive C:, such as `/mnt/c/`. */
+export const WSL_DRIVE_ROOT_QUERY = `wslpath -u 'C:\\'`;
+
+/**
+ * The folder WSL mounts Windows drives under: `/mnt/` unless `/etc/wsl.conf`
+ * moves it (`root = /` gives `/c/...`). Asked of WSL itself; an answer that
+ * isn't a plain path ending in the drive, or no answer, means `/mnt/`.
+ */
+export function wslDriveRoot(): string {
+  if (cachedDriveRoot === undefined) {
+    let root = DEFAULT_DRIVE_ROOT;
+    try {
+      const answer = String(
+        wslExecSync(WSL_DRIVE_ROOT_QUERY, undefined, { timeout: 10_000 }) ?? '',
+      ).trim();
+      const match = /^(\/(?:[^\s/]+\/)*)c\/?$/.exec(answer);
+      if (match) root = match[1];
+    } catch {
+      // No wslpath, or WSL didn't answer: the default is right for nearly everyone.
+    }
+    cachedDriveRoot = root;
+  }
+  return cachedDriveRoot;
+}
+
 /**
  * On Windows, a path WSL can reach, as File Explorer opens it and as WSL names
  * it, since a user may act on it from either side; given in either form. A WSL
- * mount of a Windows drive (`/mnt/c/...`) gets its drive form, not `\\wsl$\...`.
+ * mount of a Windows drive (`/mnt/c/...`, or under wherever WSL mounts drives) gets its drive form, not `\\wsl$\...`.
  * Anything else, such as `C:\...`, is returned unchanged.
  */
 export function inBothPathForms(p: string): string {
@@ -524,7 +553,8 @@ export function inBothPathForms(p: string): string {
   const linux = windowsPathToWsl(p);
   if (linux !== p) return `${p} (in WSL: ${linux})`;
   if (!p.startsWith('/')) return p;
-  const drive = /^\/mnt\/([a-z])(\/.*)?$/i.exec(p);
+  const root = wslDriveRoot();
+  const drive = p.startsWith(root) ? /^([a-z])(\/.*)?$/i.exec(p.slice(root.length)) : null;
   const windows = drive
     ? `${drive[1].toUpperCase()}:${(drive[2] ?? '/').replace(/\//g, '\\')}`
     : wslPathToWindows(p);

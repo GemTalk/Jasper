@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('../../wslBridge', () => ({
+  wslDriveRoot: () => '/mnt/',
   needsWsl: vi.fn(),
   windowsPathToWsl: vi.fn((p: string) => {
     const m = p.match(/^\\\\wsl(?:\$|\.localhost)\\[^\\]+(.*)$/i);
