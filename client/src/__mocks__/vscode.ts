@@ -85,6 +85,14 @@ export function __resetConfig(): void {
   __configUpdates.length = 0;
 }
 
+/** Close every editor and notebook in the mock window. `vitest.windowReset.ts` calls it before
+ *  every test, since the window object is shared by all the tests in a file. */
+export function __resetWindow(): void {
+  window.activeTextEditor = undefined;
+  window.activeNotebookEditor = undefined;
+  window.visibleTextEditors = [];
+}
+
 /** Pre-seed a config section for testing. */
 export function __setConfig(
   section: string,

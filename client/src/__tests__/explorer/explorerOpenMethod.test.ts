@@ -106,7 +106,6 @@ const openTextDocument = workspace.openTextDocument as ReturnType<typeof vi.fn>;
 beforeEach(() => {
   vi.clearAllMocks();
   window.tabGroups.all = [];
-  window.activeTextEditor = undefined;
 });
 
 describe('MethodItem', () => {

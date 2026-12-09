@@ -287,7 +287,6 @@ describe('SystemBrowser', () => {
     (SystemBrowser as unknown as { sharedExportManager: unknown }).sharedExportManager = undefined;
     (SystemBrowser as unknown as { pendingNavigation: Map<number, unknown> }).pendingNavigation =
       new Map();
-    window.visibleTextEditors = [];
     window.tabGroups.all = [];
 
     session = makeSession();

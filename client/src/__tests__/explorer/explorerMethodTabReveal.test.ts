@@ -91,7 +91,6 @@ function controllerShowingSelectedMethod() {
 beforeEach(() => {
   vi.clearAllMocks();
   window.tabGroups.all = [];
-  window.activeTextEditor = undefined;
 });
 
 describe('focusing a method editor tab after the Methods pane was rebuilt', () => {
