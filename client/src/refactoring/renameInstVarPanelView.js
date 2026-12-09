@@ -28,7 +28,8 @@
     const countEl = doc.getElementById('count');
     const selCountEl = doc.getElementById('selcount');
     const toggleAllBtn = doc.getElementById('toggleAll');
-    const toggleSelectBtn = doc.getElementById('toggleSelect');
+    const tickAllBtn = doc.getElementById('tickAll');
+    const untickAllBtn = doc.getElementById('untickAll');
 
     // Applying is one-shot. The host already ignores a second `apply` (its `finish` is
     // latched), but disabling Apply stops the panel from looking live while it closes, and
@@ -79,16 +80,18 @@
         return !cb.disabled;
       });
     };
-    const allOptionalTicked = function () {
-      return optionalBoxes().every(function (cb) {
+    const countTicked = function () {
+      return optionalBoxes().filter(function (cb) {
         return cb.checked;
-      });
+      }).length;
     };
 
     const refresh = function () {
       const n = selectedIds().length;
-      if (toggleSelectBtn)
-        toggleSelectBtn.textContent = allOptionalTicked() ? 'Untick all' : 'Tick all';
+      // Each is offered only when it would change something: both while the ticks are mixed.
+      const ticked = countTicked();
+      if (tickAllBtn) tickAllBtn.hidden = ticked === optionalBoxes().length;
+      if (untickAllBtn) untickAllBtn.hidden = ticked === 0;
       if (countEl) countEl.textContent = String(n);
       if (selCountEl) selCountEl.textContent = String(n);
       if (applyBtn) applyBtn.disabled = applying || n === 0;
@@ -103,14 +106,21 @@
     });
 
     // Optional (the Jasper Assistant's proposed changes only): Untick all, then tick the few
-    // wanted out of a long list; once anything is unticked, the same button ticks them all again.
-    if (toggleSelectBtn) {
-      toggleSelectBtn.addEventListener('click', function () {
-        const tick = !allOptionalTicked();
-        optionalBoxes().forEach(function (cb) {
-          cb.checked = tick;
-        });
-        refresh();
+    // wanted out of a long list; Tick all puts every one back.
+    const tickEvery = function (tick) {
+      optionalBoxes().forEach(function (cb) {
+        cb.checked = tick;
+      });
+      refresh();
+    };
+    if (tickAllBtn) {
+      tickAllBtn.addEventListener('click', function () {
+        tickEvery(true);
+      });
+    }
+    if (untickAllBtn) {
+      untickAllBtn.addEventListener('click', function () {
+        tickEvery(false);
       });
     }
 

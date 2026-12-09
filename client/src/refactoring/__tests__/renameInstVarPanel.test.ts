@@ -356,60 +356,74 @@ describe('the preview page shared with other previews', () => {
 
   const many = (n: number): PreviewCard[] =>
     Array.from({ length: n }, (_, i) => ({ ...card, id: String(i), label: `Order>>m${i}` }));
-  const tickAllButton = () => document.getElementById('toggleSelect') as HTMLButtonElement;
-  const apply = () => (document.getElementById('apply') as HTMLButtonElement).click();
+  const button = (id: string) => document.getElementById(id) as HTMLButtonElement;
+  const offered = () => ['tickAll', 'untickAll'].filter((id) => !button(id).hidden);
+  const tick = (id: string) =>
+    (document.querySelector(`li.change[data-id="${id}"] .sel`) as HTMLInputElement).click();
+  const apply = () => button('apply').click();
 
-  it('unticks every change at once, leaving Apply off until one is ticked again', () => {
+  it('offers only Untick all while every change is ticked', () => {
+    mountPage(many(3), true);
+
+    expect(offered()).toEqual(['untickAll']);
+  });
+
+  it('offers both Tick all and Untick all while some changes are ticked and some not', () => {
+    mountPage(many(3), true);
+
+    tick('0');
+
+    expect(offered()).toEqual(['tickAll', 'untickAll']);
+  });
+
+  it('unticks every change at once, then offers only Tick all, with Apply off', () => {
     mountPage(many(40), true);
 
-    tickAllButton().click();
+    button('untickAll').click();
 
     expect(document.querySelectorAll('li.change .sel:checked')).toHaveLength(0);
     expect(document.getElementById('selcount')!.textContent).toBe('0');
-    expect((document.getElementById('apply') as HTMLButtonElement).disabled).toBe(true);
-    expect(tickAllButton().textContent).toBe('Tick all');
+    expect(button('apply').disabled).toBe(true);
+    expect(offered()).toEqual(['tickAll']);
   });
 
   it('applies only the few changes ticked again after unticking all', () => {
     const vscode = mountPage(many(40), true);
-    tickAllButton().click();
+    button('untickAll').click();
 
-    for (const id of ['3', '17']) {
-      const cb = document.querySelector(`li.change[data-id="${id}"] .sel`) as HTMLInputElement;
-      cb.click();
-    }
+    tick('3');
+    tick('17');
     apply();
 
     expect(document.getElementById('count')!.textContent).toBe('2');
     expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'apply', ids: ['3', '17'] });
   });
 
-  it('ticks every change again once any is unticked, so the button always says what it does', () => {
+  it('ticks every change again from a mix, then offers only Untick all', () => {
     mountPage(many(3), true);
-    const first = document.querySelector('li.change[data-id="0"] .sel') as HTMLInputElement;
-    first.click();
-    expect(tickAllButton().textContent).toBe('Tick all');
+    tick('0');
 
-    tickAllButton().click();
+    button('tickAll').click();
 
     expect(document.querySelectorAll('li.change .sel:checked')).toHaveLength(3);
-    expect(tickAllButton().textContent).toBe('Untick all');
+    expect(offered()).toEqual(['untickAll']);
   });
 
   it('keeps a required change ticked when everything else is unticked', () => {
     const vscode = mountPage([{ ...card, id: 'r', required: true }, ...many(2)], true);
 
-    tickAllButton().click();
+    button('untickAll').click();
     apply();
 
     expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'apply', ids: ['r'] });
-    expect(tickAllButton().textContent).toBe('Tick all');
+    expect(offered()).toEqual(['tickAll']);
   });
 
-  it('offers no note, no hint, no Open diff and no Untick all on a refactoring preview', () => {
+  it('offers no note, no hint, no Open diff and no Tick all on a refactoring preview', () => {
     mount([method(), method({ id: '2', selector: 'baz' })]);
 
-    expect(document.getElementById('toggleSelect')).toBeNull();
+    expect(document.getElementById('tickAll')).toBeNull();
+    expect(document.getElementById('untickAll')).toBeNull();
     expect(document.querySelector('.note')).toBeNull();
     expect(document.querySelector('.hint')).toBeNull();
     expect(document.querySelector('.open-diff')).toBeNull();

@@ -126,7 +126,7 @@ export function renderPreviewPage(opts: {
   script: string;
   /** A line under the count, such as how to see a change's diff. */
   hint?: string;
-  /** Offer one button that ticks or unticks every change the user may leave out. */
+  /** Offer Tick all and Untick all, for the changes the user may leave out. */
   tickAll?: boolean;
 }): string {
   const { pageTitle, headingHtml, cardsHtml: cards, count: n, nonce, script, hint, tickAll } = opts;
@@ -281,7 +281,10 @@ export function renderPreviewPage(opts: {
   </header>
   <div class="summary">
     <span id="selcount">${n}</span> of ${n} change${n === 1 ? '' : 's'} selected${
-      tickAll ? '\n    <button id="toggleSelect" class="linkish">Untick all</button>' : ''
+      tickAll
+        ? '\n    <button id="tickAll" class="linkish" hidden>Tick all</button>' +
+          '\n    <button id="untickAll" class="linkish">Untick all</button>'
+        : ''
     }
     <button id="toggleAll" class="linkish" aria-expanded="false">Expand all</button>
   </div>${hint ? `\n  <div class="hint">${escapeHtml(hint)}</div>` : ''}
