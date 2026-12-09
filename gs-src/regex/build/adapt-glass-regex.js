@@ -22,6 +22,10 @@
  *
  * Usage: node adapt-glass-regex.js <vendorDir> <stageDir>
  * Writes <stageDir>/Regex-Core/*.class.st and <stageDir>/Regex-Tests-Core/*.class.st.
+ * A drift stops the build with exit status 1.
+ *
+ * In-process, adapt(vendorDir, { files, log }) returns the adapted packages and writes
+ * nothing; a drift throws AdaptError. `files` stands in for reading the vendor tree.
  */
 'use strict';
 const fs = require('fs');
@@ -29,18 +33,28 @@ const path = require('path');
 
 const CLASS_PREFIX = 'Gs';
 const CORE = 'Regex-Core.package';
+const STAGE_DIRS = ['Regex-Core', 'Regex-Tests-Core'];
 const TESTS = 'Regex-Tests-Core.package';
 
 /* ---- reading the filetree --------------------------------------------- */
+
+const DISK = {
+  readdir: (dir) => fs.readdirSync(dir),
+  read: (file) => fs.readFileSync(file, 'utf8'),
+  exists: (file) => fs.existsSync(file),
+};
+// Set by adapt() for the run in progress.
+let files = DISK;
+let log = console.error;
 
 function readMethods(dir) {
   const out = [];
   for (const side of ['instance', 'class']) {
     const sideDir = path.join(dir, side);
-    if (!fs.existsSync(sideDir)) continue;
-    for (const f of fs.readdirSync(sideDir).sort()) {
+    if (!files.exists(sideDir)) continue;
+    for (const f of files.readdir(sideDir).sort()) {
       if (!f.endsWith('.st')) continue;
-      const text = fs.readFileSync(path.join(sideDir, f), 'utf8');
+      const text = files.read(path.join(sideDir, f));
       const nl = text.indexOf('\n');
       const category = text.slice(0, nl).trim();
       const source = text.slice(nl + 1).replace(/\s+$/, '');
@@ -60,12 +74,11 @@ function selectorOf(source) {
 function readPackage(dir) {
   const classes = [];
   const extensions = [];
-  for (const entry of fs.readdirSync(dir).sort()) {
+  for (const entry of files.readdir(dir).sort()) {
     const full = path.join(dir, entry);
     if (entry.endsWith('.class')) {
-      const props = JSON.parse(fs.readFileSync(path.join(full, 'properties.json'), 'utf8'));
-      if (props.type !== 'normal')
-        throw new Error(`${props.name}: unsupported class type ${props.type}`);
+      const props = JSON.parse(files.read(path.join(full, 'properties.json')));
+      if (props.type !== 'normal') fail(`${props.name}: unsupported class type ${props.type}`);
       const readme = path.join(full, 'README.md');
       classes.push({
         name: props.name,
@@ -74,7 +87,7 @@ function readPackage(dir) {
         classVars: props.classvars,
         classInstVars: props.classinstvars,
         category: props.category,
-        comment: fs.existsSync(readme) ? fs.readFileSync(readme, 'utf8').replace(/\s+$/, '') : '',
+        comment: files.exists(readme) ? files.read(readme).replace(/\s+$/, '') : '',
         methods: readMethods(full),
       });
     } else if (entry.endsWith('.extension')) {
@@ -86,10 +99,10 @@ function readPackage(dir) {
 
 /* ---- audited changes ---------------------------------------------------- */
 
+class AdaptError extends Error {}
+
 function fail(message) {
-  console.error(`ERROR: ${message}`);
-  console.error('Upstream changed, or a change below no longer fits it. Review before shipping.');
-  process.exit(1);
+  throw new AdaptError(message);
 }
 
 function findMethod(pkg, className, side, selector) {
@@ -284,7 +297,7 @@ function applyRule(methods, rule, label) {
     }
   }
   if (total !== rule.count) fail(`${label}: expected ${rule.count} site(s), found ${total}`);
-  console.error(`  ${label}: ${total} site(s) in ${touched.length} method(s)`);
+  log(`  ${label}: ${total} site(s) in ${touched.length} method(s)`);
 }
 
 /* ---- class renames, outside comments and strings ----------------------- */
@@ -381,12 +394,18 @@ function toTonel(c) {
 
 /* ---- main ---------------------------------------------------------------- */
 
-function main() {
-  const [vendorDir, stageDir] = process.argv.slice(2);
-  if (!vendorDir || !stageDir) {
-    console.error('usage: adapt-glass-regex.js <vendorDir> <stageDir>');
-    process.exit(2);
+function adapt(vendorDir, options = {}) {
+  files = options.files || DISK;
+  log = options.log || console.error;
+  try {
+    return adaptWithCurrentIo(vendorDir);
+  } finally {
+    files = DISK;
+    log = console.error;
   }
+}
+
+function adaptWithCurrentIo(vendorDir) {
   const core = readPackage(path.join(vendorDir, CORE));
   const tests = readPackage(path.join(vendorDir, TESTS));
   for (const pkg of [core, tests])
@@ -401,14 +420,14 @@ function main() {
       `expected one extension (String, 12 methods), found ${extNames || 'none'} with ${extMethods}`,
     );
   core.extensions = [];
-  console.error('  1. left out the String extension: 12 methods');
+  log('  1. left out the String extension: 12 methods');
 
   // 2.
   for (const r of REMOVED_METHODS) {
     const { cls, m } = findMethod(pkgByName[r.package], r.className, r.side, r.selector);
     if (!m) fail(`method to remove not found: ${r.className}>>${r.selector}`);
     cls.methods.splice(cls.methods.indexOf(m), 1);
-    console.error(`  2. removed ${r.className}>>${r.selector}`);
+    log(`  2. removed ${r.className}>>${r.selector}`);
   }
 
   // 3.
@@ -430,7 +449,7 @@ function main() {
     const n = m ? m.source.split(COLON_IS_LITERAL.find).length - 1 : 0;
     if (n !== 1) fail(`4. expected the :name: branch once in RxParser>>atom, found ${n}`);
     m.source = m.source.replace(COLON_IS_LITERAL.find, '');
-    console.error('  4. removed the :name: branch from RxParser>>atom');
+    log('  4. removed the :name: branch from RxParser>>atom');
   }
   {
     const u = UNDERSCORE_IN_WORDS;
@@ -439,7 +458,7 @@ function main() {
     if (n !== 1)
       fail(`4. expected the alphanumeric test once in RxMatcher>>isWordChar:, found ${n}`);
     m.source = m.source.replace(u.find, u.replace);
-    console.error('  4. RxMatcher>>isWordChar: counts _ as a word character');
+    log('  4. RxMatcher>>isWordChar: counts _ as a word character');
   }
 
   // 5.
@@ -453,7 +472,7 @@ function main() {
       selector: selectorOf(a.source),
       owner: a.className,
     });
-    console.error(`  5. added ${a.className} class>>new`);
+    log(`  5. added ${a.className} class>>new`);
   }
 
   // 6.
@@ -483,18 +502,43 @@ function main() {
       c.name = renames[c.name];
       if (renames[c.superclass]) c.superclass = renames[c.superclass];
     }
-  console.error(
+  log(
     `  7. prefixed ${Object.keys(renames).length} class names with ${CLASS_PREFIX}, in ${renamedSites} method(s)`,
   );
 
-  for (const [dirName, pkg] of [
-    ['Regex-Core', core],
-    ['Regex-Tests-Core', tests],
-  ]) {
+  return {
+    [STAGE_DIRS[0]]: core.classes.map(toTonelFile),
+    [STAGE_DIRS[1]]: tests.classes.map(toTonelFile),
+  };
+}
+
+function toTonelFile(c) {
+  return { name: `${c.name}.class.st`, text: toTonel(c) };
+}
+
+function writeStage(stage, stageDir) {
+  for (const dirName of STAGE_DIRS) {
     const out = path.join(stageDir, dirName);
     fs.mkdirSync(out, { recursive: true });
-    for (const c of pkg.classes) fs.writeFileSync(path.join(out, `${c.name}.class.st`), toTonel(c));
+    for (const f of stage[dirName]) fs.writeFileSync(path.join(out, f.name), f.text);
   }
 }
 
-main();
+function main() {
+  const [vendorDir, stageDir] = process.argv.slice(2);
+  if (!vendorDir || !stageDir) {
+    console.error('usage: adapt-glass-regex.js <vendorDir> <stageDir>');
+    process.exit(2);
+  }
+  try {
+    writeStage(adapt(vendorDir), stageDir);
+  } catch (e) {
+    if (!(e instanceof AdaptError)) throw e;
+    console.error(`ERROR: ${e.message}`);
+    console.error('Upstream changed, or a change below no longer fits it. Review before shipping.');
+    process.exit(1);
+  }
+}
+
+if (require.main === module) main();
+module.exports = { adapt, AdaptError };
