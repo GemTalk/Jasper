@@ -25,7 +25,7 @@ import {
   parseHolderDetails,
   explainExtentLocked,
 } from '../extentHolders';
-import { wslReaddirSync } from '../wslFs';
+import { wslOutputAsLogLine, wslReaddirSync } from '../wslFs';
 import { shellQuote } from '../shellQuote';
 import { versionsMatch } from './versionMatch';
 import { isRegisteredDatabase, registeredPaths, versionMismatchNote } from './registeredDatabase';
@@ -43,6 +43,7 @@ import {
 import {
   explainMissingInstall,
   explainMissingKeyFile,
+  STARTER_KEY_CHECK_TIMEOUT_MS,
   STARTER_KEY_FILE,
   explainStartFailure,
 } from '../startFailureMessage';
@@ -53,20 +54,6 @@ import {
  *  freeze the editor with no way out. Generous for a process-table read; the
  *  callers' catch degrades to "saw nothing", which is the safe direction. */
 const PS_TIMEOUT_MS = 5000;
-
-/** How long the WSL look for the free key file may block the editor before
- *  Jasper says it could not check. */
-const STARTER_KEY_CHECK_TIMEOUT_MS = 5000;
-
-/** How much of WSL's unexpected output the GemStone Admin log keeps. */
-const WSL_OUTPUT_LOG_LIMIT = 200;
-
-/** WSL's output on one short line. `wsl.exe`'s own messages can be UTF-16,
- *  which reads as a NUL between every letter. */
-function asLogLine(output: string): string {
-  const line = output.replace(/\0/g, '').replace(/\s+/g, ' ').trim();
-  return line.length > WSL_OUTPUT_LOG_LIMIT ? `${line.slice(0, WSL_OUTPUT_LOG_LIMIT)}…` : line;
-}
 
 /** A stone or NetLDI found running out of a product tree, with everything
  *  registering it as a database needs: its name, where it registers, and the
@@ -1036,7 +1023,7 @@ export class ProcessManager {
     const answer = output.trim().split(/\r?\n/).pop()?.trim();
     if (answer === 'found') return key;
     if (answer === 'absent') return undefined;
-    throw new Error(`WSL gave no answer about ${key}: ${asLogLine(output)}`);
+    throw new Error(`WSL gave no answer about ${key}: ${wslOutputAsLogLine(output)}`);
   }
 
   /** Stop a stone cleanly via `stopstone`, which authenticates as DataCurator.

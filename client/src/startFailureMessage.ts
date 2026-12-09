@@ -101,6 +101,10 @@ const MISSING_KEY_FILE = /Unable to stat\(\) key file (.+?):[|\s]*(?:errno=\d+,[
 /** The free key file a GemStone install may ship, relative to its product tree. */
 export const STARTER_KEY_FILE = 'sys/community.starter.key';
 
+/** How long a WSL look for the free key file may block the editor before
+ *  Jasper says it could not check. */
+export const STARTER_KEY_CHECK_TIMEOUT_MS = 5000;
+
 /**
  * Name the missing key file a stone failed to start for, which GemStone leaves
  * as the last line of a long stone log excerpt, or return undefined to let the

@@ -35,6 +35,7 @@ import * as fs from 'fs';
 import { needsWsl, wslExecSync } from '../wslBridge';
 import { spawnSync } from 'child_process';
 import {
+  wslExistsOrThrow,
   wslExistsSync,
   wslIsDirectory,
   wslIsFile,
@@ -114,6 +115,40 @@ describe('wslFs', () => {
       vi.mocked(wslExecSync).mockReturnValue('');
       expect(wslIsFile(UNC)).toBe(true);
       expect(vi.mocked(wslExecSync).mock.calls[0][0]).toContain('test -f');
+    });
+  });
+
+  describe('an existence check that never mistakes a WSL failure for "absent"', () => {
+    beforeEach(() => vi.mocked(needsWsl).mockReturnValue(true));
+
+    it('answers true or false only from the check itself, even after a WSL notice', () => {
+      vi.mocked(wslExecSync).mockReturnValueOnce('found\n');
+      expect(wslExistsOrThrow(UNC, 5000)).toBe(true);
+      vi.mocked(wslExecSync).mockReturnValueOnce('wsl: a notice of its own\r\nabsent\r\n');
+      expect(wslExistsOrThrow(UNC, 5000)).toBe(false);
+    });
+
+    it('gives WSL the time limit it is handed', () => {
+      vi.mocked(wslExecSync).mockReturnValue('found\n');
+      wslExistsOrThrow(UNC, 1234);
+      expect(vi.mocked(wslExecSync).mock.calls[0][2]).toEqual({ timeout: 1234 });
+    });
+
+    it('throws, naming the path and what WSL printed, when WSL fails or answers something else', () => {
+      vi.mocked(wslExecSync).mockImplementationOnce(() => {
+        throw new Error('ETIMEDOUT');
+      });
+      expect(() => wslExistsOrThrow(UNC, 5000)).toThrow('ETIMEDOUT');
+      vi.mocked(wslExecSync).mockReturnValueOnce('W\0S\0L\0 broke');
+      expect(() => wslExistsOrThrow(UNC, 5000)).toThrow(
+        `WSL gave no answer about ${UNC}: WSL broke`,
+      );
+    });
+
+    it('checks a path outside WSL directly, without WSL', () => {
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      expect(wslExistsOrThrow('C:\\GemStone\\key', 5000)).toBe(true);
+      expect(wslExecSync).not.toHaveBeenCalled();
     });
   });
 

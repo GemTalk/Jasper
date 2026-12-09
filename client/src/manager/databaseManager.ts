@@ -11,10 +11,11 @@ import {
   registeredRefusal,
 } from './registeredDatabase';
 import { appendSysadmin } from '../sysadminChannel';
-import { STARTER_KEY_FILE } from '../startFailureMessage';
+import { STARTER_KEY_CHECK_TIMEOUT_MS, STARTER_KEY_FILE } from '../startFailureMessage';
 import { inBothPathForms, needsWsl, windowsPathToWsl, wslExecSync } from '../wslBridge';
 import { shellQuote } from '../shellQuote';
 import {
+  wslExistsOrThrow,
   wslExistsSync,
   wslMkdirSync,
   wslWriteFileSync,
@@ -45,6 +46,18 @@ export interface CreatedDatabase extends GemStoneDatabase {
   keyMissing: boolean;
 }
 
+/** Whether the install's free key file is there, or `undefined` when WSL couldn't say. */
+function starterKeyFound(keySource: string): boolean | undefined {
+  try {
+    return wslExistsOrThrow(keySource, STARTER_KEY_CHECK_TIMEOUT_MS);
+  } catch (e) {
+    appendSysadmin(
+      `Could not check for the free key file: ${e instanceof Error ? e.message : String(e)}`,
+    );
+    return undefined;
+  }
+}
+
 export class DatabaseManager {
   constructor(
     private storage: SysadminStorage,
@@ -53,8 +66,9 @@ export class DatabaseManager {
 
   /**
    * Create a database with explicit parameters (no interactive UI).
-   * `keyMissing` is true when the install had no free key file to copy, which
-   * this has already warned about: the stone can't start until one is put there.
+   * `keyMissing` is true when no free key file was copied, because the install
+   * had none or WSL couldn't check. This has already warned about it: the stone
+   * can't start until one is put there.
    */
   async createDatabaseDirect(
     version: string,
@@ -127,14 +141,20 @@ export class DatabaseManager {
     const gsPath = this.storage.getGemstonePath(version)!;
     const keySource = path.join(gsPath, STARTER_KEY_FILE);
     const keyDest = path.join(dbDir, 'conf', 'gemstone.key');
-    const keyMissing = !wslExistsSync(keySource);
+    const keyFound = starterKeyFound(keySource);
+    const keyMissing = keyFound !== true;
     if (keyMissing) {
       // The stone config names keyDest regardless, and a stone whose key file
       // is missing refuses to start.
       const message =
-        `This GemStone install has no free key file at ${inBothPathForms(keySource)}, so the ` +
-        `stone ${stoneName} can't start yet. Put a GemStone key file at ` +
-        `${inBothPathForms(keyDest)}, then start it.`;
+        keyFound === false
+          ? `This GemStone install has no free key file at ${inBothPathForms(keySource)}, so the ` +
+            `stone ${stoneName} can't start yet. Put a GemStone key file at ` +
+            `${inBothPathForms(keyDest)}, then start it.`
+          : `Jasper couldn't check for the free key file at ${inBothPathForms(keySource)}, ` +
+            `because WSL didn't answer, so none was copied and the stone ${stoneName} can't ` +
+            `start yet. Copy that file, or another GemStone key file, to ` +
+            `${inBothPathForms(keyDest)}, then start it.`;
       appendSysadmin(message);
       void vscode.window.showWarningMessage(message);
     } else {
