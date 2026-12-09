@@ -282,8 +282,13 @@ export function runRawWritesWithAutoCommit<T>(
     session,
     what,
     () => {
-      const answer = run();
-      announceWriteLanded(session);
+      let answer: T;
+      try {
+        answer = run();
+      } finally {
+        // Ops before a failing one have landed.
+        announceWriteLanded(session);
+      }
       if (isAutoCommitSuspended(session.id)) markAutoCommitPending(session.id);
       return answer;
     },

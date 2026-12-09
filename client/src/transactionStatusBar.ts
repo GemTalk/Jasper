@@ -1,6 +1,5 @@
 import * as vscode from 'vscode';
 import { SessionManager, ActiveSession } from './sessionManager';
-import { onDidChangeMethods } from './methodsChanged';
 import { onWriteLanded } from './autoCommit/autoCommitRunner';
 import {
   canBegin,
@@ -132,16 +131,34 @@ export function registerTransactionStatusBar(
   };
   refresh();
 
-  // A method save sends both signals below, and File In many, so they are
-  // gathered into one read per session.
-  const pendingRecheck = new Set<number>();
+  // File In and multi-op undo land many writes, so they are gathered into one
+  // read per session.
+  const pendingRecheck = new Map<number, ActiveSession>();
+  // A busy session can't be read (refreshTransactionState would skip it and
+  // leave a stale "none"), so it is asked again once freed.
+  const waitingForFree = new Map<number, () => void>();
   let recheckTimer: ReturnType<typeof setTimeout> | undefined;
-  const recheck = (session: ActiveSession | undefined) => {
-    if (!session) return;
-    pendingRecheck.add(session.id);
+  const recheckWhenFree = (session: ActiveSession) => {
+    if (waitingForFree.has(session.id)) return;
+    const stop = session.onFreed(() => {
+      stop();
+      waitingForFree.delete(session.id);
+      recheck(session); // only restarts the timer: onFreed listeners must not call GemStone
+    });
+    waitingForFree.set(session.id, stop);
+  };
+  const recheck = (session: ActiveSession) => {
+    pendingRecheck.set(session.id, session);
     recheckTimer ??= setTimeout(() => {
       recheckTimer = undefined;
-      for (const id of pendingRecheck) sessionManager.refreshTransactionState(id);
+      for (const s of pendingRecheck.values()) {
+        try {
+          if (s.isBusy()) recheckWhenFree(s);
+          else sessionManager.refreshTransactionState(s.id);
+        } catch {
+          // Logged out since the write: there is nothing left to show.
+        }
+      }
       pendingRecheck.clear();
     }, RECHECK_DELAY_MS);
   };
@@ -152,8 +169,13 @@ export function registerTransactionStatusBar(
     sessionManager.onDidAddSession(refresh),
     sessionManager.onDidRemoveSession(refresh),
     sessionManager.onDidChangeTransactionState(refresh),
-    { dispose: () => clearTimeout(recheckTimer) },
+    {
+      dispose: () => {
+        clearTimeout(recheckTimer);
+        for (const stop of waitingForFree.values()) stop();
+        waitingForFree.clear();
+      },
+    },
     { dispose: onWriteLanded(recheck) },
-    onDidChangeMethods(() => recheck(sessionManager.getSelectedSession())),
   );
 }

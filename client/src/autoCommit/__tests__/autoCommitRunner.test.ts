@@ -407,6 +407,21 @@ describe('telling listeners a write landed', () => {
     expect(landed).toHaveBeenCalledWith(session);
   });
 
+  it('tells them when raw writes fail partway, since the ones before the failure landed', () => {
+    const landed = vi.fn();
+    const stop = onWriteLanded(landed);
+    const session = makeSession();
+
+    expect(() =>
+      runRawWritesWithAutoCommit(session, 'undo', () => {
+        throw new Error('GCI call failed');
+      }),
+    ).toThrow('GCI call failed');
+    stop();
+
+    expect(landed).toHaveBeenCalledWith(session);
+  });
+
   it('lets the write go on to commit when a listener throws', () => {
     const stop = onWriteLanded(() => {
       throw new Error('listener broke');

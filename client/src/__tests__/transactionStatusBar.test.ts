@@ -9,7 +9,6 @@ import {
   transactionStatusText,
   transactionStatusTooltip,
 } from '../transactionStatusBar';
-import { announceMethodsChanged } from '../methodsChanged';
 import { autoCommitAfterWrite } from '../autoCommit/autoCommitRunner';
 import type { ActiveSession, SessionManager } from '../sessionManager';
 
@@ -213,8 +212,29 @@ describe('registering the status bar', () => {
       selected = session('autoBegin', true, false);
     });
 
-    function writeTo(id: number) {
-      autoCommitAfterWrite({ id } as ActiveSession, 'test write');
+    /** A session whose busy state the test controls, and whose freeing it can trigger. */
+    function writable(id: number) {
+      const freed = new Set<() => void>();
+      const s = {
+        id,
+        busy: false,
+        isBusy: () => s.busy,
+        onFreed: (l: () => void) => {
+          freed.add(l);
+          return () => freed.delete(l);
+        },
+        free: () => {
+          s.busy = false;
+          [...freed].forEach((l) => l());
+        },
+        freedListeners: freed,
+      };
+      return s;
+    }
+
+    function writeTo(s: number | ReturnType<typeof writable>) {
+      const target = typeof s === 'number' ? writable(s) : s;
+      autoCommitAfterWrite(target as unknown as ActiveSession, 'test write');
     }
 
     it('re-reads the session a write landed on, such as a save or an Inspector edit', () => {
@@ -224,30 +244,54 @@ describe('registering the status bar', () => {
       expect(refreshTransactionState).toHaveBeenCalledWith(5);
     });
 
-    it('re-reads the selected session after a method change Jasper announces', () => {
+    it('reads each session once, however many writes land together', () => {
       register();
-      announceMethodsChanged();
-      vi.runAllTimers();
-      expect(refreshTransactionState).toHaveBeenCalledWith(2);
-    });
-
-    it('reads each session once, however many signals arrive together', () => {
-      register();
-      // A method save writes and announces; a File In writes many times.
+      // A File In writes many times.
       writeTo(2);
       writeTo(2);
-      announceMethodsChanged();
+      writeTo(2);
       writeTo(5);
       vi.runAllTimers();
       expect(refreshTransactionState.mock.calls).toEqual([[2], [5]]);
     });
 
-    it('asks nothing for a method change when no session is selected', () => {
+    it('waits for a busy session to be free, rather than leaving a stale answer', () => {
       register();
-      selected = undefined;
-      announceMethodsChanged();
+      const s = writable(2);
+      s.busy = true; // a save's Explorer reload still holds it
+      writeTo(s);
       vi.runAllTimers();
       expect(refreshTransactionState).not.toHaveBeenCalled();
+
+      s.free();
+      vi.runAllTimers();
+      expect(refreshTransactionState).toHaveBeenCalledWith(2);
+      expect(s.freedListeners.size).toBe(0);
+    });
+
+    it('waits once for a busy session, however many writes land on it', () => {
+      register();
+      const s = writable(2);
+      s.busy = true;
+      writeTo(s);
+      vi.runAllTimers();
+      writeTo(s);
+      vi.runAllTimers();
+      expect(s.freedListeners.size).toBe(1);
+
+      s.free();
+      vi.runAllTimers();
+      expect(refreshTransactionState.mock.calls).toEqual([[2]]);
+    });
+
+    it('stops waiting for a busy session once disposed', () => {
+      register();
+      const s = writable(2);
+      s.busy = true;
+      writeTo(s);
+      vi.runAllTimers();
+      context.subscriptions.forEach((d) => d.dispose());
+      expect(s.freedListeners.size).toBe(0);
     });
 
     it('stops listening for writes once disposed', () => {
