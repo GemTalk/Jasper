@@ -340,6 +340,9 @@ describe('CodeExecutor', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     __resetConfig();
+    // The mock window is shared module state: without this, a test with no editor of its
+    // own inherits the last one set, such as the closed-editor test's throwing editor.
+    (vscode.window as unknown as Record<string, unknown>).activeTextEditor = undefined;
     _resetAutoCommitStateForTests();
     setAutoCommitFailureHandler(undefined);
     gci = makeGci();
