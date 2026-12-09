@@ -11,7 +11,7 @@ import { testActiveSession } from './testActiveSession';
 import { useIntegrationTest } from './useIntegrationTest';
 import { forceStopSupport, ignoresBreak, ignoresEverything } from './forceStopSupport';
 import { endGemAfterTest, waitUntilOffTheStone } from './leftoverGem';
-import { reportedSerialOf, reportedTransientLogin } from './sessionGateClient';
+import { reportedSerialOf } from './sessionGateClient';
 
 describe('Force Stop at logout (integration)', () => {
   let session: ActiveSession;
@@ -38,7 +38,7 @@ describe('Force Stop at logout (integration)', () => {
     const serial = reportedSerialOf(own);
     own.logout();
     await waitUntilOffTheStone(session, serial, 4000);
-    const { session: other } = reportedTransientLogin(session);
+    const { session: other } = session.transientLogin(session.login);
     onTestFinished(() => void other!.logout());
     const othersNumber = other!.executeAndFetchString('System session printString');
 

@@ -1,9 +1,11 @@
 import * as vscode from 'vscode';
 import { SessionManager, ActiveSession } from './sessionManager';
+import { onWriteLanded } from './autoCommit/autoCommitRunner';
 import {
   canBegin,
   canCommit,
   modeDescription,
+  transactionModeHeading,
   transactionStateLabel,
 } from './queries/transactionMode';
 
@@ -35,12 +37,20 @@ export function transactionStatusIcon(session: ActiveSession): string {
   return 'question';
 }
 
-/** What the status-bar item reads when `session` is the selected one. */
+/**
+ * What the status-bar item reads when `session` is the selected one. A trailing
+ * `*`, as on an unsaved file, marks uncommitted changes; it is kept that small
+ * because the mode is what the item is for, and the hover says the rest.
+ */
 export function transactionStatusText(session: ActiveSession): string {
-  return `$(${transactionStatusIcon(session)}) ${transactionStateLabel(
-    session.transactionMode,
-    session.inTransaction,
-  )}`;
+  const label = transactionStateLabel(session.transactionMode, session.inTransaction);
+  return `$(${transactionStatusIcon(session)}) ${label}${session.needsCommit ? ' *' : ''}`;
+}
+
+function uncommittedChanges(needsCommit: boolean | undefined): string {
+  if (needsCommit === true) return 'yes — Commit keeps them, Abort discards them';
+  if (needsCommit === false) return 'none';
+  return 'not known — they could not be checked';
 }
 
 /**
@@ -70,9 +80,10 @@ function beginAvailability(session: ActiveSession): string {
 export function transactionStatusTooltip(session: ActiveSession): vscode.MarkdownString {
   const md = new vscode.MarkdownString();
   md.appendMarkdown(
-    `**Session ${session.id} — ${transactionStateLabel(session.transactionMode, session.inTransaction)}**\n\n`,
+    `**Session ${session.id} — ${transactionModeHeading(session.transactionMode, session.inTransaction)}**\n\n`,
   );
   md.appendMarkdown(`${modeDescription(session.transactionMode)}\n\n`);
+  md.appendMarkdown(`- Uncommitted changes: ${uncommittedChanges(session.needsCommit)}\n`);
   md.appendMarkdown(
     canCommit(session.inTransaction)
       ? '- Commit: available\n'
@@ -84,6 +95,8 @@ export function transactionStatusTooltip(session: ActiveSession): vscode.Markdow
   return md;
 }
 
+const RECHECK_DELAY_MS = 100;
+
 /**
  * Show the selected session's transaction state in the status bar, and make it
  * the shortest route to changing it.
@@ -91,6 +104,11 @@ export function transactionStatusTooltip(session: ActiveSession): vscode.Markdow
  * Redraws on three signals rather than polling: the selection moving, a session
  * arriving or leaving, and the transaction state itself changing (which
  * SessionManager fires after every commit, abort, begin and switch).
+ *
+ * A write (a save, an Inspector or Debugger edit, an Explorer change) can leave
+ * uncommitted changes without moving the transaction state, so each one re-reads
+ * it, as do the method changes Jasper announces. A busy session is skipped by the
+ * re-read.
  */
 export function registerTransactionStatusBar(
   context: vscode.ExtensionContext,
@@ -113,11 +131,51 @@ export function registerTransactionStatusBar(
   };
   refresh();
 
+  // File In and multi-op undo land many writes, so they are gathered into one
+  // read per session.
+  const pendingRecheck = new Map<number, ActiveSession>();
+  // A busy session can't be read (refreshTransactionState would skip it and
+  // leave a stale "none"), so it is asked again once freed.
+  const waitingForFree = new Map<number, () => void>();
+  let recheckTimer: ReturnType<typeof setTimeout> | undefined;
+  const recheckWhenFree = (session: ActiveSession) => {
+    if (waitingForFree.has(session.id)) return;
+    const stop = session.onFreed(() => {
+      stop();
+      waitingForFree.delete(session.id);
+      recheck(session); // only restarts the timer: onFreed listeners must not call GemStone
+    });
+    waitingForFree.set(session.id, stop);
+  };
+  const recheck = (session: ActiveSession) => {
+    pendingRecheck.set(session.id, session);
+    recheckTimer ??= setTimeout(() => {
+      recheckTimer = undefined;
+      for (const s of pendingRecheck.values()) {
+        try {
+          if (s.isBusy()) recheckWhenFree(s);
+          else sessionManager.refreshTransactionState(s.id);
+        } catch {
+          // Logged out since the write: there is nothing left to show.
+        }
+      }
+      pendingRecheck.clear();
+    }, RECHECK_DELAY_MS);
+  };
+
   context.subscriptions.push(
     item,
     sessionManager.onDidChangeSelection(refresh),
     sessionManager.onDidAddSession(refresh),
     sessionManager.onDidRemoveSession(refresh),
     sessionManager.onDidChangeTransactionState(refresh),
+    {
+      dispose: () => {
+        clearTimeout(recheckTimer);
+        for (const stop of waitingForFree.values()) stop();
+        waitingForFree.clear();
+      },
+    },
+    { dispose: onWriteLanded(recheck) },
   );
 }

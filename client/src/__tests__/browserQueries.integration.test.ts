@@ -18,7 +18,6 @@ import { useIntegrationTest } from './useIntegrationTest';
 import { testActiveSession } from './testActiveSession';
 import { countPureExportSetMembersSatisfying } from './support/gemstone';
 import { SESSION_BUSY_MESSAGE } from '../gciLibraryError';
-import { reportedTransientLogin } from './sessionGateClient';
 
 /**
  * The System Browser's queries against a real stone. browserQueries.test.ts
@@ -61,7 +60,8 @@ describe('browser queries (integration)', () => {
   };
 
   function transientSession(): ActiveSession {
-    const { session: transient, err } = reportedTransientLogin(session());
+    const from = session();
+    const { session: transient, err } = from.transientLogin(from.login);
     if (!transient) throw new Error(`Transient login failed: ${err.message}`);
     return transient;
   }

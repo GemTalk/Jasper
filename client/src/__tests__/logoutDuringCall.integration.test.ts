@@ -14,7 +14,7 @@ import {
   knownGemStoneBugs,
   skipForKnownGemStoneBug,
 } from './knownGemStoneBugs';
-import { reportedSerialOf, reportedTransientLogin } from './sessionGateClient';
+import { reportedSerialOf } from './sessionGateClient';
 
 /**
  * A logout while a call on the session is still running on a worker thread.
@@ -77,7 +77,7 @@ describe('a logout while a call runs on a worker thread (integration)', () => {
   }
 
   function busyLogin(): ActiveSession {
-    const { session: own, err } = reportedTransientLogin(session);
+    const { session: own, err } = session.transientLogin(session.login);
     if (!own) throw new Error(`Transient login failed: ${err.message}`);
     endGemAfterTest(() => session, own);
     return own;

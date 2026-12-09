@@ -4,7 +4,6 @@ import { OOP_CLASS_UTF8, OOP_ILLEGAL, OOP_NIL } from '../gciConstants';
 import { armForceStop } from '../forceStop';
 import { NbCancelledError, runNbCall, stoppedRunHolds } from '../nbRunner';
 import { endGemAfterTest } from './leftoverGem';
-import { reportedTransientLogin } from './sessionGateClient';
 
 // Shared counters are seen by every session at once, with no commit, so a run can
 // tell the test it has started and be told to end. Files run in parallel, so each
@@ -63,7 +62,8 @@ export function forceStopSupport(getSession: () => ActiveSession) {
 
   /** A session of its own, armed as a login arms it; its gem is ended whatever the test does. */
   function armedSession(): ActiveSession {
-    const { session: own, err } = reportedTransientLogin(getSession());
+    const from = getSession();
+    const { session: own, err } = from.transientLogin(from.login);
     if (!own) throw new Error(`Login failed: ${err.message}`);
     endGemAfterTest(getSession, own);
     armForceStop(own);
@@ -72,7 +72,7 @@ export function forceStopSupport(getSession: () => ActiveSession) {
 
   const deps = {
     loginTransient: (from: ActiveSession) => {
-      const { session: sender, err } = reportedTransientLogin(from);
+      const { session: sender, err } = from.transientLogin(from.login);
       if (!sender) throw new Error(`Login failed: ${err.message}`);
       return { session: sender, logout: () => void sender.logout() };
     },

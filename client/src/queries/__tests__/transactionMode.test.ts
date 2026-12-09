@@ -35,6 +35,19 @@ describe('reading mode and transaction state together', () => {
     expect(execute.mock.calls[0][0]).toContain('System transactionMode asString');
   });
 
+  it('reads whether the session holds uncommitted changes in the same round trip', () => {
+    expect(getTransactionState(vi.fn<QueryExecutor>(() => 'autoBegin true true'))).toEqual({
+      mode: 'autoBegin',
+      inTransaction: true,
+      needsCommit: true,
+    });
+    expect(getTransactionState(vi.fn<QueryExecutor>(() => 'autoBegin true false'))).toEqual({
+      mode: 'autoBegin',
+      inTransaction: true,
+      needsCommit: false,
+    });
+  });
+
   it('reads true as in a transaction', () => {
     expect(getTransactionState(vi.fn<QueryExecutor>(() => 'autoBegin true'))).toEqual({
       mode: 'autoBegin',

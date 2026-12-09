@@ -21,7 +21,11 @@ import * as crypto from 'crypto';
 import { ActiveSession } from '../sessionManager';
 import * as debug from '../debugger/debugQueries';
 import * as pins from '../exportSetPins';
-import { autoCommitAfterWrite, type AutoCommitOutcome } from '../autoCommit/autoCommitRunner';
+import {
+  announceWriteLanded,
+  autoCommitAfterWrite,
+  type AutoCommitOutcome,
+} from '../autoCommit/autoCommitRunner';
 import { getAutoCommitStatus } from '../autoCommit/autoCommitState';
 import { executeFetchString, queuedNbQueryExecutorUsing } from '../browserQueries';
 import { logError } from '../gciLog';
@@ -1376,6 +1380,8 @@ export class BasicInspector {
       resultOop = debug.evaluateWithReceiverToOop(this.session, oop, expression);
       autoCommitAfterWrite(this.session, 'Inspector evaluate');
     } catch (e: unknown) {
+      // Commits nothing, but the expression may have written before it raised.
+      announceWriteLanded(this.session);
       const message = e instanceof Error ? e.message : String(e);
       logError(this.sessionId, message);
       this.panel.webview.postMessage({ command: 'evalResult', columnId, ok: false, text: message });
