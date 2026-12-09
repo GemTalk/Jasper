@@ -27,7 +27,7 @@ vi.mock('../wslBridge', () => ({
 }));
 vi.mock('../wslInstall', () => ({ isWslInstalledAsync: vi.fn(async () => true) }));
 
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as vscode from 'vscode';
 import {
@@ -75,20 +75,26 @@ function getCommand(commandId: string): (() => unknown) | undefined {
   return call?.[1] as (() => unknown) | undefined;
 }
 
-/** Make exec call its callback immediately with the given stdout output. */
-function mockExec(output: string): void {
-  vi.mocked(exec).mockImplementation((_cmd, _opts, cb) => {
-    cb?.(null, output, '');
-    return {} as ReturnType<typeof exec>;
-  });
+/** Make execFile call its callback at once: `output` on stdout, or `error`. */
+function mockExecFile(output: string, error: Error | null = null): void {
+  vi.mocked(execFile).mockImplementation(((
+    _file: string,
+    _args: string[],
+    _opts: unknown,
+    cb: (err: Error | null, stdout: string, stderr: string) => void,
+  ) => {
+    cb(error, output, '');
+    return {} as ReturnType<typeof execFile>;
+  }) as unknown as typeof execFile);
 }
 
-/** Make exec call its callback with an error (simulates sysctl not found). */
+function mockExec(output: string): void {
+  mockExecFile(output);
+}
+
+/** Simulates sysctl not found. */
 function mockExecError(): void {
-  vi.mocked(exec).mockImplementation((_cmd, _opts, cb) => {
-    cb?.(new Error('command not found'), '', '');
-    return {} as ReturnType<typeof exec>;
-  });
+  mockExecFile('', new Error('command not found'));
 }
 
 /** Call getChildren(), wait for async load to complete, then return cached nodes. */
@@ -225,7 +231,7 @@ describe('OsConfigTreeProvider', () => {
       expect(node).toMatchObject({ kind: 'sharedMemoryStatus', configured: false });
     });
 
-    it('returns sharedMemoryStatus configured=false when exec errors', async () => {
+    it('returns sharedMemoryStatus configured=false when sysctl fails', async () => {
       setPlatform('darwin');
       mockExecError();
       const [node] = await getRootNodes(provider);
@@ -320,7 +326,7 @@ describe('OsConfigTreeProvider', () => {
       expect(removeIpc?.configured).toBe(false);
     });
 
-    it('returns cached nodes on second call without re-running exec', async () => {
+    it('returns cached nodes on second call without re-running sysctl', async () => {
       setPlatform('darwin');
       mockExec(MACOS_SYSCTL_4GB);
       await getRootNodes(provider);
@@ -696,9 +702,10 @@ describe('OsConfigTreeProvider', () => {
       });
       mockExec(LINUX_SYSCTL_1GB);
       const nodes = await getRootNodes(provider);
-      expect(vi.mocked(exec).mock.calls[0][0]).toBe(
-        'wsl.exe -e sysctl kernel.shmmax kernel.shmall',
-      );
+      expect(vi.mocked(execFile).mock.calls[0].slice(0, 2)).toEqual([
+        'wsl.exe',
+        ['-e', 'sysctl', 'kernel.shmmax', 'kernel.shmall'],
+      ]);
       const shm = findByKind(nodes, 'sharedMemoryStatus');
       expect(shm?.configured).toBe(true);
     });
@@ -709,7 +716,7 @@ describe('OsConfigTreeProvider', () => {
       vi.mocked(isWslInstalledAsync).mockResolvedValueOnce(false);
       mockExec(LINUX_SYSCTL_4GB);
       expect(await isSharedMemoryConfigured()).toBe(false);
-      expect(exec).not.toHaveBeenCalled();
+      expect(execFile).not.toHaveBeenCalled();
     });
 
     it('removeIpc on WSL: routes logind.conf reads through wslExecSync', async () => {
@@ -851,7 +858,7 @@ describe('OsConfigTreeProvider', () => {
       expect(registeredIds).toContain('gemstone.upgradeWsl2');
     });
 
-    it('upgradeWsl2 opens terminal with wsl --set-version command', () => {
+    it('upgradeWsl2 opens a PowerShell terminal with wsl --set-version for the quoted distro', () => {
       vi.mocked(wslBridge.getWslInfo).mockReturnValue({
         available: true,
         defaultDistro: 'Ubuntu',
@@ -865,8 +872,11 @@ describe('OsConfigTreeProvider', () => {
 
       getCommand('gemstone.upgradeWsl2')?.();
 
+      const args = vi.mocked(vscode.window.createTerminal).mock
+        .calls[0][0] as vscode.TerminalOptions;
+      expect(args.shellPath).toBe('powershell.exe');
       expect(mockTerminal.sendText).toHaveBeenCalledWith(
-        expect.stringContaining('wsl --set-version Ubuntu 2'),
+        "wsl --set-version 'Ubuntu' 2; if ($?) { exit }",
       );
     });
 
@@ -1019,6 +1029,19 @@ describe('OsConfigTreeProvider', () => {
       const ids = vi.mocked(vscode.commands.registerCommand).mock.calls.map(([id]) => id);
       expect(ids).toContain('gemstone.enableMirroredNetworking');
       expect(ids).toContain('gemstone.updateWslCore');
+    });
+
+    it('Update WSL runs wsl --update in a PowerShell terminal that closes on success', () => {
+      provider.registerCommands(makeContext());
+      const mockTerminal = fakeTerminal();
+      vi.mocked(vscode.window.createTerminal).mockReturnValue(mockTerminal);
+
+      getCommand('gemstone.updateWslCore')?.();
+
+      const args = vi.mocked(vscode.window.createTerminal).mock
+        .calls[0][0] as vscode.TerminalOptions;
+      expect(args.shellPath).toBe('powershell.exe');
+      expect(mockTerminal.sendText).toHaveBeenCalledWith('wsl --update; if ($?) { exit }');
     });
   });
 
@@ -1188,6 +1211,17 @@ describe('OsConfigTreeProvider', () => {
       );
     });
 
+    it('hands PowerShell the script path as plain text, whatever folder the extension is in', () => {
+      provider.registerCommands(makeContext("C:\\Users\\$env:X it's"));
+      const mockTerminal = fakeTerminal();
+      vi.mocked(vscode.window.createTerminal).mockReturnValue(mockTerminal);
+
+      getCommand('gemstone.writeWslHostsEntry')?.();
+
+      const sent = String(vi.mocked(mockTerminal.sendText).mock.calls[0][0]);
+      expect(sent).toMatch(/-File 'C:.Users.\$env:X it''s.*setWslHostsEntry\.ps1'$/);
+    });
+
     it('writeServicesWsl opens a WSL shell and runs the bash script via sudo', () => {
       provider.registerCommands(makeContext('C:\\ext'));
       const mockTerminal = fakeTerminal();
@@ -1232,7 +1266,7 @@ describe('OsConfigTreeProvider', () => {
       );
     });
 
-    it('on "Restart WSL now" spawns a terminal with wsl --shutdown', async () => {
+    it('on "Restart WSL now" runs wsl --shutdown in a PowerShell terminal that closes on success', async () => {
       vi.mocked(fs.readFileSync).mockImplementation(() => {
         throw new Error('ENOENT');
       });
@@ -1249,7 +1283,10 @@ describe('OsConfigTreeProvider', () => {
       provider.registerCommands(makeContext());
       await getCommand('gemstone.enableMirroredNetworking')?.();
 
-      expect(mockTerminal.sendText).toHaveBeenCalledWith(expect.stringContaining('wsl --shutdown'));
+      const args = vi.mocked(vscode.window.createTerminal).mock
+        .calls[0][0] as vscode.TerminalOptions;
+      expect(args.shellPath).toBe('powershell.exe');
+      expect(mockTerminal.sendText).toHaveBeenCalledWith('wsl --shutdown; if ($?) { exit }');
     });
 
     it('does nothing destructive when .wslconfig already had mirrored (no write, still prompts)', async () => {
