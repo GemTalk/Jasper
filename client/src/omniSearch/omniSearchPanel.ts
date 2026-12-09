@@ -175,6 +175,11 @@ export class OmniSearchPanel {
     void OmniSearchPanel.current?.refresh();
   }
 
+  /** A setting's value changed: the Spotter re-reads the details of a setting it is showing. */
+  static onSettingValueChanged(): void {
+    void OmniSearchPanel.current?.panel.webview.postMessage({ command: 'settingsChanged' });
+  }
+
   private constructor(
     panel: vscode.WebviewPanel,
     private deps: OmniPanelDeps,
