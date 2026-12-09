@@ -2,9 +2,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
 import * as vscode from 'vscode';
-import { notifyUndoable, notifyUndoableFailure } from '../undoableToast';
+import { notifyUndoable, notifyUndoableFailure, notifyUndoableWarning } from '../undoableToast';
 import { UNDO_COMMAND } from '../undoUi';
-import { UndoEntry } from '../undoTypes';
+import { NewUndoEntry, UndoEntry } from '../undoTypes';
+import { popUndoEntry, pushUndoEntry, resetUndoStacks } from '../undoStack';
 
 /**
  * The notice that follows an undoable action (#434).
@@ -29,8 +30,10 @@ const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetUndoStacks();
   vi.mocked(vscode.window.showInformationMessage).mockResolvedValue(undefined);
   vi.mocked(vscode.window.showErrorMessage).mockResolvedValue(undefined);
+  vi.mocked(vscode.window.showWarningMessage).mockResolvedValue(undefined);
 });
 
 describe('notifyUndoableFailure', () => {
@@ -57,6 +60,68 @@ describe('notifyUndoableFailure', () => {
       'Remove methods — not removed: #a. Removed: none.',
     );
     expect(vscode.commands.executeCommand).not.toHaveBeenCalled();
+  });
+});
+
+describe('a warning notice after a change that went through with something left behind', () => {
+  it('offers Undo on a warning notice for an action that went through with something left behind', async () => {
+    notifyUndoableWarning(
+      'Class definition updated; 1 method stays on the earlier version.',
+      entry,
+    );
+    await settle();
+    expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(
+      'Class definition updated; 1 method stays on the earlier version.',
+      'Undo',
+    );
+  });
+
+  it('runs an extra button and then shows the notice again, so Undo is still offered', async () => {
+    const run = vi.fn();
+    const onTop = pushUndoEntry({ ...entry, id: undefined } as unknown as NewUndoEntry);
+    vi.mocked(vscode.window.showWarningMessage)
+      .mockResolvedValueOnce('Show Details' as never)
+      .mockResolvedValueOnce('Undo' as never);
+    notifyUndoableWarning('1 method stays on the earlier version.', onTop, {
+      label: 'Show Details',
+      run,
+    });
+    await settle();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(vscode.window.showWarningMessage).toHaveBeenNthCalledWith(
+      2,
+      '1 method stays on the earlier version.',
+      'Show Details',
+      'Undo',
+    );
+    expect(vscode.commands.executeCommand).toHaveBeenCalledWith(UNDO_COMMAND);
+  });
+
+  it('stops offering Undo once its change is no longer the latest, so it cannot undo another', async () => {
+    const run = vi.fn();
+    const onTop = pushUndoEntry({ ...entry, id: undefined } as unknown as NewUndoEntry);
+    vi.mocked(vscode.window.showWarningMessage)
+      .mockImplementationOnce((async () => {
+        popUndoEntry(onTop.sessionId); // reverted from somewhere else meanwhile
+        return 'Show Details';
+      }) as never)
+      .mockResolvedValueOnce(undefined);
+    notifyUndoableWarning('1 method stays on the earlier version.', onTop, {
+      label: 'Show Details',
+      run,
+    });
+    await settle();
+    expect(vscode.window.showWarningMessage).toHaveBeenNthCalledWith(
+      2,
+      '1 method stays on the earlier version.',
+      'Show Details',
+    );
+  });
+
+  it('shows the warning plain when nothing was recorded', async () => {
+    notifyUndoableWarning('Class definition updated.', undefined);
+    await settle();
+    expect(vscode.window.showWarningMessage).toHaveBeenCalledWith('Class definition updated.');
   });
 });
 

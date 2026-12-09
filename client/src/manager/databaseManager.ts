@@ -13,6 +13,7 @@ import {
 import { appendSysadmin } from '../sysadminChannel';
 import { STARTER_KEY_FILE } from '../startFailureMessage';
 import { inBothPathForms, needsWsl, windowsPathToWsl, wslExecSync } from '../wslBridge';
+import { shellQuote } from '../shellQuote';
 import {
   wslExistsSync,
   wslMkdirSync,
@@ -604,7 +605,9 @@ export class DatabaseManager {
 
   private detectFilesystem(linuxPath: string): string | undefined {
     try {
-      const out = wslExecSync(`findmnt -n -o FSTYPE --target "${linuxPath}" 2>/dev/null`).trim();
+      const out = wslExecSync(
+        `findmnt -n -o FSTYPE --target ${shellQuote(linuxPath)} 2>/dev/null`,
+      ).trim();
       return out || undefined;
     } catch {
       return undefined;

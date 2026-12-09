@@ -12,6 +12,7 @@ declare module 'vitest' {
   export interface ProvidedContext {
     sessionGateSocket: string;
     sessionGateLook: string;
+    sessionGateWaitLimitMs: number;
   }
 }
 

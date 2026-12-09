@@ -25,6 +25,7 @@ vi.mock('../../wslBridge', async (importOriginal) => ({
   // Never the real probe, which runs wsl.exe on a Windows test host.
   getWslInfoAsync: vi.fn(async () => ({ available: true })),
   getWslNetworkInfoCached: vi.fn(() => undefined),
+  inBothPathForms: vi.fn((p: string) => p),
 }));
 
 import * as fs from 'fs';
@@ -35,7 +36,12 @@ import { DatabaseManager } from '../databaseManager';
 import { DatabasesPanel } from '../databasesPanel';
 import type { GemStoneVersion } from '../../sysadminTypes';
 import { SysadminStorage } from '../../sysadminStorage';
-import { getWslInfoAsync, getWslNetworkInfoCached, needsWsl } from '../../wslBridge';
+import {
+  getWslInfoAsync,
+  getWslNetworkInfoCached,
+  inBothPathForms,
+  needsWsl,
+} from '../../wslBridge';
 import type { WslNetworkInfo } from '../../wslBridge';
 import { showSysadmin } from '../../sysadminChannel';
 import { __setConfig, __resetConfig, __configUpdates } from '../../__mocks__/vscode';
@@ -94,6 +100,7 @@ let onDisk: GemStoneVersion[];
 let rootProblem: string | undefined;
 /** What DatabaseManager reports about NFS, and the create it performs. */
 let nfsRisk: { rootPath: string; fsType: string } | undefined;
+let rootPathEmpty = false;
 let createDatabaseDirect: ReturnType<typeof vi.fn>;
 /** Databases the storage reports; empty unless a test makes one on disk. */
 let registerExistingDatabase: ReturnType<typeof vi.fn>;
@@ -111,7 +118,9 @@ function makeDeps() {
     storage: {
       getPlatformKey: () => 'x86_64.Linux',
       getRootPath: () => '/root',
+      getWslRootPath: () => '/mnt/c/GemStone',
       rootPathProblem: () => rootProblem,
+      rootPathSettingIsEmpty: () => rootPathEmpty,
       getDatabases: () => databases,
       getExtractedVersions: () => [],
       getAvailableExtents: () => [],
@@ -159,6 +168,7 @@ function makeDeps() {
 beforeEach(() => {
   DatabasesPanel.close();
   vi.mocked(needsWsl).mockReturnValue(false);
+  vi.mocked(inBothPathForms).mockImplementation((p) => p);
   vi.mocked(getWslInfoAsync).mockResolvedValue({ available: true } as never);
   vi.mocked(vscode.window.createWebviewPanel).mockClear();
   vi.mocked(vscode.commands.executeCommand).mockClear();
@@ -211,6 +221,7 @@ function lastState(): {
   create: { nfsWarning: boolean; rootPath: string; ldiNames: string[]; dbLdiNames: string[] };
   versions: { version: string }[];
   installBlocked?: string;
+  rootPath: string;
   rootProblem?: string;
   rootFrom: string;
 } {
@@ -247,6 +258,29 @@ describe('the settings behind the panel', () => {
   // The Settings editor opens on whichever tab it was last left on, User by
   // default — which for a workspace-supplied value showed a different value
   // from the one the panel had just named, and read as the two disagreeing.
+  it('on Windows shows the folder in its Windows form beside its WSL path, not as \\\\wsl$', async () => {
+    vi.mocked(needsWsl).mockReturnValue(true);
+    vi.mocked(inBothPathForms).mockImplementation((p) =>
+      p === '/mnt/c/GemStone' ? 'C:\\GemStone (in WSL: /mnt/c/GemStone)' : p,
+    );
+
+    await openPanel();
+
+    expect(lastState().rootPath).toBe('C:\\GemStone (in WSL: /mnt/c/GemStone)');
+  });
+
+  it('says an empty folder setting means the default folder, and which layer left it empty', async () => {
+    __setConfig('gemstone', 'rootPath', '');
+    rootPathEmpty = true;
+    try {
+      await openPanel();
+      expect(lastState().rootFrom).toBe('User settings: empty, so the default');
+    } finally {
+      rootPathEmpty = false;
+      __resetConfig();
+    }
+  });
+
   it('opens the layer the panel named, not the last tab used', async () => {
     __setConfig('gemstone', 'rootPath', '/from/the/workspace', 'workspace');
     try {
