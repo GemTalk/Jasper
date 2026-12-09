@@ -68,6 +68,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { DEFAULT_MCP_HTTP_PORT, McpHttpServer } from '../mcpHttpServer';
+import { appendSysadmin } from '../sysadminChannel';
 import { ensureSelfSignedCert } from '../tlsCert';
 
 /** Fetch headers only, then close. SSE responses never end, so we can't wait
@@ -91,7 +92,7 @@ function fetchHeaders(url: string): Promise<{ status: number; headers: http.Inco
  *  along with a way to close the stream. */
 function openMessagesEndpoint(sseUrl: string): Promise<{ url: string; close: () => void }> {
   return new Promise((resolve, reject) => {
-    const req = https.get(sseUrl, { rejectUnauthorized: false }, (res) => {
+    const req = https.get(sseUrl, { ca: testTls.cert }, (res) => {
       let text = '';
       res.on('data', (chunk: Buffer) => {
         text += chunk.toString();
@@ -110,7 +111,7 @@ function post(url: string): Promise<{ status: number; type: string; body: string
       url,
       {
         method: 'POST',
-        rejectUnauthorized: false,
+        ca: testTls.cert,
         headers: { 'content-type': 'application/json' },
       },
       (res) => {
@@ -230,7 +231,7 @@ describe('McpHttpServer (integration)', () => {
     }
   });
 
-  it('reports a failed message as plain text, never as a page the browser would render', async () => {
+  it('answers a failed message in plain text without echoing the error, which goes to the log', async () => {
     const markup = '<img src=x onerror="alert(1)">';
     const spy = vi
       .spyOn(SSEServerTransport.prototype, 'handlePostMessage')
@@ -242,7 +243,8 @@ describe('McpHttpServer (integration)', () => {
       const resp = await post(endpoint.url);
       expect(resp.status).toBe(500);
       expect(resp.type).toMatch(/^text\/plain/);
-      expect(resp.body).toContain(markup);
+      expect(resp.body).toBe('MCP message handling failed; see the GemStone Admin output.');
+      expect(appendSysadmin).toHaveBeenCalledWith(expect.stringContaining(markup));
     } finally {
       endpoint.close();
       spy.mockRestore();
