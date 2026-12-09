@@ -4,6 +4,7 @@ vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 vi.mock('child_process');
 vi.mock('fs');
 vi.mock('../wslBridge', () => ({
+  wslDriveRoot: () => '/mnt/',
   needsWsl: vi.fn(() => false),
   getWslInfo: vi.fn(() => ({
     available: false,

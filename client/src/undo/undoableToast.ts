@@ -1,7 +1,8 @@
 /**
  * The notice that follows an undoable action, with Undo on it (issue #434) -- whether the
- * action succeeded (`notifyUndoable`) or went wrong part-way and still left something to
- * undo (`notifyUndoableFailure`).
+ * action succeeded (`notifyUndoable`), succeeded with something the user must know about
+ * (`notifyUndoableWarning`), or went wrong part-way and still left something to undo
+ * (`notifyUndoableFailure`).
  *
  * This is the affordance that actually gets used, and the only one with no discovery cost:
  * it appears where the user is already looking, at the moment they would want it. Every
@@ -28,6 +29,7 @@
 import * as vscode from 'vscode';
 import { UNDO_COMMAND, undoVerb } from './undoUi';
 import { UndoEntry } from './undoTypes';
+import { peekUndoEntry } from './undoStack';
 
 /**
  * Announce a completed action, offering Undo when one was recorded for it.
@@ -71,22 +73,52 @@ export async function withUndoNoticesHeld<T>(action: () => Promise<T>): Promise<
   }
 }
 
+/** A second button on a notice. Pressing it runs `run`, then the notice comes back, so the
+ *  Undo button is still there for a decision `run` was meant to inform. */
+export interface NoticeAction {
+  label: string;
+  run: () => Thenable<unknown> | void;
+}
+
+/**
+ * The same offer on a WARNING notice, for an action that went through but left something
+ * behind -- a class redefinition whose old methods would not all compile on the new version.
+ */
+export function notifyUndoableWarning(
+  message: string,
+  entry: UndoEntry | undefined,
+  extra?: NoticeAction,
+): void {
+  offerUndo(vscode.window.showWarningMessage, message, entry, extra);
+}
+
 function offerUndo(
   show: (message: string, ...items: string[]) => Thenable<string | undefined>,
   message: string,
   entry: UndoEntry | undefined,
+  extra?: NoticeAction,
 ): void {
   if (held > 0) return;
-  if (!entry) {
-    void show(message);
-    return;
-  }
   // The button says what pressing it does: "Revert" for a class edit, which binds an
   // earlier version rather than rolling anything back, and "Undo" for everything else.
-  const action = undoVerb(entry);
+  const action = entry ? undoVerb(entry) : undefined;
+  // The undo command reverses whatever is on top, so a notice that comes back after its own
+  // change has been undone some other way must not offer it again.
+  const stillOnTop = (): boolean =>
+    entry !== undefined && peekUndoEntry(entry.sessionId)?.id === entry.id;
   void (async () => {
-    const choice = await show(message, action);
-    if (choice !== action) return;
-    await vscode.commands.executeCommand(UNDO_COMMAND);
+    let first = true;
+    for (;;) {
+      const offer = action !== undefined && (first || stillOnTop()) ? action : undefined;
+      first = false;
+      const items = [extra?.label, offer].filter((item): item is string => item !== undefined);
+      const choice = await show(message, ...items);
+      if (extra && choice === extra.label) {
+        await extra.run();
+        continue;
+      }
+      if (offer && choice === offer) await vscode.commands.executeCommand(UNDO_COMMAND);
+      return;
+    }
   })();
 }

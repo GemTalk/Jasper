@@ -48,7 +48,7 @@ describe('planUndo', () => {
     expect(plan.rows[0].target).toBe('Account class >> #total');
   });
 
-  it('calls a class edit a Revert and says what it leaves behind', () => {
+  it('calls a class edit a Revert and says the newer version goes', () => {
     const plan = planUndo({
       ...base,
       kind: 'classEdit',
@@ -61,7 +61,101 @@ describe('planUndo', () => {
 
     expect(plan.verb).toBe('Revert');
     expect(plan.rows[0].action).toBe('rebind earlier version');
-    expect(plan.note).toContain('left behind');
+    expect(plan.note).toContain('removes the newer one');
+  });
+
+  it('warns that instances made on the newer version keep it, outside the class history', () => {
+    const plan = planUndo({
+      ...base,
+      kind: 'classEdit',
+      label: 'Redefine class Account',
+      slots: [{ dict: 'UserGlobals', className: 'Account' }],
+      before: [{ bound: true, oop: '1', selectors: [] }],
+      after: [{ bound: true, oop: '2', selectors: [] }],
+      stashKeys: ['k1'],
+    })!;
+
+    expect(plan.note).toContain('Instances made on the newer version keep it as their class');
+  });
+
+  it("shows a class revert's definition change and names the methods written since", () => {
+    const entry: UndoEntry = {
+      ...base,
+      kind: 'classEdit',
+      label: 'Redefine class Account',
+      slots: [{ dict: 'UserGlobals', className: 'Account' }],
+      before: [{ bound: true, oop: '1', selectors: ['balance'] }],
+      after: [{ bound: true, oop: '2', selectors: ['balance'] }],
+      stashKeys: ['k1'],
+    };
+    const plan = planUndo(entry, undefined, {
+      classSlots: [{ bound: true, oop: '2', selectors: ['balance', 'interest'] }],
+      classDefinitions: [
+        {
+          now: 'ivars: #(balance rate)',
+          earlier: 'ivars: #(balance)',
+          nowInstVars: 'balance rate',
+          earlierInstVars: 'balance',
+          changed: ['interest', 'class>>open', 'kind'],
+        },
+      ],
+    })!;
+
+    expect(plan.rows[0].diff).toEqual({
+      now: 'ivars: #(balance rate)',
+      after: 'ivars: #(balance)',
+    });
+    expect(plan.rows[0].detail).toBe(
+      'removes methods written or changed since: Account>>#interest, Account class>>#open, ' +
+        'Account>>#kind',
+    );
+  });
+
+  it("shows a subclass's inherited instance variables when its own definition is unchanged", () => {
+    const plan = planUndo(
+      {
+        ...base,
+        kind: 'classEdit',
+        label: 'Redefine class Account',
+        slots: [{ dict: 'UserGlobals', className: 'Savings' }],
+        before: [{ bound: true, oop: '1', selectors: [] }],
+        after: [{ bound: true, oop: '2', selectors: [] }],
+        stashKeys: ['k1'],
+      },
+      undefined,
+      {
+        classSlots: [{ bound: true, oop: '2', selectors: [] }],
+        classDefinitions: [
+          {
+            now: "Account subclass: 'Savings'",
+            earlier: "Account subclass: 'Savings'",
+            nowInstVars: 'spare rate',
+            earlierInstVars: 'balance spare rate',
+            changed: [],
+          },
+        ],
+      },
+    )!;
+
+    expect(plan.rows[0].diff).toEqual({
+      now: 'instance variables, inherited ones first: #( spare rate )',
+      after: 'instance variables, inherited ones first: #( balance spare rate )',
+    });
+    expect(plan.rows[0].detail).toBe('its own definition is unchanged; what it inherits goes back');
+  });
+
+  it('shows no diff for a class revert whose definitions could not be read', () => {
+    const plan = planUndo({
+      ...base,
+      kind: 'classEdit',
+      label: 'Redefine class Account',
+      slots: [{ dict: 'UserGlobals', className: 'Account' }],
+      before: [{ bound: true, oop: '1', selectors: [] }],
+      after: [{ bound: true, oop: '2', selectors: [] }],
+      stashKeys: ['k1'],
+    })!;
+    expect(plan.rows[0].diff).toBeUndefined();
+    expect(plan.rows[0].detail).toBeUndefined();
   });
 
   it('lists a class variable undo accessors-first, then the declaration', () => {
@@ -326,9 +420,9 @@ describe('the branches a reader would check the plan against', () => {
     expect(plan.rows[0].detail).toBeUndefined();
   });
 
-  it('warns about what a class revert leaves behind only when both versions are bound', () => {
+  it('warns that a class revert removes the newer version only when both versions are bound', () => {
     // The note is about a class that EXISTED before and still exists now: binding the earlier
-    // version leaves what was written on the newer one behind. With either side unbound there
+    // version removes the newer one, and what was written on it. With either side unbound there
     // is no newer version to lose, and the warning would be noise.
     const entry = (before: boolean, after: boolean): UndoEntry => ({
       ...base,
@@ -340,8 +434,8 @@ describe('the branches a reader would check the plan against', () => {
       after: [{ bound: after, oop: after ? '200' : null, selectors: [] }],
     });
 
-    expect(planUndo(entry(true, true))!.note).toContain('left behind');
-    expect(planUndo(entry(true, false))!.note ?? '').not.toContain('left behind');
-    expect(planUndo(entry(false, true))!.note ?? '').not.toContain('left behind');
+    expect(planUndo(entry(true, true))!.note).toContain('removes the newer one');
+    expect(planUndo(entry(true, false))!.note ?? '').not.toContain('removes the newer one');
+    expect(planUndo(entry(false, true))!.note ?? '').not.toContain('removes the newer one');
   });
 });

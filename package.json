@@ -376,8 +376,8 @@
           "gemstone.rootPath": {
             "type": "string",
             "default": "~/Documents/GemStone",
-            "description": "Root directory for GemStone installations and databases. Supports ~ for home directory.",
-            "markdownDescription": "Root directory for GemStone installations and databases. Supports `~` for your home directory. Everything the **Databases & Versions** panel lists is found here.\n\n▶ [Choose a folder…](command:gemstone.chooseRootPath) — picks it rather than typing the path, and writes it back to the settings layer this value is already coming from."
+            "description": "Folder on this computer, where VS Code runs: not on the server, and on Windows not inside WSL. It holds GemStone installations, databases and the files a login downloads. Supports ~ for home directory. Left empty, it means ~/Documents/GemStone; databases and versions in the folder set before stay on disk but are no longer listed.",
+            "markdownDescription": "Folder on this computer, where VS Code runs: not on the server you log in to, and on Windows not inside WSL. It holds GemStone installations, databases and the files a login downloads. Supports `~` for your home directory. Everything the **Databases & Versions** panel lists is found here.\n\nLeave it empty to use `~/Documents/GemStone`. Clearing it switches Jasper to that folder: the databases and versions in the old folder stay on disk, but the panel stops listing them until you set the folder back.\n\nOn Windows, use a Windows folder such as `C:\\GemStone`. It holds the files a login downloads, and WSL reaches it through its drive mount for databases and installed versions. A folder inside WSL (`\\\\wsl$\\…`) can't hold the login files, and a network share or mapped network drive can't hold databases, since WSL can't reach it. `~` means your Windows home for the login files but your WSL home for databases and installed versions.\n\n▶ [Choose a folder…](command:gemstone.chooseRootPath) — picks it rather than typing the path, and writes it back to the settings layer this value is already coming from."
           },
           "jasper.mcp.enabled": {
             "type": "boolean",
@@ -4097,13 +4097,13 @@
     "@vscode/vsce": "^4.1.1",
     "cross-env": "^10.1.0",
     "esbuild": "^0.28.2",
-    "eslint": "^10.15.0",
+    "eslint": "^10.16.0",
     "eslint-config-flat-gitignore": "^2.4.0",
-    "eslint-config-prettier": "^10.1.8",
-    "globals": "^17.14.0",
+    "eslint-config-prettier": "^10.1.9",
+    "globals": "^17.15.0",
     "jsdom": "^29.1.1",
-    "lefthook": "^2.2.2",
-    "lockfile-lint": "^5.1.0",
+    "lefthook": "^2.2.4",
+    "lockfile-lint": "^5.1.1",
     "ovsx": "^1.4.0",
     "playwright-bdd": "^9.2.1",
     "prettier": "^3.10.1",
@@ -4112,7 +4112,7 @@
     "typescript": "npm:@typescript/typescript6@^6.0.2",
     "typescript-eslint": "^8.74.0",
     "vscode-oniguruma": "^2.0.1",
-    "vscode-textmate": "^9.3.2"
+    "vscode-textmate": "^9.4.0"
   },
   "dependencies": {
     "@vscode/codicons": "^0.0.45",

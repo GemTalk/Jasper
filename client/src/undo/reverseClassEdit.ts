@@ -3,20 +3,19 @@
  *
  * Called a REVERT, not an undo, wherever the user can see it — and the distinction is real
  * rather than pedantic. Reversing a method edit recompiles source and leaves nothing behind.
- * Reversing a class edit binds an EARLIER VERSION of the class again: the class history
- * grows rather than shrinks, and anything written on the newer version since the edit stays
- * on that version, out of reach under the restored one. That is the same trade the
- * refactoring engine's class-reshape undo makes, and it is stated the same way — name what
- * goes, up front, rather than let the user find out afterwards.
+ * Reversing a class edit binds an EARLIER VERSION of the class again and removes the newer
+ * one from the class history, so anything written on the newer version since the edit goes
+ * with it. The reversal names what goes, up front, rather than let the user find out
+ * afterwards.
  *
  * So this asks first in two cases, not one:
  *
- *  - DISCARD: the revert would leave methods behind. Modal, naming them.
+ *  - DISCARD: the revert would lose methods written since. Modal, naming them.
  *  - DRIFT: someone has rebound the class since. Modal, as for a method edit.
  *
  * Both are warnings, never refusals, and both come AFTER the plan panel every undo now opens:
  * the panel says which classes will be rebound, and these name what it costs -- the methods
- * that would be left behind, or the fact that someone else has moved the class since. They
+ * that would go, or the fact that someone else has moved the class since. They
  * stay separate because the panel is built purely from the recorded entry, while these read
  * the stone as it is now.
  */
@@ -27,14 +26,20 @@ import { dictionaryNameFor } from '../refactoring/dictionaryLabel';
 import { ActiveSession } from '../sessionManager';
 import { defaultQueryExecutorUsing } from '../browserQueries';
 import { logInfo } from '../gciLog';
-import { applyClassSlotOps, captureClassSlots } from './queries/classSlotQueries';
 import {
+  applyClassSlotOps,
+  captureClassSlots,
+  getClassDefinitionPairs,
+} from './queries/classSlotQueries';
+import {
+  capturedMethodLabel,
   describeClassOps,
   discardedByReversal,
   driftedClassSlots,
   planClassReversal,
 } from './classSlotPlan';
-import { ClassEditUndoEntry, classSlotLabel } from './undoTypes';
+import { ClassEditUndoEntry, ClassSlotOp, classSlotLabel } from './undoTypes';
+import { QueryExecutor } from '../queries/types';
 import { refreshExplorer, refreshSearch, reloadGemstoneEditors } from './afterUndo';
 
 /**
@@ -68,7 +73,7 @@ export async function reverseClassEdit(
   }
 
   // Plan BEFORE asking anything, so a class already back the way it was costs no modal.
-  const ops = planClassReversal(entry.slots, entry.before, now, entry.stashKeys);
+  const ops = planClassReversal(entry.slots, entry.before, now, entry.stashKeys, entry.after);
   if (ops.length === 0) {
     void vscode.window.setStatusBarMessage(
       `Nothing to revert for ${entry.label} — it is already as it was.`,
@@ -83,7 +88,7 @@ export async function reverseClassEdit(
     return false;
   }
 
-  const discarded = discardedByReversal(ops);
+  const discarded = discardedOnRevert(execute, entry, ops);
   if (discarded.length > 0 && !(await confirmDiscard(entry, discarded))) {
     logInfo(`[undo] #${entry.id} declined at the discard prompt`);
     return false;
@@ -144,10 +149,46 @@ export async function reverseClassEdit(
   // A group says it once for all its parts.
   if (quiet) return true;
   void vscode.window.showInformationMessage(
-    `Reverted ${entry.label} — ${describeClassOps(succeeded)}. The class keeps its history. ` +
+    `Reverted ${entry.label} — ${describeClassOps(succeeded)}. ` +
       commitStateNote(session.id, 'Compiled but NOT committed — commit when ready.'),
   );
   return true;
+}
+
+/**
+ * The methods a revert would lose, named for its confirmation. Read from the stone, so a method
+ * edited on the newer version is named as well as one added there -- including a method the
+ * user fixed after a save left it behind. When that read fails, the recorded selectors stand in,
+ * which name only the added ones.
+ */
+function discardedOnRevert(
+  execute: QueryExecutor,
+  entry: ClassEditUndoEntry,
+  ops: ClassSlotOp[],
+): string[] {
+  const rebinds = ops.filter((op) => op.kind === 'rebind');
+  let pairs;
+  try {
+    pairs = getClassDefinitionPairs(
+      execute,
+      rebinds.map((op) => op.slot),
+      rebinds.map((op) => op.stashKey),
+    );
+  } catch (e: unknown) {
+    logInfo(
+      `[undo] #${entry.id} could not compare methods with the earlier versions; naming only ` +
+        `added ones (${e instanceof Error ? e.message : String(e)})`,
+    );
+    return discardedByReversal(ops);
+  }
+  const out: string[] = [];
+  rebinds.forEach((op, i) => {
+    for (const sel of pairs[i]?.changed ?? []) {
+      const label = capturedMethodLabel(op.slot.className, sel);
+      if (!out.includes(label)) out.push(label);
+    }
+  });
+  return out;
 }
 
 async function confirmDrift(entry: ClassEditUndoEntry, names: string[]): Promise<boolean> {
@@ -165,14 +206,15 @@ async function confirmDiscard(entry: ClassEditUndoEntry, discarded: string[]): P
   const shown = discarded.slice(0, 10).join('\n');
   const more = discarded.length > 10 ? `\n…and ${discarded.length - 10} more` : '';
   const choice = await vscode.window.showWarningMessage(
-    `Reverting ${entry.label} restores the class as it was before, which leaves ` +
-      `${discarded.length} method${discarded.length === 1 ? '' : 's'} behind.`,
+    `Reverting ${entry.label} restores the class as it was before, which removes ` +
+      `${discarded.length} method${discarded.length === 1 ? '' : 's'} written or changed since.`,
     {
       modal: true,
       detail:
-        `${shown}${more}\n\nThese were written after the edit and belong to the newer ` +
+        `${shown}${more}\n\nThese were written or changed after the edit, on the newer ` +
         'version. GemStone has no transaction savepoints: the earlier version is bound ' +
-        'again, and the newer one stays in the class history.',
+        'again, and the newer one is removed from the class history, with these methods. ' +
+        'Instances made on the newer version keep it as their class, outside the class history.',
     },
     'Revert Anyway',
   );

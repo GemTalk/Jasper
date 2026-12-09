@@ -277,7 +277,7 @@ export class ProcessManager {
   private readGslist(gsPath: string, globalDir: string): GemStoneProcess[] | undefined {
     try {
       const env = this.versionEnvironment(gsPath, globalDir);
-      return parseGslist(wslExecSync(`"${gsPath}/bin/gslist" -cvl`, env));
+      return parseGslist(wslExecSync(`${shellQuote(`${gsPath}/bin/gslist`)} -cvl`, env));
     } catch (e) {
       return saysNoServers(e) ? [] : undefined;
     }
@@ -544,7 +544,7 @@ export class ProcessManager {
    *  Callers must inspect safety first; this method does not re-check. */
   deleteStaleLock(lockPath: string): boolean {
     try {
-      wslExecSync(`rm -f "${lockPath.replace(/"/g, '\\"')}"`);
+      wslExecSync(`rm -f ${shellQuote(lockPath)}`);
       return true;
     } catch {
       return false;
@@ -863,7 +863,7 @@ export class ProcessManager {
       if (gsPath) {
         const gslistPath = `${gsPath}/bin/gslist`;
         try {
-          wslExecSync(`test -x "${gslistPath}"`);
+          wslExecSync(`test -x ${shellQuote(gslistPath)}`);
           return gslistPath;
         } catch {
           continue;
@@ -1352,7 +1352,7 @@ export class ProcessManager {
     const env = this.versionEnvironment(gsPath, rootPath);
     if (needsWsl()) {
       const envExports = Object.entries(env)
-        .map(([k, v]) => `export ${k}='${v}'`)
+        .map(([k, v]) => `export ${k}=${shellQuote(v)}`)
         .join('; ');
       const terminal = vscode.window.createTerminal({
         name: `GemStone: ${version}`,
@@ -1360,7 +1360,7 @@ export class ProcessManager {
         shellArgs: ['-e', 'bash'],
       });
       terminal.show();
-      terminal.sendText(`cd '${gsPath}' && ${envExports} && exec bash`);
+      terminal.sendText(`cd ${shellQuote(gsPath)} && ${envExports} && exec bash`);
     } else {
       const terminal = vscode.window.createTerminal({
         name: `GemStone: ${version}`,
@@ -1382,7 +1382,7 @@ export class ProcessManager {
     if (needsWsl()) {
       const dbPath = windowsPathToWsl(db.path);
       const envExports = Object.entries(env)
-        .map(([k, v]) => `export ${k}='${v}'`)
+        .map(([k, v]) => `export ${k}=${shellQuote(v)}`)
         .join('; ');
       const terminal = vscode.window.createTerminal({
         name: `GemStone: ${db.config.stoneName}`,
@@ -1390,7 +1390,7 @@ export class ProcessManager {
         shellArgs: ['-e', 'bash'],
       });
       terminal.show();
-      terminal.sendText(`cd '${dbPath}' && ${envExports} && exec bash`);
+      terminal.sendText(`cd ${shellQuote(dbPath)} && ${envExports} && exec bash`);
       if (prepared) terminal.sendText(prepared, false);
     } else {
       const terminal = vscode.window.createTerminal({

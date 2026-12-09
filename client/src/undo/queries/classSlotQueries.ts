@@ -62,6 +62,18 @@ export function newStashKey(sessionId: number): string {
   return key;
 }
 
+/** Track keys a doit stashed under names it made from a key this process issued, so they are
+ *  released like any other. */
+export function adoptStashKeys(sessionId: number, keys: string[]): void {
+  if (keys.length === 0) return;
+  let tracked = issued.get(sessionId);
+  if (!tracked) {
+    tracked = new Set<string>();
+    issued.set(sessionId, tracked);
+  }
+  for (const key of keys) tracked.add(key);
+}
+
 /** Stop tracking keys that have been released, so the registry does not outgrow the stack. */
 export function forgetStashKeys(sessionId: number, keys: string[]): void {
   const tracked = issued.get(sessionId);
@@ -104,6 +116,17 @@ ${removals}
 }
 
 /**
+ * Smalltalk that writes the bound state of the class in `cls` onto the stream `ws`, in the form
+ * {@link parseClassCapture} reads: `1`, its OOP, and its selectors, the class side as `class>>`.
+ */
+export function capturedClassStateExpr(cls: string, ws: string): string {
+  return `${ws} nextPutAll: '1'; tab; nextPutAll: ${cls} asOop printString; tab.
+      ${cls} selectors asSortedCollection do: [:sel | ${ws} nextPutAll: sel asString; nextPut: $ ].
+      ${cls} class selectors asSortedCollection do: [:sel |
+        ${ws} nextPutAll: 'class>>'; nextPutAll: sel asString; nextPut: $ ].`;
+}
+
+/**
  * What each class slot is bound to right now.
  *
  * `stashKeys` (parallel to `slots`, null to skip) asks for the bound version to be held in
@@ -129,10 +152,7 @@ export function captureClassSlots(
     ifTrue: [ws nextPutAll: '0'; lf]
     ifFalse: [
       ${stash}
-      ws nextPutAll: '1'; tab; nextPutAll: cls asOop printString; tab.
-      cls selectors asSortedCollection do: [:sel | ws nextPutAll: sel asString; nextPut: $ ].
-      cls class selectors asSortedCollection do: [:sel |
-        ws nextPutAll: 'class>>'; nextPutAll: sel asString; nextPut: $ ].
+      ${capturedClassStateExpr('cls', 'ws')}
       ws lf]] value.`;
     })
     .join('\n');
@@ -174,8 +194,19 @@ export interface ClassSlotOpResult {
  * Perform the reversal operations in one doit, each guarded on its own so a binding that
  * cannot be restored does not abandon the ones that can.
  *
+ * A rebind also removes the version the edit made from the class history, so the class is left
+ * as it was rather than as an earlier version beside a newer one nobody chose. Only that
+ * version: one somebody made since is theirs, and stays. Instances of a removed version keep it
+ * as their class.
+ *
  * Nothing commits — the same rule every other Jasper edit follows.
  */
+function removeNewerExpr(oop: string | null | undefined): string {
+  if (!oop || !/^\d+$/.test(oop)) return '';
+  return `newer := obj classHistory detect: [:v | v asOop = ${oop}] ifNone: [nil].
+           (newer notNil and: [newer ~~ obj]) ifTrue: [obj classHistory removeVersion: newer].`;
+}
+
 export function applyClassSlotOps(execute: QueryExecutor, ops: ClassSlotOp[]): ClassSlotOpResult[] {
   if (ops.length === 0) return [];
   const bodies = ops
@@ -197,13 +228,14 @@ export function applyClassSlotOps(execute: QueryExecutor, ops: ClassSlotOp[]): C
              nextPutAll: 'this session no longer holds the earlier version'; lf]
          ifFalse: [
            d at: #'${name}' put: obj.
+           ${removeNewerExpr(op.newerOop)}
            ws nextPutAll: 'O'; lf]]
         on: Error
         do: [:ex |
           ws nextPutAll: 'E'; tab.
           esc value: (ex messageText ifNil: ['failed']) asString value: ws.
           ws lf]`;
-      return `[ | d obj |
+      return `[ | d obj newer |
   d := ${dictLookupExpr(op.slot.dict)}.
   d isNil
     ifTrue: [ws nextPutAll: 'E'; tab; nextPutAll: 'no such dictionary'; lf]
@@ -229,5 +261,84 @@ export function parseClassApply(raw: string, ops: ClassSlotOp[]): ClassSlotOpRes
     if (line === undefined) return { op, error: 'no result reported' };
     if (line[0] === 'O') return { op, error: null };
     return { op, error: decodeEscaped(line.split('\t')[1] ?? 'failed') };
+  });
+}
+
+/** A class slot's definition as bound now, and as the version a revert would bind. */
+export interface ClassDefinitionPair {
+  /** `''` when nothing is bound. */
+  now: string;
+  /** `''` when there is no stashed earlier version. */
+  earlier: string;
+  /** Every instance variable, inherited ones first, space-separated: what a subclass's own
+   *  definition does not show when only its superclass changed. */
+  nowInstVars: string;
+  earlierInstVars: string;
+  /** Methods on the bound version that are new or whose source differs from the earlier
+   *  version, as captured selectors (`class>>` for the class side): what a revert loses. A
+   *  method the save copied forward is the same on both, so it is not listed. */
+  changed: string[];
+}
+
+/**
+ * The definitions a class revert moves between, per slot, so its plan can show the change.
+ * Read-only; GemStone's own `definition` text on both sides, so the two compare line for line.
+ */
+export function getClassDefinitionPairs(
+  execute: QueryExecutor,
+  slots: ClassSlot[],
+  stashKeys: (string | null)[],
+): ClassDefinitionPair[] {
+  if (slots.length === 0) return [];
+  const bodies = slots
+    .map((slot, i) => {
+      const key = stashKeys[i];
+      const earlier = key
+        ? `(SessionTemps current at: #'${escapeString(key)}' ifAbsent: [nil])`
+        : 'nil';
+      return `[ | d now earlier |
+  d := ${dictLookupExpr(slot.dict)}.
+  now := d isNil ifTrue: [nil] ifFalse: [d at: #'${escapeString(slot.className)}' ifAbsent: [nil]].
+  earlier := ${earlier}.
+  esc value: (now isBehavior ifTrue: [now definition asString] ifFalse: ['']) value: ws.
+  ws tab.
+  esc value: (earlier isBehavior ifTrue: [earlier definition asString] ifFalse: ['']) value: ws.
+  ws tab.
+  esc value: (allIvars value: now) value: ws.
+  ws tab.
+  esc value: (allIvars value: earlier) value: ws.
+  ws tab.
+  (now isBehavior and: [earlier isBehavior]) ifTrue: [
+    changed value: now value: earlier value: ''.
+    changed value: now class value: earlier class value: 'class>>'].
+  ws lf] value.`;
+    })
+    .join('\n');
+  const code = `| ws allIvars changed ${SMALLTALK_ESCAPER_TEMPS} |
+ws := WriteStream on: String new.
+${SMALLTALK_ESCAPER}
+changed := [:newer :older :prefix |
+  newer selectors asSortedCollection do: [:sel |
+    ((older includesSelector: sel) not
+        or: [(newer sourceCodeAt: sel) asString ~= (older sourceCodeAt: sel) asString])
+      ifTrue: [ws nextPutAll: prefix; nextPutAll: sel asString; space]]].
+allIvars := [:c | | s |
+  s := WriteStream on: String new.
+  c isBehavior ifTrue: [c allInstVarNames do: [:n | s nextPutAll: n] separatedBy: [s space]].
+  s contents].
+${bodies}
+ws contents`;
+  const lines = execute(code).split('\n');
+  return slots.map((_slot, i) => {
+    const [now = '', earlier = '', nowIvars = '', earlierIvars = '', changed = ''] = (
+      lines[i] ?? ''
+    ).split('\t');
+    return {
+      now: decodeEscaped(now),
+      earlier: decodeEscaped(earlier),
+      nowInstVars: decodeEscaped(nowIvars),
+      earlierInstVars: decodeEscaped(earlierIvars),
+      changed: changed.split(' ').filter((s) => s.length > 0),
+    };
   });
 }

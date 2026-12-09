@@ -6,11 +6,13 @@ vi.mock('../queries/classSlotQueries', () => ({
   captureClassSlots: vi.fn(),
   forgetStashKeys: vi.fn(),
   newStashKey: vi.fn(),
+  adoptStashKeys: vi.fn(),
   releaseStashKeys: vi.fn(),
 }));
 
 import { defaultQueryExecutorUsing } from '../../browserQueries';
 import {
+  adoptStashKeys,
   captureClassSlots,
   forgetStashKeys,
   newStashKey,
@@ -139,6 +141,24 @@ describe('beginClassEdit', () => {
     expect(beginClassEdit(session, [slot()])?.commit('Redefine class Account')).toBeUndefined();
   });
 
+  it('records classes the edit stashed itself alongside the ones it captured', () => {
+    vi.mocked(captureClassSlots)
+      .mockReturnValueOnce([bound('1')])
+      .mockReturnValueOnce([bound('2'), bound('6')]);
+    const recording = beginClassEdit(session, [slot()])!;
+    const sub = { dict: 3, className: 'Savings' };
+
+    recording.include([{ slot: sub, before: bound('5'), stashKey: 'k2_s1' }]);
+    recording.commit('Redefine class Account');
+
+    expect(adoptStashKeys).toHaveBeenCalledWith(session.id, ['k2_s1']);
+    expect(peekUndoEntry(session.id)).toMatchObject({
+      slots: [slot(), sub],
+      before: [bound('1'), bound('5')],
+      stashKeys: ['k1', 'k2_s1'],
+    });
+  });
+
   it('lets go of what it pinned when it decides not to record', () => {
     // The capture has already held a version in the stone. Nothing on the stack will ever
     // name that key once the recording is declined, so the decline has to free it itself.
@@ -147,7 +167,8 @@ describe('beginClassEdit', () => {
     beginClassEdit(session, [slot()])?.commit('Redefine class Account');
 
     expect(vi.mocked(releaseStashKeys).mock.calls[0][1]).toEqual(['k1']);
-    expect(forgetStashKeys).toHaveBeenCalledWith(session.id, ['k1']);
+    // k2 is the prefix the edit itself could stash under; it pinned nothing.
+    expect(forgetStashKeys).toHaveBeenCalledWith(session.id, ['k1', 'k2']);
   });
 
   it('frees nothing for a name that had no version bound to pin', () => {
@@ -156,7 +177,7 @@ describe('beginClassEdit', () => {
     beginClassEdit(session, [slot()])?.commit('Add class Account');
 
     expect(releaseStashKeys).not.toHaveBeenCalled();
-    expect(forgetStashKeys).toHaveBeenCalledWith(session.id, ['k1']);
+    expect(forgetStashKeys).toHaveBeenCalledWith(session.id, ['k1', 'k2']);
   });
 
   it('still declines when the release itself fails', () => {
