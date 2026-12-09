@@ -509,7 +509,7 @@ export function wslPathToWindows(wslPath: string, distro?: string): string {
 export function windowsPathToWsl(windowsPath: string): string {
   const match = windowsPath.match(/^\\\\wsl(?:\$|\.localhost)\\[^\\]+((?:\\.*)?)$/i);
   if (match) {
-    return match[1].replace(/\\/g, '/');
+    return match[1].replace(/\\/g, '/') || '/';
   }
   return windowsPath;
 }
@@ -571,9 +571,7 @@ export function inBothPathForms(p: string): string {
 export function wslSpawn(cmd: string, args: string[], env?: Record<string, string>): ChildProcess {
   if (needsWsl()) {
     requireWslInstalled();
-    const envPairs = env ? Object.entries(env).map(([k, v]) => `${k}=${v}`) : [];
-    const wslArgs = ['-e', 'env', ...envPairs, cmd, ...args];
-    return spawn('wsl.exe', wslArgs, { env: process.env });
+    return spawn('wsl.exe', ['-e', ...wslEnvArgs(env), cmd, ...args], { env: process.env });
   }
   // BASH_ENV is the one way a non-interactive `bash -c` can still be made to
   // read a startup file, and a startup file is free to clobber the environment
@@ -608,8 +606,12 @@ export function wslSpawn(cmd: string, args: string[], env?: Record<string, strin
  * `&` and `|` wherever its own quote count says it is outside quotes.
  */
 export function wslShellArgs(cmd: string, env?: Record<string, string>): string[] {
-  const envPairs = env ? Object.entries(env).map(([k, v]) => `${k}=${v}`) : [];
-  return ['-e', 'env', ...envPairs, 'sh', '-c', cmd];
+  return ['-e', ...wslEnvArgs(env), 'sh', '-c', cmd];
+}
+
+/** `env NAME=value …`, to put in front of a program run inside WSL. */
+function wslEnvArgs(env?: Record<string, string>): string[] {
+  return ['env', ...Object.entries(env ?? {}).map(([k, v]) => `${k}=${v}`)];
 }
 
 /**

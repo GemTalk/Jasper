@@ -92,13 +92,16 @@ function fetchHeaders(url: string): Promise<{ status: number; headers: http.Inco
  *  along with a way to close the stream. */
 function openMessagesEndpoint(sseUrl: string): Promise<{ url: string; close: () => void }> {
   return new Promise((resolve, reject) => {
-    const req = https.get(sseUrl, { ca: testTls.cert }, (res) => {
+    // rejectUnauthorized: the suite turns checking off for the MCP client.
+    const req = https.get(sseUrl, { ca: testTls.cert, rejectUnauthorized: true }, (res) => {
       let text = '';
       res.on('data', (chunk: Buffer) => {
         text += chunk.toString();
         const endpoint = /^data: (\S+)$/m.exec(text)?.[1];
         if (endpoint) resolve({ url: new URL(endpoint, sseUrl).href, close: () => req.destroy() });
       });
+      res.on('end', () => reject(new Error(`/sse ended without an endpoint: ${text}`)));
+      res.on('error', reject);
     });
     req.on('error', reject);
   });
@@ -112,6 +115,7 @@ function post(url: string): Promise<{ status: number; type: string; body: string
       {
         method: 'POST',
         ca: testTls.cert,
+        rejectUnauthorized: true,
         headers: { 'content-type': 'application/json' },
       },
       (res) => {

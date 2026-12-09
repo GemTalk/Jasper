@@ -456,16 +456,17 @@ describe('wslExecSync', () => {
   });
 });
 
-describe('windowsPathToWsl', () => {
-  it('turns a \\\\wsl$ or \\\\wsl.localhost path into the Linux path inside the distro', () => {
+describe('a \\\\wsl$ path from Windows, as a path inside WSL', () => {
+  it('is the Linux path inside the distro, and the distro itself is its root', () => {
     expect(windowsPathToWsl('\\\\wsl$\\Ubuntu\\home\\user')).toBe('/home/user');
     expect(windowsPathToWsl('\\\\wsl.localhost\\Ubuntu\\')).toBe('/');
+    expect(windowsPathToWsl('\\\\wsl$\\Ubuntu')).toBe('/');
     expect(windowsPathToWsl('C:\\gs')).toBe('C:\\gs');
   });
 
   // A pattern whose distro name and rest can overlap takes seconds on this
   // input, and four times as long at twice the length.
-  it('answers at once on a long path that is not a WSL path', () => {
+  it('is worked out at once even for a long path that is not a WSL path', () => {
     const crafted = `\\\\wsl$\\${'a'.repeat(50_000)}\\\n\\`;
     const start = performance.now();
     expect(windowsPathToWsl(crafted)).toBe(crafted);
@@ -475,7 +476,7 @@ describe('windowsPathToWsl', () => {
 
 // On Windows a single command line goes through cmd.exe, which expands
 // %NAME% and splits at & and |, so these values would not survive one.
-describe('wslExecSync and wslExec on Windows', () => {
+describe('a command run in WSL from Windows', () => {
   const realPlatform = process.platform;
   const value = `C:\\gs "a" & b | c %USERPROFILE% 'q' $(touch pwned) \`id\` \\`;
   const script = `test -d '/gs' && printf '%s' "$GEMSTONE"`;
@@ -489,7 +490,7 @@ describe('wslExecSync and wslExec on Windows', () => {
     setPlatform(realPlatform);
   });
 
-  it('wslExecSync runs wsl.exe directly, handing over the script and each value whole', () => {
+  it('gets its script and each value as written, with no Windows shell between (sync)', () => {
     vi.mocked(execFileSync).mockReturnValue('ok');
 
     expect(wslExecSync(script, { GEMSTONE: value }, { timeout: 5 })).toBe('ok');
@@ -501,7 +502,7 @@ describe('wslExecSync and wslExec on Windows', () => {
     });
   });
 
-  it('wslExec runs wsl.exe directly, handing over the script and each value whole', async () => {
+  it('gets its script and each value as written, with no Windows shell between (async)', async () => {
     vi.mocked(execFile).mockImplementation(((
       _file: string,
       _args: string[],

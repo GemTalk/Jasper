@@ -16,25 +16,27 @@ const onWindowsWithWsl = process.platform === 'win32' && getWslInfo().available;
 
 describe.runIf(onWindowsWithWsl)('values handed to WSL on Windows arrive unchanged', () => {
   const id = `${process.pid}-${Date.now()}`;
-  const wslMarker = `/tmp/jasper-ran-${id}`;
+  // A folder name can't hold a `/`, so the commands planted in it reach their
+  // marker by `cd` to the home folder rather than by a full path.
+  const wslMarkerName = `jasper-ran-${id}`;
   let winMarker: string;
   let value: string;
   let wslDir: string;
 
   beforeEach(() => {
     winMarker = path.join(os.tmpdir(), `jasper-ran-${id}`);
-    const runs = `$(touch ${wslMarker}) \`touch ${wslMarker}\` & echo x > "${winMarker}" | ver`;
+    const runs = `$(cd; touch ${wslMarkerName}) \`cd; touch ${wslMarkerName}\` & echo x > "${winMarker}" | ver`;
     value = `gs "it's" %USERPROFILE% ${runs} \\`;
-    wslDir = `/tmp/jasper-quoting-${id}/${value.replace(/\//g, '_')}`;
+    wslDir = `/tmp/jasper-quoting-${id}/${value}`;
   });
 
   afterEach(() => {
-    wslExecSync(`rm -rf ${shellQuote(`/tmp/jasper-quoting-${id}`)} ${shellQuote(wslMarker)}`);
+    wslExecSync(`rm -rf ${shellQuote(`/tmp/jasper-quoting-${id}`)} "$HOME"/${wslMarkerName}`);
     fs.rmSync(winMarker, { force: true });
   });
 
   function nothingElseRan(): void {
-    expect(wslExecSync(`test -e ${shellQuote(wslMarker)} && echo ran || echo clean`).trim()).toBe(
+    expect(wslExecSync(`test -e "$HOME"/${wslMarkerName} && echo ran || echo clean`).trim()).toBe(
       'clean',
     );
     expect(fs.existsSync(winMarker)).toBe(false);

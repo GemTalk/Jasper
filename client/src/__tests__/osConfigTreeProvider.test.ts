@@ -851,7 +851,7 @@ describe('OsConfigTreeProvider', () => {
       expect(registeredIds).toContain('gemstone.upgradeWsl2');
     });
 
-    it('upgradeWsl2 opens terminal with wsl --set-version command', () => {
+    it('upgradeWsl2 opens a PowerShell terminal with wsl --set-version for the quoted distro', () => {
       vi.mocked(wslBridge.getWslInfo).mockReturnValue({
         available: true,
         defaultDistro: 'Ubuntu',
@@ -865,8 +865,11 @@ describe('OsConfigTreeProvider', () => {
 
       getCommand('gemstone.upgradeWsl2')?.();
 
+      const args = vi.mocked(vscode.window.createTerminal).mock
+        .calls[0][0] as vscode.TerminalOptions;
+      expect(args.shellPath).toBe('powershell.exe');
       expect(mockTerminal.sendText).toHaveBeenCalledWith(
-        expect.stringContaining('wsl --set-version Ubuntu 2'),
+        "wsl --set-version 'Ubuntu' 2; if ($?) { exit }",
       );
     });
 
@@ -1186,6 +1189,17 @@ describe('OsConfigTreeProvider', () => {
       expect(mockTerminal.sendText).toHaveBeenCalledWith(
         expect.stringContaining('setWslHostsEntry.ps1'),
       );
+    });
+
+    it('hands PowerShell the script path as plain text, whatever folder the extension is in', () => {
+      provider.registerCommands(makeContext("C:\\Users\\$env:X it's"));
+      const mockTerminal = fakeTerminal();
+      vi.mocked(vscode.window.createTerminal).mockReturnValue(mockTerminal);
+
+      getCommand('gemstone.writeWslHostsEntry')?.();
+
+      const sent = String(vi.mocked(mockTerminal.sendText).mock.calls[0][0]);
+      expect(sent).toMatch(/-File 'C:.Users.\$env:X it''s.*setWslHostsEntry\.ps1'$/);
     });
 
     it('writeServicesWsl opens a WSL shell and runs the bash script via sudo', () => {

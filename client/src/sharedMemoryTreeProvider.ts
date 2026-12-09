@@ -15,7 +15,7 @@ import {
 } from './wslBridge';
 import { toWslPath } from './wslFs';
 import { isWslInstalledAsync } from './wslInstall';
-import { shellQuote } from './shellQuote';
+import { powerShellQuote, shellQuote } from './shellQuote';
 
 export type OsConfigNode =
   | { kind: 'loading' }
@@ -495,7 +495,9 @@ export class OsConfigTreeProvider implements vscode.TreeDataProvider<OsConfigNod
     terminal.show();
     // -NoProfile keeps the PS startup deterministic; -ExecutionPolicy Bypass
     // lets the file run without adjusting the user's system-wide policy.
-    terminal.sendText(`& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"`);
+    terminal.sendText(
+      `& powershell.exe -NoProfile -ExecutionPolicy Bypass -File ${powerShellQuote(scriptPath)}`,
+    );
     const disposable = vscode.window.onDidCloseTerminal((closed) => {
       if (closed === terminal) {
         disposable.dispose();
@@ -533,9 +535,13 @@ export class OsConfigTreeProvider implements vscode.TreeDataProvider<OsConfigNod
       vscode.commands.registerCommand('gemstone.upgradeWsl2', () => {
         const info = getWslInfo();
         const distro = info.defaultDistro ?? '';
-        const terminal = vscode.window.createTerminal('GemStone: WSL Upgrade');
+        // Windows PowerShell 5 has no `&&`, so the exit waits on `$?` instead.
+        const terminal = vscode.window.createTerminal({
+          name: 'GemStone: WSL Upgrade',
+          shellPath: 'powershell.exe',
+        });
         terminal.show();
-        terminal.sendText(`wsl --set-version ${distro} 2 && exit`);
+        terminal.sendText(`wsl --set-version ${powerShellQuote(distro)} 2; if ($?) { exit }`);
         const disposable = vscode.window.onDidCloseTerminal((closed) => {
           if (closed === terminal) {
             disposable.dispose();
