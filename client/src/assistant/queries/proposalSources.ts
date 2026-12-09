@@ -90,44 +90,34 @@ export function classOop(execute: QueryExecutor, className: string, dict?: strin
 }
 
 /**
- * After a definition made a new version of a class, copy every method of the version it
- * replaced (`oldOop`) that the new one lacks, on both sides, each into its own category. A new
- * version starts with no methods: without this they are left behind on the old version. Answers
- * how many were copied, the methods that would not compile against the new shape (they
- * name an instance variable it no longer has), which stay behind, and the subclasses of the old
- * version, which still descend from it: GemStone does not re-version them.
+ * After a definition made a new version of a class, what stayed with the version it replaced
+ * (`oldOop`): its methods, by name in order, on both sides, that the new version lacks -- the save copies every
+ * method that still compiles, so these are the ones that do not -- and its subclasses still
+ * bound under their own names, which the save could not give a new version.
  */
-export function copyMethodsForward(
+export function leftOnEarlierVersion(
   execute: QueryExecutor,
   className: string,
   dict: string | undefined,
   oldOop: string,
-): { copied: number; failed: string[]; subclasses: string[] } {
-  if (!/^\d+$/.test(oldOop)) return { copied: 0, failed: [], subclasses: [] };
-  const raw = execute(`| old new copied failed subs |
+): { methods: string[]; subclasses: string[] } {
+  if (!/^\d+$/.test(oldOop)) return { methods: [], subclasses: [] };
+  const raw = execute(`| old new methods subs |
 new := ${classLookupExpr(className, dict)}.
 old := Object _objectForOop: ${oldOop}.
-copied := 0. failed := WriteStream on: String new. subs := WriteStream on: String new.
+methods := WriteStream on: String new. subs := WriteStream on: String new.
 (new isNil or: [old isNil or: [old == new]]) ifFalse: [
   { old -> new. old class -> new class } do: [:sides |
     sides key selectors do: [:sel |
       (sides value includesSelector: sel) ifFalse: [
-        [sides value
-            compileMethod: (sides key sourceCodeAt: sel)
-            dictionaries: System myUserProfile symbolList
-            category: ((sides key categoryOfSelector: sel) ifNil: ['as yet unclassified'])
-            environmentId: 0.
-          copied := copied + 1]
-          on: Error
-          do: [:e | failed nextPutAll: sides value name; nextPutAll: '>>'; nextPutAll: sel;
-            nextPut: (Character withValue: 1). e return: nil]]]].
-  old subclasses do: [:each | subs nextPutAll: each name; nextPut: (Character withValue: 1)]].
-copied printString, (String with: (Character withValue: 2)), failed contents,
-  (String with: (Character withValue: 2)), subs contents`);
-  const [count = '0', names = '', subclasses = ''] = raw.split(RECORD);
+        methods nextPutAll: sides value name; nextPutAll: '>>'; nextPutAll: sel;
+          nextPut: (Character withValue: 1)]]].
+  old subclasses do: [:each | each classHistory last == each ifTrue: [
+    subs nextPutAll: each name; nextPut: (Character withValue: 1)]]].
+methods contents, (String with: (Character withValue: 2)), subs contents`);
+  const [names = '', subclasses = ''] = raw.split(RECORD);
   return {
-    copied: Number(count) || 0,
-    failed: names.split(FIELD).filter(Boolean),
+    methods: names.split(FIELD).filter(Boolean).sort(),
     subclasses: subclasses.split(FIELD).filter(Boolean),
   };
 }

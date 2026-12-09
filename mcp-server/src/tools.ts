@@ -33,7 +33,10 @@ import { getClassHierarchy } from '../../client/src/queries/getClassHierarchy';
 import { describeClass } from '../../client/src/queries/describeClass';
 import { fileOutClass } from '../../client/src/queries/fileOutClass';
 import { compileMethod } from '../../client/src/queries/compileMethod';
-import { compileClassDefinition } from '../../client/src/queries/compileClassDefinition';
+import {
+  saveClassDefinition,
+  savedClassDefinitionText,
+} from '../../client/src/queries/saveClassDefinition';
 import { setClassComment } from '../../client/src/queries/setClassComment';
 import { deleteMethod } from '../../client/src/queries/deleteMethod';
 import { deleteClass } from '../../client/src/queries/deleteClass';
@@ -202,6 +205,9 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
     'compile_class_definition',
     "Evaluate a class-definition expression (e.g. `Object subclass: 'Foo' ... inDictionary: 'UserGlobals'`). " +
       'Creates the class if new, updates it if it exists. The source embeds its own dictionary target. ' +
+      'A change of shape (instance variables added or removed) makes a new class version: its methods ' +
+      'are copied to it and its subclasses get new versions too; the answer names any method that ' +
+      'no longer compiles, which stays only on the earlier version. ' +
       'NOT committed automatically.',
     {
       source: z
@@ -212,8 +218,8 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
     },
     async ({ source }) => {
       try {
-        const text = compileClassDefinition(exec, source);
-        return { content: [{ type: 'text' as const, text: `Class: ${text}` }] };
+        const text = savedClassDefinitionText(saveClassDefinition(exec, source));
+        return { content: [{ type: 'text' as const, text }] };
       } catch (err) {
         return {
           content: [{ type: 'text' as const, text: `Error: ${(err as Error).message}` }],

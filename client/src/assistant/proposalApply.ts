@@ -10,9 +10,8 @@ import { beginMethodDeletion } from '../undo/recordMethodEdit';
 import { notifyUndoable } from '../undo/undoableToast';
 import { SESSION_BUSY_MESSAGE } from '../gciLibraryError';
 import { RETRY_AFTER_FREE_MS } from '../retryWhenFree';
-import { runRawWritesWithAutoCommit } from '../autoCommit/autoCommitRunner';
 import { ApplyDeps, Proposal, changeName } from './proposedChanges';
-import { classOop, copyMethodsForward, currentSourceOf } from './queries/proposalSources';
+import { classOop, currentSourceOf, leftOnEarlierVersion } from './queries/proposalSources';
 
 /** A class definition's document without the class name its tab shows after it. VS Code's
  *  writeFile makes sure the parent folder exists first, and with the name the parent is
@@ -95,7 +94,7 @@ export function proposalApplyDeps(session: ActiveSession, proposal?: Proposal): 
   const save = (uri: vscode.Uri, text: string) =>
     vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(text));
   // Each GemStone step waits and retries on its own: retrying a definition after its save landed
-  // would read the new version as the one to copy methods from, and copy none.
+  // would read the new version as the earlier one, and find nothing left behind.
   const free = <T>(step: () => PromiseLike<T> | T) => whileFree(session, step);
   return {
     currentSource: (c) =>
@@ -148,16 +147,11 @@ export function proposalApplyDeps(session: ActiveSession, proposal?: Proposal): 
         ),
       );
       if (!before) return;
-      // A definition that reshapes the class makes a new version with no methods: carry them
-      // over, as a refactoring does, and say what could not come.
-      // Raw writes, so auto-commit owes them: Apply's own region commits them with the class.
-      const moved = await free(() =>
-        runRawWritesWithAutoCommit(session, 'apply', () =>
-          copyMethodsForward(execute, c.className, c.dictName, before),
-        ),
-      );
-      moved.failed.forEach((name) => leftBehind.add(name));
-      const stranded = moved.failed.filter((name) => !replaced.has(name));
+      // The save copies the methods to a reshaped class's new version, and gives its subclasses
+      // new versions; its own notice of what it could not do is held back while Apply runs.
+      const left = await free(() => leftOnEarlierVersion(execute, c.className, c.dictName, before));
+      left.methods.forEach((name) => leftBehind.add(name));
+      const stranded = left.methods.filter((name) => !replaced.has(name));
       const notes: string[] = [];
       if (stranded.length) {
         notes.push(
@@ -165,9 +159,10 @@ export function proposalApplyDeps(session: ActiveSession, proposal?: Proposal): 
             `its old version: ${stranded.join(', ')}.`,
         );
       }
-      if (moved.subclasses.length) {
+      if (left.subclasses.length) {
         notes.push(
-          `${moved.subclasses.join(', ')} still ${moved.subclasses.length === 1 ? 'descends' : 'descend'} ` +
+          `${left.subclasses.join(', ')} could not be given a new version, so ` +
+            `${left.subclasses.length === 1 ? 'it still inherits' : 'they still inherit'} ` +
             `from the old version of ${c.className}.`,
         );
       }

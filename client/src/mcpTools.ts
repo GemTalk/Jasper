@@ -27,6 +27,7 @@ import { appendTranscriptOutput } from './transcriptChannel';
 import { VIEW_REFRESH_CODE } from './queries/transactionMode';
 import { compareMethods } from './methodOrder';
 import { commitTransaction } from './queries/commitTransaction';
+import { savedClassDefinitionText } from './queries/saveClassDefinition';
 import type { MethodSearchResult } from './queries/methodSearch';
 import { methodsFromCode } from './assistant/queries/methodsFromCode';
 import {
@@ -417,6 +418,9 @@ export function registerMcpTools(
     'compile_class_definition',
     "Evaluate a class-definition expression (e.g. `Object subclass: 'Foo' ... inDictionary: 'UserGlobals'`). " +
       'Creates the class if new, updates it if it exists. The source embeds its own dictionary target. ' +
+      'A change of shape (instance variables added or removed) makes a new class version: its methods ' +
+      'are copied to it and its subclasses get new versions too; the answer names any method that ' +
+      'no longer compiles, which stays only on the earlier version. ' +
       'Not committed unless the session has auto-commit on.',
     {
       source: z
@@ -427,7 +431,7 @@ export function registerMcpTools(
     },
     async (args) =>
       wrap<typeof args>((session, a) => {
-        return `Class: ${queries.compileClassDefinition(session, a.source)}`;
+        return savedClassDefinitionText(queries.saveClassDefinition(session, a.source));
       })(args),
   );
 

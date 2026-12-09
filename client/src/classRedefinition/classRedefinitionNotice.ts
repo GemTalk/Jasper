@@ -26,8 +26,13 @@ export function plural(n: number, one: string, many: string): string {
   return n === 1 ? one : many;
 }
 
-/** What a definition save did to the class's methods and subclasses, in words for its notice. */
-export function describeRedefinition(r: ClassRedefinition): RedefinitionNotice {
+/** What a definition save did to the class's methods and subclasses, in words for its notice;
+ *  with `all`, every name, for an agent that has no Show Details to open. */
+export function describeRedefinition(
+  r: ClassRedefinition,
+  { all = false }: { all?: boolean } = {},
+): RedefinitionNotice {
+  const max = (n: number) => (all ? Infinity : n);
   if (!r.newVersion) return { detail: '', warn: false };
   const parts = [
     `Its shape changed, so GemStone made a new version; its methods were copied to it.`,
@@ -35,7 +40,10 @@ export function describeRedefinition(r: ClassRedefinition): RedefinitionNotice {
   if (r.reversionedSubclasses.length > 0) {
     const n = r.reversionedSubclasses.length;
     parts.push(
-      `${plural(n, 'Its subclass', 'Its subclasses')} ${listed(r.reversionedSubclasses.map((s) => s.slot.className))} ` +
+      `${plural(n, 'Its subclass', 'Its subclasses')} ${listed(
+        r.reversionedSubclasses.map((s) => s.slot.className),
+        max(MAX_LISTED),
+      )} ` +
         `${plural(n, 'was', 'were')} given ${plural(n, 'a new version', 'new versions')} too, with ${plural(n, 'its', 'their')} methods.`,
     );
   }
@@ -51,7 +59,7 @@ export function describeRedefinition(r: ClassRedefinition): RedefinitionNotice {
         `${plural(n, 'stays', 'stay')} only on the earlier one: ` +
         `${listed(
           r.notCopied.map((m) => `${methodName(m)} (${m.reason})`),
-          MAX_METHODS_LISTED,
+          max(MAX_METHODS_LISTED),
         )}.`,
     );
   }

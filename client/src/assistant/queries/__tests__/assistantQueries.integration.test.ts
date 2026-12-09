@@ -18,10 +18,11 @@ import { checkExample } from '../checkExample';
 import { tableFromCode } from '../tableFromCode';
 import { cellTime } from '../../answerFormats';
 import { callGraphFromCalls } from '../callGraph';
+import { redefineClass } from '../../../queries/redefineClass';
 import {
   classOop,
-  copyMethodsForward,
   currentSources,
+  leftOnEarlierVersion,
   readProposal,
   rereadProposal,
 } from '../proposalSources';
@@ -272,60 +273,44 @@ describe("the assistant's queries (integration)", () => {
     expect(definition.source).toContain(`subclass: '${CLS}'`);
   });
 
-  it('copies every method forward when a definition makes a new version of a class', () => {
+  const definition = (ivars: string, classIvars = '') =>
+    `Object subclass: '${CLS}' instVarNames: #(${ivars}) classVars: #() ` +
+    `classInstVars: #(${classIvars}) poolDictionaries: #() inDictionary: UserGlobals`;
+
+  it('finds nothing left behind when a reshaped class took every method to its new version', () => {
     const session = testActiveSession(gci, handle);
-    const define = (ivars: string) =>
-      q.compileClassDefinition(
-        session,
-        `Object subclass: '${CLS}' instVarNames: #(${ivars}) classVars: #() ` +
-          'classInstVars: #() poolDictionaries: #() inDictionary: UserGlobals',
-      );
-    const selectors = (side: string) =>
-      execute(`(${CLS}${side} selectors asSortedCollection: [:a :b | a <= b]) asArray printString`);
-    define('x');
+    q.compileClassDefinition(session, definition('x'));
     q.compileMethod(session, CLS, false, 'accessing', 'x\n\t^x');
-    q.compileMethod(session, CLS, false, 'running', 'run\n\t^3');
     q.compileMethod(session, CLS, true, 'instance creation', 'make\n\t^self new');
     const before = classOop(execute, CLS);
 
-    define('x y');
-    const result = copyMethodsForward(execute, CLS, undefined, before);
+    redefineClass(execute, definition('x y'), CLS, 'UserGlobals');
 
-    expect(result).toEqual({ copied: 3, failed: [], subclasses: [] });
-    expect(selectors('')).toBe("anArray( #'run', #'x')");
-    expect(selectors(' class')).toBe("anArray( #'make')");
-    expect(execute(`(${CLS} categoryOfSelector: #x) asString`)).toBe('accessing');
+    expect(leftOnEarlierVersion(execute, CLS, undefined, before)).toEqual({
+      methods: [],
+      subclasses: [],
+    });
   });
 
-  it('names the methods a new shape cannot compile, and keeps every other one', () => {
+  it('names the methods a new shape cannot compile, on either side', () => {
     const session = testActiveSession(gci, handle);
-    const define = (ivars: string) =>
-      q.compileClassDefinition(
-        session,
-        `Object subclass: '${CLS}' instVarNames: #(${ivars}) classVars: #() ` +
-          'classInstVars: #() poolDictionaries: #() inDictionary: UserGlobals',
-      );
-    define('x');
+    q.compileClassDefinition(session, definition('x', 'z'));
     q.compileMethod(session, CLS, false, 'accessing', 'x\n\t^x');
     q.compileMethod(session, CLS, false, 'running', 'run\n\t^3');
+    q.compileMethod(session, CLS, true, 'accessing', 'z\n\t^z');
     const before = classOop(execute, CLS);
 
-    define('');
-    const result = copyMethodsForward(execute, CLS, undefined, before);
+    redefineClass(execute, definition(''), CLS, 'UserGlobals');
 
-    expect(result).toEqual({ copied: 1, failed: [`${CLS}>>x`], subclasses: [] });
-    expect(execute(`(${CLS} includesSelector: #run) printString`)).toBe('true');
+    expect(leftOnEarlierVersion(execute, CLS, undefined, before)).toEqual({
+      methods: [`${CLS} class>>z`, `${CLS}>>x`],
+      subclasses: [],
+    });
   });
 
-  it('names the subclasses a new version leaves descending from the old one', () => {
+  it('does not count a subclass the save gave a new version as left behind', () => {
     const session = testActiveSession(gci, handle);
-    const define = (ivars: string) =>
-      q.compileClassDefinition(
-        session,
-        `Object subclass: '${CLS}' instVarNames: #(${ivars}) classVars: #() ` +
-          'classInstVars: #() poolDictionaries: #() inDictionary: UserGlobals',
-      );
-    define('x');
+    q.compileClassDefinition(session, definition('x'));
     q.compileClassDefinition(
       session,
       `${CLS} subclass: '${CLS}Sub' instVarNames: #() classVars: #() ` +
@@ -333,19 +318,19 @@ describe("the assistant's queries (integration)", () => {
     );
     const before = classOop(execute, CLS);
 
-    define('x y');
+    redefineClass(execute, definition('x y'), CLS, 'UserGlobals');
 
-    expect(copyMethodsForward(execute, CLS, undefined, before).subclasses).toEqual([`${CLS}Sub`]);
+    expect(leftOnEarlierVersion(execute, CLS, undefined, before).subclasses).toEqual([]);
+    expect(execute(`(${CLS}Sub superclass == ${CLS}) printString`)).toBe('true');
   });
 
-  it('copies nothing when a definition kept the same class', () => {
+  it('finds nothing left behind when a definition kept the same class', () => {
     defineFixture();
     const before = classOop(execute, CLS);
     defineFixture();
 
-    expect(copyMethodsForward(execute, CLS, undefined, before)).toEqual({
-      copied: 0,
-      failed: [],
+    expect(leftOnEarlierVersion(execute, CLS, undefined, before)).toEqual({
+      methods: [],
       subclasses: [],
     });
   });

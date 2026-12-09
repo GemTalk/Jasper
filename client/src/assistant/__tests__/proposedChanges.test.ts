@@ -200,13 +200,13 @@ describe('applying proposed changes', () => {
   it('passes on what an applied change left the user to know', async () => {
     const deps = stone();
     vi.mocked(deps.apply).mockResolvedValueOnce(
-      'OrderLine still descends from the old version of Order.',
+      'OrderLine still inherits from the old version of Order.',
     );
 
     const outcome = await applyChanges(proposal, [2], deps);
 
     expect(outcomeText(outcome)).toBe(
-      'Applied the change. OrderLine still descends from the old version of Order.',
+      'Applied the change. OrderLine still inherits from the old version of Order.',
     );
   });
 });

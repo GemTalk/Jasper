@@ -77,12 +77,12 @@ describe("applying a proposed change through Jasper's own save", () => {
     expect(queries.deleteMethod).toHaveBeenCalledWith(session, 'Order', true, 'old', 'UserGlobals');
   });
 
-  it('saves a changed definition, then carries the methods to the new version and says what stayed', async () => {
+  it('saves a changed definition, then says which methods and subclasses stayed on the old version', async () => {
     const R = '\u0002';
     const F = '\u0001';
     execute.mockImplementation((code: string) =>
       code.includes('_objectForOop:')
-        ? `4${R}Order>>tax${F}${R}OrderLine${F}`
+        ? `Order>>tax${F}${R}OrderLine${F}`
         : code.includes('asOop printString')
           ? '12345'
           : '',
@@ -101,7 +101,8 @@ describe("applying a proposed change through Jasper's own save", () => {
     expect(execute.mock.calls.some(([code]) => code.includes('_objectForOop: 12345'))).toBe(true);
     expect(note).toBe(
       'These methods do not compile against the new shape of Order and stay on its old ' +
-        'version: Order>>tax. OrderLine still descends from the old version of Order.',
+        'version: Order>>tax. OrderLine could not be given a new version, so it still inherits ' +
+        'from the old version of Order.',
     );
   });
 
@@ -162,14 +163,14 @@ describe("applying a proposed change through Jasper's own save", () => {
     expect([savedWhileBusy, writeFile.mock.calls.length]).toEqual([0, 1]);
   });
 
-  it('retries only the method copy of a definition the busy session refused, from the version before', async () => {
+  it('retries only the read of what a definition left behind when the busy session refused it', async () => {
     let refused = false;
     execute.mockImplementation((code: string) => {
       if (code.includes('_objectForOop:') && !refused) {
         refused = true;
         throw new Error(SESSION_BUSY_MESSAGE);
       }
-      return code.includes('_objectForOop:') ? `0${'\u0002'}${'\u0002'}` : '12345';
+      return code.includes('_objectForOop:') ? '\u0002' : '12345';
     });
     const change: ProposedChange = {
       kind: 'classDefinition',
@@ -195,7 +196,7 @@ describe("applying a proposed change through Jasper's own save", () => {
     const F = '\u0001';
     execute.mockImplementation((code: string) =>
       code.includes('_objectForOop:')
-        ? `3${R}Order>>total${F}Order>>rate${F}${R}`
+        ? `Order>>total${F}Order>>rate${F}${R}`
         : code.includes('asOop printString')
           ? '12345'
           : '',

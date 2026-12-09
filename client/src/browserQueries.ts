@@ -324,6 +324,10 @@ import { methodsAccessingClassVar as sharedMethodsAccessingClassVar } from './re
 import { compileMethod as sharedCompileMethod } from './queries/compileMethod';
 import { compileClassDefinition as sharedCompileClassDefinition } from './queries/compileClassDefinition';
 import { ClassRedefinition, redefineClass as sharedRedefineClass } from './queries/redefineClass';
+import {
+  SavedClassDefinition,
+  saveClassDefinition as sharedSaveClassDefinition,
+} from './queries/saveClassDefinition';
 import { setClassComment as sharedSetClassComment } from './queries/setClassComment';
 import { deleteMethod as sharedDeleteMethod } from './queries/deleteMethod';
 import { recategorizeMethod as sharedRecategorizeMethod } from './queries/recategorizeMethod';
@@ -2856,6 +2860,14 @@ function writing<T>(session: ActiveSession, what: string, run: () => T): T {
 export function compileClassDefinition(session: ActiveSession, source: string): string {
   return writing(session, 'class definition', () =>
     sharedCompileClassDefinition(defaultQueryExecutorUsing(session), source),
+  );
+}
+
+/** A class definition saved from its source alone, as the MCP tools save one (see
+ *  `queries/saveClassDefinition.ts`). */
+export function saveClassDefinition(session: ActiveSession, source: string): SavedClassDefinition {
+  return writing(session, 'class definition', () =>
+    sharedSaveClassDefinition(defaultQueryExecutorUsing(session), source),
   );
 }
 
