@@ -10,11 +10,14 @@ vi.mock('../../browserQueries', () => ({
     ],
   })),
 }));
+vi.mock('../../inspectRouter', () => ({ routeInspect: vi.fn() }));
 
 import * as vscode from 'vscode';
+import { routeInspect } from '../../inspectRouter';
 import { ActiveSession, SessionManager } from '../../sessionManager';
 import { fakeActiveSession } from '../../__tests__/fakeActiveSession';
 import * as queries from '../../browserQueries';
+import { getGciLog } from '../../gciLog';
 import {
   _resetAutoCommitStateForTests,
   getAutoCommitStatus,
@@ -37,31 +40,42 @@ import { __resetConfig, __setConfig } from '../../__mocks__/vscode';
 
 const OK = { success: true, err: { number: 0, message: '' } };
 
+// The sessions logged in now: every session a test makes, until it says otherwise.
+const loggedIn = new Map<number, ActiveSession>();
+const sessions = { getSession: (id: number) => loggedIn.get(id) };
+
 function makeSession(id = 1, commit = vi.fn(() => OK)): ActiveSession {
-  return fakeActiveSession({
+  const session = fakeActiveSession({
     id,
     gci: { GciTsCommit: commit },
     handle: {},
     login: { label: 'Test' },
     stoneVersion: '3.7.2',
   });
+  loggedIn.set(id, session);
+  return session;
 }
 
 function managerFor(session: ActiveSession | undefined): SessionManager {
   return {
     getSelectedSession: () => session,
+    getSession: sessions.getSession,
     refreshTransactionState: vi.fn(),
   } as unknown as SessionManager;
 }
 
 const warn = vscode.window.showWarningMessage as unknown as ReturnType<typeof vi.fn>;
+const readConflicts = vi.mocked(queries.transactionConflicts).getMockImplementation()!;
 const inform = vscode.window.showInformationMessage as unknown as ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
+  loggedIn.clear();
   _resetAutoCommitStateForTests();
   setAutoCommitCommitHandler(undefined);
   __resetConfig();
   vi.mocked(queries.sessionNeedsCommit).mockReturnValue(false);
+  vi.mocked(queries.transactionConflicts).mockReset().mockImplementation(readConflicts);
+  vi.mocked(routeInspect).mockClear();
   warn.mockReset();
   warn.mockResolvedValue(undefined);
   inform.mockReset();
@@ -261,7 +275,7 @@ describe('registerAutoCommitSessionHooks', () => {
 
 describe('recovering from a failed commit', () => {
   it('does not blame a conflict for a commit that got no answer, nor offer the conflicts', async () => {
-    reportAutoCommitFailure(makeSession(), 'the session is busy', 'threw');
+    reportAutoCommitFailure(sessions, makeSession(), 'the session is busy', 'threw');
 
     const [message, ...choices] = warn.mock.calls.at(-1) as [string, ...string[]];
     expect(message).toContain('may be busy or no longer connected');
@@ -279,7 +293,7 @@ describe('recovering from a failed commit', () => {
     const abort = vi.fn(async () => {});
     warn.mockResolvedValue('Abort and Discard');
 
-    await offerAutoCommitRecovery(session, 'conflicts', abort);
+    await offerAutoCommitRecovery(sessions, session, 'conflicts', abort);
 
     expect(abort).toHaveBeenCalledWith(session);
     expect(getAutoCommitStatus(1)).toBe('failed');
@@ -296,10 +310,114 @@ describe('recovering from a failed commit', () => {
     setAutoCommitStatus(1, 'failed');
     warn.mockResolvedValue('Show Conflicts');
 
-    await offerAutoCommitRecovery(session, 'conflicts', vi.fn());
+    await offerAutoCommitRecovery(sessions, session, 'conflicts', vi.fn());
 
     expect(queries.transactionConflicts).toHaveBeenCalledWith(session);
     expect(getAutoCommitStatus(1)).toBe('failed');
+  });
+
+  it('offers Inspect for a refusal, but not for a commit that got no answer', async () => {
+    await offerAutoCommitRecovery(sessions, makeSession(), 'conflicts', vi.fn());
+    expect(warn.mock.calls.at(-1)).toContain('Inspect…');
+
+    reportAutoCommitFailure(sessions, makeSession(), 'the session is busy', 'threw');
+    expect(warn.mock.calls.at(-1)).not.toContain('Inspect…');
+  });
+
+  it('opens the object the refused commit collided on, without changing the state', async () => {
+    const session = makeSession();
+    registerSessionAutoCommit(1, true);
+    setAutoCommitStatus(1, 'failed');
+    warn.mockResolvedValue('Inspect…');
+
+    await offerAutoCommitRecovery(sessions, session, 'conflicts', vi.fn());
+
+    expect(routeInspect).toHaveBeenCalledWith(session, 12200449n, 'Account (oop 12200449)');
+    expect(getAutoCommitStatus(1)).toBe('failed');
+  });
+
+  it('does not offer Inspect when the conflict set cannot be read, and Show Conflicts says so', async () => {
+    vi.mocked(queries.transactionConflicts).mockReturnValueOnce(undefined);
+    warn.mockResolvedValue('Show Conflicts');
+
+    await offerAutoCommitRecovery(sessions, makeSession(), 'conflicts', vi.fn());
+
+    expect(warn.mock.calls.at(-1)).not.toContain('Inspect…');
+    expect(vi.mocked(getGciLog().appendLine).mock.calls.at(-1)?.[0]).toBe(
+      'Could not read the conflict report.',
+    );
+  });
+
+  it('says the report is gone, not that the commit succeeded, once the refusal is cleared', async () => {
+    // An abort Jasper does not see (`System abortTransaction` in a workspace) leaves the row
+    // failed, so its error button rebuilds the prompt over a cleared set.
+    vi.mocked(queries.transactionConflicts).mockReturnValueOnce({
+      commitResult: 'success',
+      categories: [],
+    });
+    warn.mockResolvedValue('Show Conflicts');
+
+    await offerAutoCommitRecovery(sessions, makeSession(), 'conflicts', vi.fn());
+
+    expect(warn.mock.calls.at(-1)).not.toContain('Inspect…');
+    expect(vi.mocked(getGciLog().appendLine).mock.calls.at(-1)?.[0]).toBe(
+      'The conflict report is gone: the transaction was aborted or committed after the commit was refused.',
+    );
+  });
+
+  it('does not offer Inspect when the stone named no conflicting objects', async () => {
+    vi.mocked(queries.transactionConflicts).mockReturnValueOnce({
+      commitResult: 'failure',
+      categories: [],
+    });
+
+    await offerAutoCommitRecovery(sessions, makeSession(), 'conflicts', vi.fn());
+
+    expect(warn.mock.calls.at(-1)).not.toContain('Inspect…');
+  });
+
+  it('keeps the objects it named when the transaction is aborted before the user picks', async () => {
+    // Read when the prompt is built: an abort clears the stone's conflict set, but the
+    // objects it named still open. Any later read answers as it would after that abort.
+    const session = makeSession();
+    vi.mocked(queries.transactionConflicts)
+      .mockImplementationOnce(readConflicts)
+      .mockReturnValue({ commitResult: 'success', categories: [] });
+    warn.mockResolvedValue('Inspect…');
+
+    await offerAutoCommitRecovery(sessions, session, 'conflicts', vi.fn());
+
+    expect(queries.transactionConflicts).toHaveBeenCalledTimes(1);
+    expect(routeInspect).toHaveBeenCalledWith(session, 12200449n, 'Account (oop 12200449)');
+  });
+
+  it('says the session has ended, rather than opening a blank Inspector, after a logout', async () => {
+    const session = makeSession();
+    loggedIn.delete(session.id);
+    warn.mockResolvedValue('Inspect…');
+
+    await offerAutoCommitRecovery(sessions, session, 'conflicts', vi.fn());
+
+    expect(routeInspect).not.toHaveBeenCalled();
+    expect(warn.mock.calls.at(-1)?.[0]).toMatch(/^Session 1 has ended/);
+  });
+
+  it('writes the conflict report from the session-ended warning, with no session to ask', async () => {
+    const session = makeSession();
+    loggedIn.delete(session.id);
+    warn.mockResolvedValueOnce('Inspect…').mockResolvedValueOnce('Show Conflicts');
+
+    await offerAutoCommitRecovery(sessions, session, 'conflicts', vi.fn());
+    await Promise.resolve();
+
+    expect(queries.transactionConflicts).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(getGciLog().appendLine).mock.calls.at(-1)?.[0]).toContain('12200449');
+  });
+
+  it('does not read the conflict set for a commit that got no answer', () => {
+    reportAutoCommitFailure(sessions, makeSession(), 'the session is busy', 'threw');
+
+    expect(queries.transactionConflicts).not.toHaveBeenCalled();
   });
 
   it('turns auto-commit off when that is what the user picks', async () => {
@@ -307,7 +425,7 @@ describe('recovering from a failed commit', () => {
     registerSessionAutoCommit(1, true);
     warn.mockResolvedValue('Turn Auto-Commit Off');
 
-    await offerAutoCommitRecovery(session, 'conflicts', vi.fn());
+    await offerAutoCommitRecovery(sessions, session, 'conflicts', vi.fn());
     expect(getAutoCommitStatus(1)).toBe('off');
   });
 
@@ -317,7 +435,7 @@ describe('recovering from a failed commit', () => {
     setAutoCommitStatus(1, 'failed');
     warn.mockResolvedValue(undefined);
 
-    await offerAutoCommitRecovery(session, 'conflicts', vi.fn());
+    await offerAutoCommitRecovery(sessions, session, 'conflicts', vi.fn());
     expect(getAutoCommitStatus(1)).toBe('failed');
   });
 
@@ -506,7 +624,7 @@ describe('transaction modes other than Auto-Begin', () => {
     const session = makeSession();
     warn.mockResolvedValue(undefined);
 
-    reportAutoCommitFailure(session, 'not in txn', 'notInTransaction');
+    reportAutoCommitFailure(sessions, session, 'not in txn', 'notInTransaction');
 
     expect(warn.mock.calls[0][0]).toMatch(/not in a transaction/);
     expect(warn.mock.calls[0]).not.toContain('Show Conflicts');

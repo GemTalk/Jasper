@@ -108,7 +108,12 @@ Association per kind of conflict (Table 9.1 — `Write-Write`, `Write-Dependency
 `Write-ReadLock`, `Rc-Write-Write` and the rest), each naming the objects. The
 refused-commit toast names the kinds; **Show Conflicts** puts each object's oop,
 class and abbreviated `printString` in the output channel, with an
-`Object _objectForOop:` line to paste into a workspace. The rules the query that
+`Object _objectForOop:` line to paste into a workspace; **Inspect…** opens one of
+those objects in the Inspector — the only one at once, otherwise the one picked from
+a list. An oop still opens after the abort, showing the other session's committed
+state. 3.7.5 answers `#retryFailure` rather than `#failure` for an ordinary
+collision, since its commit retries once first; with conflict kinds beside it, it is
+reported as the plain conflict it is. The rules the query that
 reads it has to follow — when it must run, how each `printString` is guarded, why
 it drops its own reference — are in `client/src/queries/transactionConflicts.ts`.
 
