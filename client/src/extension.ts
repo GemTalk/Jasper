@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import { SYMBOLS } from './symbolGuide/symbolGuide';
 import * as path from 'path';
 import { execFile } from 'child_process';
 import * as vscode from 'vscode';
@@ -219,6 +220,7 @@ import {
 } from './activeSessionDisplay';
 import { SessionEditorDecorationProvider } from './sessionEditorDecoration';
 import { registerStartHere, StartHereStatusBar, resetStartHere } from './startHere';
+import { registerSymbolGuideCommands } from './symbolGuide/showSymbolGuide';
 import { openTutorialNotebook, registerTutorialContext } from './tutorialNotebook';
 import { GemStoneDebugSession } from './debugger/gemstoneDebugSession';
 import { registerGemStoneExplorer } from './gemstoneExplorer';
@@ -1074,6 +1076,7 @@ export function activate(context: vscode.ExtensionContext) {
 
   const finishTelemetry = startActivationTelemetry(context);
   registerCopyTelemetryIdCommand(context);
+  registerSymbolGuideCommands(context);
 
   initializeBundledGci(context.extensionPath);
 
@@ -1762,7 +1765,7 @@ export function activate(context: vscode.ExtensionContext) {
     connectStatusItem.color = undefined;
     connectStatusItem.backgroundColor = undefined;
     connectStatusItem.command = undefined;
-    connectStatusItem.text = `$(sync~spin) GemStone: connecting to ${stone}…`;
+    connectStatusItem.text = `$(${SYMBOLS.connecting.icon}) GemStone: connecting to ${stone}…`;
     connectStatusItem.tooltip = undefined;
     connectStatusItem.show();
   }
@@ -1781,9 +1784,9 @@ export function activate(context: vscode.ExtensionContext) {
   function showLoginError(message: string): void {
     lastLoginError = message;
     connectStatusItem.color = undefined;
-    connectStatusItem.backgroundColor = new vscode.ThemeColor('statusBarItem.errorBackground');
+    connectStatusItem.backgroundColor = new vscode.ThemeColor(SYMBOLS.loginFailed.color);
     connectStatusItem.command = 'gemstone.showLastLoginError';
-    connectStatusItem.text = '$(error) GemStone: login failed';
+    connectStatusItem.text = `$(${SYMBOLS.loginFailed.icon}) GemStone: login failed`;
     connectStatusItem.tooltip = 'Click to see why the connection failed';
     connectStatusItem.show();
   }
@@ -3506,7 +3509,7 @@ export function activate(context: vscode.ExtensionContext) {
           );
           // From the start: the notification only shows once a search runs past ~2s.
           vscode.window.setStatusBarMessage(
-            `$(loading~spin) Searching methods for "${args.term}"…`,
+            `$(${SYMBOLS.statusWorking.icon}) Searching methods for "${args.term}"…`,
             search,
           );
           results = await search;

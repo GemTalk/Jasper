@@ -5,6 +5,7 @@ import { pollReadable } from './socketPoll';
 import { logError, logInfo } from './gciLog';
 import { GciLibraryError } from './gciLibraryError';
 import { GCI_ERR_BAD_SESSION_ID, OOP_ILLEGAL, OOP_NIL, SOFT_BREAK_ERROR } from './gciConstants';
+import { SYMBOLS } from './symbolGuide/symbolGuide';
 
 /**
  * Shared non-blocking GCI call runner.
@@ -1240,7 +1241,7 @@ export function pollNbToCompletion<T>(
         // Best-effort: a failure here must not keep the stop-waiting timer unset.
         try {
           vscode.window.setStatusBarMessage(
-            '$(loading~spin) Stopping…',
+            `$(${SYMBOLS.statusWorking.icon}) Stopping…`,
             new Promise<void>((done) => (stoppingDone = done)),
           );
         } catch (e) {

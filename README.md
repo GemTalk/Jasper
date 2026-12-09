@@ -28,7 +28,7 @@ If you already have a GemStone server running on another machine (or locally), y
 2. Open the **GemStone** sidebar (gem icon in the activity bar).
 3. In **Logins & Sessions**, click **Add a Login** to open the login editor.
 4. Fill in the connection details, top to bottom: GemStone version, gem host, stone name, NetLDI (service name or port), and your GemStone user/password. **Host User** and **Host Password** are optional — supply them only when the remote NetLDI requires host authentication; leave them blank for a local stone or a guest-mode NetLDI. (Stuck? Click **Help me login** in the login editor for per-field guidance.)
-5. Click **Save**, then click the saved login to connect. A "Connecting…" notification reports success or failure, and the status bar (bottom right) shows the active session — or turns red, click-to-explain, if the connection fails.
+5. Click **Save**, then click the saved login to connect. A "Connecting…" notification reports success or failure, and the status bar shows the active session at the bottom right. If the connection fails, a red item at the bottom left says so; click it to see why.
 
 The **GemStone Version** dropdown lists every version Jasper supports. Pick the version of the stone you are connecting to. A version marked _(not yet downloaded)_ needs a few files first, about 5–40 MB depending on the version and platform (the note under the dropdown gives the exact size): these are GemStone's GCI client libraries, including `libgcits`. Click **Download files** under the dropdown, or log in and accept the offer. **Download Client Libraries…** in the Databases & Versions panel does the same.
 
@@ -104,11 +104,12 @@ Each database node expands to show:
 Inline buttons on each database provide:
 
 - **Start** / **Stop** — bring the database's Stone and NetLDI up or down together, in one click; a running database offers Stop and a stopped one Start. It leaves alone whichever of the two is already in the state you asked for, so it can also finish a half-started database, and it stops if the stone does not change state — cancelling the stone's password prompt cancels the whole thing rather than taking the NetLDI down anyway. Not offered when one of the servers is **Running outside Jasper** (see below) — Jasper cannot stop that server, and starting the other half beside it would only collide with it. Also in the Command Palette as **GemStone Admin: Start Database** / **Stop Database**, which asks which database.
-- **Reveal in Finder** — open the database directory
+- **Show in Finder** — open the database directory
 - **Open Terminal** — launch a terminal with all GemStone environment variables pre-configured
 - **Create Login** — generate a login pre-filled with the database's connection details
 - **Replace Extent** — replace the stopped stone's extent with a fresh base extent (deletes old extent and transaction logs)
-- **Delete** — remove the database directory (requires stone and NetLDI to be stopped)
+
+The right-click menu also has **Delete Database**, which removes the database directory (the stone and NetLDI must be stopped first).
 
 #### Server status
 
@@ -148,11 +149,13 @@ Each row's own number is GemStone's (`GemStone session 5`). A session of yours i
 
 Jasper can serve MCP tool calls so Claude Code and Claude Desktop work directly against your GemStone session. Only one VS Code window serves it at a time — the socket is machine-wide — and it runs against the **active session of whichever window owns the server**.
 
-Because that is a fact about the _window_, it is reported where there is one per window. The **Databases** section header reads `MCP: this window`, `MCP: other window` or `MCP: unclaimed` at a glance, and its plug button opens the **MCP Server** tab (`GemStone: Show MCP Server`), which is the one place to see and change everything: the session being served, the socket path and HTTPS endpoint (click either to copy), **Claim MCP Server**, **Stop MCP**, **Refresh** — and, when another window holds the server, that window's name as its title bar shows it, its workspace, pid and session — with the path clickable to switch to that window where doing so would actually reach it (an extension cannot focus another window directly; opening its folder is the only lever, so the jump is withheld, with the reason, where the folder does not identify the window). Each value carries the sentence that explains it, rather than hiding it on a tooltip the way the old pane had to. Taking the server over is **Ask It to Release**, which needs no navigation at all: it has the owning window let go and then claims here — a bound socket is only ever released by its owner, and the old MCP pane had no way to release at all. If that window is running a Jasper too old to answer, you get a timeout rather than a hang, and can open it and use **Stop MCP**. In **Logins & Sessions**, the session actually being served is marked `· MCP`.
+Because that is a fact about the _window_, it is reported where there is one per window. The **Databases** section header reads `MCP: this window`, `MCP: other window` or `MCP: unclaimed` at a glance, and its server button opens the **MCP Server** tab (`GemStone: Show MCP Server`), which is the one place to see and change everything: the session being served, the socket path and HTTPS endpoint (click either to copy), **Claim MCP Server**, **Stop MCP**, **Refresh** — and, when another window holds the server, that window's name as its title bar shows it, its workspace, pid and session — with the path clickable to switch to that window where doing so would actually reach it (an extension cannot focus another window directly; opening its folder is the only lever, so the jump is withheld, with the reason, where the folder does not identify the window). Each value carries the sentence that explains it, rather than hiding it on a tooltip the way the old pane had to. Taking the server over is **Ask It to Release**, which needs no navigation at all: it has the owning window let go and then claims here — a bound socket is only ever released by its owner, and the old MCP pane had no way to release at all. If that window is running a Jasper too old to answer, you get a timeout rather than a hang, and can open it and use **Stop MCP**. In **Logins & Sessions**, the session actually being served is marked `· MCP`.
 
 `GemStone: Show MCP Server`, `Claim MCP Server`, `Stop MCP Server`, `Ask the Other Window to Release MCP`, `Copy MCP Server URL`, `Copy MCP Socket Path`, `Install MCP TLS Certificate` and `Open MCP Inspector` are in the Command Palette. Turn the whole thing off with the **`jasper.mcp.enabled`** setting — no socket, no HTTPS listener, no client configuration written, and those commands leave the UI rather than failing when used. The MCP Server tab stays available even then, since it is what tells you MCP is off. See the [MCP Server design doc](docs/mcp-server.md) for the full picture.
 
 ## IDE Features
+
+**What do the symbols mean?** Jasper marks things with small symbols, colours and text styles of its own. Click the `?` in the title bar of a GemStone view or panel to open the **Symbol Guide** at that view's section, or run **GemStone: Symbol Guide** for all of it. The guide draws each icon and style as it looks in your theme. The same list is in [docs/reference/symbols.md](docs/reference/symbols.md), with the icons described in words. The Debugger, the Enhanced Inspector and GemStone Search also have a `?` inside the panel, which shows the list over it.
 
 ### Logins & Sessions
 
@@ -237,7 +240,7 @@ With an active session, execute Smalltalk code from any editor:
 | Execute It | Cmd+K E | Ctrl+K E      | Evaluate selection silently                     |
 | Inspect It | Cmd+K I | Ctrl+K I      | Evaluate selection and show result in Inspector |
 
-By default, **Display It** shows its result as a non-destructive inline overlay — an annotation that is not part of the document, so the file is never modified. Hover the result for **Copy** and **Expand** actions; **Enter** inserts the full result into the document, **Backspace** or **Escape** dismisses it. Set `gemstone.displayItMode` to `"insert"` for the classic behavior of inserting the result as editable text.
+By default, **Display It** shows its result as a non-destructive inline overlay — an annotation that is not part of the document, so the file is never modified. Hover the result for **Copy** and **Output** actions; **Enter** inserts the full result into the document, **Backspace** or **Escape** dismisses it. Set `gemstone.displayItMode` to `"insert"` for the classic behavior of inserting the result as editable text.
 
 Long-running expressions show a progress notification with a Cancel button. One press asks the gem to stop at a safe point; if the run is still going about 1.5 seconds later, Jasper stops waiting and frees the editor, and a notice says the stopped run is still going. Its **Force Stop** ends the run and keeps the session and its uncommitted changes; only code that catches every exception ignores it, and then Jasper offers to log the session out. Throwing a stopped run away runs its `ensure:` blocks, after Cancel or when you close the debugger on it; VS Code stays usable while they run, and one that hangs is handled like any run that ignores the stop: Force Stop, and if that can't end it, Log Out. The **GemStone Transcript** output channel captures transcript output from the session.
 
@@ -510,8 +513,7 @@ the thing it was set in goes away:
   clickable to toggle a breakpoint there. `gemstone.stepPoints.display` controls
   when: `debugging` (the default — visible while a debug session runs, out of the
   way otherwise), `always`, or `off`. **Toggle Step Point Numbers** flips them
-  without leaving the editor — it's the `123` button in the editor title bar, and
-  on the right-click menu
+  without leaving the editor — it's on the right-click menu
 - **On hover** — hovering a step point always reports its number and breakpoint
   state, with links to set, clear, enable or disable it, whatever the numbering
   is set to
@@ -542,8 +544,8 @@ The extension integrates with VS Code's native Test Explorer:
 - Pass/fail/error results with failure messages. A failed or errored test's message appears in red on the line of the test method that failed, and the editor scrolls to that line. Once the test passes, the editor stays where you are, but a method opened later opens at the top
 - Stop a long-running test: the Testing view's stop button, the ■ that replaces a row's ▶ in the Explorer while it runs, or the Cancel on the progress notification. One press asks the gem to stop at a safe point; a test that keeps going gets the same **Force Stop** notice as Execute It
 - Test items link to method source, and a run/status icon appears in the editor gutter beside an open test class or test method
-- Run from the GemStone Explorer too: a ▶ on a test class row (Classes or Hierarchy pane) or a test method row (Methods pane), each showing the outcome of its last run
-- Clicking a row in the Testing view opens the code without moving the Explorer; **Reveal in GemStone Explorer** — the ⊟ on the row, or its context menu — navigates the panes when you want it
+- Run from the GemStone Explorer too: a run button on a test class row (Classes or Hierarchy pane) or a test method row (Methods pane), each showing the outcome of its last run
+- Clicking a row in the Testing view opens the code without moving the Explorer; **Reveal in GemStone Explorer** — the tree button on the row, or its context menu — navigates the panes when you want it
 - The reverse too: **Reveal in Testing View** on a test class or test method row in the Explorer selects it in the Testing view
 - **Clear Test Results** wipes the outcome icons — in the Explorer and in the Testing view both — when a run in progress is hard to see. Right-click a test row in either place, or use the `…` overflow on the Classes / Hierarchy / Methods pane headers, or the Command Palette
 

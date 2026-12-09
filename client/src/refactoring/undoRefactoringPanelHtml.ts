@@ -33,6 +33,7 @@ import {
   deselectionNote,
 } from './undoRefactoringPreview';
 import { lineDiff, DiffLine, DiffLineType } from '../lineDiff';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 function escapeHtml(s: string): string {
   return s
@@ -75,7 +76,9 @@ function renderCard(
     ? `<span class="badge">${escapeHtml(change.category)}</span>`
     : '';
   const diff = renderDiff(changeDiff(change));
-  const warning = change.warning ? `<div class="warn">⚠ ${escapeHtml(change.warning)}</div>` : '';
+  const warning = change.warning
+    ? `<div class="warn">${SYMBOLS.needsAttention.glyph} ${escapeHtml(change.warning)}</div>`
+    : '';
   // The badge is a word, not a colour-only cue, and its class is derived from that word — so a
   // new action label styles itself neutrally instead of silently inheriting another's colour.
   const actionClass = action.toLowerCase().replace(/[^a-z]+/g, '-');
@@ -92,7 +95,7 @@ function renderCard(
     <span class="action action-${actionClass}">${action}</span>
     <span class="label">${label}</span>
     ${category}
-    <button class="toggle" title="Show/hide diff" aria-expanded="false">▸</button>
+    <button class="toggle" title="Show/hide diff" aria-expanded="false">${SYMBOLS.collapsed.glyph}</button>
   </div>
   ${warning}
   <pre class="diff hidden">${diff}</pre>
@@ -149,17 +152,19 @@ export function renderUndoPanelHtml(opts: UndoPanelHtmlOptions): string {
   const cards = renderUndoCards(changes, mechanism, deselection);
   const pagerHidden = done ? ' hidden' : '';
   const driftBanner =
-    drifted > 0 ? `<div class="oos">⚠ ${escapeHtml(undoSummary(total, drifted))}</div>` : '';
+    drifted > 0
+      ? `<div class="oos">${SYMBOLS.needsAttention.glyph} ${escapeHtml(undoSummary(total, drifted))}</div>`
+      : '';
   // A rename reversal is not a rollback and must not be presented as one. Informational, not a
   // warning: nothing is going wrong here, the mechanism simply differs from what "undo" implies.
   // A historyRevert's note is a WARNING, not an aside: it is the one mechanism that discards
   // work, and the count is in the text.
   const mechanismBanner =
     mechanism === 'mirror'
-      ? `<div class="note">↩ ${escapeHtml(mirrorCaveat(reverseKind, dropCount))}</div>`
+      ? `<div class="note">${SYMBOLS.mirrorUndo.glyph} ${escapeHtml(mirrorCaveat(reverseKind, dropCount))}</div>`
       : mechanism === 'historyRevert'
         ? `<div class="${dropCount > 0 ? 'oos' : 'note'}">${
-            dropCount > 0 ? '⚠' : '↩'
+            dropCount > 0 ? SYMBOLS.needsAttention.glyph : SYMBOLS.mirrorUndo.glyph
           } ${escapeHtml(historyRevertCaveat(dropCount))}</div>`
         : '';
   // Said separately from the mechanism note: this is about the CONTROLS rather than the
@@ -168,7 +173,8 @@ export function renderUndoPanelHtml(opts: UndoPanelHtmlOptions): string {
     const note = deselectionNote(deselection);
     if (note === null) return '';
     const cls = deselection === 'dropsMethod' ? 'oos' : 'note';
-    const glyph = deselection === 'dropsMethod' ? '⚠' : 'ℹ';
+    const glyph =
+      deselection === 'dropsMethod' ? SYMBOLS.needsAttention.glyph : SYMBOLS.information.glyph;
     return `<div class="${cls}">${glyph} ${escapeHtml(note)}</div>`;
   })();
   return `<!DOCTYPE html>

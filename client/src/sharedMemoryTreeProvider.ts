@@ -16,6 +16,7 @@ import {
 import { toWslPath } from './wslFs';
 import { isWslInstalledAsync } from './wslInstall';
 import { powerShellQuote, shellQuote } from './shellQuote';
+import { SYMBOLS } from './symbolGuide/symbolGuide';
 
 export type OsConfigNode =
   | { kind: 'loading' }
@@ -177,7 +178,7 @@ export class OsConfigTreeProvider implements vscode.TreeDataProvider<OsConfigNod
         'Checking OS configuration…',
         vscode.TreeItemCollapsibleState.None,
       );
-      item.iconPath = new vscode.ThemeIcon('loading~spin');
+      item.iconPath = new vscode.ThemeIcon(SYMBOLS.statusWorking.icon);
       return item;
     }
 

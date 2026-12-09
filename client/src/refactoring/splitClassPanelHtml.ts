@@ -10,6 +10,7 @@
  * Kept free of any `vscode` dependency so it unit-tests directly.
  */
 import { SplitChange, SplitOutOfScope, splitChangeLabel } from './splitClassPreview';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 function escapeHtml(s: string): string {
   return s
@@ -44,7 +45,7 @@ function renderCard(change: SplitChange): string {
   <div class="change-head">
     ${cb}
     <span class="label">${label}</span>
-    <button class="toggle" title="Show/hide diff" aria-expanded="false">▸</button>
+    <button class="toggle" title="Show/hide diff" aria-expanded="false">${SYMBOLS.collapsed.glyph}</button>
   </div>
   ${body}
 </li>`;
@@ -57,12 +58,12 @@ export function renderSplitCards(changes: SplitChange[]): string {
 
 function renderBanner(oos: SplitOutOfScope): string {
   if (!oos.decline) return '';
-  return `<div class="oos">⛔ ${escapeHtml(oos.decline)}</div>`;
+  return `<div class="oos">${SYMBOLS.blocked.glyph} ${escapeHtml(oos.decline)}</div>`;
 }
 
 function renderNote(oos: SplitOutOfScope): string {
   if (!oos.note) return '';
-  return `<div class="note">ℹ️ ${escapeHtml(oos.note)}</div>`;
+  return `<div class="note">${SYMBOLS.information.glyph}️ ${escapeHtml(oos.note)}</div>`;
 }
 
 export interface SplitPanelHtmlOptions {

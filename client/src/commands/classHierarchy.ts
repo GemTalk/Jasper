@@ -5,6 +5,7 @@ import { buildClassDefinitionUri } from '../gemstoneFileSystemProvider';
 import { unboundHierarchyMarker, unboundHierarchyTooltip } from '../hierarchyBinding';
 import { pickClass } from './classPicker';
 import { NbCancelledError } from '../nbRunner';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 /**
  * Command handler for "Class Hierarchy": pick a class from the stone's class list, then pick a
@@ -46,7 +47,7 @@ export async function showClassHierarchy(sessionManager: SessionManager): Promis
     if (r.kind === 'superclass') depth = idx;
     else if (r.kind === 'self') depth = superCount;
     else depth = superCount + 1;
-    const marker = r.kind === 'self' ? ' ◀' : '';
+    const marker = r.kind === 'self' ? ` ${SYMBOLS.hierarchyStart.glyph}` : '';
     return {
       label: `${'  '.repeat(depth)}${r.className}${marker}`,
       description: r.binding === 'bound' ? r.dictName : unboundHierarchyMarker(r.binding),

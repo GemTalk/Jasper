@@ -15,6 +15,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as restore from './queries/restore';
+import { SYMBOLS } from './symbolGuide/symbolGuide';
 
 // GCI error number the stone raises on a successful full-logging restore, just
 // before it auto-logs-out the session. Treated as success, not failure.
@@ -70,9 +71,9 @@ export interface LogicalRestoreDeps {
 
 // How long the green success message lingers in the status bar (ms).
 const STATUS_SUCCESS_MS = 6000;
-const WORKING_COLOR = 'charts.blue';
-const SUCCESS_COLOR = 'charts.green';
-const FAILURE_COLOR = 'charts.red';
+const WORKING_COLOR = SYMBOLS.statusWorking.color;
+const SUCCESS_COLOR = SYMBOLS.statusDone.color;
+const FAILURE_COLOR = SYMBOLS.statusFailed.color;
 
 // User-facing labels for the fresh-extent choice.
 const FRESH_EXTENT = 'Fresh extent (recommended: reclaims space)';

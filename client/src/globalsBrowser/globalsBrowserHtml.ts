@@ -1,4 +1,5 @@
 import { readWebviewScript } from '../webviewAssets';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 const globalsBrowserViewJs = readWebviewScript('globalsBrowserView.js', 'globalsBrowser');
 
@@ -87,7 +88,7 @@ export function globalsBrowserHtml(nonce: string): string {
       <colgroup><col><col><col><col></colgroup>
       <thead>
         <tr>
-          <th data-col="0">Name<span class="sort-arrow" id="arr0">&#9650;</span></th>
+          <th data-col="0">Name<span class="sort-arrow" id="arr0">${SYMBOLS.sortAscending.glyph}</span></th>
           <th data-col="1">Class<span class="sort-arrow" id="arr1"></span></th>
           <th data-col="2">OOP<span class="sort-arrow" id="arr2"></span></th>
           <th data-col="3">Value<span class="sort-arrow" id="arr3"></span></th>

@@ -30,4 +30,5 @@ New docs are organized by [Diátaxis](https://diataxis.fr/) category — `how-to
 - [npm supply-chain controls](reference/supply-chain-controls.md) — this repo's `.npmrc` keys, `allowScripts` verdicts, CI-only checks, and sunset conditions.
 - [Integration test harness](reference/integration-test-harness.md) — the `useIntegrationTest` `GciTestContext`, hook order, and the commit invariant.
 - [Telemetry events](reference/telemetry.md) — every event Jasper sends, its properties and measures, and a sample query over the data.
+- [What Jasper's symbols mean](reference/symbols.md): every symbol, colour and text style Jasper draws, view by view: the list the Symbol Guide panel shows, with its icons described in words. Generated from `client/src/symbolGuide/symbolGuide.ts` by `npm run generate:symbol-guide`.
 - [Transaction modes](reference/transaction-modes.md) — what `autoBegin` / `manualBegin` / `transactionless` each cost, what actually decides whether Commit works, and how Jasper survives SigAbort without a polling thread.

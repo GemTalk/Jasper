@@ -47,7 +47,7 @@
       const btn = li.querySelector('.toggle');
       if (pre) pre.classList.toggle('hidden', !expanded);
       if (btn) {
-        btn.textContent = expanded ? '▾' : '▸';
+        btn.textContent = expanded ? JasperSymbols.expanded : JasperSymbols.collapsed;
         btn.setAttribute('aria-expanded', String(expanded));
       }
     };

@@ -37,6 +37,7 @@ import {
   CONTINUE_FLAGS,
   resolveBreakpointStop,
 } from './debugger/conditionalBreakpoints';
+import { CODE_RUNNING_OPACITY, DISPLAY_IT_COLORS, SYMBOLS } from './symbolGuide/symbolGuide';
 
 const NOT_FINISHED_MESSAGE =
   'Another run on this session has not finished yet. Try again once it has.';
@@ -65,18 +66,18 @@ function refusedAsBusy(session: ActiveSession): NbSessionBusyError {
 const resultDecorationType = vscode.window.createTextEditorDecorationType({
   fontStyle: 'italic',
   dark: {
-    color: '#7cc6ff',
-    backgroundColor: 'rgba(51, 153, 255, 0.2)',
+    color: DISPLAY_IT_COLORS.dark.color,
+    backgroundColor: DISPLAY_IT_COLORS.dark.background,
   },
   light: {
-    color: '#005fa3',
-    backgroundColor: 'rgba(0, 102, 204, 0.1)',
+    color: DISPLAY_IT_COLORS.light.color,
+    backgroundColor: DISPLAY_IT_COLORS.light.background,
   },
 });
 
 // Decoration type applied to the executing code selection to dim it while busy.
 const executingDecorationType = vscode.window.createTextEditorDecorationType({
-  opacity: '0.4',
+  opacity: CODE_RUNNING_OPACITY,
 });
 
 // Decoration type for the non-destructive "overlay" Display It result.
@@ -89,8 +90,18 @@ const overlayDecorationType = vscode.window.createTextEditorDecorationType({
     margin: '0 0 0 1ch',
     fontStyle: 'italic',
   },
-  light: { after: { color: '#005fa3', backgroundColor: 'rgba(0, 102, 204, 0.1)' } },
-  dark: { after: { color: '#7cc6ff', backgroundColor: 'rgba(51, 153, 255, 0.2)' } },
+  light: {
+    after: {
+      color: DISPLAY_IT_COLORS.light.color,
+      backgroundColor: DISPLAY_IT_COLORS.light.background,
+    },
+  },
+  dark: {
+    after: {
+      color: DISPLAY_IT_COLORS.dark.color,
+      backgroundColor: DISPLAY_IT_COLORS.dark.background,
+    },
+  },
 });
 
 // Context key controlling whether Backspace/Escape dismiss the overlay
@@ -161,7 +172,7 @@ export class CodeExecutor {
     const isExecuting = this.executing.size > 0;
     vscode.commands.executeCommand('setContext', 'gemstone.executing', isExecuting);
     if (isExecuting) {
-      this.statusBarItem.text = '$(sync~spin) GemStone: Executing...';
+      this.statusBarItem.text = `$(${SYMBOLS.statusWorking.icon}) GemStone: Executing...`;
       this.statusBarItem.show();
     } else {
       this.statusBarItem.hide();
@@ -431,7 +442,9 @@ export class CodeExecutor {
     this.lastResult = resultString;
     this.clearOverlay();
 
-    const flat = resultString.replace(/\s*\r?\n\s*/g, ' ⏎ ').trim();
+    const flat = resultString
+      .replace(/\s*\r?\n\s*/g, ` ${SYMBOLS.flattenedLineBreak.glyph} `)
+      .trim();
     const preview =
       flat.length > MAX_OVERLAY_PREVIEW ? `${flat.slice(0, MAX_OVERLAY_PREVIEW)} …` : flat;
 
@@ -454,7 +467,7 @@ export class CodeExecutor {
     const decoration: vscode.DecorationOptions = {
       range: new vscode.Range(anchorStart, selection.end),
       hoverMessage: hover,
-      renderOptions: { after: { contentText: ` ⇒ ${preview}` } },
+      renderOptions: { after: { contentText: ` ${SYMBOLS.displayItResult.glyph} ${preview}` } },
     };
     editor.setDecorations(overlayDecorationType, [decoration]);
     this.overlayEditor = editor;

@@ -11,6 +11,8 @@
  * the version-row HTML is shared with the refresh path via renderVersionRows.
  */
 import { ClassVersion, MethodChange } from './classHistoryModel';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
+import { themeColorVar } from '../symbolGuide/symbolSample';
 
 function escapeHtml(s: string): string {
   return s
@@ -32,7 +34,11 @@ export function formatLocalTimestamp(raw: string): string {
 
 function renderChangedMethods(changes: MethodChange[]): string {
   if (changes.length === 0) return '<div class="nochange">No method changes.</div>';
-  const glyph = { added: '+', removed: '−', modified: '~' };
+  const glyph = {
+    added: SYMBOLS.methodAdded.glyph,
+    removed: SYMBOLS.methodRemoved.glyph,
+    modified: SYMBOLS.methodModified.glyph,
+  };
   return (
     '<ul class="methods">' +
     changes
@@ -57,7 +63,7 @@ function renderVersionRow(v: ClassVersion): string {
       '<button class="remove" title="Remove this version from the class history">Remove</button>';
   return `<li class="version" data-index="${v.index}">
   <div class="version-head">
-    <button class="toggle" title="Show/hide definition" aria-expanded="false">▸</button>
+    <button class="toggle" title="Show/hide definition" aria-expanded="false">${SYMBOLS.collapsed.glyph}</button>
     <span class="idx">[${v.index}]</span>
     <span class="name">${escapeHtml(v.name)}</span>
     ${cur}
@@ -173,9 +179,9 @@ export function renderClassHistoryHtml(opts: ClassHistoryHtmlOptions): string {
     ul.methods { list-style: none; margin: 6px 0; padding: 4px 12px 10px; }
     li.mc { font-family: var(--vscode-editor-font-family, monospace); }
     .mc-glyph { display: inline-block; width: 1.2em; text-align: center; font-weight: 700; }
-    li.mc.added .mc-glyph { color: var(--vscode-gitDecoration-addedResourceForeground, #587c0c); }
-    li.mc.removed .mc-glyph { color: var(--vscode-gitDecoration-deletedResourceForeground, #c74e39); }
-    li.mc.modified .mc-glyph { color: var(--vscode-gitDecoration-modifiedResourceForeground, #a67c00); }
+    li.mc.added .mc-glyph { color: ${themeColorVar(SYMBOLS.methodAdded.color)}; }
+    li.mc.removed .mc-glyph { color: ${themeColorVar(SYMBOLS.methodRemoved.color)}; }
+    li.mc.modified .mc-glyph { color: ${themeColorVar(SYMBOLS.methodModified.color)}; }
     .nochange { opacity: 0.6; padding: 4px 12px 10px; }
   </style>
 </head>

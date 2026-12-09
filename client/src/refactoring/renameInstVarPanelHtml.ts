@@ -6,6 +6,7 @@
  */
 import { RenameChange, changeLabel, isStructuralChange } from './renameInstVarPreview';
 import { lineDiff, DiffLine } from '../lineDiff';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 function escapeHtml(s: string): string {
   return s
@@ -44,7 +45,7 @@ function renderCard(change: RenameChange): string {
     ${cb}
     <span class="label">${label}</span>
     ${badge}
-    <button class="toggle" title="Show/hide diff" aria-expanded="false">▸</button>
+    <button class="toggle" title="Show/hide diff" aria-expanded="false">${SYMBOLS.collapsed.glyph}</button>
   </div>
   <pre class="diff hidden">${diff}</pre>
 </li>`;

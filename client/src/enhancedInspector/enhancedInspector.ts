@@ -25,6 +25,8 @@ import { SystemBrowser } from '../systemBrowser';
 import { QueryExecutor } from '../queries/types';
 import { readWebviewScript } from '../webviewAssets';
 import { SessionPanelRegistry } from '../sessionPanelRegistry';
+import { renderSymbolLegendHtml } from '../symbolGuide/symbolLegendHtml';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 // Column-strip model, injected into the webview as a <script> tag (read at
 // runtime, not bundled — same pattern as listFilter.js / methodListView.js).
@@ -694,6 +696,7 @@ export class EnhancedInspector {
 </head>
 <body>
   <div id="columnStrip"></div>
+  <div style="position: fixed; right: 8px; bottom: 6px; z-index: 2000;">${renderSymbolLegendHtml('enhanced-inspector', 'up')}</div>
   <div id="rowCtxMenu" class="ctx-menu">
     <div class="ctx-item" id="rowCtxInspect">Inspect</div>
   </div>
@@ -735,7 +738,7 @@ export class EnhancedInspector {
             '<span class="obj-sep" style="display:none">&#8250;</span>' +
             '<span class="obj-label"></span>' +
             '<span class="header-oop"></span>' +
-            '<span class="col-close" title="Close">&#215;</span>' +
+            '<span class="col-close" title="Close">${SYMBOLS.close.glyph}</span>' +
           '</div>' +
           '<div class="tab-bar"><div class="placeholder">Loading&#8230;</div></div>' +
           '<div class="content-pane"><div class="placeholder">Loading&#8230;</div></div>' +
@@ -876,7 +879,7 @@ export class EnhancedInspector {
           const rm = next; next = next.nextElementSibling; rm.remove();
         }
         rangeNode.dataset.expanded = 'false';
-        rangeNode.querySelector('.range-expand').textContent = '▶';
+        rangeNode.querySelector('.range-expand').textContent = '${SYMBOLS.collapsed.glyph}';
       } else {
         const cached = col.rangeDataCache[col.activeMethodSelector] && col.rangeDataCache[col.activeMethodSelector][start];
         if (cached) {
@@ -970,10 +973,10 @@ export class EnhancedInspector {
             }
           });
         }
-        btn.textContent = '▶';
+        btn.textContent = '${SYMBOLS.collapsed.glyph}';
         btn.dataset.state = 'collapsed';
       } else {
-        btn.textContent = '▼';
+        btn.textContent = '${SYMBOLS.expanded.glyph}';
         btn.dataset.state = 'expanded';
         vscode.postMessage({ command: 'fetchEnhancedInspectorTreeChildren', columnId: col.id, itemOop: col.oop, methodSelector: col.activeMethodSelector, path });
       }
@@ -1212,18 +1215,18 @@ export class EnhancedInspector {
 
     // A2: Map icon names to styled symbols
     const GT_ICON_MAP = {
-      collectionIcon: ['[]', '#4fc1ff'], orderedCollectionIcon: ['[]', '#4fc1ff'],
-      dictionaryIcon: ['{}', '#4fc1ff'], setIcon: ['{}', '#4fc1ff'],
-      magnitudeIcon:  ['##', '#b5cea8'], numberIcon: ['##', '#b5cea8'],
-      stringIcon:     ['""', '#ce9178'], symbolIcon: ['#·', '#9cdcfe'],
-      characterIcon:  ['$·', '#9cdcfe'], booleanIcon: ['⊙', '#569cd6'],
-      nilIcon:        ['∅',  '#808080'], classIcon: ['Ⓒ', '#ee9d28'],
-      methodIcon:     ['→',  '#c586c0'], dateIcon:  ['◷', '#dcdcaa'],
-      errorIcon:      ['⚠',  '#f48771'], exceptionIcon: ['⚠', '#f48771'],
-      objectIcon:     ['●',  '#c6c6c6'],
+      collectionIcon: ['${SYMBOLS.typeCollection.glyph}', '${SYMBOLS.typeCollection.fixedColor}'], orderedCollectionIcon: ['${SYMBOLS.typeCollection.glyph}', '${SYMBOLS.typeCollection.fixedColor}'],
+      dictionaryIcon: ['${SYMBOLS.typeDictionary.glyph}', '${SYMBOLS.typeDictionary.fixedColor}'], setIcon: ['${SYMBOLS.typeDictionary.glyph}', '${SYMBOLS.typeDictionary.fixedColor}'],
+      magnitudeIcon:  ['${SYMBOLS.typeNumber.glyph}', '${SYMBOLS.typeNumber.fixedColor}'], numberIcon: ['${SYMBOLS.typeNumber.glyph}', '${SYMBOLS.typeNumber.fixedColor}'],
+      stringIcon:     ['${SYMBOLS.typeString.glyph}', '${SYMBOLS.typeString.fixedColor}'], symbolIcon: ['${SYMBOLS.typeSymbol.glyph}', '${SYMBOLS.typeSymbol.fixedColor}'],
+      characterIcon:  ['${SYMBOLS.typeCharacter.glyph}', '${SYMBOLS.typeCharacter.fixedColor}'], booleanIcon: ['${SYMBOLS.typeBoolean.glyph}', '${SYMBOLS.typeBoolean.fixedColor}'],
+      nilIcon:        ['${SYMBOLS.typeNil.glyph}', '${SYMBOLS.typeNil.fixedColor}'], classIcon: ['${SYMBOLS.typeClass.glyph}', '${SYMBOLS.typeClass.fixedColor}'],
+      methodIcon:     ['${SYMBOLS.typeMethod.glyph}', '${SYMBOLS.typeMethod.fixedColor}'], dateIcon:  ['${SYMBOLS.typeDate.glyph}', '${SYMBOLS.typeDate.fixedColor}'],
+      errorIcon:      ['${SYMBOLS.typeError.glyph}', '${SYMBOLS.typeError.fixedColor}'], exceptionIcon: ['${SYMBOLS.typeError.glyph}', '${SYMBOLS.typeError.fixedColor}'],
+      objectIcon:     ['${SYMBOLS.typeOther.glyph}', '${SYMBOLS.typeOther.fixedColor}'],
     };
     function iconHtml(name) {
-      const def = GT_ICON_MAP[name] || ['·', '#808080'];
+      const def = GT_ICON_MAP[name] || ['${SYMBOLS.typeUnknown.glyph}', '${SYMBOLS.typeUnknown.fixedColor}'];
       return '<span style="color:' + def[1] + ';font-family:monospace;font-size:0.85em">' + esc(def[0]) + '</span>';
     }
 
@@ -1335,7 +1338,7 @@ export class EnhancedInspector {
       const parentAttr = parentRange != null ? ' data-parent-range="' + parentRange + '"' : '';
       let html = '<tr data-nodeid="' + row.nodeId + '"' + pathAttr + depthAttr + parentAttr + '>';
       const indent = depth > 0 ? 'padding-left:' + (8 + depth * 16) + 'px;' : '';
-      const toggle = isTree ? '<button class="tree-toggle" data-state="collapsed">▶</button>' : '';
+      const toggle = isTree ? '<button class="tree-toggle" data-state="collapsed">${SYMBOLS.collapsed.glyph}</button>' : '';
       if (nv.columnValues) {
         for (let i = 0; i < nv.columnValues.length; i++) {
           const cell = nv.columnValues[i];
@@ -1383,7 +1386,7 @@ export class EnhancedInspector {
       const start = parseInt(rangeNode.dataset.rangeStart, 10);
       if (!col.rangeDataCache[selector]) col.rangeDataCache[selector] = {};
       col.rangeDataCache[selector][start] = rawData;
-      rangeNode.querySelector('.range-expand').textContent = '▼';
+      rangeNode.querySelector('.range-expand').textContent = '${SYMBOLS.expanded.glyph}';
       rangeNode.dataset.expanded = 'true';
       let insertAfter = rangeNode;
       rows.forEach(row => {
@@ -1426,7 +1429,7 @@ export class EnhancedInspector {
           html += '<tr class="range-node" data-range-start="' + start + '" data-range-end="' + end +
             '" data-expanded="' + expanded + '">' +
             '<td colspan="' + (cols.length || 1) + '">' +
-            '<span class="range-expand">' + (expanded ? '▼' : '▶') + '</span>' +
+            '<span class="range-expand">' + (expanded ? '${SYMBOLS.expanded.glyph}' : '${SYMBOLS.collapsed.glyph}') + '</span>' +
             ' [' + start + '..' + end + ']' +
             ' <span style="color:var(--vscode-descriptionForeground)">(' + (end - start + 1) + ')</span>' +
             '</td></tr>';

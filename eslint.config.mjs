@@ -423,6 +423,8 @@ export default tseslint.config(
         acquireVsCodeApi: 'readonly',
         EvaluatePane: 'readonly',
         GsEnterToApply: 'readonly',
+        JasperIcons: 'readonly',
+        JasperSymbols: 'readonly',
         MillerColumns: 'readonly',
       },
     },

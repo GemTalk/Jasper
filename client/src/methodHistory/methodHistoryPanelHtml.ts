@@ -14,6 +14,7 @@
  */
 import { MethodVersion, currentVersion } from './methodHistoryModel';
 import { lineDiff } from '../lineDiff';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 function escapeHtml(s: string): string {
   return s
@@ -71,7 +72,11 @@ export function formatRecordedTimestamp(raw: string): { text: string; zoned: boo
 // Empty when the two sources are identical, so an unchanged pair renders nothing.
 function renderDiff(oldText: string, newText: string): string {
   if (oldText === newText) return '<div class="nochange">Identical to the current version.</div>';
-  const glyph = { context: ' ', add: '+', del: '−' };
+  const glyph = {
+    context: ' ',
+    add: SYMBOLS.methodAdded.glyph,
+    del: SYMBOLS.methodRemoved.glyph,
+  };
   const rows = lineDiff(oldText, newText)
     .map(
       (l) =>
@@ -103,7 +108,7 @@ function renderVersionRow(v: MethodVersion, curSource: string | undefined): stri
       : '<button class="restore" title="Recompile this version as the new current version (a redo)">' +
         'Restore this version</button>' +
         '<button class="diff" title="Open a side-by-side editor diff against the current version">' +
-        'Diff ⇄ current</button>';
+        `Diff ${SYMBOLS.compareWithCurrent.glyph} current</button>`;
   // The detail shows, for a non-current version, the inline diff against current
   // (the comparison this viewer is for) followed by the full source; for the
   // current version, just its source.
@@ -116,7 +121,7 @@ function renderVersionRow(v: MethodVersion, curSource: string | undefined): stri
       : '';
   return `<li class="version${v.isCurrent ? ' is-current' : ''}" data-index="${v.index}">
   <div class="version-head">
-    <button class="toggle" title="Show/hide source and diff" aria-expanded="false">▸</button>
+    <button class="toggle" title="Show/hide source and diff" aria-expanded="false">${SYMBOLS.collapsed.glyph}</button>
     <span class="idx">[${v.index || '—'}]</span>
     ${badge}
     <span class="when">${stamp}</span>

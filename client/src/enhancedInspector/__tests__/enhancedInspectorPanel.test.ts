@@ -892,3 +892,14 @@ describe('a row you can drill into', () => {
     }
   });
 });
+
+describe('the symbol legend', () => {
+  it('offers a ? that says what each type icon means', () => {
+    setup();
+    const page = loadServedPage(mock.html);
+
+    const legend = page.document.querySelector('.symbol-legend');
+    expect(legend?.querySelector('summary')?.getAttribute('aria-label')).toBe('Symbol guide');
+    expect(legend?.textContent).toContain('A dictionary or a set.');
+  });
+});

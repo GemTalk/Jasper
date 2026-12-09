@@ -21,6 +21,7 @@ import {
   renderPlainChangeDiff,
   renderRelocationPanelHtml,
 } from './methodRelocationPanelHtml';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 function renderCard(change: MoveChange): string {
   const label = escapeHtml(moveChangeLabel(change));
@@ -38,7 +39,7 @@ function renderCard(change: MoveChange): string {
     ${cb}
     <span class="label">${label}</span>
     ${badge}
-    <button class="toggle" title="Show/hide diff" aria-expanded="false">▸</button>
+    <button class="toggle" title="Show/hide diff" aria-expanded="false">${SYMBOLS.collapsed.glyph}</button>
   </div>
   <pre class="diff hidden">${diff}</pre>
 </li>`;

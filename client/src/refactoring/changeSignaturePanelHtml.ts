@@ -20,6 +20,7 @@ import {
   SkippedMethod,
 } from './changeSignaturePreview';
 import { lineDiff, DiffLine } from '../lineDiff';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 function escapeHtml(s: string): string {
   return s
@@ -59,7 +60,7 @@ function renderCard(change: MethodSignatureChange): string {
     <input type="checkbox" class="sel" checked aria-label="Include ${label}">
     <span class="label">${labelHtml}</span>
     ${badge}
-    <button class="toggle" title="Show/hide diff" aria-expanded="false">▸</button>
+    <button class="toggle" title="Show/hide diff" aria-expanded="false">${SYMBOLS.collapsed.glyph}</button>
   </div>
   <pre class="diff hidden">${diff}</pre>
 </li>`;
@@ -76,7 +77,7 @@ function renderBlocker(oos: OutOfScopeCounts): string {
   if (oos.collision) messages.push(escapeHtml(oos.collision));
   if (oos.decline) messages.push(escapeHtml(oos.decline));
   if (messages.length === 0) return '';
-  return `<div class="blocker">⛔ ${messages.join('<br>')}</div>`;
+  return `<div class="blocker">${SYMBOLS.blocked.glyph} ${messages.join('<br>')}</div>`;
 }
 
 function renderOutOfScope(oos: OutOfScopeCounts, skippedMethods: SkippedMethod[]): string {
@@ -104,7 +105,7 @@ function renderOutOfScope(oos: OutOfScopeCounts, skippedMethods: SkippedMethod[]
       '</ul>';
   }
   if (lines.length === 0) return '';
-  return `<div class="oos">⚠ ${lines.join('<br>')}${skippedList}</div>`;
+  return `<div class="oos">${SYMBOLS.needsAttention.glyph} ${lines.join('<br>')}${skippedList}</div>`;
 }
 
 export interface SignaturePanelHtmlOptions {

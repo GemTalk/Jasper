@@ -18,6 +18,7 @@ import {
   transactionStateLabelIfKnown,
 } from './queries/transactionMode';
 import { McpOwnership } from './mcpServerTreeProvider';
+import { SYMBOLS } from './symbolGuide/symbolGuide';
 
 /** A configured login (tree root). Its active sessions appear as children. */
 export class GemStoneLoginItem extends vscode.TreeItem {
@@ -35,7 +36,7 @@ export class GemStoneLoginItem extends vscode.TreeItem {
     this.tooltip = `${loginLabel(login)} (${login.version || ''})`;
     // A connect can take a while — it may start the stone and its NetLDI before
     // logging in — so the row it was launched from spins while that happens.
-    this.iconPath = new vscode.ThemeIcon(connecting ? 'loading~spin' : 'server');
+    this.iconPath = new vscode.ThemeIcon(connecting ? SYMBOLS.connecting.icon : 'server');
     this.contextValue = hasSessions ? 'gemstoneLoginConnected' : 'gemstoneLogin';
     // Encode connection state in the id so that when a login gains its first
     // session VS Code sees a "new" node and honors the Expanded state above,
@@ -73,7 +74,8 @@ export function autoCommitRowTooltip(status: AutoCommitStatus, mode?: Transactio
     return (
       'Auto-commit tried to commit and could not — almost always a conflict with another ' +
       'session. Your changes are NOT in the repository, and it has stopped trying. ' +
-      'To resolve it, click the ⊗ on this row: abort and discard your changes, show what ' +
+      `To resolve it, click the ${SYMBOLS.autoCommitFailed.glyph} on this row:` +
+      ' abort and discard your changes, show what ' +
       'conflicted, or turn auto-commit off.'
     );
   }
@@ -257,7 +259,9 @@ export class GemStoneSessionItem extends vscode.TreeItem {
     tooltip.appendMarkdown(`\n\n${autoCommitTooltipParagraph(autoCommit, transactionMode)}`);
     tooltip.supportHtml = true;
     this.tooltip = tooltip;
-    this.iconPath = new vscode.ThemeIcon(isSelected ? 'debug-start' : 'plug');
+    this.iconPath = new vscode.ThemeIcon(
+      isSelected ? SYMBOLS.selectedSession.icon : SYMBOLS.otherSession.icon,
+    );
     if (autoCommit === 'failed') this.resourceUri = autoCommitFailedUri(id);
     // The contextValue says what THIS session can do — Begin and Commit are each
     // offered only where the stone would accept them, and the auto-commit button

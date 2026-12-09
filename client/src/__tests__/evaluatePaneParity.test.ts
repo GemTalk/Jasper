@@ -65,7 +65,7 @@ interface Pane {
   answer(text: string, isError?: boolean): void;
   /** The element the answer is shown in. */
   resultEl(): HTMLElement;
-  /** The pane's ✕ clear control. */
+  /** The pane's × clear control. */
   clearBtn(): HTMLElement;
   /** The element that would carry the answer's error styling. */
   isErrorShown(): boolean;
@@ -650,7 +650,7 @@ describe('a status message is transient, and gives the row back', () => {
 });
 
 describe('clearing', () => {
-  it.each(PANES)('%s empties the expression when ✕ is pressed', (_name, open) => {
+  it.each(PANES)('%s empties the expression when × is pressed', (_name, open) => {
     const pane = open();
     pane.type('self balance');
 

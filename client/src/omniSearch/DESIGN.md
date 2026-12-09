@@ -201,7 +201,7 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
    the whole list (backed out with ← / Esc).
 
    The `#refindicator` chip that says you are in that mode — and leaves it when clicked — lives
-   **inside the search field**, at its right edge before the ✕. It used to sit at the end of the
+   **inside the search field**, at its right edge before the ×. It used to sit at the end of the
    toolbar row, where it was a sixth chip among five that all describe what the NEXT search will do;
    it is the only one that describes the mode you are already in, and there it went unnoticed. In the
    field it takes its room from the typing area, so the field visibly narrows while references are

@@ -1,3 +1,4 @@
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 /**
  * The debugger's evaluate pane markup, in one place so the panel and its tests cannot drift apart.
  *
@@ -26,7 +27,7 @@ export function evaluatePaneHtml(): string {
     <span class="eval-input-wrap">
       <textarea class="eval-input" id="evalInput" rows="1" autocomplete="off"
              spellcheck="false"></textarea>
-      <button class="clear-btn" id="evalClear" tabindex="-1" title="Clear">✕</button>
+      <button class="clear-btn" id="evalClear" tabindex="-1" title="Clear">${SYMBOLS.close.glyph}</button>
     </span>
     <!-- The answer sits immediately beside the expression it came from, sharing the row half and
          half, and the buttons go last. Putting the toolbar between them pushed the answer to the far

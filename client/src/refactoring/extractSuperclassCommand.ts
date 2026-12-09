@@ -31,6 +31,7 @@ import { showExtractSuperclassPanel } from './extractSuperclassPanel';
 import { ensureRbSupport, refuse } from './renameAtCursorShared';
 import { logInfo } from '../gciLog';
 import { notifyRefactoringApplied } from './refactoringAppliedToast';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 export interface ExtractSuperContext {
   session: ActiveSession;
@@ -137,7 +138,7 @@ function buildMemberPicks(candidates: MemberCandidates, anchor: string): MemberP
           m.kind === 'identical'
             ? 'shared'
             : m.kind === 'divergent'
-              ? `⚠ differs — keeps ${anchor}'s version`
+              ? `${SYMBOLS.needsAttention.glyph} differs — keeps ${anchor}'s version`
               : `only in ${anchor}`,
         picked: m.defaultChecked,
         memberType: 'method',

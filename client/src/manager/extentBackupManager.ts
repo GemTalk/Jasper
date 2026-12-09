@@ -18,6 +18,7 @@ import * as extentBackup from '../queries/extentBackup';
 import type { ActiveSession } from '../sessionManager';
 import type { GemStoneSessionItem } from '../loginTreeProvider';
 import type { DatabaseNode } from './databaseTreeProvider';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 export interface ExtentBackupDeps {
   // Fast, synchronous executor for the bracketing GCI calls.
@@ -69,8 +70,8 @@ export function resolveExtentBackupSession(
 
 // How long the green success message lingers in the status bar (ms).
 const STATUS_SUCCESS_MS = 6000;
-const WORKING_COLOR = 'charts.blue';
-const SUCCESS_COLOR = 'charts.green';
+const WORKING_COLOR = SYMBOLS.statusWorking.color;
+const SUCCESS_COLOR = SYMBOLS.statusDone.color;
 const DEFAULT_SUSPEND_MINUTES = 30;
 
 function errorMessage(e: unknown): string {
@@ -166,7 +167,7 @@ export async function runOnlineExtentBackup(deps: ExtentBackupDeps): Promise<boo
   }
 
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 0);
-  status.text = `$(sync~spin) Online extent backup of "${deps.stoneName}"…`;
+  status.text = `$(${SYMBOLS.statusWorking.icon}) Online extent backup of "${deps.stoneName}"…`;
   status.color = new vscode.ThemeColor(WORKING_COLOR);
   status.show();
 
