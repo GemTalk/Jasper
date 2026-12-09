@@ -1425,9 +1425,18 @@ describe('transactionModeSwitchDetail', () => {
   });
 
   it('warns about unsaved exported edits, which the post-switch refresh overwrites', () => {
-    expect(extension.transactionModeSwitchDetail(false, true)).toContain(
+    expect(extension.transactionModeSwitchDetail(false, { exportEdits: true, tabs: [] })).toContain(
       extension.UNSAVED_EXPORT_EDITS_WARNING,
     );
+  });
+
+  it('says an unsaved method tab keeps its text through the switch', () => {
+    const detail = extension.transactionModeSwitchDetail(false, {
+      exportEdits: false,
+      tabs: ['Array>>at:'],
+    });
+    expect(detail).toContain('1 unsaved edit (Array>>at:) stays in its tab.');
+    expect(detail).not.toContain('.gs');
   });
 
   it('says plainly when nothing is at stake, rather than warning about nothing', () => {
@@ -1508,26 +1517,62 @@ describe('sessionActionConfirmation', () => {
 });
 
 describe('abortConfirmMessage', () => {
+  const none = { exportEdits: false, tabs: [] };
+  const exportEdits = { exportEdits: true, tabs: [] };
+
   it('needs no confirmation when the transaction is clean and no editors are dirty', () => {
-    expect(extension.abortConfirmMessage(false, false)).toBeNull();
+    expect(extension.abortConfirmMessage(false, none)).toBeNull();
   });
 
   it('warns about the transaction when there are uncommitted changes', () => {
-    expect(extension.abortConfirmMessage(true, false)).toMatch(/uncommitted changes/);
+    expect(extension.abortConfirmMessage(true, none)).toMatch(/uncommitted changes/);
   });
 
   it('warns that it cannot be sure when the commit state is unknown', () => {
-    expect(extension.abortConfirmMessage(undefined, false)).toMatch(/could not be checked/);
+    expect(extension.abortConfirmMessage(undefined, none)).toMatch(/could not be checked/);
   });
 
-  it('warns about unsaved editors even when the transaction is clean', () => {
-    expect(extension.abortConfirmMessage(false, true)).toMatch(/unsaved edits/);
+  it('warns that unsaved exported .gs files will be overwritten, even when the transaction is clean', () => {
+    expect(extension.abortConfirmMessage(false, exportEdits)).toBe(
+      extension.UNSAVED_EXPORT_EDITS_WARNING,
+    );
   });
 
-  it('mentions both losses when the transaction is dirty and editors are unsaved', () => {
-    const message = extension.abortConfirmMessage(true, true);
+  it('names unsaved method tabs and says they keep their text, not that .gs files are overwritten', () => {
+    expect(
+      extension.abortConfirmMessage(false, {
+        exportEdits: false,
+        tabs: ['Array>>at:', 'Account comment'],
+      }),
+    ).toBe('2 unsaved edits (Array>>at:, Account comment) stay in their tabs.');
+  });
+
+  it('mentions every stake when the transaction is dirty and editors of both kinds are unsaved', () => {
+    const message = extension.abortConfirmMessage(true, {
+      exportEdits: true,
+      tabs: ['Array>>at:'],
+    });
     expect(message).toMatch(/uncommitted changes/);
-    expect(message).toMatch(/unsaved edits/);
+    expect(message).toContain('1 unsaved edit (Array>>at:) stays in its tab.');
+    expect(message).toContain(extension.UNSAVED_EXPORT_EDITS_WARNING);
+  });
+});
+
+describe('commitUnsavedWarning', () => {
+  it('asks nothing when no editor is unsaved', () => {
+    expect(extension.commitUnsavedWarning({ exportEdits: false, tabs: [] })).toBeNull();
+  });
+
+  it('names unsaved method tabs and says the commit leaves them out', () => {
+    expect(extension.commitUnsavedWarning({ exportEdits: false, tabs: ['Array>>at:'] })).toBe(
+      '1 unsaved edit (Array>>at:) won’t be committed.',
+    );
+  });
+
+  it('keeps the .gs warning for unsaved exported files, which the refresh after it overwrites', () => {
+    expect(extension.commitUnsavedWarning({ exportEdits: true, tabs: ['Array>>at:'] })).toBe(
+      `1 unsaved edit (Array>>at:) won’t be committed.\n${extension.UNSAVED_EXPORT_EDITS_WARNING}`,
+    );
   });
 });
 

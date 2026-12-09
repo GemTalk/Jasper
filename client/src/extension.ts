@@ -618,17 +618,47 @@ export { SHOW_CONFLICTS };
 export const UNSAVED_EXPORT_EDITS_WARNING =
   'Exported .gs files have unsaved edits that will be overwritten.';
 
+/** A session's editors with unsaved edits, as a Commit, Abort or Begin warns about them. */
+export interface UnsavedWork {
+  /** Dirty exported `.gs` files, which the refresh afterwards overwrites. */
+  exportEdits: boolean;
+  /** Labels of dirty `gemstone:` tabs, which keep their text whatever the action does. */
+  tabs: readonly string[];
+}
+
+export const NO_UNSAVED_WORK: UnsavedWork = { exportEdits: false, tabs: [] };
+
+function unsavedWorkLines(unsaved: UnsavedWork, action: 'commit' | 'abort'): string[] {
+  const lines: string[] = [];
+  const count = unsaved.tabs.length;
+  if (count > 0) {
+    const summary = unsavedEditsSummary(unsaved.tabs);
+    if (action === 'commit') {
+      lines.push(`${summary} won’t be committed.`);
+    } else {
+      lines.push(`${summary} ${count === 1 ? 'stays in its tab' : 'stay in their tabs'}.`);
+    }
+  }
+  if (unsaved.exportEdits) lines.push(UNSAVED_EXPORT_EDITS_WARNING);
+  return lines;
+}
+
+/** What the confirmation before a Commit says about unsaved editors, or `null` when there are none. */
+export function commitUnsavedWarning(unsaved: UnsavedWork): string | null {
+  const lines = unsavedWorkLines(unsaved, 'commit');
+  return lines.length ? lines.join('\n') : null;
+}
+
 /**
  * The confirmation message to show before aborting, or `null` when the abort is
  * safe to run silently — a clean transaction with no unsaved editors, where the
- * abort discards nothing. Covers two independent losses: the transaction's
- * uncommitted changes (`sessionNeedsCommit`, tri-state, where `undefined` =
- * couldn't tell is treated as pending) and unsaved edits in open `.gs`/method
- * editors that a post-abort refresh would overwrite.
+ * abort discards nothing. Covers the transaction's uncommitted changes
+ * (`sessionNeedsCommit`, tri-state, where `undefined` = couldn't tell is treated
+ * as pending) and the session's unsaved editors.
  */
 export function abortConfirmMessage(
   needsCommit: boolean | undefined,
-  hasUnsavedEditors: boolean,
+  unsaved: UnsavedWork,
 ): string | null {
   const parts: string[] = [];
   if (needsCommit === true) {
@@ -636,9 +666,7 @@ export function abortConfirmMessage(
   } else if (needsCommit === undefined) {
     parts.push('This may discard uncommitted changes (the commit state could not be checked).');
   }
-  if (hasUnsavedEditors) {
-    parts.push(UNSAVED_EXPORT_EDITS_WARNING);
-  }
+  parts.push(...unsavedWorkLines(unsaved, 'abort'));
   return parts.length ? parts.join('\n') : null;
 }
 
@@ -655,10 +683,10 @@ export function abortConfirmMessage(
  */
 export function transactionModeSwitchDetail(
   needsCommit: boolean | undefined,
-  hasUnsavedEditors = false,
+  unsaved: UnsavedWork = NO_UNSAVED_WORK,
 ): string {
   const stake =
-    abortConfirmMessage(needsCommit, hasUnsavedEditors) ??
+    abortConfirmMessage(needsCommit, unsaved) ??
     'This session has no uncommitted changes, so nothing is lost.';
   return `Changing the transaction mode aborts the current transaction.\n\n${stake}`;
 }
@@ -666,8 +694,8 @@ export function transactionModeSwitchDetail(
 /**
  * The modal a Commit or Abort should put up first, or `null` for "just do it".
  *
- * Two things can call for one. A `warning` from {@link abortConfirmMessage} (or
- * the commit's own unsaved-editors check) says something is about to be lost.
+ * Two things can call for one. A `warning` from {@link abortConfirmMessage} or
+ * {@link commitUnsavedWarning} says what the action does to the session's work.
  * `ask` says the caller did not name a session: the Command Palette invokes
  * these commands with no argument and acts in the current session, which is not
  * something the palette shows you — so it says which one, by number and by
@@ -689,7 +717,7 @@ export function sessionActionConfirmation(options: {
   if (!warning && !ask) return null;
   return {
     message: `${action} session ${sessionId}?`,
-    // The login under the question, and what stands to be lost under that.
+    // The login under the question, and what the action does to its work under that.
     detail: warning ? `${sessionLabel}\n\n${warning}` : sessionLabel,
     // "Anyway" is the answer to a warning; with nothing to warn about it is the
     // answer to no question at all.
@@ -2084,6 +2112,11 @@ export function activate(context: vscode.ExtensionContext) {
   const sessionDescription = (session: ActiveSession): string =>
     `Session ${session.id} — ${loginLabel(session.login)}`;
 
+  const unsavedWorkOn = (session: ActiveSession): UnsavedWork => ({
+    exportEdits: fileInManager.hasUnsavedExportEdits(session),
+    tabs: unsavedEditsOn(session.id).map((e) => e.label),
+  });
+
   // Commit / Abort a session, with the same post-action refreshes whether
   // invoked from the Sessions tree (a session item), the Databases panel, the
   // GemStone Explorer toolbar (the currently selected session) or the Command
@@ -2097,7 +2130,7 @@ export function activate(context: vscode.ExtensionContext) {
       action: 'Commit',
       sessionId: session.id,
       sessionLabel: loginLabel(session.login),
-      warning: fileInManager.hasUnsavedChanges(session) ? UNSAVED_EXPORT_EDITS_WARNING : null,
+      warning: commitUnsavedWarning(unsavedWorkOn(session)),
       ask: options?.ask ?? false,
     });
     if (confirmation) {
@@ -2213,7 +2246,7 @@ export function activate(context: vscode.ExtensionContext) {
   const beginSession = async (session: ActiveSession): Promise<void> => {
     const warning = abortConfirmMessage(
       queries.sessionNeedsCommit(session),
-      fileInManager.hasUnsavedChanges(session),
+      unsavedWorkOn(session),
     );
     if (warning) {
       const choice = await vscode.window.showWarningMessage(
@@ -2284,7 +2317,7 @@ export function activate(context: vscode.ExtensionContext) {
         modal: true,
         detail: `${loginLabel(session.login)}\n\n${transactionModeSwitchDetail(
           queries.sessionNeedsCommit(session),
-          fileInManager.hasUnsavedChanges(session),
+          unsavedWorkOn(session),
         )}${
           getAutoCommitStatus(session.id) !== 'off' && autoCommitBlockedByMode(pick.mode)
             ? `\n\nAuto-commit will be turned off. ${AUTO_COMMIT_NEEDS_AUTO_BEGIN}`
@@ -2323,7 +2356,7 @@ export function activate(context: vscode.ExtensionContext) {
   };
 
   // Only the auto-commit failure prompt passes `uncommittedAlreadyConfirmed`: its Abort button
-  // already confirmed discarding uncommitted work. The unsaved-.gs warning still applies.
+  // already confirmed discarding uncommitted work. The unsaved-editors warning still applies.
   const abortSession = async (
     session: ActiveSession,
     options?: { ask?: boolean; uncommittedAlreadyConfirmed?: boolean },
@@ -2334,7 +2367,7 @@ export function activate(context: vscode.ExtensionContext) {
       sessionLabel: loginLabel(session.login),
       warning: abortConfirmMessage(
         options?.uncommittedAlreadyConfirmed ? false : queries.sessionNeedsCommit(session),
-        fileInManager.hasUnsavedChanges(session),
+        unsavedWorkOn(session),
       ),
       ask: options?.ask ?? false,
     });

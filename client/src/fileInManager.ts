@@ -216,24 +216,17 @@ export class FileInManager {
   }
 
   /**
-   * Check if any open .gs files or gemstone:// method editors for this session
-   * have unsaved changes (to warn before commit/abort).
+   * Whether an open exported `.gs` file of this session has unsaved edits, which
+   * the refresh after a commit or abort rewrites. Unsaved `gemstone:` tabs are
+   * `unsavedEditsOn`'s: the refresh leaves those alone.
    */
-  hasUnsavedChanges(session: ActiveSession): boolean {
+  hasUnsavedExportEdits(session: ActiveSession): boolean {
     const sessionRoot = this.exportManager.getSessionRoot(session);
-
-    return vscode.workspace.textDocuments.some((doc) => {
-      if (!doc.isDirty) return false;
-      // gemstone:// method editor for this session
-      if (doc.uri.scheme === 'gemstone' && parseInt(doc.uri.authority, 10) === session.id) {
-        return true;
-      }
-      // .gs file under session root (read-only but could be dirty if user bypassed)
-      if (sessionRoot && doc.uri.scheme === 'file' && isInsideRoot(sessionRoot, doc.uri.fsPath)) {
-        return true;
-      }
-      return false;
-    });
+    if (!sessionRoot) return false;
+    return vscode.workspace.textDocuments.some(
+      (doc) =>
+        doc.isDirty && doc.uri.scheme === 'file' && isInsideRoot(sessionRoot, doc.uri.fsPath),
+    );
   }
 
   dispose(): void {

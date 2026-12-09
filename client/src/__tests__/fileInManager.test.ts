@@ -174,7 +174,7 @@ describe('FileInManager', () => {
     });
   });
 
-  describe('hasUnsavedChanges', () => {
+  describe('hasUnsavedExportEdits', () => {
     it('returns true when dirty .gs files exist under session root', () => {
       const doc = createMockDocument(
         '/workspace/gemstone/localhost/gs64stone/DataCurator/1-UserGlobals/MyClass.gs',
@@ -182,7 +182,7 @@ describe('FileInManager', () => {
       );
       (vscode.workspace as unknown as { textDocuments: unknown[] }).textDocuments = [doc];
 
-      expect(manager.hasUnsavedChanges(mockSession)).toBe(true);
+      expect(manager.hasUnsavedExportEdits(mockSession)).toBe(true);
     });
 
     it('returns false when no dirty files exist', () => {
@@ -192,7 +192,7 @@ describe('FileInManager', () => {
       );
       (vscode.workspace as unknown as { textDocuments: unknown[] }).textDocuments = [doc];
 
-      expect(manager.hasUnsavedChanges(mockSession)).toBe(false);
+      expect(manager.hasUnsavedExportEdits(mockSession)).toBe(false);
     });
 
     it('returns false for dirty files outside session root', () => {
@@ -202,7 +202,7 @@ describe('FileInManager', () => {
       );
       (vscode.workspace as unknown as { textDocuments: unknown[] }).textDocuments = [doc];
 
-      expect(manager.hasUnsavedChanges(mockSession)).toBe(false);
+      expect(manager.hasUnsavedExportEdits(mockSession)).toBe(false);
     });
 
     it("ignores a dirty file in a second session's _2 folder", () => {
@@ -213,10 +213,10 @@ describe('FileInManager', () => {
       );
       (vscode.workspace as unknown as { textDocuments: unknown[] }).textDocuments = [doc];
 
-      expect(manager.hasUnsavedChanges(mockSession)).toBe(false);
+      expect(manager.hasUnsavedExportEdits(mockSession)).toBe(false);
     });
 
-    it('returns true for dirty gemstone:// method editors for this session', () => {
+    it('leaves dirty gemstone:// method tabs out, since the refresh never overwrites them', () => {
       const doc = {
         uri: { scheme: 'gemstone', authority: '1', fsPath: '', toString: () => 'gemstone://1/...' },
         isDirty: true,
@@ -224,23 +224,7 @@ describe('FileInManager', () => {
       } as unknown as vscode.TextDocument;
       (vscode.workspace as unknown as { textDocuments: unknown[] }).textDocuments = [doc];
 
-      expect(manager.hasUnsavedChanges(mockSession)).toBe(true);
-    });
-
-    it('returns false for dirty gemstone:// editors for a different session', () => {
-      const doc = {
-        uri: {
-          scheme: 'gemstone',
-          authority: '99',
-          fsPath: '',
-          toString: () => 'gemstone://99/...',
-        },
-        isDirty: true,
-        getText: vi.fn(() => ''),
-      } as unknown as vscode.TextDocument;
-      (vscode.workspace as unknown as { textDocuments: unknown[] }).textDocuments = [doc];
-
-      expect(manager.hasUnsavedChanges(mockSession)).toBe(false);
+      expect(manager.hasUnsavedExportEdits(mockSession)).toBe(false);
     });
 
     it('returns false when session root is undefined', () => {
@@ -248,7 +232,7 @@ describe('FileInManager', () => {
       const doc = createMockDocument('/some/path/MyClass.gs', { isDirty: true });
       (vscode.workspace as unknown as { textDocuments: unknown[] }).textDocuments = [doc];
 
-      expect(manager.hasUnsavedChanges(mockSession)).toBe(false);
+      expect(manager.hasUnsavedExportEdits(mockSession)).toBe(false);
     });
   });
 
