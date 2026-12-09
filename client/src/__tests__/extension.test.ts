@@ -39,6 +39,7 @@ import { DEFAULT_LOGIN } from '../loginTypes';
 import { _resetGciLogForTests, getGciLog } from '../gciLog';
 import { fakeActiveSession } from './fakeActiveSession';
 import { onDidChangeMethods } from '../methodsChanged';
+import { INSPECT_CONFLICT } from '../conflictInspect';
 
 /** Let the toast's `.then` run: it is a microtask, and announceSessionAction returns void. */
 const flushMicrotasks = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -498,6 +499,81 @@ describe('announceSessionAction', () => {
       await flushMicrotasks();
 
       expect(channel.show).not.toHaveBeenCalled();
+    });
+
+    describe('when the stone named objects that can be opened', () => {
+      const inspect = vi.fn();
+      const announceInspectable = () =>
+        extension.announceSessionAction('Commit', DESCRIPTION, {
+          success: false,
+          verb: 'refused',
+          reason: 'Write-Write on 1 object. Abort for a fresh view, then try again.',
+          details: DETAILS,
+          inspect,
+        });
+
+      beforeEach(() => inspect.mockReset());
+
+      it('offers Inspect beside Show Conflicts', () => {
+        announceInspectable();
+
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+          expect.stringContaining('Commit refused'),
+          extension.SHOW_CONFLICTS,
+          INSPECT_CONFLICT,
+        );
+      });
+
+      it('opens the Inspector, and writes nothing to the channel, when Inspect is pressed', async () => {
+        vi.mocked(vscode.window.showErrorMessage).mockResolvedValue(
+          INSPECT_CONFLICT as unknown as vscode.MessageItem,
+        );
+
+        announceInspectable();
+        await flushMicrotasks();
+
+        expect(inspect).toHaveBeenCalledTimes(1);
+        expect(channel.appendLine).not.toHaveBeenCalled();
+      });
+
+      it("hands Inspect this toast's report, which it closes, to offer again", async () => {
+        vi.mocked(vscode.window.showErrorMessage).mockResolvedValue(
+          INSPECT_CONFLICT as unknown as vscode.MessageItem,
+        );
+
+        announceInspectable();
+        await flushMicrotasks();
+        const showConflicts = inspect.mock.calls[0][0] as () => void;
+        showConflicts();
+
+        const written = channel.appendLine.mock.calls.map((c) => c[0]).join('\n');
+        expect(written).toContain(`${DESCRIPTION}: Commit refused.`);
+        expect(written).toContain('12200193  Account');
+      });
+
+      it('offers Inspect alone when there is no report to show', () => {
+        extension.announceSessionAction('Commit', DESCRIPTION, {
+          success: false,
+          verb: 'refused',
+          reason: 'Write-Write on 1 object. Abort for a fresh view, then try again.',
+          inspect,
+        });
+
+        expect(vi.mocked(vscode.window.showErrorMessage).mock.calls.at(-1)?.slice(1)).toEqual([
+          INSPECT_CONFLICT,
+        ]);
+      });
+
+      it('does not open the Inspector when Show Conflicts is pressed', async () => {
+        vi.mocked(vscode.window.showErrorMessage).mockResolvedValue(
+          extension.SHOW_CONFLICTS as unknown as vscode.MessageItem,
+        );
+
+        announceInspectable();
+        await flushMicrotasks();
+
+        expect(inspect).not.toHaveBeenCalled();
+      });
     });
 
     // The toast's result is a Thenable in VS Code and plain undefined from a stub

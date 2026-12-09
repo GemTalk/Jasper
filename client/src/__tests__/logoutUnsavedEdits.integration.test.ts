@@ -39,7 +39,7 @@ import {
   providerFor,
 } from './logoutUnsavedEditsSupport';
 import { endGemAfterTest, waitUntilSinceLogin } from './leftoverGem';
-import { reportedSerialOf, reportedTransientLogin } from './sessionGateClient';
+import { reportedSerialOf } from './sessionGateClient';
 
 describe('logging out with unsaved edits (integration)', () => {
   let session: ActiveSession;
@@ -125,7 +125,7 @@ describe('logging out with unsaved edits (integration)', () => {
     const watching = watchForStrandedEdits(manager, () => [unsaved]);
     onTestFinished(() => watching.dispose());
     const loginAs: TransientLogin = () => {
-      const { session: other, err } = reportedTransientLogin(session);
+      const { session: other, err } = session.transientLogin(session.login);
       if (!other) throw new Error(`Login failed: ${err.message}`);
       return { session: other, logout: () => void other.logout() };
     };

@@ -22,6 +22,7 @@ import {
 import {
   autoCommitAfterWrite,
   holdAutoCommit,
+  onWriteLanded,
   runRawWritesWithAutoCommit,
   runWithAutoCommitDeferred,
   runWithAutoCommitDeferredSync,
@@ -363,6 +364,84 @@ describe('after a commit lands', () => {
     );
 
     expect(committed).not.toHaveBeenCalled();
+  });
+});
+
+describe('telling listeners a write landed', () => {
+  // The transaction status bar re-reads uncommitted changes from this, and they
+  // matter most exactly when auto-commit is off.
+  it('tells them about every write, whether or not auto-commit is armed', () => {
+    const landed = vi.fn();
+    const stop = onWriteLanded(landed);
+    const session = makeSession();
+
+    autoCommitAfterWrite(session, 'unarmed write');
+    registerSessionAutoCommit(1, true);
+    autoCommitAfterWrite(session, 'armed write');
+    stop();
+
+    expect(landed).toHaveBeenCalledTimes(2);
+    expect(landed).toHaveBeenCalledWith(session);
+  });
+
+  it('tells them about a write inside a deferred region too', () => {
+    const landed = vi.fn();
+    const stop = onWriteLanded(landed);
+    const session = makeSession();
+    registerSessionAutoCommit(1, true);
+
+    runWithAutoCommitDeferredSync(session, 'file-in', () => autoCommitAfterWrite(session, 'x'));
+    stop();
+
+    expect(landed).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells them about writes through a raw executor, which never say they wrote', () => {
+    const landed = vi.fn();
+    const stop = onWriteLanded(landed);
+    const session = makeSession();
+
+    runRawWritesWithAutoCommit(session, 'undo', () => 'done');
+    stop();
+
+    expect(landed).toHaveBeenCalledWith(session);
+  });
+
+  it('tells them when raw writes fail partway, since the ones before the failure landed', () => {
+    const landed = vi.fn();
+    const stop = onWriteLanded(landed);
+    const session = makeSession();
+
+    expect(() =>
+      runRawWritesWithAutoCommit(session, 'undo', () => {
+        throw new Error('GCI call failed');
+      }),
+    ).toThrow('GCI call failed');
+    stop();
+
+    expect(landed).toHaveBeenCalledWith(session);
+  });
+
+  it('lets the write go on to commit when a listener throws', () => {
+    const stop = onWriteLanded(() => {
+      throw new Error('listener broke');
+    });
+    const session = makeSession();
+    registerSessionAutoCommit(1, true);
+
+    const outcome = autoCommitAfterWrite(session, 'write');
+    stop();
+
+    expect(outcome).toBe('committed');
+  });
+
+  it('stops telling a listener once it unsubscribes', () => {
+    const landed = vi.fn();
+    onWriteLanded(landed)();
+
+    autoCommitAfterWrite(makeSession(), 'write');
+
+    expect(landed).not.toHaveBeenCalled();
   });
 });
 

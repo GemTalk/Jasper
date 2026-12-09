@@ -25,7 +25,11 @@ import { buildMethodUri } from '../gemstoneFileSystemProvider';
 import { NbCancelledError, NbRunOptions, stoppedRunHolds } from '../nbRunner';
 import { SESSION_SIGNAL_ERROR } from '../forceStop';
 import { resumeOnWorker } from './conditionalBreakpoints';
-import { autoCommitAfterWrite, holdAutoCommit } from '../autoCommit/autoCommitRunner';
+import {
+  announceWriteLanded,
+  autoCommitAfterWrite,
+  holdAutoCommit,
+} from '../autoCommit/autoCommitRunner';
 import { extensionPathFrom } from '../extensionPath';
 import { readWebviewScript } from '../webviewAssets';
 import {
@@ -2917,7 +2921,9 @@ export class DebuggerPanel {
       this.setCancellable(false);
       this.closeIfRequested();
     }
-    if (!isError) autoCommitAfterWrite(this.session, 'Debugger evaluate');
+    // One that raised commits nothing, but may have written before it did.
+    if (isError) announceWriteLanded(this.session);
+    else autoCommitAfterWrite(this.session, 'Debugger evaluate');
     if (this.disposed) return;
     // Execute It is run-for-effect: printing the answer is exactly what it is asking not to do, but
     // silence would read as "nothing happened", so it acknowledges instead. An ERROR is still shown

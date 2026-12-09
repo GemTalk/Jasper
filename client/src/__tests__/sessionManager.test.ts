@@ -33,9 +33,10 @@ vi.mock('vscode', () => ({
 }));
 
 let pingErrNumber = 0;
-// What the stone answers the `System transactionMode … System inTransaction`
-// probe with. `autoBegin true` is GemStone's default and what almost every stone
-// hands out; a test that wants the manualBegin case sets this before logging in.
+// What the stone answers the `System transactionMode … System inTransaction …
+// System needsCommit` probe with. `autoBegin true` is GemStone's default and what
+// almost every stone hands out; a test that wants the manualBegin case sets this
+// before logging in. A third word answers `needsCommit`; left off, it stays unknown.
 let transactionStateAnswer = 'autoBegin true';
 // The transcript-sink install (run at login) executes a doit via
 // executeAndFetchString; capture the calls so tests can assert on them. The
@@ -449,6 +450,35 @@ describe('SessionManager', () => {
       manager.refreshTransactionState(session.id);
 
       expect(executeAndFetchStringMock).not.toHaveBeenCalled();
+    });
+
+    // In autoBegin, saving a method changes neither the mode nor the
+    // in-transaction state, so uncommitted changes are the only thing that moved.
+    it('announces uncommitted changes appearing and going, even when nothing else moved', () => {
+      transactionStateAnswer = 'autoBegin true false';
+      const session = manager.login({ ...DEFAULT_LOGIN, label: 'Test' }, '/mock/lib');
+      const seen: number[] = [];
+      manager.onDidChangeTransactionState((id) => seen.push(id));
+
+      transactionStateAnswer = 'autoBegin true true';
+      manager.refreshTransactionState(session.id);
+      expect(session.needsCommit).toBe(true);
+
+      transactionStateAnswer = 'autoBegin true false';
+      manager.refreshTransactionState(session.id);
+      expect(session.needsCommit).toBe(false);
+
+      expect(seen).toEqual([session.id, session.id]);
+    });
+
+    it('keeps the last known uncommitted-changes answer when the stone’s reply is unreadable', () => {
+      transactionStateAnswer = 'autoBegin true true';
+      const session = manager.login({ ...DEFAULT_LOGIN, label: 'Test' }, '/mock/lib');
+
+      transactionStateAnswer = 'autoBegin true nil';
+      manager.refreshTransactionState(session.id);
+
+      expect(session.needsCommit).toBe(true);
     });
   });
 

@@ -37,6 +37,9 @@ export class ActiveSession {
    *  This — not the mode — decides whether a commit can land. Owned by
    *  `SessionManager.refreshTransactionState`. */
   inTransaction?: boolean;
+  /** Whether the session held uncommitted changes when the state was last read
+   *  (`System needsCommit`). Owned by `SessionManager.refreshTransactionState`. */
+  needsCommit?: boolean;
   /** Whether `GemAutoServiceSigAbort` has been armed on this session — set only
    *  once arming succeeds, so a failed attempt is retried on the next read that
    *  finds the session in `manualBegin`. Owned by `SessionManager`. */

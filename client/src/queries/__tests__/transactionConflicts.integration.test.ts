@@ -21,6 +21,7 @@ import { GciLibrary } from '../../gciLibrary';
 import { QueryExecutor } from '../types';
 import { commitTransaction } from '../commitTransaction';
 import {
+  conflictingObjects,
   conflictsCode,
   describeCommitResult,
   parseTransactionConflicts,
@@ -88,6 +89,20 @@ describe('transaction conflicts on a live stone', () => {
       total: 1,
       objects: [expect.objectContaining({ className: 'Symbol' })],
     });
+  });
+
+  // Inspect opens an object by the oop this report gives, through the same
+  // `Object _objectForOop:` the Inspector's queries use.
+  it('names each conflicting object by an oop that finds that very object', () => {
+    const source =
+      'SymbolKeyValueDictionary new at: #commitResult put: #failure; ' +
+      "at: #'Write-Write' put: (Array with: UserGlobals); yourself";
+
+    const [object] = conflictingObjects(parseTransactionConflicts(execute(conflictsCode(source))));
+
+    expect(execute(`((Object _objectForOop: ${object.oop}) == UserGlobals) printString`)).toBe(
+      'true',
+    );
   });
 
   it('prints a conflicting object only as far as the report shows', () => {
