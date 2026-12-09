@@ -128,10 +128,11 @@ export class SessionManager {
   private _onDidAddSession = new vscode.EventEmitter<number>();
   readonly onDidAddSession = this._onDidAddSession.event;
 
-  // Fires with a session id whenever that session's transaction mode or
-  // in-transaction state changes, so the surfaces that draw it — the session
-  // row, the status bar, the Databases panel — redraw together rather than each
-  // polling the stone on its own schedule and disagreeing in between.
+  // Fires with a session id whenever that session's transaction mode,
+  // in-transaction state or uncommitted-changes flag changes, so the surfaces
+  // that draw it — the session row, the status bar, the Databases panel — redraw
+  // together rather than each polling the stone on its own schedule and
+  // disagreeing in between.
   private _onDidChangeTransactionState = new vscode.EventEmitter<number>();
   readonly onDidChangeTransactionState = this._onDidChangeTransactionState.event;
 
@@ -648,12 +649,14 @@ export class SessionManager {
   }
 
   /**
-   * Re-read the session's transaction mode and in-transaction state from the
-   * stone, and announce the result when either changed.
+   * Re-read the session's transaction mode, in-transaction state and
+   * uncommitted-changes flag from the stone, and announce the result when any
+   * of them changed.
    *
    * Called wherever the state can have moved: at login, after every commit, abort,
    * begin and mode switch, after a Display It (user code is free to commit or
-   * begin), and after the MCP tools that do the same on Claude's behalf. It is not
+   * begin), after the MCP tools that do the same on Claude's behalf, and after a
+   * write or method change (see `transactionStatusBar.ts`). It is not
    * polled — a session's mode only changes because something asked it to, and a
    * background poll of every open session would spend a GCI round trip a second to
    * learn nothing.
@@ -681,15 +684,22 @@ export class SessionManager {
     if (!s) return;
     try {
       if (s.isBusy()) return;
-      const { mode, inTransaction } = getTransactionState((code) => s.executeAndFetchString(code));
-      if (mode === undefined && inTransaction === undefined) return;
-      // Each half is kept independently: a read that parses one and not the other
-      // must not blank the half it did read, which is what the promise above says.
+      const { mode, inTransaction, needsCommit } = getTransactionState((code) =>
+        s.executeAndFetchString(code),
+      );
+      if (mode === undefined && inTransaction === undefined && needsCommit === undefined) return;
+      // Each part is kept independently: a read that parses one and not another
+      // must not blank the part it did read, which is what the promise above says.
       const nextMode = mode ?? s.transactionMode;
       const nextInTransaction = inTransaction ?? s.inTransaction;
-      const changed = s.transactionMode !== nextMode || s.inTransaction !== nextInTransaction;
+      const nextNeedsCommit = needsCommit ?? s.needsCommit;
+      const changed =
+        s.transactionMode !== nextMode ||
+        s.inTransaction !== nextInTransaction ||
+        s.needsCommit !== nextNeedsCommit;
       s.transactionMode = nextMode;
       s.inTransaction = nextInTransaction;
+      s.needsCommit = nextNeedsCommit;
       if (nextMode === 'manualBegin' && !s.sigAbortArmed) this.armGemAutoServiceSigAbort(s);
       if (changed) this._onDidChangeTransactionState.fire(id);
     } catch (e: unknown) {

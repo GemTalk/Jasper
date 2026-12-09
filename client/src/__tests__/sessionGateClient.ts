@@ -429,19 +429,6 @@ export async function assertBookingKept(socket: Socket | undefined): Promise<voi
   if (problems.length > 0) throw new Error(`Session gate: ${problems.join(' Also, ')}`);
 }
 
-/**
- * `from.transientLogin(login)`. The GCI library reports the login to the gate
- * (see {@link reportLoginsThrough}); this is the one place lint lets a test call
- * transientLogin.
- */
-export function reportedTransientLogin(
-  from: ActiveSession,
-  login = from.login,
-): ReturnType<ActiveSession['transientLogin']> {
-  // eslint-disable-next-line no-restricted-syntax -- the one place a test's transientLogin is allowed
-  return from.transientLogin(login);
-}
-
 /** Gives the file's sessions back; the gate frees them once their gems have left the stone. */
 export function releaseSessions(socket: Socket | undefined): void {
   if (!socket) return;

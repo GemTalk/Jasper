@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawnSync } from 'child_process';
 import * as fs from 'fs';
+import { createRequire } from 'module';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -16,11 +17,23 @@ const ADAPTER = path.join(REPO, 'gs-src', 'regex', 'build', 'adapt-glass-regex.j
 const CONVERTER = path.join(REPO, 'gs-src', 'refactoring', 'build', 'tonel-to-gs.js');
 const CORE_PKG = 'Regex-Core.package';
 
+interface VendorFiles {
+  readdir(dir: string): string[];
+  read(file: string): string;
+  exists(file: string): boolean;
+}
+const { adapt: adaptInProcess, AdaptError } = createRequire(__filename)(ADAPTER) as {
+  adapt(vendorDir: string, options: { files: VendorFiles; log: (line: string) => void }): unknown;
+  AdaptError: new (message: string) => Error;
+};
+
 let scratch: string;
 let ok: ReturnType<typeof adapt>;
 let okStage: string;
 beforeAll(() => {
-  scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'regex-build-'));
+  // On the Windows CI runners, os.tmpdir() is on C:, where writing new files stalls for
+  // seconds under load; RUNNER_TEMP is on D:, which did not.
+  scratch = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP ?? os.tmpdir(), 'regex-build-'));
   okStage = path.join(scratch, 'ok');
   ok = adapt(VENDOR, okStage);
 });
@@ -32,16 +45,35 @@ function adapt(vendorDir: string, stage: string) {
   return spawnSync(process.execPath, [ADAPTER, vendorDir, stage], { encoding: 'utf8' });
 }
 
-/** A writable copy of the vendored packages, for a test to tamper with. */
-function vendorCopy(name: string): string {
-  const dir = path.join(scratch, name);
-  fs.cpSync(VENDOR, dir, { recursive: true });
-  return dir;
-}
+const vendorText = (relative: string) =>
+  fs.readFileSync(path.join(VENDOR, CORE_PKG, relative), 'utf8');
 
-function appendToMethod(vendorDir: string, relative: string, text: string): void {
-  const file = path.join(vendorDir, CORE_PKG, relative);
-  fs.writeFileSync(file, fs.readFileSync(file, 'utf8') + text);
+/**
+ * Runs the adapter on the vendored packages with some files of Regex-Core replaced or
+ * added in memory, and returns the drift it stops on. Copying the tree to tamper with it
+ * stalled for seconds on Windows CI. An added file must go in a folder that exists.
+ */
+function driftFrom(changes: Record<string, string>): Error {
+  const changed = new Map(
+    Object.entries(changes).map(([relative, text]) => [
+      path.join(VENDOR, CORE_PKG, relative),
+      text,
+    ]),
+  );
+  const added = (dir: string) =>
+    [...changed.keys()].filter((f) => path.dirname(f) === dir).map((f) => path.basename(f));
+  const files: VendorFiles = {
+    readdir: (dir) => [...new Set([...fs.readdirSync(dir), ...added(dir)])],
+    read: (file) => changed.get(file) ?? fs.readFileSync(file, 'utf8'),
+    exists: (file) => changed.has(file) || fs.existsSync(file),
+  };
+  try {
+    adaptInProcess(VENDOR, { files, log: () => {} });
+  } catch (e) {
+    expect(e).toBeInstanceOf(AdaptError);
+    return e as Error;
+  }
+  throw new Error('the adapter accepted the change');
 }
 
 describe('adapt-glass-regex.js', () => {
@@ -75,26 +107,38 @@ describe('adapt-glass-regex.js', () => {
   });
 
   it('stops the build when a port finds more sites than it expects', () => {
-    const vendor = vendorCopy('drift-port');
-    appendToMethod(vendor, 'RxParser.class/class/initialize.st', '.\n\tCharacter escape');
+    const initialize = 'RxParser.class/class/initialize.st';
 
-    const run = adapt(vendor, path.join(scratch, 'drift-port-out'));
-
-    expect(run.status).toBe(1);
-    expect(run.stderr).toContain('expected 1 site(s), found 2');
+    expect(
+      driftFrom({ [initialize]: vendorText(initialize) + '.\n\tCharacter escape' }).message,
+    ).toContain('expected 1 site(s), found 2');
   });
 
   it('stops the build when upstream adds an extension method', () => {
-    const vendor = vendorCopy('drift-ext');
-    fs.writeFileSync(
-      path.join(vendor, CORE_PKG, 'String.extension', 'instance', 'asRegexNew.st'),
-      '*Regex-Core\nasRegexNew\n\t^self asRegex',
-    );
+    const added = path.join('String.extension', 'instance', 'asRegexNew.st');
 
-    const run = adapt(vendor, path.join(scratch, 'drift-ext-out'));
+    expect(driftFrom({ [added]: '*Regex-Core\nasRegexNew\n\t^self asRegex' }).message).toContain(
+      'expected one extension (String, 12 methods)',
+    );
+  });
+
+  it('stops the build when a library class is no longer a plain class', () => {
+    const props = path.join('RxParser.class', 'properties.json');
+
+    expect(
+      driftFrom({ [props]: vendorText(props).replace('"normal"', '"variable"') }).message,
+    ).toContain('RxParser: unsupported class type variable');
+  });
+
+  it('stops the command-line build with exit status 1 and says what drifted', () => {
+    const empty = path.join(scratch, 'empty-vendor');
+    fs.mkdirSync(path.join(empty, CORE_PKG), { recursive: true });
+    fs.mkdirSync(path.join(empty, 'Regex-Tests-Core.package'), { recursive: true });
+
+    const run = adapt(empty, path.join(scratch, 'empty-out'));
 
     expect(run.status).toBe(1);
-    expect(run.stderr).toContain('expected one extension (String, 12 methods)');
+    expect(run.stderr).toContain('ERROR: expected one extension (String, 12 methods), found none');
   });
 
   it('makes word boundaries count _ as part of a word', () => {
@@ -107,28 +151,23 @@ describe('adapt-glass-regex.js', () => {
   });
 
   it('stops the build when the word-character test is no longer what it was', () => {
-    const vendor = vendorCopy('drift-word');
-    const file = path.join(vendor, CORE_PKG, 'RxMatcher.class', 'instance', 'isWordChar..st');
-    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('isAlphaNumeric]', 'isLetter]'));
+    const isWordChar = path.join('RxMatcher.class', 'instance', 'isWordChar..st');
 
-    const run = adapt(vendor, path.join(scratch, 'drift-word-out'));
-
-    expect(run.status).toBe(1);
-    expect(run.stderr).toContain('isWordChar:');
+    expect(
+      driftFrom({
+        [isWordChar]: vendorText(isWordChar).replace('isAlphaNumeric]', 'isLetter]'),
+      }).message,
+    ).toContain('isWordChar:');
   });
 
   it('stops the build when the :name: branch is no longer where it was', () => {
-    const vendor = vendorCopy('drift-colon');
-    const atom = path.join(vendor, CORE_PKG, 'RxParser.class', 'instance', 'atom.st');
-    fs.writeFileSync(
-      atom,
-      fs.readFileSync(atom, 'utf8').replace('lookahead = $: ifTrue: ', 'lookahead = $; ifTrue: '),
-    );
+    const atom = path.join('RxParser.class', 'instance', 'atom.st');
 
-    const run = adapt(vendor, path.join(scratch, 'drift-colon-out'));
-
-    expect(run.status).toBe(1);
-    expect(run.stderr).toContain(':name: branch');
+    expect(
+      driftFrom({
+        [atom]: vendorText(atom).replace('lookahead = $: ifTrue: ', 'lookahead = $; ifTrue: '),
+      }).message,
+    ).toContain(':name: branch');
   });
 });
 

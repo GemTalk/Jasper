@@ -1,7 +1,8 @@
 /**
  * The committing half of auto-commit (issue #254): {@link autoCommitAfterWrite} commits a
  * write that has landed, and the deferred forms ({@link holdAutoCommit} and the regions built
- * on it) hold commits back across an operation that is only correct as a whole. Free of
+ * on it) hold commits back across an operation that is only correct as a whole. Every write
+ * passes through here, so {@link onWriteLanded} also tells listeners one landed. Free of
  * `vscode`, so the failure prompt is a registered handler; see docs/explanation/auto-commit.md.
  */
 import { ActiveSession } from '../sessionManager';
@@ -45,6 +46,36 @@ export type AutoCommitFailureHandler = (
 ) => void;
 
 let failureHandler: AutoCommitFailureHandler | undefined;
+
+const writeListeners = new Set<(session: ActiveSession) => void>();
+
+/**
+ * Call `listener` after every write that passes through {@link autoCommitAfterWrite} or
+ * {@link runRawWritesWithAutoCommit}, armed or not, and wherever {@link announceWriteLanded}
+ * says code that raised may have written first. It is called synchronously, inside the write
+ * path, so it must not make GCI calls itself.
+ *
+ * @returns A function that stops calling `listener`.
+ */
+export function onWriteLanded(listener: (session: ActiveSession) => void): () => void {
+  writeListeners.add(listener);
+  return () => writeListeners.delete(listener);
+}
+
+/**
+ * Tell the {@link onWriteLanded} listeners that `session` may hold new uncommitted changes.
+ * Called on its own where code raised and so commits nothing, but may have written before it
+ * raised.
+ */
+export function announceWriteLanded(session: ActiveSession): void {
+  for (const listener of writeListeners) {
+    try {
+      listener(session);
+    } catch {
+      /* a listener that throws must not fail the write */
+    }
+  }
+}
 
 /** What a landed auto-commit owes the rest of the workbench. Installed once, at activation. */
 export type AutoCommitCommittedHandler = (session: ActiveSession) => void;
@@ -121,6 +152,7 @@ function commitNow(session: ActiveSession, what: string): AutoCommitOutcome {
  * one map lookup and no round trip. `what` names the action in the commit's log line.
  */
 export function autoCommitAfterWrite(session: ActiveSession, what: string): AutoCommitOutcome {
+  announceWriteLanded(session);
   if (!isAutoCommitArmed(session.id)) return 'skipped';
   if (isAutoCommitSuspended(session.id)) {
     markAutoCommitPending(session.id);
@@ -250,7 +282,13 @@ export function runRawWritesWithAutoCommit<T>(
     session,
     what,
     () => {
-      const answer = run();
+      let answer: T;
+      try {
+        answer = run();
+      } finally {
+        // Ops before a failing one have landed.
+        announceWriteLanded(session);
+      }
       if (isAutoCommitSuspended(session.id)) markAutoCommitPending(session.id);
       return answer;
     },

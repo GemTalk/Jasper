@@ -25,7 +25,7 @@ vi.mock('../wslBridge', () => ({
   updateWslConfigMirrored: vi.fn((c: string) => c),
 }));
 
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as vscode from 'vscode';
 import { ensureStonePreconditions } from '../stonePreconditions';
@@ -47,16 +47,21 @@ function shmOutput(shmmax: number, shmall: number): string {
     : `kern.sysv.shmmax: ${shmmax}\nkern.sysv.shmall: ${shmall}\n`;
 }
 
-/** Have `sysctl` (via exec) report the given [shmmax, shmall] pairs on
+/** Have `sysctl` (via execFile) report the given [shmmax, shmall] pairs on
  *  successive reads, repeating the last pair once exhausted. */
 function mockSharedMemory(pairs: Array<[number, number]>): void {
   let call = 0;
-  vi.mocked(exec).mockImplementation((_cmd, _opts, cb) => {
+  vi.mocked(execFile).mockImplementation(((
+    _file: string,
+    _args: string[],
+    _opts: unknown,
+    cb: (err: Error | null, stdout: string, stderr: string) => void,
+  ) => {
     const [max, all] = pairs[Math.min(call, pairs.length - 1)];
     call++;
     cb?.(null, shmOutput(max, all), '');
-    return {} as ReturnType<typeof exec>;
-  });
+    return {} as ReturnType<typeof execFile>;
+  }) as unknown as typeof execFile);
 }
 
 /** Have the logind config report a fixed RemoveIPC state (Linux only). */

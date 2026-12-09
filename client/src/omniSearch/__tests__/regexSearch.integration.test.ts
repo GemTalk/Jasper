@@ -6,7 +6,6 @@ import { GciLibrary } from '../../gciLibrary';
 import * as q from '../../browserQueries';
 import type { ActiveSession } from '../../sessionManager';
 import { testActiveSession } from '../../__tests__/testActiveSession';
-import { reportedTransientLogin } from '../../__tests__/sessionGateClient';
 import { requireServerPluginFeature } from '../../__tests__/requireServerPluginFeature';
 import { pluginFeatures } from '../../serverPlugin/pluginFeatures';
 import { stoppedRunHolds } from '../../nbRunner';
@@ -37,7 +36,8 @@ describe('GemStone Search regex search (integration)', () => {
   const FIXTURE = 'JasperRegexPanelFixture';
 
   function fixtureSession(): ActiveSession {
-    const { session: transient, err } = reportedTransientLogin(session());
+    const from = session();
+    const { session: transient, err } = from.transientLogin(from.login);
     if (!transient) throw new Error(`Transient login failed: ${err.message}`);
     onTestFinished(() => {
       transient.logout();
