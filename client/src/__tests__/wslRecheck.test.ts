@@ -14,7 +14,7 @@ vi.mock('child_process', () => ({
 }));
 
 import * as vscode from 'vscode';
-import { exec, type ChildProcess } from 'child_process';
+import { execFile, type ChildProcess } from 'child_process';
 import { forgetWslInstalled, isWslInstalledAsync } from '../wslInstall';
 import { getWslInfoAsync, invalidateWslCache } from '../wslBridge';
 import { recheckWsl } from '../wslRecheck';
@@ -26,14 +26,15 @@ function setPlatform(platform: string) {
 /** WSL as the install check and the distro's shell report it. */
 function wsl(installed: boolean) {
   vi.mocked(isWslInstalledAsync).mockResolvedValue(installed);
-  vi.mocked(exec).mockImplementation(((
-    _cmd: string,
+  vi.mocked(execFile).mockImplementation(((
+    _file: string,
+    _args: string[],
     _opts: unknown,
     cb: (err: Error | null, out?: { stdout: string; stderr: string }) => void,
   ) => {
     cb(null, { stdout: '/home/u\n', stderr: '' });
     return {} as ChildProcess;
-  }) as unknown as typeof exec);
+  }) as unknown as typeof execFile);
 }
 
 const contextSet = () =>

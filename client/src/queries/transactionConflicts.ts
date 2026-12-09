@@ -82,6 +82,25 @@ export function describeCommitResult(commitResult: string | undefined): string |
   return commitResult ? COMMIT_RESULT_EXPLANATIONS[commitResult] : undefined;
 }
 
+/**
+ * Whether the refusal was an ordinary collision with another session's commit.
+ *
+ * 3.7.5 answers `#retryFailure` rather than `#failure` for one: its commit retries once
+ * before giving up (it also answers an empty `#RcReadSet`). With conflict kinds beside it,
+ * the kinds are the cause; only alone does `#retryFailure` mean what its gloss says.
+ */
+function isPlainConflict(conflicts: TransactionConflicts): boolean {
+  return (
+    conflicts.commitResult === 'failure' ||
+    (conflicts.commitResult === 'retryFailure' && conflicts.categories.length > 0)
+  );
+}
+
+/** {@link describeCommitResult}, read in the light of the kinds beside it. */
+function refusalGloss(conflicts: TransactionConflicts): string | undefined {
+  return describeCommitResult(isPlainConflict(conflicts) ? 'failure' : conflicts.commitResult);
+}
+
 // Record-per-line, tab-separated: R = commitResult, K = a conflict kind and its
 // object count, O = one conflicting object under the K above it, T = a value
 // that is not a collection of objects, rendered as text. A String is a
@@ -234,11 +253,11 @@ const ADVICE = 'Abort for a fresh view, then try again.';
  */
 export function conflictReason(conflicts: TransactionConflicts | undefined): string {
   const parts: string[] = [];
-  // `#failure` glosses as "conflicted with another session", which is what the
-  // conflict kinds below say in more detail — so it is dropped rather than
+  // A plain conflict glosses as "conflicted with another session", which is what
+  // the conflict kinds below say in more detail — so it is dropped rather than
   // printed twice.
   const gloss =
-    conflicts && conflicts.commitResult !== 'failure'
+    conflicts && !isPlainConflict(conflicts)
       ? describeCommitResult(conflicts.commitResult)
       : undefined;
   if (gloss) parts.push(gloss);
@@ -265,6 +284,14 @@ export function describeRefusal(conflicts: TransactionConflicts | undefined): {
   };
 }
 
+/**
+ * Whether the set was read after the refusal was cleared: an abort or commit since leaves
+ * `#success` and no kinds, which a report would print as "the commit succeeded".
+ */
+export function conflictsClearedSince(conflicts: TransactionConflicts): boolean {
+  return conflicts.commitResult === 'success' && conflicts.categories.length === 0;
+}
+
 /** Whether there is anything in `conflicts` worth showing beyond {@link conflictReason}. */
 export function hasConflictDetail(conflicts: TransactionConflicts): boolean {
   return conflicts.categories.length > 0 || !!conflicts.commitResult;
@@ -283,7 +310,7 @@ export function hasConflictDetail(conflicts: TransactionConflicts): boolean {
  */
 export function conflictReport(conflicts: TransactionConflicts): string {
   const lines: string[] = [];
-  const gloss = describeCommitResult(conflicts.commitResult);
+  const gloss = refusalGloss(conflicts);
   if (conflicts.commitResult) {
     lines.push(`commitResult: ${conflicts.commitResult}${gloss ? ` — ${gloss}` : ''}`);
   }
@@ -311,4 +338,22 @@ export function conflictReport(conflicts: TransactionConflicts): string {
     if (withheld > 0) lines.push(`  … and ${objectCount(withheld)} not listed`);
   }
   return lines.join('\n');
+}
+
+/** One object a refused commit collided on, with every kind GemStone named it under. */
+export interface ConflictingObjectSummary extends ConflictingObject {
+  kinds: string[];
+}
+
+/** Every object the conflict set names, once each, in the order the stone listed them. */
+export function conflictingObjects(conflicts: TransactionConflicts): ConflictingObjectSummary[] {
+  const byOop = new Map<string, ConflictingObjectSummary>();
+  for (const category of conflicts.categories) {
+    for (const object of category.objects) {
+      const seen = byOop.get(object.oop);
+      if (seen) seen.kinds.push(category.key);
+      else byOop.set(object.oop, { ...object, kinds: [category.key] });
+    }
+  }
+  return [...byOop.values()];
 }

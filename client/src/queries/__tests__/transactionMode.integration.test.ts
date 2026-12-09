@@ -89,7 +89,11 @@ describe('transaction modes on a live stone', () => {
   it('reads the mode and the transaction state together consistently', () => {
     setTransactionMode(execute, 'manualBegin');
 
-    expect(getTransactionState(execute)).toEqual({ mode: 'manualBegin', inTransaction: false });
+    expect(getTransactionState(execute)).toEqual({
+      mode: 'manualBegin',
+      inTransaction: false,
+      needsCommit: false,
+    });
   });
 
   // This is the rule `canCommit` encodes, and the reason it is written against

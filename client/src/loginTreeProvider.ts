@@ -14,7 +14,7 @@ import {
   canCommit,
   modeDescription,
   TransactionMode,
-  transactionStateLabel,
+  transactionModeHeading,
   transactionStateLabelIfKnown,
 } from './queries/transactionMode';
 import { McpOwnership } from './mcpServerTreeProvider';
@@ -252,7 +252,7 @@ export class GemStoneSessionItem extends vscode.TreeItem {
       );
     }
     tooltip.appendMarkdown(
-      `**${transactionStateLabel(transactionMode, inTransaction)}**\n\n${modeDescription(transactionMode)}`,
+      `**${transactionModeHeading(transactionMode, inTransaction)}**\n\n${modeDescription(transactionMode)}`,
     );
     tooltip.appendMarkdown(`\n\n${autoCommitTooltipParagraph(autoCommit, transactionMode)}`);
     tooltip.supportHtml = true;

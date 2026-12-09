@@ -6,7 +6,9 @@ import {
   conflictReason,
   conflictReport,
   conflictSummary,
+  conflictingObjects,
   describeCommitResult,
+  conflictsClearedSince,
   hasConflictDetail,
   parseTransactionConflicts,
   transactionConflicts,
@@ -248,10 +250,45 @@ describe('conflictReason', () => {
     );
   });
 
+  // 3.7.5 answers #retryFailure, not #failure, for an ordinary write-write
+  // refusal: its commit retries once before giving up. Glossing that as a failed
+  // reduced-conflict replay sends the user after a problem they do not have.
+  it('explains a refusal that retried by what collided, not as a failed replay', () => {
+    const retried = parse(
+      line('R', 'retryFailure'),
+      line('K', 'Write-Write', '1'),
+      line('O', '595558913', 'Probe class', 'Probe'),
+    );
+    expect(conflictReason(retried)).toBe(`Write-Write on 1 object. ${ADVICE}`);
+  });
+
+  it('keeps the retry explanation when the stone named nothing that collided', () => {
+    expect(conflictReason(parse(line('R', 'retryFailure')))).toBe(
+      `${describeCommitResult('retryFailure')}. ${ADVICE}`,
+    );
+  });
+
   it('falls back to the same sentence when the stone named nothing at all', () => {
     expect(conflictReason({ commitResult: undefined, categories: [] })).toBe(
       `another session committed a change this transaction also made. ${ADVICE}`,
     );
+  });
+});
+
+describe('telling a refusal from a conflict set cleared since', () => {
+  it('reads #success with no kinds as cleared by a later abort or commit', () => {
+    expect(conflictsClearedSince(parse(line('R', 'success')))).toBe(true);
+  });
+
+  it('does not read a refusal, or #success beside a kind, as cleared', () => {
+    expect(conflictsClearedSince(parseTransactionConflicts(WRITE_WRITE))).toBe(false);
+    expect(conflictsClearedSince(parse(line('R', 'failure')))).toBe(false);
+    expect(
+      conflictsClearedSince({
+        commitResult: 'success',
+        categories: [{ key: 'Write-Write', total: 1, objects: [] }],
+      }),
+    ).toBe(false);
   });
 });
 
@@ -285,6 +322,15 @@ describe('conflictReport', () => {
     );
   });
 
+  it('reads a refusal that retried as the conflict it is', () => {
+    const report = conflictReport(
+      parse(line('R', 'retryFailure'), line('K', 'Write-Write', '1'), line('O', '1', 'Account')),
+    );
+    expect(report.split('\n')[0]).toBe(
+      'commitResult: retryFailure — the commit conflicted with another session',
+    );
+  });
+
   it('offers no such line when the stone named no objects', () => {
     expect(conflictReport(parse(line('R', 'failure')))).not.toContain('_objectForOop');
   });
@@ -309,5 +355,39 @@ describe('conflictReport', () => {
     );
     expect(report).toContain('Synchronized-Commit — peer timed out');
     expect(report).not.toContain('0 objects');
+  });
+});
+
+describe('conflictingObjects', () => {
+  it('lists every object the stone named, each with the kind it collided in', () => {
+    expect(conflictingObjects(parseTransactionConflicts(WRITE_WRITE))).toEqual([
+      {
+        oop: '12086785',
+        className: 'SymbolDictionary',
+        printString: "aSymbolDictionary( name: #'UserGlobals' )",
+        kinds: ['Write-Write'],
+      },
+      { oop: '12200449', className: 'Account', printString: 'an Account', kinds: ['Write-Write'] },
+    ]);
+  });
+
+  it('lists an object named under two kinds once, with both kinds', () => {
+    const objects = conflictingObjects(
+      parse(
+        line('K', 'Write-Write', '1'),
+        line('O', '7', 'Account'),
+        line('K', 'Write-Dependency', '1'),
+        line('O', '7', 'Account'),
+      ),
+    );
+    expect(objects).toEqual([
+      { oop: '7', className: 'Account', kinds: ['Write-Write', 'Write-Dependency'] },
+    ]);
+  });
+
+  it('is empty when the stone named no objects', () => {
+    expect(
+      conflictingObjects(parse(line('K', 'Synchronized-Commit', '0'), line('T', 'peer timed out'))),
+    ).toEqual([]);
   });
 });

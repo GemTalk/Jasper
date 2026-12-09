@@ -175,8 +175,10 @@ nothing committed under them.
 A commit that fails is nearly always a conflict with another session, and the next write would hit
 the same conflict. Retrying per keystroke would fail every time and bury the message, so auto-commit
 stops — but it does **not** fall back to `off`, which would say the user turned it off. `failed` is a
-third state: armed, and not committing. The row gets its red `!` badge, and the prompt offers the three
-things that are actually useful — abort, read the conflict report, or turn it off. The row's error
+third state: armed, and not committing. The row gets its red `!` badge, and the prompt offers the
+things that are actually useful — abort, read the conflict report, open a conflicting object in the
+Inspector (offered only when the stone named one), or turn it off. The conflicts are read once, when
+the prompt appears, so an abort before the user picks does not lose them. The row's error
 button brings that prompt back; **Toggle Auto-Commit** (palette or right-click) simply turns it off,
 as its name says, and its notice warns that the transaction still conflicts until it is aborted. A manual commit or
 abort that lands settles the transaction, as do the instance-variable panel's Abort, Claude's

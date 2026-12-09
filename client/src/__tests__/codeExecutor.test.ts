@@ -217,7 +217,7 @@ function makeEditor(text: string, selection?: vscode.Selection) {
 }
 
 function setActiveEditor(
-  editor: ReturnType<typeof makeEditor> | ReturnType<typeof makeMutableEditor>,
+  editor: ReturnType<typeof makeEditor> | ReturnType<typeof makeMutableEditor> | undefined,
 ): void {
   (vscode.window as unknown as Record<string, unknown>).activeTextEditor = editor;
 }
@@ -340,6 +340,9 @@ describe('CodeExecutor', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     __resetConfig();
+    // The mock window is shared module state: without this, a test with no editor of its
+    // own inherits the last one set, such as the closed-editor test's throwing editor.
+    setActiveEditor(undefined);
     _resetAutoCommitStateForTests();
     setAutoCommitFailureHandler(undefined);
     gci = makeGci();
@@ -2137,7 +2140,7 @@ describe('CodeExecutor', () => {
     });
 
     it('needs no active editor — a test is debugged from a row, not from text', async () => {
-      (vscode.window as unknown as Record<string, unknown>).activeTextEditor = undefined;
+      setActiveEditor(undefined);
       const session = makeSession();
       const executor = executorWith(makeSessionManager(session), NO_CONDITIONS);
 

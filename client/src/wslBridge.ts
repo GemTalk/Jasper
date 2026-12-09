@@ -1,4 +1,4 @@
-import { execSync, spawn, ChildProcess, exec, execFile } from 'child_process';
+import { execSync, execFileSync, spawn, ChildProcess, exec, execFile } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -94,7 +94,7 @@ export function getWslInfo(): WslInfo {
     return cachedWslInfo;
   }
   try {
-    const homeOutput = execSync('wsl.exe -e sh -c "echo $HOME"', {
+    const homeOutput = execFileSync('wsl.exe', ['-e', 'sh', '-c', 'echo $HOME'], {
       encoding: 'utf-8',
       timeout: 10000,
     }).trim();
@@ -103,7 +103,7 @@ export function getWslInfo(): WslInfo {
     let wslVersion: number | undefined;
     try {
       // --verbose gives us the default marker (*) and per-distro WSL version (1 or 2)
-      const listOutput = execSync('wsl.exe --list --verbose', {
+      const listOutput = execFileSync('wsl.exe', ['--list', '--verbose'], {
         encoding: 'utf-8',
         timeout: 5000,
       });
@@ -141,7 +141,7 @@ export function getWslInfo(): WslInfo {
     // Detect WSL Linux architecture (aarch64 → arm64, x86_64 stays as-is)
     let arch: string | undefined;
     try {
-      const archOutput = execSync('wsl.exe -e sh -c "uname -m"', {
+      const archOutput = execFileSync('wsl.exe', ['-e', 'uname', '-m'], {
         encoding: 'utf-8',
         timeout: 5000,
       }).trim();
@@ -236,12 +236,7 @@ function readWslConfigMirrored(): boolean {
  */
 export async function getWslIpAddressAsync(): Promise<string | undefined> {
   if (!(await isWslInstalledAsync())) return undefined;
-  const stdout = await new Promise<string | undefined>((resolve) => {
-    exec('wsl.exe -e hostname -I', { timeout: 10000, encoding: 'utf-8' }, (err, out) => {
-      if (err) resolve(undefined);
-      else resolve(String(out));
-    });
-  });
+  const stdout = await wslProbe(['-e', 'hostname', '-I']);
   if (stdout === undefined) return undefined;
   const tokens = stdout.replace(/\0/g, '').trim().split(/\s+/);
   for (const t of tokens) {
@@ -253,13 +248,18 @@ export async function getWslIpAddressAsync(): Promise<string | undefined> {
 /** Probe `hostname` inside the default WSL distro, or undefined if the probe fails. */
 export async function getWslHostnameAsync(): Promise<string | undefined> {
   if (!(await isWslInstalledAsync())) return undefined;
-  const stdout = await new Promise<string | undefined>((resolve) => {
-    exec('wsl.exe -e hostname', { timeout: 10000, encoding: 'utf-8' }, (err, out) => {
-      if (err) resolve(undefined);
-      else resolve(String(out));
-    });
-  });
+  const stdout = await wslProbe(['-e', 'hostname']);
   return stdout?.replace(/\0/g, '').trim() || undefined;
+}
+
+/** Run `wsl.exe` with `args`; its output, or undefined if it fails. */
+async function wslProbe(args: string[]): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync('wsl.exe', args, { timeout: 10000, encoding: 'utf-8' });
+    return String(stdout);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -292,12 +292,7 @@ export function isMirroredCapable(version: string | undefined): boolean {
 
 export async function getWslCoreVersionAsync(): Promise<string | undefined> {
   if (!(await isWslInstalledAsync())) return undefined;
-  const stdout = await new Promise<string | undefined>((resolve) => {
-    exec('wsl.exe --version', { timeout: 10000, encoding: 'utf-8' }, (err, out) => {
-      if (err) resolve(undefined);
-      else resolve(String(out));
-    });
-  });
+  const stdout = await wslProbe(['--version']);
   if (stdout === undefined) return undefined;
   return parseWslCoreVersion(stdout);
 }
@@ -441,16 +436,20 @@ export async function getWslInfoAsync(): Promise<WslInfo> {
     return cachedWslInfo;
   }
   try {
-    const { stdout: homeStdout } = await execAsync('wsl.exe -e sh -c "echo $HOME"', {
-      timeout: 15000,
-      encoding: 'utf-8',
-    });
+    const { stdout: homeStdout } = await execFileAsync(
+      'wsl.exe',
+      ['-e', 'sh', '-c', 'echo $HOME'],
+      {
+        timeout: 15000,
+        encoding: 'utf-8',
+      },
+    );
     const homeDir = String(homeStdout).trim() || undefined;
 
     let defaultDistro: string | undefined;
     let wslVersion: number | undefined;
     try {
-      const { stdout: listStdout } = await execAsync('wsl.exe --list --verbose', {
+      const { stdout: listStdout } = await execFileAsync('wsl.exe', ['--list', '--verbose'], {
         timeout: 10000,
         encoding: 'utf-8',
       });
@@ -463,7 +462,7 @@ export async function getWslInfoAsync(): Promise<WslInfo> {
 
     let arch: string | undefined;
     try {
-      const { stdout: archStdout } = await execAsync('wsl.exe -e sh -c "uname -m"', {
+      const { stdout: archStdout } = await execFileAsync('wsl.exe', ['-e', 'uname', '-m'], {
         timeout: 10000,
         encoding: 'utf-8',
       });
@@ -507,9 +506,9 @@ export function wslPathToWindows(wslPath: string, distro?: string): string {
  * e.g., \\wsl$\Ubuntu\home\user\Documents -> /home/user/Documents
  */
 export function windowsPathToWsl(windowsPath: string): string {
-  const match = windowsPath.match(/^\\\\wsl(?:\$|\.localhost)\\[^\\]+(.*)$/i);
+  const match = windowsPath.match(/^\\\\wsl(?:\$|\.localhost)\\[^\\]+((?:\\.*)?)$/i);
   if (match) {
-    return match[1].replace(/\\/g, '/');
+    return match[1].replace(/\\/g, '/') || '/';
   }
   return windowsPath;
 }
@@ -571,9 +570,7 @@ export function inBothPathForms(p: string): string {
 export function wslSpawn(cmd: string, args: string[], env?: Record<string, string>): ChildProcess {
   if (needsWsl()) {
     requireWslInstalled();
-    const envPairs = env ? Object.entries(env).map(([k, v]) => `${k}=${v}`) : [];
-    const wslArgs = ['-e', 'env', ...envPairs, cmd, ...args];
-    return spawn('wsl.exe', wslArgs, { env: process.env });
+    return spawn('wsl.exe', ['-e', ...wslEnvArgs(env), cmd, ...args], { env: process.env });
   }
   // BASH_ENV is the one way a non-interactive `bash -c` can still be made to
   // read a startup file, and a startup file is free to clobber the environment
@@ -601,6 +598,22 @@ export function wslSpawn(cmd: string, args: string[], env?: Record<string, strin
 }
 
 /**
+ * The `wsl.exe` arguments that run `cmd` under `sh` inside WSL, with `env` set
+ * by `env` itself rather than written into the script, so a value needs no
+ * quoting. Given to `wsl.exe` as a list, never as one command line: on Windows
+ * a command line goes through `cmd.exe`, which expands `%NAME%` and splits on
+ * `&` and `|` wherever its own quote count says it is outside quotes.
+ */
+export function wslShellArgs(cmd: string, env?: Record<string, string>): string[] {
+  return ['-e', ...wslEnvArgs(env), 'sh', '-c', cmd];
+}
+
+/** `env NAME=value …`, to put in front of a program run inside WSL. */
+function wslEnvArgs(env?: Record<string, string>): string[] {
+  return ['env', ...Object.entries(env ?? {}).map(([k, v]) => `${k}=${v}`)];
+}
+
+/**
  * Execute a command synchronously, routing through wsl.exe on Windows.
  */
 export function wslExecSync(
@@ -619,12 +632,7 @@ export function wslExecSync(
     });
   }
   requireWslInstalled();
-  const envPrefix = env
-    ? Object.entries(env)
-        .map(([k, v]) => `${k}='${v}'`)
-        .join(' ') + ' '
-    : '';
-  return execSync(`wsl.exe -e sh -c "${envPrefix}${cmd.replace(/"/g, '\\"')}"`, {
+  return execFileSync('wsl.exe', wslShellArgs(cmd, env), {
     encoding: 'utf-8',
     timeout: options?.timeout,
   });
@@ -660,18 +668,7 @@ export async function wslExec(
     return stdout;
   }
   requireWslInstalled();
-  const envPrefix = env
-    ? Object.entries(env)
-        .map(([k, v]) => `${k}='${v}'`)
-        .join(' ') + ' '
-    : '';
-  // The script goes to wsl.exe as one argv element rather than inside a quoted
-  // stretch of a command line, so there is no outer `"` for the command to have
-  // to be escaped against. `wslExecSync` still builds the quoted form and hand-
-  // escapes `"` in it, which CodeQL flags as incomplete — it does not escape
-  // backslashes. Passing argv sidesteps the question instead of answering it,
-  // and skips the local cmd.exe that would otherwise get a turn at the string.
-  const { stdout } = await execFileAsync('wsl.exe', ['-e', 'sh', '-c', `${envPrefix}${cmd}`], {
+  const { stdout } = await execFileAsync('wsl.exe', wslShellArgs(cmd, env), {
     encoding: 'utf-8',
     timeout: options?.timeout,
   });

@@ -729,13 +729,6 @@ describe('signalableGems', () => {
     expect(signalable).toEqual(new Set([100]));
   });
 
-  // On Windows the command reaches WSL inside cmd.exe's double-quoted `sh -c "…"`.
-  it('sends a command with no double quote in it', () => {
-    const shell = vi.fn((_command: string, _timeoutMs: number) => '');
-    signalableGems([gem({ gemPid: 100 })], shell);
-    expect(shell.mock.calls[0][0]).not.toContain('"');
-  });
-
   // A linked session's process is topaz itself, which Kill refuses.
   it('keeps only processes that are gems', () => {
     const shell = vi.fn(() => '100 /opt/gs/sys/gem TCP 5\n200 /opt/gs/bin/topaz -l\n300 \n');

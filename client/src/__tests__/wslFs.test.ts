@@ -23,6 +23,7 @@ vi.mock('../wslBridge', () => ({
     return m ? m[1].replace(/\\/g, '/') : p;
   }),
   wslExecSync: vi.fn(),
+  wslShellArgs: (cmd: string) => ['-e', 'env', 'sh', '-c', cmd],
   requireWslInstalled: vi.fn(),
 }));
 
@@ -156,7 +157,7 @@ describe('wslFs', () => {
       expect(spawnSync).toHaveBeenCalledOnce();
       const [cmd, args, opts] = vi.mocked(spawnSync).mock.calls[0];
       expect(cmd).toBe('wsl.exe');
-      expect(args).toEqual(['-e', 'sh', '-c', "cat > '/home/james/db-1'"]);
+      expect(args).toEqual(['-e', 'env', 'sh', '-c', "cat > '/home/james/db-1'"]);
       expect((opts as { input: string }).input).toBe('hello');
     });
 

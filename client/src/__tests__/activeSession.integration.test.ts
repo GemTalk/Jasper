@@ -8,7 +8,7 @@ import { pollNbResultReady, runNbCall } from '../nbRunner';
 import { testActiveSession } from './testActiveSession';
 import { useIntegrationTest } from './useIntegrationTest';
 import { endGemAfterTest, waitUntilOffTheStone, waitUntilSinceLogin } from './leftoverGem';
-import { reportedSerialOf, reportedTransientLogin } from './sessionGateClient';
+import { reportedSerialOf } from './sessionGateClient';
 
 /**
  * Each call below would hand a freed native session to the GCI library if it
@@ -27,7 +27,7 @@ describe('a logged-out session (integration)', () => {
   );
 
   function transientSession(): ActiveSession {
-    const { session: transient, err } = reportedTransientLogin(session);
+    const { session: transient, err } = session.transientLogin(session.login);
     if (!transient) throw new Error(`Transient login failed: ${err.message}`);
     return transient;
   }
@@ -151,7 +151,7 @@ describe('logging out never waits for the gem (integration)', () => {
     waitUntilOffTheStone(session, serial, 30_000);
 
   function transientWithSerial(): { transient: ActiveSession; serial: string } {
-    const { session: transient, err } = reportedTransientLogin(session);
+    const { session: transient, err } = session.transientLogin(session.login);
     if (!transient) throw new Error(`Transient login failed: ${err.message}`);
     const serial = reportedSerialOf(transient);
     // Ends a gem the test leaves behind, so a failure can't strand it.
@@ -212,7 +212,7 @@ describe('whether a session is busy (integration)', () => {
   // Logging out with a non-blocking call outstanding frees the session too, so
   // a test can leave one behind.
   function transientSession(): ActiveSession {
-    const { session: transient, err } = reportedTransientLogin(session);
+    const { session: transient, err } = session.transientLogin(session.login);
     if (!transient) throw new Error(`Transient login failed: ${err.message}`);
     onTestFinished(() => {
       transient.logout();

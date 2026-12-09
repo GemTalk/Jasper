@@ -47,7 +47,7 @@ import {
   GCI_PERFORM_FLAG_ENABLE_DEBUG,
   GCI_PERFORM_FLAG_INTERPRETED,
 } from '../gciConstants';
-import { reportedSerialOf, reportedTransientLogin } from './sessionGateClient';
+import { reportedSerialOf } from './sessionGateClient';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -374,7 +374,8 @@ tmps := SessionTemps current.
     // because the gem now and then ignores every stop sent to a run it has
     // just resumed and runs the code to its end (#990). Ended either way, the
     // run hands the session back before the retry.
-    const { session: busy, err } = reportedTransientLogin(session());
+    const from = session();
+    const { session: busy, err } = from.transientLogin(from.login);
     if (!busy) throw new Error(`Transient login failed: ${err.message}`);
     const gemLogin = reportedSerialOf(busy);
     expect(installTranscriptSink(busy)).toBe(true);
