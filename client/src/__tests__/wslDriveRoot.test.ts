@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('child_process', () => ({
   execSync: vi.fn(),
+  execFileSync: vi.fn(),
   spawn: vi.fn(),
   exec: vi.fn(),
   execFile: vi.fn(),
@@ -12,15 +13,20 @@ vi.mock('../wslInstall', () => ({
   forgetWslInstalled: vi.fn(),
 }));
 
-import { execSync } from 'child_process';
-import { inBothPathForms, invalidateWslCache, wslDriveRoot } from '../wslBridge';
+import { execFileSync } from 'child_process';
+import {
+  inBothPathForms,
+  invalidateWslCache,
+  WSL_DRIVE_ROOT_QUERY,
+  wslDriveRoot,
+} from '../wslBridge';
 import { toWslPath } from '../wslFs';
 
 const originalPlatform = process.platform;
 
 /** What `wslpath -u 'C:\'` prints, or throws. */
 function wslpathAnswers(answer: string | Error): void {
-  vi.mocked(execSync).mockImplementation(() => {
+  vi.mocked(execFileSync).mockImplementation(() => {
     if (answer instanceof Error) throw answer;
     return answer;
   });
@@ -29,7 +35,7 @@ function wslpathAnswers(answer: string | Error): void {
 beforeEach(() => {
   Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
   invalidateWslCache();
-  vi.mocked(execSync).mockReset();
+  vi.mocked(execFileSync).mockReset();
 });
 
 afterEach(() => {
@@ -74,7 +80,7 @@ describe('where WSL mounts Windows drives', () => {
     });
 
     it('WSL not answering within 10 seconds', () => {
-      // What execSync throws when its timeout kills the command.
+      // What execFileSync throws when its timeout kills the command.
       wslpathAnswers(
         Object.assign(new Error('spawnSync wsl.exe ETIMEDOUT'), {
           code: 'ETIMEDOUT',
@@ -82,8 +88,9 @@ describe('where WSL mounts Windows drives', () => {
         }),
       );
       expect(wslDriveRoot()).toBe('/mnt/');
-      expect(execSync).toHaveBeenCalledWith(
-        expect.stringContaining('wslpath'),
+      expect(execFileSync).toHaveBeenCalledWith(
+        'wsl.exe',
+        expect.arrayContaining([WSL_DRIVE_ROOT_QUERY]),
         expect.objectContaining({ timeout: 10_000 }),
       );
     });
@@ -98,11 +105,11 @@ describe('where WSL mounts Windows drives', () => {
     wslpathAnswers('/mnt/c/');
     wslDriveRoot();
     wslDriveRoot();
-    expect(execSync).toHaveBeenCalledTimes(1);
+    expect(execFileSync).toHaveBeenCalledTimes(1);
 
     invalidateWslCache();
     wslpathAnswers('/c/');
     expect(wslDriveRoot()).toBe('/');
-    expect(execSync).toHaveBeenCalledTimes(2);
+    expect(execFileSync).toHaveBeenCalledTimes(2);
   });
 });
