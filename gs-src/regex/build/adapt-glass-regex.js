@@ -43,7 +43,9 @@ const DISK = {
   read: (file) => fs.readFileSync(file, 'utf8'),
   exists: (file) => fs.existsSync(file),
 };
-// Set by adapt() for the run in progress.
+// Set by adapt() for the run in progress, and safe only because adapt() is synchronous and
+// never re-entered. If it goes async, pass files and log down instead: overlapping runs
+// would read and log through each other's.
 let files = DISK;
 let log = console.error;
 

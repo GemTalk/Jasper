@@ -122,6 +122,14 @@ describe('adapt-glass-regex.js', () => {
     );
   });
 
+  it('stops the build when a library class is no longer a plain class', () => {
+    const props = path.join('RxParser.class', 'properties.json');
+
+    expect(
+      driftFrom({ [props]: vendorText(props).replace('"normal"', '"variable"') }).message,
+    ).toContain('RxParser: unsupported class type variable');
+  });
+
   it('stops the command-line build with exit status 1 and says what drifted', () => {
     const empty = path.join(scratch, 'empty-vendor');
     fs.mkdirSync(path.join(empty, CORE_PKG), { recursive: true });
