@@ -49,38 +49,34 @@ function setPlatform(platform: string) {
   Object.defineProperty(process, 'platform', { value: platform, configurable: true });
 }
 
-/** Make exec call its callback with the given stdout. */
-function mockExec(stdout: string) {
-  vi.mocked(exec).mockImplementation((_cmd, _opts, cb) => {
-    cb?.(null, stdout, '');
+/** The command line of an `execFile` call, for matching. */
+function commandLine(file: string, args: readonly string[] | undefined | null): string {
+  return [file, ...(args ?? [])].join(' ');
+}
+
+/** Answer each `execFile` call (promisified, so the callback gets `{ stdout, stderr }`)
+ *  with the first row whose pattern matches its command line, or fail. */
+function mockExecByCommand(table: Array<{ match: RegExp; stdout?: string; error?: boolean }>) {
+  vi.mocked(execFile).mockImplementation(((
+    file: string,
+    args: string[],
+    _opts: unknown,
+    cb: (err: Error | null, out?: { stdout: string; stderr: string }) => void,
+  ) => {
+    const row = table.find((r) => r.match.test(commandLine(file, args)));
+    if (!row || row.error) cb(new Error('fail'));
+    else cb(null, { stdout: row.stdout ?? '', stderr: '' });
     return {} as ChildProcess;
-  });
+  }) as unknown as typeof execFile);
+}
+
+/** Make every `execFile` call succeed with the given stdout. */
+function mockExec(stdout: string) {
+  mockExecByCommand([{ match: /./, stdout }]);
 }
 
 function mockExecError() {
-  vi.mocked(exec).mockImplementation((_cmd, _opts, cb) => {
-    cb?.(new Error('fail'), '', '');
-    return {} as ChildProcess;
-  });
-}
-
-/** Route stdout per command substring — useful when refreshWslNetworkInfo
- *  fans out into multiple exec calls (hostname + version). */
-function mockExecByCommand(table: Array<{ match: RegExp; stdout?: string; error?: boolean }>) {
-  vi.mocked(exec).mockImplementation((cmd, _opts, cb) => {
-    for (const row of table) {
-      if (row.match.test(String(cmd))) {
-        if (row.error) {
-          cb?.(new Error('fail'), '', '');
-          return {} as ChildProcess;
-        }
-        cb?.(null, row.stdout ?? '', '');
-        return {} as ChildProcess;
-      }
-    }
-    cb?.(new Error('no match'), '', '');
-    return {} as ChildProcess;
-  });
+  mockExecByCommand([]);
 }
 
 // ── parseWslConfigForMirrored ──────────────────────────────
@@ -171,7 +167,7 @@ describe('getWslIpAddressAsync', () => {
     await expect(getWslIpAddressAsync()).resolves.toBeUndefined();
   });
 
-  it('returns undefined when exec errors', async () => {
+  it('returns undefined when the probe fails', async () => {
     setPlatform('win32');
     mockExecError();
     await expect(getWslIpAddressAsync()).resolves.toBeUndefined();
@@ -192,7 +188,7 @@ describe('refreshWslNetworkInfo', () => {
     invalidateWslNetworkCache();
   });
 
-  it('on non-Windows returns a disabled result without touching exec', async () => {
+  it('on non-Windows returns a disabled result without running wsl.exe', async () => {
     setPlatform('linux');
     const info = await refreshWslNetworkInfo();
     expect(info).toEqual({
@@ -202,7 +198,7 @@ describe('refreshWslNetworkInfo', () => {
       wslCoreVersion: undefined,
       supportsMirrored: false,
     });
-    expect(exec).not.toHaveBeenCalled();
+    expect(execFile).not.toHaveBeenCalled();
   });
 
   it('on Windows with mirrored config skips the IP probe but still checks WSL core version', async () => {
@@ -218,8 +214,8 @@ describe('refreshWslNetworkInfo', () => {
       supportsMirrored: true,
     });
     // IP probe (hostname -I) should NOT run when mirrored is true.
-    const calls = vi.mocked(exec).mock.calls;
-    expect(calls.some((c) => /hostname -I/.test(String(c[0])))).toBe(false);
+    const calls = vi.mocked(execFile).mock.calls;
+    expect(calls.some(([file, args]) => /hostname -I/.test(commandLine(file, args)))).toBe(false);
   });
 
   it('on Windows without mirrored config probes both IP and core version', async () => {
@@ -377,13 +373,13 @@ describe('getWslCoreVersionAsync', () => {
     await expect(getWslCoreVersionAsync()).resolves.toBeUndefined();
   });
 
-  it('returns the parsed version when exec succeeds', async () => {
+  it('returns the parsed version when the probe succeeds', async () => {
     setPlatform('win32');
     mockExec('WSL version: 2.0.9.0\n');
     await expect(getWslCoreVersionAsync()).resolves.toBe('2.0.9.0');
   });
 
-  it('returns undefined when exec errors (pre-0.64 WSL)', async () => {
+  it('returns undefined when the probe fails (pre-0.64 WSL)', async () => {
     setPlatform('win32');
     mockExecError();
     await expect(getWslCoreVersionAsync()).resolves.toBeUndefined();
@@ -543,8 +539,8 @@ describe('Windows with WSL not installed', () => {
     expect(getWslInfo().available).toBe(false);
     invalidateWslCache();
     expect((await getWslInfoAsync()).available).toBe(false);
-    expect(execSync).not.toHaveBeenCalled();
-    expect(exec).not.toHaveBeenCalled();
+    expect(execFileSync).not.toHaveBeenCalled();
+    expect(execFile).not.toHaveBeenCalled();
   });
 
   // The sync check blocks the extension host on `wsl --status` when its cache
@@ -560,7 +556,7 @@ describe('Windows with WSL not installed', () => {
   it('the network probes answer undefined without running wsl.exe', async () => {
     await expect(getWslIpAddressAsync()).resolves.toBeUndefined();
     await expect(getWslCoreVersionAsync()).resolves.toBeUndefined();
-    expect(exec).not.toHaveBeenCalled();
+    expect(execFile).not.toHaveBeenCalled();
   });
 
   it('wslExecSync, wslExec and wslSpawn fail the way a missing wsl.exe does, without running it', async () => {
@@ -575,7 +571,7 @@ describe('Windows with WSL not installed', () => {
   it('after WSL is installed, invalidateWslCache lets the next look find it', () => {
     expect(getWslInfo().available).toBe(false);
     vi.mocked(isWslInstalled).mockReturnValue(true);
-    vi.mocked(execSync).mockReturnValue('/home/u');
+    vi.mocked(execFileSync).mockReturnValue('/home/u');
     // Still the cached answer until someone asks again.
     expect(getWslInfo().available).toBe(false);
     vi.mocked(forgetWslInstalled).mockClear();

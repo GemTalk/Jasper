@@ -94,7 +94,7 @@ export function getWslInfo(): WslInfo {
     return cachedWslInfo;
   }
   try {
-    const homeOutput = execSync('wsl.exe -e sh -c "echo $HOME"', {
+    const homeOutput = execFileSync('wsl.exe', ['-e', 'sh', '-c', 'echo $HOME'], {
       encoding: 'utf-8',
       timeout: 10000,
     }).trim();
@@ -103,7 +103,7 @@ export function getWslInfo(): WslInfo {
     let wslVersion: number | undefined;
     try {
       // --verbose gives us the default marker (*) and per-distro WSL version (1 or 2)
-      const listOutput = execSync('wsl.exe --list --verbose', {
+      const listOutput = execFileSync('wsl.exe', ['--list', '--verbose'], {
         encoding: 'utf-8',
         timeout: 5000,
       });
@@ -141,7 +141,7 @@ export function getWslInfo(): WslInfo {
     // Detect WSL Linux architecture (aarch64 → arm64, x86_64 stays as-is)
     let arch: string | undefined;
     try {
-      const archOutput = execSync('wsl.exe -e sh -c "uname -m"', {
+      const archOutput = execFileSync('wsl.exe', ['-e', 'uname', '-m'], {
         encoding: 'utf-8',
         timeout: 5000,
       }).trim();
@@ -236,12 +236,7 @@ function readWslConfigMirrored(): boolean {
  */
 export async function getWslIpAddressAsync(): Promise<string | undefined> {
   if (!(await isWslInstalledAsync())) return undefined;
-  const stdout = await new Promise<string | undefined>((resolve) => {
-    exec('wsl.exe -e hostname -I', { timeout: 10000, encoding: 'utf-8' }, (err, out) => {
-      if (err) resolve(undefined);
-      else resolve(String(out));
-    });
-  });
+  const stdout = await wslProbe(['-e', 'hostname', '-I']);
   if (stdout === undefined) return undefined;
   const tokens = stdout.replace(/\0/g, '').trim().split(/\s+/);
   for (const t of tokens) {
@@ -253,13 +248,18 @@ export async function getWslIpAddressAsync(): Promise<string | undefined> {
 /** Probe `hostname` inside the default WSL distro, or undefined if the probe fails. */
 export async function getWslHostnameAsync(): Promise<string | undefined> {
   if (!(await isWslInstalledAsync())) return undefined;
-  const stdout = await new Promise<string | undefined>((resolve) => {
-    exec('wsl.exe -e hostname', { timeout: 10000, encoding: 'utf-8' }, (err, out) => {
-      if (err) resolve(undefined);
-      else resolve(String(out));
-    });
-  });
+  const stdout = await wslProbe(['-e', 'hostname']);
   return stdout?.replace(/\0/g, '').trim() || undefined;
+}
+
+/** Run `wsl.exe` with `args`; its output, or undefined if it fails. */
+async function wslProbe(args: string[]): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync('wsl.exe', args, { timeout: 10000, encoding: 'utf-8' });
+    return String(stdout);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -292,12 +292,7 @@ export function isMirroredCapable(version: string | undefined): boolean {
 
 export async function getWslCoreVersionAsync(): Promise<string | undefined> {
   if (!(await isWslInstalledAsync())) return undefined;
-  const stdout = await new Promise<string | undefined>((resolve) => {
-    exec('wsl.exe --version', { timeout: 10000, encoding: 'utf-8' }, (err, out) => {
-      if (err) resolve(undefined);
-      else resolve(String(out));
-    });
-  });
+  const stdout = await wslProbe(['--version']);
   if (stdout === undefined) return undefined;
   return parseWslCoreVersion(stdout);
 }
@@ -441,16 +436,20 @@ export async function getWslInfoAsync(): Promise<WslInfo> {
     return cachedWslInfo;
   }
   try {
-    const { stdout: homeStdout } = await execAsync('wsl.exe -e sh -c "echo $HOME"', {
-      timeout: 15000,
-      encoding: 'utf-8',
-    });
+    const { stdout: homeStdout } = await execFileAsync(
+      'wsl.exe',
+      ['-e', 'sh', '-c', 'echo $HOME'],
+      {
+        timeout: 15000,
+        encoding: 'utf-8',
+      },
+    );
     const homeDir = String(homeStdout).trim() || undefined;
 
     let defaultDistro: string | undefined;
     let wslVersion: number | undefined;
     try {
-      const { stdout: listStdout } = await execAsync('wsl.exe --list --verbose', {
+      const { stdout: listStdout } = await execFileAsync('wsl.exe', ['--list', '--verbose'], {
         timeout: 10000,
         encoding: 'utf-8',
       });
@@ -463,7 +462,7 @@ export async function getWslInfoAsync(): Promise<WslInfo> {
 
     let arch: string | undefined;
     try {
-      const { stdout: archStdout } = await execAsync('wsl.exe -e sh -c "uname -m"', {
+      const { stdout: archStdout } = await execFileAsync('wsl.exe', ['-e', 'uname', '-m'], {
         timeout: 10000,
         encoding: 'utf-8',
       });

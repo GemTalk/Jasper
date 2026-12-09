@@ -7,7 +7,7 @@ vi.mock('child_process');
 
 import * as fs from 'fs';
 import * as vscode from 'vscode';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import { runQuickSetup, QuickSetupDeps } from '../quickSetup';
 import { GemStoneVersion } from '../sysadminTypes';
 import { RootPathError, SysadminStorage } from '../sysadminStorage';
@@ -39,10 +39,15 @@ function mockSharedMemory(shmmax: number, shmall: number): void {
     process.platform === 'linux'
       ? `kernel.shmmax = ${shmmax}\nkernel.shmall = ${shmall}\n`
       : `kern.sysv.shmmax: ${shmmax}\nkern.sysv.shmall: ${shmall}\n`;
-  vi.mocked(exec).mockImplementation((_cmd, _opts, cb) => {
+  vi.mocked(execFile).mockImplementation(((
+    _file: string,
+    _args: string[],
+    _opts: unknown,
+    cb: (err: Error | null, stdout: string, stderr: string) => void,
+  ) => {
     cb?.(null, output, '');
-    return {} as ReturnType<typeof exec>;
-  });
+    return {} as ReturnType<typeof execFile>;
+  }) as unknown as typeof execFile);
 }
 
 function mockSharedMemorySmall(): void {
@@ -184,7 +189,12 @@ describe('runQuickSetup', () => {
     // First call: memory is low → user clicks "Run Setup Script"
     // Second call (after terminal closes): memory is now OK → proceeds
     let callCount = 0;
-    vi.mocked(exec).mockImplementation((_cmd, _opts, cb) => {
+    vi.mocked(execFile).mockImplementation(((
+      _file: string,
+      _args: string[],
+      _opts: unknown,
+      cb: (err: Error | null, stdout: string, stderr: string) => void,
+    ) => {
       callCount++;
       if (callCount <= 1) {
         // First check: memory too small
@@ -201,8 +211,8 @@ describe('runQuickSetup', () => {
             : `kern.sysv.shmmax: ${SHMMAX_1GB}\nkern.sysv.shmall: ${SHMALL_1GB}\n`;
         cb?.(null, output, '');
       }
-      return {} as ReturnType<typeof exec>;
-    });
+      return {} as ReturnType<typeof execFile>;
+    }) as unknown as typeof execFile);
     vi.mocked(vscode.window.showWarningMessage).mockResolvedValue(
       'Run Setup Script' as unknown as vscode.MessageItem,
     );
