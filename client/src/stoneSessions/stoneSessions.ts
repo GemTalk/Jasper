@@ -129,8 +129,6 @@ export function signalableGems(
   const pids = sessions.filter((s) => !s.systemGem).map((s) => s.gemPid);
   if (pids.length === 0) return new Set();
   try {
-    // No double quotes: on Windows the command reaches WSL inside cmd.exe's
-    // double-quoted `sh -c "…"`, which an inner quote would end.
     const answer = shellSync(
       `for p in ${pids.join(' ')}; do kill -0 $p 2>/dev/null && ` +
         'ps -o pid=,command= -p $p; done; true',

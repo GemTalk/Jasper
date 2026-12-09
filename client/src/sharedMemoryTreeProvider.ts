@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import {
   needsWsl,
   getWslInfo,
@@ -15,7 +15,7 @@ import {
 } from './wslBridge';
 import { toWslPath } from './wslFs';
 import { isWslInstalledAsync } from './wslInstall';
-import { shellQuote } from './shellQuote';
+import { powerShellQuote, shellQuote } from './shellQuote';
 
 export type OsConfigNode =
   | { kind: 'loading' }
@@ -59,12 +59,11 @@ export async function getSharedMemory(): Promise<{ shmmax: number; shmall: numbe
   if (needsWsl() && !(await isWslInstalledAsync())) return undefined;
   return await new Promise((resolve) => {
     const linuxLike = process.platform === 'linux' || needsWsl();
-    const cmd = linuxLike
-      ? needsWsl()
-        ? 'wsl.exe -e sysctl kernel.shmmax kernel.shmall'
-        : 'sysctl kernel.shmmax kernel.shmall'
-      : 'sysctl kern.sysv.shmmax kern.sysv.shmall';
-    exec(cmd, { encoding: 'utf-8' }, (error, output) => {
+    const keys = linuxLike
+      ? ['kernel.shmmax', 'kernel.shmall']
+      : ['kern.sysv.shmmax', 'kern.sysv.shmall'];
+    const [file, args] = needsWsl() ? ['wsl.exe', ['-e', 'sysctl', ...keys]] : ['sysctl', keys];
+    execFile(file, args, { encoding: 'utf-8' }, (error, output) => {
       if (error) {
         resolve(undefined);
         return;
@@ -495,7 +494,9 @@ export class OsConfigTreeProvider implements vscode.TreeDataProvider<OsConfigNod
     terminal.show();
     // -NoProfile keeps the PS startup deterministic; -ExecutionPolicy Bypass
     // lets the file run without adjusting the user's system-wide policy.
-    terminal.sendText(`& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"`);
+    terminal.sendText(
+      `& powershell.exe -NoProfile -ExecutionPolicy Bypass -File ${powerShellQuote(scriptPath)}`,
+    );
     const disposable = vscode.window.onDidCloseTerminal((closed) => {
       if (closed === terminal) {
         disposable.dispose();
@@ -503,6 +504,15 @@ export class OsConfigTreeProvider implements vscode.TreeDataProvider<OsConfigNod
         this.refresh();
       }
     });
+  }
+
+  /** Open a PowerShell terminal that runs `command` and closes if it succeeds.
+   *  Windows PowerShell 5 has no `&&`, so the exit waits on `$?` instead. */
+  private runInPowerShell(name: string, command: string): vscode.Terminal {
+    const terminal = vscode.window.createTerminal({ name, shellPath: 'powershell.exe' });
+    terminal.show();
+    terminal.sendText(`${command}; if ($?) { exit }`);
+    return terminal;
   }
 
   /**
@@ -523,7 +533,7 @@ export class OsConfigTreeProvider implements vscode.TreeDataProvider<OsConfigNod
     }
     const terminal = vscode.window.createTerminal(name);
     terminal.show();
-    terminal.sendText(`sudo "${scriptPath}" && exit`);
+    terminal.sendText(`sudo ${shellQuote(scriptPath)} && exit`);
     return terminal;
   }
 
@@ -533,9 +543,10 @@ export class OsConfigTreeProvider implements vscode.TreeDataProvider<OsConfigNod
       vscode.commands.registerCommand('gemstone.upgradeWsl2', () => {
         const info = getWslInfo();
         const distro = info.defaultDistro ?? '';
-        const terminal = vscode.window.createTerminal('GemStone: WSL Upgrade');
-        terminal.show();
-        terminal.sendText(`wsl --set-version ${distro} 2 && exit`);
+        const terminal = this.runInPowerShell(
+          'GemStone: WSL Upgrade',
+          `wsl --set-version ${powerShellQuote(distro)} 2`,
+        );
         const disposable = vscode.window.onDidCloseTerminal((closed) => {
           if (closed === terminal) {
             disposable.dispose();
@@ -548,7 +559,7 @@ export class OsConfigTreeProvider implements vscode.TreeDataProvider<OsConfigNod
         const scriptPath = path.join(this.extensionPath, 'resources', 'setSharedMemory.sh');
         const terminal = vscode.window.createTerminal('GemStone: Shared Memory Setup');
         terminal.show();
-        terminal.sendText(`sudo "${scriptPath}" && exit`);
+        terminal.sendText(`sudo ${shellQuote(scriptPath)} && exit`);
         const disposable = vscode.window.onDidCloseTerminal((closed) => {
           if (closed === terminal) {
             disposable.dispose();
@@ -608,11 +619,9 @@ export class OsConfigTreeProvider implements vscode.TreeDataProvider<OsConfigNod
         });
       }),
       vscode.commands.registerCommand('gemstone.updateWslCore', () => {
-        const terminal = vscode.window.createTerminal('GemStone: WSL Update');
-        terminal.show();
         // `wsl --update` needs an elevated shell on newer builds; the
         // command self-elevates, so we just type it in a plain terminal.
-        terminal.sendText('wsl --update && exit');
+        const terminal = this.runInPowerShell('GemStone: WSL Update', 'wsl --update');
         const disposable = vscode.window.onDidCloseTerminal((closed) => {
           if (closed === terminal) {
             disposable.dispose();
@@ -658,9 +667,7 @@ export class OsConfigTreeProvider implements vscode.TreeDataProvider<OsConfigNod
       'Later',
     );
     if (choice === 'Restart WSL now') {
-      const terminal = vscode.window.createTerminal('GemStone: WSL Shutdown');
-      terminal.show();
-      terminal.sendText('wsl --shutdown && exit');
+      const terminal = this.runInPowerShell('GemStone: WSL Shutdown', 'wsl --shutdown');
       const disposable = vscode.window.onDidCloseTerminal((closed) => {
         if (closed === terminal) {
           disposable.dispose();

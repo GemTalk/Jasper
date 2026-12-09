@@ -7,6 +7,7 @@ import {
   windowsPathToWsl,
   wslDriveRoot,
   wslExecSync,
+  wslShellArgs,
 } from './wslBridge';
 import { shellQuote } from './shellQuote';
 
@@ -159,7 +160,7 @@ export function wslWriteFileSync(p: string, content: string): void {
   }
   requireWslInstalled();
   const wslPath = windowsPathToWsl(p);
-  const result = spawnSync('wsl.exe', ['-e', 'sh', '-c', `cat > ${shellQuote(wslPath)}`], {
+  const result = spawnSync('wsl.exe', wslShellArgs(`cat > ${shellQuote(wslPath)}`), {
     input: content,
     encoding: 'utf-8',
     env: process.env,
