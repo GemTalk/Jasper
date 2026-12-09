@@ -628,6 +628,18 @@ export interface UnsavedWork {
 
 export const NO_UNSAVED_WORK: UnsavedWork = { exportEdits: false, tabs: [] };
 
+/** `session`'s unsaved editors: its exported `.gs` files, by `exportEdits`, and its `gemstone:` tabs. */
+export function unsavedWorkOn(
+  session: ActiveSession,
+  exportEdits: (session: ActiveSession) => boolean,
+  documents: readonly vscode.TextDocument[] = vscode.workspace.textDocuments,
+): UnsavedWork {
+  return {
+    exportEdits: exportEdits(session),
+    tabs: unsavedEditsOn(session.id, documents).map((e) => e.label),
+  };
+}
+
 function unsavedWorkLines(unsaved: UnsavedWork, action: 'commit' | 'abort'): string[] {
   const lines: string[] = [];
   const count = unsaved.tabs.length;
@@ -650,9 +662,10 @@ export function commitUnsavedWarning(unsaved: UnsavedWork): string | null {
 }
 
 /**
- * The confirmation message to show before aborting, or `null` when the abort is
- * safe to run silently — a clean transaction with no unsaved editors, where the
- * abort discards nothing. Covers the transaction's uncommitted changes
+ * The confirmation message to show before aborting, or `null` when there is
+ * nothing to say — a clean transaction with no unsaved editors. Unsaved method
+ * tabs alone still get a message, though the abort leaves them as they are; it
+ * says so. Covers the transaction's uncommitted changes
  * (`sessionNeedsCommit`, tri-state, where `undefined` = couldn't tell is treated
  * as pending) and the session's unsaved editors.
  */
@@ -723,6 +736,21 @@ export function sessionActionConfirmation(options: {
     // answer to no question at all.
     confirmLabel: warning ? `${action} Anyway` : action,
   };
+}
+
+/** The modal before a Commit of `session`, or `null` to commit at once. See {@link sessionActionConfirmation}. */
+export function commitConfirmation(
+  session: ActiveSession,
+  unsaved: UnsavedWork,
+  ask: boolean,
+): ReturnType<typeof sessionActionConfirmation> {
+  return sessionActionConfirmation({
+    action: 'Commit',
+    sessionId: session.id,
+    sessionLabel: loginLabel(session.login),
+    warning: commitUnsavedWarning(unsaved),
+    ask,
+  });
 }
 
 /**
@@ -2112,10 +2140,8 @@ export function activate(context: vscode.ExtensionContext) {
   const sessionDescription = (session: ActiveSession): string =>
     `Session ${session.id} — ${loginLabel(session.login)}`;
 
-  const unsavedWorkOn = (session: ActiveSession): UnsavedWork => ({
-    exportEdits: fileInManager.hasUnsavedExportEdits(session),
-    tabs: unsavedEditsOn(session.id).map((e) => e.label),
-  });
+  const unsavedWorkOf = (session: ActiveSession): UnsavedWork =>
+    unsavedWorkOn(session, (s) => fileInManager.hasUnsavedExportEdits(s));
 
   // Commit / Abort a session, with the same post-action refreshes whether
   // invoked from the Sessions tree (a session item), the Databases panel, the
@@ -2126,13 +2152,7 @@ export function activate(context: vscode.ExtensionContext) {
     session: ActiveSession,
     options?: { ask?: boolean },
   ): Promise<boolean> => {
-    const confirmation = sessionActionConfirmation({
-      action: 'Commit',
-      sessionId: session.id,
-      sessionLabel: loginLabel(session.login),
-      warning: commitUnsavedWarning(unsavedWorkOn(session)),
-      ask: options?.ask ?? false,
-    });
+    const confirmation = commitConfirmation(session, unsavedWorkOf(session), options?.ask ?? false);
     if (confirmation) {
       const choice = await vscode.window.showWarningMessage(
         confirmation.message,
@@ -2246,7 +2266,7 @@ export function activate(context: vscode.ExtensionContext) {
   const beginSession = async (session: ActiveSession): Promise<void> => {
     const warning = abortConfirmMessage(
       queries.sessionNeedsCommit(session),
-      unsavedWorkOn(session),
+      unsavedWorkOf(session),
     );
     if (warning) {
       const choice = await vscode.window.showWarningMessage(
@@ -2317,7 +2337,7 @@ export function activate(context: vscode.ExtensionContext) {
         modal: true,
         detail: `${loginLabel(session.login)}\n\n${transactionModeSwitchDetail(
           queries.sessionNeedsCommit(session),
-          unsavedWorkOn(session),
+          unsavedWorkOf(session),
         )}${
           getAutoCommitStatus(session.id) !== 'off' && autoCommitBlockedByMode(pick.mode)
             ? `\n\nAuto-commit will be turned off. ${AUTO_COMMIT_NEEDS_AUTO_BEGIN}`
@@ -2367,7 +2387,7 @@ export function activate(context: vscode.ExtensionContext) {
       sessionLabel: loginLabel(session.login),
       warning: abortConfirmMessage(
         options?.uncommittedAlreadyConfirmed ? false : queries.sessionNeedsCommit(session),
-        unsavedWorkOn(session),
+        unsavedWorkOf(session),
       ),
       ask: options?.ask ?? false,
     });

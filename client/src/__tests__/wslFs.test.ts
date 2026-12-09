@@ -141,7 +141,7 @@ describe('wslFs', () => {
       expect(() => wslExistsOrThrow(UNC, 5000)).toThrow('ETIMEDOUT');
       vi.mocked(wslExecSync).mockReturnValueOnce('W\0S\0L\0 broke');
       expect(() => wslExistsOrThrow(UNC, 5000)).toThrow(
-        `WSL gave no answer about ${UNC}: WSL broke`,
+        'WSL gave no answer about /home/james/db-1: WSL broke',
       );
     });
 

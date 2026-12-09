@@ -25,7 +25,7 @@ import {
   parseHolderDetails,
   explainExtentLocked,
 } from '../extentHolders';
-import { wslOutputAsLogLine, wslReaddirSync } from '../wslFs';
+import { existsInWslOrThrow, wslReaddirSync } from '../wslFs';
 import { shellQuote } from '../shellQuote';
 import { versionsMatch } from './versionMatch';
 import { isRegisteredDatabase, registeredPaths, versionMismatchNote } from './registeredDatabase';
@@ -1012,18 +1012,7 @@ export class ProcessManager {
   private starterKeyIn(gsPath: string): string | undefined {
     const key = `${gsPath}/${STARTER_KEY_FILE}`;
     if (!needsWsl()) return fs.existsSync(key) ? key : undefined;
-    // The answer comes back as text, so that only the check itself can say
-    // "absent": a WSL failure throws or prints something else. The last line
-    // counts, since WSL may print a notice of its own first.
-    const output = wslExecSync(
-      `test -e ${shellQuote(key)} && echo found || echo absent`,
-      undefined,
-      { timeout: STARTER_KEY_CHECK_TIMEOUT_MS },
-    );
-    const answer = output.trim().split(/\r?\n/).pop()?.trim();
-    if (answer === 'found') return key;
-    if (answer === 'absent') return undefined;
-    throw new Error(`WSL gave no answer about ${key}: ${wslOutputAsLogLine(output)}`);
+    return existsInWslOrThrow(key, STARTER_KEY_CHECK_TIMEOUT_MS) ? key : undefined;
   }
 
   /** Stop a stone cleanly via `stopstone`, which authenticates as DataCurator.

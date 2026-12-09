@@ -1558,7 +1558,7 @@ describe('abortConfirmMessage', () => {
   });
 });
 
-describe('commitUnsavedWarning', () => {
+describe('what the question before a Commit says about unsaved editors', () => {
   it('asks nothing when no editor is unsaved', () => {
     expect(extension.commitUnsavedWarning({ exportEdits: false, tabs: [] })).toBeNull();
   });
@@ -1569,10 +1569,48 @@ describe('commitUnsavedWarning', () => {
     );
   });
 
+  it('warns only about exported .gs files when no method tab is unsaved', () => {
+    expect(extension.commitUnsavedWarning({ exportEdits: true, tabs: [] })).toBe(
+      extension.UNSAVED_EXPORT_EDITS_WARNING,
+    );
+  });
+
   it('keeps the .gs warning for unsaved exported files, which the refresh after it overwrites', () => {
     expect(extension.commitUnsavedWarning({ exportEdits: true, tabs: ['Array>>at:'] })).toBe(
       `1 unsaved edit (Array>>at:) won’t be committed.\n${extension.UNSAVED_EXPORT_EDITS_WARNING}`,
     );
+  });
+});
+
+describe("the Commit question names only the committing session's unsaved tabs", () => {
+  const session = (id: number) =>
+    fakeActiveSession({ id, login: { ...DEFAULT_LOGIN, label: 'Test' } });
+  const dirtyTab = (sessionId: number, selector: string) =>
+    ({
+      uri: vscode.Uri.parse(`gemstone://${sessionId}/Globals/Array/instance/accessing/${selector}`),
+      isDirty: true,
+      getText: () => '',
+    }) as unknown as vscode.TextDocument;
+  const documents = [dirtyTab(1, 'at%3A'), dirtyTab(2, 'size')];
+
+  it("asks about session 1's unsaved tab, not session 2's, and not about .gs files", () => {
+    const one = session(1);
+    const exportEdits = vi.fn(() => false);
+    const unsaved = extension.unsavedWorkOn(one, exportEdits, documents);
+
+    const confirmation = extension.commitConfirmation(one, unsaved, false);
+
+    expect(exportEdits).toHaveBeenCalledWith(one);
+    expect(confirmation?.detail).toContain('1 unsaved edit (Array>>at:) won’t be committed.');
+    expect(confirmation?.detail).not.toContain('size');
+    expect(confirmation?.detail).not.toContain('.gs');
+    expect(confirmation?.confirmLabel).toBe('Commit Anyway');
+  });
+
+  it('commits without asking when only another session has unsaved tabs', () => {
+    const unsaved = extension.unsavedWorkOn(session(3), () => false, documents);
+
+    expect(extension.commitConfirmation(session(3), unsaved, false)).toBeNull();
   });
 });
 

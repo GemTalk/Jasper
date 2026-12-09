@@ -646,8 +646,6 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
     );
   }
 
-  /** Drop + reload every cached corpus. A provider that throws just keeps the cache it had — a partial
-   *  reload is better than none, and the error is surfaced rather than swallowed (see `loadFailed`). */
   // Set by a resync or refresh while the Settings tab shows: the stone's lists are stale, but Settings
   // uses none of them, so they reload when a search first needs them rather than freezing the editor
   // for nothing. Holds the caller's error reporter for that later reload.
@@ -664,6 +662,8 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
     await reprimeAll(onError);
   }
 
+  /** Drop + reload every cached corpus. A provider that throws just keeps the cache it had — a partial
+   *  reload is better than none, and the error is surfaced rather than swallowed (see `loadFailed`). */
   async function reprimeAll(onError?: (message: string) => void): Promise<void> {
     await Promise.all(
       providers.map(async (p) => {
@@ -785,8 +785,13 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
     rawValue: string,
     opts: { runRegex?: boolean } = {},
   ): Promise<OmniViewData | null> {
-    // Only when owed: a search that awaits nothing must start before its caller's next line.
-    if (owesReload()) await reloadStaleCorpora();
+    // Only when owed: a search that awaits nothing must start before its caller's next line. This one
+    // claims a generation first, so a newer search made while it reloads wins.
+    if (owesReload()) {
+      const gen = ++generation;
+      await reloadStaleCorpora();
+      if (gen !== generation) return null;
+    }
     // In the reference view, typing filters the loaded rows client-side (no provider fan-out); don't
     // touch `lastRawValue` (it holds the search to restore when the pivot is dismissed).
     if (pivot) {

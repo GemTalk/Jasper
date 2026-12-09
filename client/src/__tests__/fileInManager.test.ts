@@ -174,7 +174,7 @@ describe('FileInManager', () => {
     });
   });
 
-  describe('hasUnsavedExportEdits', () => {
+  describe('finding unsaved exported .gs files, which a refresh overwrites', () => {
     it('returns true when dirty .gs files exist under session root', () => {
       const doc = createMockDocument(
         '/workspace/gemstone/localhost/gs64stone/DataCurator/1-UserGlobals/MyClass.gs',

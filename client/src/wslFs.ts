@@ -51,23 +51,30 @@ export function wslOutputAsLogLine(output: string): string {
 }
 
 /**
- * Whether `p` exists, like {@link wslExistsSync}, but throws when WSL can't say
- * (it failed, or didn't answer within `timeoutMs`) rather than answering false.
+ * Whether `wslPath`, a path inside WSL, exists. Throws when WSL can't say (it
+ * failed, or didn't answer within `timeoutMs`) rather than answering false.
  */
-export function wslExistsOrThrow(p: string, timeoutMs: number): boolean {
-  if (!shouldRoute(p)) return fs.existsSync(p);
+export function existsInWslOrThrow(wslPath: string, timeoutMs: number): boolean {
   // The answer comes back as text, so that only the check itself can say
   // "absent": a WSL failure throws or prints something else. The last line
   // counts, since WSL may print a notice of its own first.
   const output = wslExecSync(
-    `test -e ${shellQuote(windowsPathToWsl(p))} && echo found || echo absent`,
+    `test -e ${shellQuote(wslPath)} && echo found || echo absent`,
     undefined,
-    { timeout: timeoutMs },
+    {
+      timeout: timeoutMs,
+    },
   );
   const answer = output.trim().split(/\r?\n/).pop()?.trim();
   if (answer === 'found') return true;
   if (answer === 'absent') return false;
-  throw new Error(`WSL gave no answer about ${p}: ${wslOutputAsLogLine(output)}`);
+  throw new Error(`WSL gave no answer about ${wslPath}: ${wslOutputAsLogLine(output)}`);
+}
+
+/** {@link wslExistsSync}, but throwing when WSL can't say. See {@link existsInWslOrThrow}. */
+export function wslExistsOrThrow(p: string, timeoutMs: number): boolean {
+  if (!shouldRoute(p)) return fs.existsSync(p);
+  return existsInWslOrThrow(windowsPathToWsl(p), timeoutMs);
 }
 
 export function wslIsDirectory(p: string): boolean {
