@@ -3,7 +3,7 @@
 // Read the conflict set before any abort — an abort clears it. The objects themselves
 // outlive the abort: their oops still open, showing the other session's committed state.
 import * as vscode from 'vscode';
-import { ActiveSession } from './sessionManager';
+import { ActiveSession, SessionManager } from './sessionManager';
 import { routeInspect } from './inspectRouter';
 import {
   ConflictingObjectSummary,
@@ -11,8 +11,9 @@ import {
   conflictingObjects,
 } from './queries/transactionConflicts';
 
-/** The refusal toast's button, shared by the manual commit and auto-commit. */
+/** The refusal toast's buttons, shared by the manual commit and auto-commit. */
 export const INSPECT_CONFLICT = 'Inspect…';
+export const SHOW_CONFLICTS = 'Show Conflicts';
 
 type OpenInspector = (oop: bigint, label: string) => void;
 
@@ -50,22 +51,55 @@ export async function inspectConflictingObject(
   if (chosen) open(BigInt(chosen.oop), inspectorLabel(chosen));
 }
 
+type SessionLookup = Pick<SessionManager, 'getSession'>;
+
 /** Open an object the conflict set names, in the session whose commit was refused. */
-export function inspectConflictIn(
+function inspectConflictIn(
+  sessions: SessionLookup,
   session: ActiveSession,
   objects: ConflictingObjectSummary[],
+  showConflicts: (() => void) | undefined,
 ): Promise<void> {
-  return inspectConflictingObject(objects, (oop, label) => routeInspect(session, oop, label));
+  // The refusal outlives its session in the notification centre, and an Inspector opened on
+  // an ended session stays blank and is never closed. Checked again on opening, because the
+  // session can end while the pick is up. Ids are never reused, so this is a lookup by id.
+  // Clicking Inspect closed the refusal and its Show Conflicts, so the warning carries it:
+  // the report was read before the logout and needs no session.
+  const ended = (): boolean => {
+    if (sessions.getSession(session.id) === session) return false;
+    void Promise.resolve(
+      vscode.window.showWarningMessage(
+        `Session ${session.id} has ended, so the objects its commit collided on can no longer be inspected.`,
+        ...(showConflicts ? [SHOW_CONFLICTS] : []),
+      ),
+    ).then((choice) => {
+      if (choice === SHOW_CONFLICTS) showConflicts?.();
+    });
+    return true;
+  };
+  if (ended()) return Promise.resolve();
+  return inspectConflictingObject(objects, (oop, label) => {
+    if (!ended()) routeInspect(session, oop, label);
+  });
 }
 
 /**
- * The refusal toast's Inspect action, or undefined — and so no button — when the conflict
- * set could not be read or named no objects.
+ * A refusal's Inspect. Takes the refusal's own Show Conflicts, offered again if the session
+ * has ended by the time Inspect is clicked.
+ */
+export type InspectConflict = (showConflicts?: () => void) => Promise<void>;
+
+/**
+ * The refusal's Inspect action, or undefined — and so no button — when the conflict set
+ * could not be read or named no objects.
  */
 export function conflictInspectAction(
+  sessions: SessionLookup,
   session: ActiveSession,
   conflicts: TransactionConflicts | undefined,
-): (() => Promise<void>) | undefined {
+): InspectConflict | undefined {
   const objects = conflicts ? conflictingObjects(conflicts) : [];
-  return objects.length > 0 ? () => inspectConflictIn(session, objects) : undefined;
+  return objects.length > 0
+    ? (showConflicts) => inspectConflictIn(sessions, session, objects, showConflicts)
+    : undefined;
 }

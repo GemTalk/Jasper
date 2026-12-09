@@ -256,7 +256,10 @@ export function conflictReason(conflicts: TransactionConflicts | undefined): str
   // A plain conflict glosses as "conflicted with another session", which is what
   // the conflict kinds below say in more detail — so it is dropped rather than
   // printed twice.
-  const gloss = conflicts && !isPlainConflict(conflicts) ? refusalGloss(conflicts) : undefined;
+  const gloss =
+    conflicts && !isPlainConflict(conflicts)
+      ? describeCommitResult(conflicts.commitResult)
+      : undefined;
   if (gloss) parts.push(gloss);
   const summary = conflicts ? conflictSummary(conflicts) : '';
   if (summary) parts.push(summary);
@@ -279,6 +282,14 @@ export function describeRefusal(conflicts: TransactionConflicts | undefined): {
     reason: conflictReason(conflicts),
     details: conflicts && hasConflictDetail(conflicts) ? conflictReport(conflicts) : undefined,
   };
+}
+
+/**
+ * Whether the set was read after the refusal was cleared: an abort or commit since leaves
+ * `#success` and no kinds, which a report would print as "the commit succeeded".
+ */
+export function conflictsClearedSince(conflicts: TransactionConflicts): boolean {
+  return conflicts.commitResult === 'success' && conflicts.categories.length === 0;
 }
 
 /** Whether there is anything in `conflicts` worth showing beyond {@link conflictReason}. */

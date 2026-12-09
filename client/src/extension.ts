@@ -260,7 +260,12 @@ import { showTranscript, getTranscriptChannel } from './transcriptChannel';
 import { getLogpointChannel, showLogpointChannel } from './debugger/logpointChannel';
 import { getGciLog, logError, logWarning } from './gciLog';
 import { commitFailureMessage, isCommitConflict } from './commitFailure';
-import { INSPECT_CONFLICT, conflictInspectAction } from './conflictInspect';
+import {
+  INSPECT_CONFLICT,
+  InspectConflict,
+  SHOW_CONFLICTS,
+  conflictInspectAction,
+} from './conflictInspect';
 import { CODE_LENS_SELECTORS, GemStoneCodeLensProvider } from './gemstoneCodeLensProvider';
 import { announceMethodsChanged } from './methodsChanged';
 import * as queries from './browserQueries';
@@ -603,8 +608,7 @@ export async function logOutAsking(
   }
 }
 
-/** The button on a refused-commit toast; also what the choice is compared against. */
-export const SHOW_CONFLICTS = 'Show Conflicts';
+export { SHOW_CONFLICTS };
 
 /**
  * The one wording for "your exported .gs edits are about to go", shared by the
@@ -717,8 +721,11 @@ export function announceSessionAction(
         reason: string;
         verb?: 'refused' | 'failed';
         details?: string;
-        /** Opens an object the refusal named; offered as a button when present. */
-        inspect?: () => Promise<void>;
+        /**
+         * Opens an object the refusal named; offered as a button when present. Handed this
+         * toast's Show Conflicts, which clicking Inspect closes.
+         */
+        inspect?: InspectConflict;
       },
 ): void {
   if (result.success) {
@@ -727,6 +734,8 @@ export function announceSessionAction(
   }
   const message = `${sessionDescription}: ${action} ${result.verb ?? 'failed'} — ${result.reason}`;
   const { details, inspect } = result;
+  const heading = `${sessionDescription}: ${action} ${result.verb ?? 'failed'}.`;
+  const showReport = details ? () => showConflictReport(heading, details) : undefined;
   if (!details && !inspect) {
     vscode.window.showErrorMessage(message);
     return;
@@ -737,17 +746,21 @@ export function announceSessionAction(
   // never set one.
   void Promise.resolve(vscode.window.showErrorMessage(message, ...buttons)).then((choice) => {
     if (choice === INSPECT_CONFLICT) {
-      void inspect?.();
+      void inspect?.(showReport);
       return;
     }
-    if (choice !== SHOW_CONFLICTS || !details) return;
-    // Show BEFORE appending. The channel holds routine GCI traffic, so opening it
-    // first and writing second is what puts the report on screen: VS Code scrolls
-    // the Output view on new content, and there is no command to scroll it after
-    // the fact — only a toggle that would risk turning the user's auto-scroll off.
-    getGciLog().show(true);
-    logWarning(`${sessionDescription}: ${action} ${result.verb ?? 'failed'}.\n${details}`);
+    if (choice === SHOW_CONFLICTS) showReport?.();
   });
+}
+
+/** What Show Conflicts does: the report, under its heading, in the GemStone GCI channel. */
+function showConflictReport(heading: string, details: string): void {
+  // Show BEFORE appending. The channel holds routine GCI traffic, so opening it
+  // first and writing second is what puts the report on screen: VS Code scrolls
+  // the Output view on new content, and there is no command to scroll it after
+  // the fact — only a toggle that would risk turning the user's auto-scroll off.
+  getGciLog().show(true);
+  logWarning(`${heading}\n${details}`);
 }
 
 /**
@@ -1901,7 +1914,9 @@ export function activate(context: vscode.ExtensionContext) {
   // The runner is deliberately free of `vscode` so the write path can call it; these hand it
   // the workbench it needs — how to tell the user a commit failed, how to run the real Abort
   // and Commit when they are chosen from a prompt, and what a landed auto-commit refreshes.
-  setAutoCommitFailureHandler(reportAutoCommitFailure);
+  setAutoCommitFailureHandler((session, reason, kind) =>
+    reportAutoCommitFailure(sessionManager, session, reason, kind),
+  );
   setAutoCommitAbortHandler((session) =>
     abortSession(session, { uncommittedAlreadyConfirmed: true }),
   );
@@ -2119,7 +2134,7 @@ export function activate(context: vscode.ExtensionContext) {
           verb: failure.verb,
           reason: failure.reason,
           details: failure.details,
-          inspect: conflictInspectAction(session, conflicts),
+          inspect: conflictInspectAction(sessionManager, session, conflicts),
         });
       }
     } catch (e: unknown) {

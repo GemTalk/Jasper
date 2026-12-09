@@ -8,6 +8,7 @@ import {
   conflictSummary,
   conflictingObjects,
   describeCommitResult,
+  conflictsClearedSince,
   hasConflictDetail,
   parseTransactionConflicts,
   transactionConflicts,
@@ -271,6 +272,23 @@ describe('conflictReason', () => {
     expect(conflictReason({ commitResult: undefined, categories: [] })).toBe(
       `another session committed a change this transaction also made. ${ADVICE}`,
     );
+  });
+});
+
+describe('telling a refusal from a conflict set cleared since', () => {
+  it('reads #success with no kinds as cleared by a later abort or commit', () => {
+    expect(conflictsClearedSince(parse(line('R', 'success')))).toBe(true);
+  });
+
+  it('does not read a refusal, or #success beside a kind, as cleared', () => {
+    expect(conflictsClearedSince(parseTransactionConflicts(WRITE_WRITE))).toBe(false);
+    expect(conflictsClearedSince(parse(line('R', 'failure')))).toBe(false);
+    expect(
+      conflictsClearedSince({
+        commitResult: 'success',
+        categories: [{ key: 'Write-Write', total: 1, objects: [] }],
+      }),
+    ).toBe(false);
   });
 });
 

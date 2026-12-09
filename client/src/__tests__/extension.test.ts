@@ -536,6 +536,21 @@ describe('announceSessionAction', () => {
         expect(channel.appendLine).not.toHaveBeenCalled();
       });
 
+      it("hands Inspect this toast's report, which it closes, to offer again", async () => {
+        vi.mocked(vscode.window.showErrorMessage).mockResolvedValue(
+          INSPECT_CONFLICT as unknown as vscode.MessageItem,
+        );
+
+        announceInspectable();
+        await flushMicrotasks();
+        const showConflicts = inspect.mock.calls[0][0] as () => void;
+        showConflicts();
+
+        const written = channel.appendLine.mock.calls.map((c) => c[0]).join('\n');
+        expect(written).toContain(`${DESCRIPTION}: Commit refused.`);
+        expect(written).toContain('12200193  Account');
+      });
+
       it('offers Inspect alone when there is no report to show', () => {
         extension.announceSessionAction('Commit', DESCRIPTION, {
           success: false,

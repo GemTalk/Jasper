@@ -8,11 +8,12 @@ import { ActiveSession, SessionManager } from '../sessionManager';
 import * as queries from '../browserQueries';
 import { getGciLog, logInfo } from '../gciLog';
 import {
+  TransactionConflicts,
   conflictReport,
-  conflictingObjects,
+  conflictsClearedSince,
   hasConflictDetail,
 } from '../queries/transactionConflicts';
-import { INSPECT_CONFLICT, inspectConflictIn } from '../conflictInspect';
+import { INSPECT_CONFLICT, SHOW_CONFLICTS, conflictInspectAction } from '../conflictInspect';
 import {
   AUTO_COMMIT_NEEDS_AUTO_BEGIN,
   autoCommitBlockedByMode,
@@ -226,7 +227,7 @@ export async function recoverAutoCommit(
     );
     return;
   }
-  await offerAutoCommitRecovery(target, undefined, abortHandler);
+  await offerAutoCommitRecovery(sessionManager, target, undefined, abortHandler);
 }
 
 /**
@@ -256,7 +257,6 @@ async function commitFirst(session: ActiveSession): Promise<boolean> {
 // ── Failure and recovery ───────────────────────────────────────────────────
 
 const ABORT_NOW = 'Abort and Discard';
-const SHOW_CONFLICTS = 'Show Conflicts';
 const TURN_OFF = 'Turn Auto-Commit Off';
 
 /**
@@ -277,12 +277,15 @@ export function setAutoCommitAbortHandler(handler: AutoCommitAbort | undefined):
  * Print what the failed commit conflicted on into the GemStone channel, and show it — the
  * same report a refused manual commit writes there, so the two read alike.
  */
-function showConflicts(session: ActiveSession): void {
+function showConflicts(session: ActiveSession, conflicts: TransactionConflicts | undefined): void {
   const channel = getGciLog();
-  const conflicts = queries.transactionConflicts(session);
   let report: string;
   if (!conflicts) {
     report = 'Could not read the conflict report.';
+  } else if (conflictsClearedSince(conflicts)) {
+    report =
+      'The conflict report is gone: the transaction was aborted or committed after the ' +
+      'commit was refused.';
   } else if (!hasConflictDetail(conflicts)) {
     report =
       'The stone reports no conflicting objects. The commit may have failed for another ' +
@@ -295,21 +298,12 @@ function showConflicts(session: ActiveSession): void {
   channel.show(true);
 }
 
-/** Open an object the failed commit collided on, read now, before anything aborts. */
-async function inspectConflicts(session: ActiveSession): Promise<void> {
-  const conflicts = queries.transactionConflicts(session);
-  if (!conflicts) {
-    void vscode.window.showErrorMessage('Could not read the conflict report.');
-    return;
-  }
-  await inspectConflictIn(session, conflictingObjects(conflicts));
-}
-
 /**
  * Offer the ways to resolve a failed auto-commit. Also reached by clicking the row's error button,
  * so a user who dismissed the toast can still get here.
  */
 export async function offerAutoCommitRecovery(
+  sessions: Pick<SessionManager, 'getSession'>,
   session: ActiveSession,
   reason: string | undefined,
   abort: AutoCommitAbort | undefined,
@@ -320,10 +314,14 @@ export async function offerAutoCommitRecovery(
     kind === 'threw'
       ? 'The commit got no answer, so the session may be busy or no longer connected.'
       : 'This is almost always a conflict with another session.';
+  // Read once, now: an abort before the user picks would clear the set. Inspect is offered
+  // only when it names an object.
+  const conflicts = kind === 'threw' ? undefined : queries.transactionConflicts(session);
+  const inspect = conflicts && conflictInspectAction(sessions, session, conflicts);
   const choices =
     kind === 'threw'
       ? [ABORT_NOW, TURN_OFF]
-      : [ABORT_NOW, SHOW_CONFLICTS, INSPECT_CONFLICT, TURN_OFF];
+      : [ABORT_NOW, SHOW_CONFLICTS, ...(inspect ? [INSPECT_CONFLICT] : []), TURN_OFF];
   const choice = await vscode.window.showWarningMessage(
     `Session ${session.id}: auto-commit could not commit${detail}. Your changes are NOT in the ` +
       `repository and auto-commit has stopped trying. ${cause}`,
@@ -342,11 +340,11 @@ export async function offerAutoCommitRecovery(
     return;
   }
   if (choice === SHOW_CONFLICTS) {
-    showConflicts(session);
+    showConflicts(session, conflicts);
     return;
   }
   if (choice === INSPECT_CONFLICT) {
-    await inspectConflicts(session);
+    await inspect?.(() => showConflicts(session, conflicts));
     return;
   }
   if (choice === TURN_OFF) disarmAutoCommit(session);
@@ -354,6 +352,7 @@ export async function offerAutoCommitRecovery(
 
 /** The handler installed on the runner: report the failure and offer the way out. */
 export function reportAutoCommitFailure(
+  sessions: Pick<SessionManager, 'getSession'>,
   session: ActiveSession,
   reason: string,
   kind: AutoCommitFailureKind,
@@ -367,5 +366,5 @@ export function reportAutoCommitFailure(
     );
     return;
   }
-  void offerAutoCommitRecovery(session, reason, abortHandler, kind);
+  void offerAutoCommitRecovery(sessions, session, reason, abortHandler, kind);
 }
