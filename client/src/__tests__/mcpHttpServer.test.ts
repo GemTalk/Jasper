@@ -66,6 +66,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { DEFAULT_MCP_HTTP_PORT, McpHttpServer } from '../mcpHttpServer';
 import { ensureSelfSignedCert } from '../tlsCert';
 
@@ -83,6 +84,49 @@ function fetchHeaders(url: string): Promise<{ status: number; headers: http.Inco
     req.setTimeout(2000, () => {
       req.destroy(new Error('timeout'));
     });
+  });
+}
+
+/** Open the SSE stream and return the `/messages` URL its first event names,
+ *  along with a way to close the stream. */
+function openMessagesEndpoint(sseUrl: string): Promise<{ url: string; close: () => void }> {
+  return new Promise((resolve, reject) => {
+    const req = https.get(sseUrl, { rejectUnauthorized: false }, (res) => {
+      let text = '';
+      res.on('data', (chunk: Buffer) => {
+        text += chunk.toString();
+        const endpoint = /^data: (\S+)$/m.exec(text)?.[1];
+        if (endpoint) resolve({ url: new URL(endpoint, sseUrl).href, close: () => req.destroy() });
+      });
+    });
+    req.on('error', reject);
+  });
+}
+
+/** POST an empty JSON body and return the status, content type and body. */
+function post(url: string): Promise<{ status: number; type: string; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      url,
+      {
+        method: 'POST',
+        rejectUnauthorized: false,
+        headers: { 'content-type': 'application/json' },
+      },
+      (res) => {
+        let body = '';
+        res.on('data', (chunk: Buffer) => (body += chunk.toString()));
+        res.on('end', () =>
+          resolve({
+            status: res.statusCode ?? 0,
+            type: String(res.headers['content-type'] ?? ''),
+            body,
+          }),
+        );
+      },
+    );
+    req.on('error', reject);
+    req.end('{}');
   });
 }
 
@@ -183,6 +227,25 @@ describe('McpHttpServer (integration)', () => {
       expect(again.port).toBe(port);
     } finally {
       await again.dispose();
+    }
+  });
+
+  it('reports a failed message as plain text, never as a page the browser would render', async () => {
+    const markup = '<img src=x onerror="alert(1)">';
+    const spy = vi
+      .spyOn(SSEServerTransport.prototype, 'handlePostMessage')
+      .mockRejectedValue(new Error(markup));
+    server = new McpHttpServer({ getSession: () => undefined, port: 0, tls: testTls });
+    await server.start();
+    const endpoint = await openMessagesEndpoint(server.url);
+    try {
+      const resp = await post(endpoint.url);
+      expect(resp.status).toBe(500);
+      expect(resp.type).toMatch(/^text\/plain/);
+      expect(resp.body).toContain(markup);
+    } finally {
+      endpoint.close();
+      spy.mockRestore();
     }
   });
 

@@ -9,6 +9,12 @@ import { MCP_SERVER_NAME } from './mcpSocketServer';
 
 export const DEFAULT_MCP_HTTP_PORT = 27101;
 
+/** A 500 whose text is an error message: as plain text, since Express sends a
+ *  string as HTML and the message can hold anything. */
+function sendPlainError(res: express.Response, text: string): void {
+  res.status(500).type('text/plain').send(text);
+}
+
 export interface McpHttpServerOptions {
   /** Returns the user's currently selected GemStone session, or undefined. */
   getSession: () => ActiveSession | undefined;
@@ -84,7 +90,7 @@ export class McpHttpServer {
         const e = err as Error;
         appendSysadmin(`MCP HTTP /sse error: ${e.message}\n${e.stack ?? ''}`);
         if (!res.headersSent) {
-          res.status(500).send(`MCP SSE setup failed: ${e.message}`);
+          sendPlainError(res, `MCP SSE setup failed: ${e.message}`);
         } else {
           res.end();
         }
@@ -104,7 +110,7 @@ export class McpHttpServer {
         const e = err as Error;
         appendSysadmin(`MCP HTTP /messages error: ${e.message}\n${e.stack ?? ''}`);
         if (!res.headersSent) {
-          res.status(500).send(`MCP message handling failed: ${e.message}`);
+          sendPlainError(res, `MCP message handling failed: ${e.message}`);
         } else {
           res.end();
         }
@@ -116,7 +122,7 @@ export class McpHttpServer {
       (err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
         appendSysadmin(`MCP HTTP unhandled error: ${err.message}\n${err.stack ?? ''}`);
         if (!res.headersSent) {
-          res.status(500).send(`MCP unhandled error: ${err.message}`);
+          sendPlainError(res, `MCP unhandled error: ${err.message}`);
         } else {
           res.end();
         }

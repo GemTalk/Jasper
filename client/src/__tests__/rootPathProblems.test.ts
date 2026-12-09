@@ -308,9 +308,9 @@ describe('the GemStone folder on Windows', () => {
   it('says gemstone.rootPath is the problem when WSL cannot create the databases folder', () => {
     onWindows();
     __setConfig('gemstone', 'rootPath', '/opt/gs');
-    // Shaped like execSync's failure: the exit status, and what the command wrote to stderr.
+    // Shaped like execFileSync's failure: the exit status, and what the command wrote to stderr.
     vi.mocked(wslExecSync).mockImplementation(() => {
-      throw Object.assign(new Error('Command failed: wsl.exe -e sh -c "mkdir -p …"'), {
+      throw Object.assign(new Error('Command failed: wsl.exe -e env sh -c mkdir -p …'), {
         status: 22,
         stderr: "mkdir: cannot create directory '/opt/gs': Permission denied\n",
       });

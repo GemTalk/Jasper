@@ -6,10 +6,9 @@ vi.mock('fs', () => ({
 
 vi.mock('child_process', () => ({
   execSync: vi.fn(),
+  execFileSync: vi.fn(),
   spawn: vi.fn(),
   exec: vi.fn(),
-  // `wslExec` passes its script to wsl.exe as argv rather than inside a quoted
-  // command line, so the module promisifies execFile as well as exec.
   execFile: vi.fn(),
 }));
 
@@ -22,7 +21,7 @@ vi.mock('../wslInstall', () => ({
 }));
 
 import * as fs from 'fs';
-import { exec, execFile, execSync, spawn, type ChildProcess } from 'child_process';
+import { exec, execFile, execFileSync, execSync, spawn, type ChildProcess } from 'child_process';
 import { forgetWslInstalled, isWslInstalled, isWslInstalledAsync } from '../wslInstall';
 import {
   parseWslConfigForMirrored,
@@ -41,6 +40,7 @@ import {
   getWslInfoAsync,
   invalidateWslCache,
   WslNotInstalledError,
+  windowsPathToWsl,
 } from '../wslBridge';
 
 // ── Helpers ────────────────────────────────────────────────
@@ -453,6 +453,69 @@ describe('wslExecSync', () => {
     const options = vi.mocked(execSync).mock.calls[0][1] as { env?: Record<string, string> };
     expect(options.env?.BASH_ENV).toBe('');
     expect(options.env?.GEMSTONE).toBe('/gs/3.7.4');
+  });
+});
+
+describe('windowsPathToWsl', () => {
+  it('turns a \\\\wsl$ or \\\\wsl.localhost path into the Linux path inside the distro', () => {
+    expect(windowsPathToWsl('\\\\wsl$\\Ubuntu\\home\\user')).toBe('/home/user');
+    expect(windowsPathToWsl('\\\\wsl.localhost\\Ubuntu\\')).toBe('/');
+    expect(windowsPathToWsl('C:\\gs')).toBe('C:\\gs');
+  });
+
+  // A pattern whose distro name and rest can overlap takes seconds on this
+  // input, and four times as long at twice the length.
+  it('answers at once on a long path that is not a WSL path', () => {
+    const crafted = `\\\\wsl$\\${'a'.repeat(50_000)}\\\n\\`;
+    const start = performance.now();
+    expect(windowsPathToWsl(crafted)).toBe(crafted);
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+});
+
+// On Windows a single command line goes through cmd.exe, which expands
+// %NAME% and splits at & and |, so these values would not survive one.
+describe('wslExecSync and wslExec on Windows', () => {
+  const realPlatform = process.platform;
+  const value = `C:\\gs "a" & b | c %USERPROFILE% 'q' $(touch pwned) \`id\` \\`;
+  const script = `test -d '/gs' && printf '%s' "$GEMSTONE"`;
+  const expectedArgs = ['-e', 'env', `GEMSTONE=${value}`, 'sh', '-c', script];
+
+  beforeEach(() => {
+    setPlatform('win32');
+    vi.clearAllMocks();
+  });
+  afterEach(() => {
+    setPlatform(realPlatform);
+  });
+
+  it('wslExecSync runs wsl.exe directly, handing over the script and each value whole', () => {
+    vi.mocked(execFileSync).mockReturnValue('ok');
+
+    expect(wslExecSync(script, { GEMSTONE: value }, { timeout: 5 })).toBe('ok');
+
+    expect(execSync).not.toHaveBeenCalled();
+    expect(execFileSync).toHaveBeenCalledWith('wsl.exe', expectedArgs, {
+      encoding: 'utf-8',
+      timeout: 5,
+    });
+  });
+
+  it('wslExec runs wsl.exe directly, handing over the script and each value whole', async () => {
+    vi.mocked(execFile).mockImplementation(((
+      _file: string,
+      _args: string[],
+      _opts: unknown,
+      cb: (err: Error | null, out: { stdout: string; stderr: string }) => void,
+    ) => {
+      cb(null, { stdout: 'ok', stderr: '' });
+      return {} as ChildProcess;
+    }) as unknown as typeof execFile);
+
+    await expect(wslExec(script, { GEMSTONE: value })).resolves.toBe('ok');
+
+    expect(exec).not.toHaveBeenCalled();
+    expect(vi.mocked(execFile).mock.calls[0].slice(0, 2)).toEqual(['wsl.exe', expectedArgs]);
   });
 });
 

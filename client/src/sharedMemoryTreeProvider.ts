@@ -523,7 +523,7 @@ export class OsConfigTreeProvider implements vscode.TreeDataProvider<OsConfigNod
     }
     const terminal = vscode.window.createTerminal(name);
     terminal.show();
-    terminal.sendText(`sudo "${scriptPath}" && exit`);
+    terminal.sendText(`sudo ${shellQuote(scriptPath)} && exit`);
     return terminal;
   }
 
@@ -548,7 +548,7 @@ export class OsConfigTreeProvider implements vscode.TreeDataProvider<OsConfigNod
         const scriptPath = path.join(this.extensionPath, 'resources', 'setSharedMemory.sh');
         const terminal = vscode.window.createTerminal('GemStone: Shared Memory Setup');
         terminal.show();
-        terminal.sendText(`sudo "${scriptPath}" && exit`);
+        terminal.sendText(`sudo ${shellQuote(scriptPath)} && exit`);
         const disposable = vscode.window.onDidCloseTerminal((closed) => {
           if (closed === terminal) {
             disposable.dispose();

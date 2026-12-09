@@ -1,4 +1,4 @@
-import { execSync, spawn, ChildProcess, exec, execFile } from 'child_process';
+import { execSync, execFileSync, spawn, ChildProcess, exec, execFile } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -507,7 +507,7 @@ export function wslPathToWindows(wslPath: string, distro?: string): string {
  * e.g., \\wsl$\Ubuntu\home\user\Documents -> /home/user/Documents
  */
 export function windowsPathToWsl(windowsPath: string): string {
-  const match = windowsPath.match(/^\\\\wsl(?:\$|\.localhost)\\[^\\]+(.*)$/i);
+  const match = windowsPath.match(/^\\\\wsl(?:\$|\.localhost)\\[^\\]+((?:\\.*)?)$/i);
   if (match) {
     return match[1].replace(/\\/g, '/');
   }
@@ -601,6 +601,18 @@ export function wslSpawn(cmd: string, args: string[], env?: Record<string, strin
 }
 
 /**
+ * The `wsl.exe` arguments that run `cmd` under `sh` inside WSL, with `env` set
+ * by `env` itself rather than written into the script, so a value needs no
+ * quoting. Given to `wsl.exe` as a list, never as one command line: on Windows
+ * a command line goes through `cmd.exe`, which expands `%NAME%` and splits on
+ * `&` and `|` wherever its own quote count says it is outside quotes.
+ */
+export function wslShellArgs(cmd: string, env?: Record<string, string>): string[] {
+  const envPairs = env ? Object.entries(env).map(([k, v]) => `${k}=${v}`) : [];
+  return ['-e', 'env', ...envPairs, 'sh', '-c', cmd];
+}
+
+/**
  * Execute a command synchronously, routing through wsl.exe on Windows.
  */
 export function wslExecSync(
@@ -619,12 +631,7 @@ export function wslExecSync(
     });
   }
   requireWslInstalled();
-  const envPrefix = env
-    ? Object.entries(env)
-        .map(([k, v]) => `${k}='${v}'`)
-        .join(' ') + ' '
-    : '';
-  return execSync(`wsl.exe -e sh -c "${envPrefix}${cmd.replace(/"/g, '\\"')}"`, {
+  return execFileSync('wsl.exe', wslShellArgs(cmd, env), {
     encoding: 'utf-8',
     timeout: options?.timeout,
   });
@@ -660,18 +667,7 @@ export async function wslExec(
     return stdout;
   }
   requireWslInstalled();
-  const envPrefix = env
-    ? Object.entries(env)
-        .map(([k, v]) => `${k}='${v}'`)
-        .join(' ') + ' '
-    : '';
-  // The script goes to wsl.exe as one argv element rather than inside a quoted
-  // stretch of a command line, so there is no outer `"` for the command to have
-  // to be escaped against. `wslExecSync` still builds the quoted form and hand-
-  // escapes `"` in it, which CodeQL flags as incomplete — it does not escape
-  // backslashes. Passing argv sidesteps the question instead of answering it,
-  // and skips the local cmd.exe that would otherwise get a turn at the string.
-  const { stdout } = await execFileAsync('wsl.exe', ['-e', 'sh', '-c', `${envPrefix}${cmd}`], {
+  const { stdout } = await execFileAsync('wsl.exe', wslShellArgs(cmd, env), {
     encoding: 'utf-8',
     timeout: options?.timeout,
   });
