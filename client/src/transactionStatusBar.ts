@@ -1,5 +1,7 @@
 import * as vscode from 'vscode';
 import { SessionManager, ActiveSession } from './sessionManager';
+import { onDidChangeMethods } from './methodsChanged';
+import { onWriteLanded } from './autoCommit/autoCommitRunner';
 import {
   canBegin,
   canCommit,
@@ -35,12 +37,20 @@ export function transactionStatusIcon(session: ActiveSession): string {
   return 'question';
 }
 
-/** What the status-bar item reads when `session` is the selected one. */
+/**
+ * What the status-bar item reads when `session` is the selected one. A trailing
+ * `*`, as on an unsaved file, marks uncommitted changes; it is kept that small
+ * because the mode is what the item is for, and the hover says the rest.
+ */
 export function transactionStatusText(session: ActiveSession): string {
-  return `$(${transactionStatusIcon(session)}) ${transactionStateLabel(
-    session.transactionMode,
-    session.inTransaction,
-  )}`;
+  const label = transactionStateLabel(session.transactionMode, session.inTransaction);
+  return `$(${transactionStatusIcon(session)}) ${label}${session.needsCommit ? ' *' : ''}`;
+}
+
+function uncommittedChanges(needsCommit: boolean | undefined): string {
+  if (needsCommit === true) return 'yes — Commit keeps them, Abort discards them';
+  if (needsCommit === false) return 'none';
+  return 'not known — they could not be checked';
 }
 
 /**
@@ -73,6 +83,7 @@ export function transactionStatusTooltip(session: ActiveSession): vscode.Markdow
     `**Session ${session.id} — ${transactionStateLabel(session.transactionMode, session.inTransaction)}**\n\n`,
   );
   md.appendMarkdown(`${modeDescription(session.transactionMode)}\n\n`);
+  md.appendMarkdown(`- Uncommitted changes: ${uncommittedChanges(session.needsCommit)}\n`);
   md.appendMarkdown(
     canCommit(session.inTransaction)
       ? '- Commit: available\n'
@@ -84,6 +95,8 @@ export function transactionStatusTooltip(session: ActiveSession): vscode.Markdow
   return md;
 }
 
+const RECHECK_DELAY_MS = 100;
+
 /**
  * Show the selected session's transaction state in the status bar, and make it
  * the shortest route to changing it.
@@ -91,6 +104,11 @@ export function transactionStatusTooltip(session: ActiveSession): vscode.Markdow
  * Redraws on three signals rather than polling: the selection moving, a session
  * arriving or leaving, and the transaction state itself changing (which
  * SessionManager fires after every commit, abort, begin and switch).
+ *
+ * A write (a save, an Inspector or Debugger edit, an Explorer change) can leave
+ * uncommitted changes without moving the transaction state, so each one re-reads
+ * it, as do the method changes Jasper announces. A busy session is skipped by the
+ * re-read.
  */
 export function registerTransactionStatusBar(
   context: vscode.ExtensionContext,
@@ -113,11 +131,28 @@ export function registerTransactionStatusBar(
   };
   refresh();
 
+  // A method save sends both signals below, and File In many, so they are
+  // gathered into one read per session.
+  const pendingRecheck = new Set<number>();
+  let recheckTimer: ReturnType<typeof setTimeout> | undefined;
+  const recheck = (session: ActiveSession | undefined) => {
+    if (!session) return;
+    pendingRecheck.add(session.id);
+    recheckTimer ??= setTimeout(() => {
+      recheckTimer = undefined;
+      for (const id of pendingRecheck) sessionManager.refreshTransactionState(id);
+      pendingRecheck.clear();
+    }, RECHECK_DELAY_MS);
+  };
+
   context.subscriptions.push(
     item,
     sessionManager.onDidChangeSelection(refresh),
     sessionManager.onDidAddSession(refresh),
     sessionManager.onDidRemoveSession(refresh),
     sessionManager.onDidChangeTransactionState(refresh),
+    { dispose: () => clearTimeout(recheckTimer) },
+    { dispose: onWriteLanded(recheck) },
+    onDidChangeMethods(() => recheck(sessionManager.getSelectedSession())),
   );
 }

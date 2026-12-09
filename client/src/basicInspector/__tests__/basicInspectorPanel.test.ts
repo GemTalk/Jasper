@@ -34,7 +34,10 @@ vi.mock('../../browserQueries', () => ({
   queuedNbQueryExecutorUsing: vi.fn(() => vi.fn()),
 }));
 vi.mock('../../gciLog', () => ({ logError: vi.fn() }));
-vi.mock('../../autoCommit/autoCommitRunner', () => ({ autoCommitAfterWrite: vi.fn() }));
+vi.mock('../../autoCommit/autoCommitRunner', () => ({
+  announceWriteLanded: vi.fn(),
+  autoCommitAfterWrite: vi.fn(),
+}));
 
 /** The session's auto-commit switch, as the remove confirmation reads it. */
 const autoCommit = vi.hoisted(() => ({ status: 'off' }));

@@ -66,8 +66,9 @@ export function setTransactionMode(
 }
 
 /**
- * Read the mode and the in-transaction flag together, in one round trip. Either
- * half is `undefined` when the stone answered something this doesn't recognize.
+ * Read the mode, the in-transaction flag and whether the session holds
+ * uncommitted changes, in one round trip. Each part is `undefined` when the
+ * stone answered something this doesn't recognize.
  *
  * The flag — not the mode — is what decides whether a commit can succeed (see
  * {@link canCommit}). `asString` rather than `printString` for the mode: the
@@ -76,14 +77,16 @@ export function setTransactionMode(
 export function getTransactionState(execute: QueryExecutor): {
   mode: TransactionMode | undefined;
   inTransaction: boolean | undefined;
+  needsCommit: boolean | undefined;
 } {
   const answer = execute(
-    "System transactionMode asString, ' ', System inTransaction printString",
+    "System transactionMode asString, ' ', System inTransaction printString, ' ', System needsCommit printString",
   ).trim();
-  const [modeText = '', inTransactionText = ''] = answer.split(/\s+/);
+  const [modeText = '', inTransactionText = '', needsCommitText = ''] = answer.split(/\s+/);
   return {
     mode: isTransactionMode(modeText) ? modeText : undefined,
     inTransaction: parseBoolean(inTransactionText),
+    needsCommit: parseBoolean(needsCommitText),
   };
 }
 

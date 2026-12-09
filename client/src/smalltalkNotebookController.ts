@@ -11,7 +11,7 @@ import {
 import { appendTranscriptOutput } from './transcriptChannel';
 import { NbCancelledError, NbRunOptions, runNbCall, whenSessionFree } from './nbRunner';
 import { failCell, fetchCellResult } from './notebookCellResult';
-import { autoCommitAfterWrite } from './autoCommit/autoCommitRunner';
+import { announceWriteLanded, autoCommitAfterWrite } from './autoCommit/autoCommitRunner';
 import {
   GCI_PERFORM_FLAG_ENABLE_DEBUG,
   GCI_PERFORM_FLAG_INTERPRETED,
@@ -230,8 +230,10 @@ async function runCell(
     if (typeof outcome !== 'bigint') return outcome;
     // wrapCellCode printStrings server-side, so the result IS a string.
     const data = fetchCellResult(session, outcome);
-    // A cell that raised answers its error inline, so only a clean answer commits.
-    if (!executeCodeRaised(data)) autoCommitAfterWrite(session, 'notebook cell');
+    // A cell that raised answers its error inline, so only a clean answer commits; it may
+    // still have written before it raised.
+    if (executeCodeRaised(data)) announceWriteLanded(session);
+    else autoCommitAfterWrite(session, 'notebook cell');
     return data;
   } finally {
     endForwarding();

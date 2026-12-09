@@ -38,7 +38,8 @@ canBegin(mode, inTransaction)     // mode === 'manualBegin' && inTransaction ===
 outside a transaction modify objects exactly as it would inside one — it refuses
 only the commit (the Programming Guide says so under "Reading and Writing Outside
 of Transactions", and `System needsCommit` duly answers `true`). So Jasper asks
-`System needsCommit`, not `canCommit`, before every abort, mode switch and logout.
+`System needsCommit`, not `canCommit`, before every abort, mode switch and logout,
+and with every read of the transaction state, whose answer the status bar shows.
 
 The one place the rule departs from Jadeite for Dolphin's mode-shaped one is
 `transactionless`: an explicit `System beginTransaction` there really does enter a

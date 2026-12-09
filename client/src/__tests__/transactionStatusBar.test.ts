@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 
@@ -9,13 +9,16 @@ import {
   transactionStatusText,
   transactionStatusTooltip,
 } from '../transactionStatusBar';
+import { announceMethodsChanged } from '../methodsChanged';
+import { autoCommitAfterWrite } from '../autoCommit/autoCommitRunner';
 import type { ActiveSession, SessionManager } from '../sessionManager';
 
 function session(
   transactionMode: ActiveSession['transactionMode'],
   inTransaction: boolean | undefined,
+  needsCommit?: boolean,
 ): ActiveSession {
-  return { id: 2, transactionMode, inTransaction } as unknown as ActiveSession;
+  return { id: 2, transactionMode, inTransaction, needsCommit } as unknown as ActiveSession;
 }
 
 describe('what the status bar says', () => {
@@ -51,6 +54,19 @@ describe('what the status bar says', () => {
       '$(circle-outline) Manual · not in transaction',
     );
   });
+
+  it('marks uncommitted changes with a trailing star, and only when there are some', () => {
+    expect(transactionStatusText(session('autoBegin', true, true))).toBe(
+      '$(circle-filled) Auto-Begin *',
+    );
+    expect(transactionStatusText(session('autoBegin', true, false))).toBe(
+      '$(circle-filled) Auto-Begin',
+    );
+    // Not knowing is not the same as having changes: no star.
+    expect(transactionStatusText(session('autoBegin', true, undefined))).toBe(
+      '$(circle-filled) Auto-Begin',
+    );
+  });
 });
 
 describe('the status bar tooltip', () => {
@@ -60,6 +76,14 @@ describe('the status bar tooltip', () => {
     expect(md.value).toContain('Begin Transaction: available');
     expect(md.value).toContain('Abort: always available');
     expect(md.value).toContain('Click to change the transaction mode');
+  });
+
+  it.each([
+    [true, 'Uncommitted changes: yes — Commit keeps them, Abort discards them'],
+    [false, 'Uncommitted changes: none'],
+    [undefined, 'Uncommitted changes: not known'],
+  ])('says whether there are uncommitted changes (%s)', (needsCommit, line) => {
+    expect(transactionStatusTooltip(session('autoBegin', true, needsCommit)).value).toContain(line);
   });
 
   it('reports Commit as available inside a transaction', () => {
@@ -106,6 +130,8 @@ describe('registering the status bar', () => {
   // other three keep every assertion green.
   let handlers: Record<string, Array<() => void>>;
   let selected: ActiveSession | undefined;
+  let refreshTransactionState: ReturnType<typeof vi.fn>;
+  let context: vscode.ExtensionContext;
 
   function stubSessionManager(): SessionManager {
     handlers = { selection: [], add: [], remove: [], transactionState: [] };
@@ -113,8 +139,10 @@ describe('registering the status bar', () => {
       handlers[event].push(h);
       return { dispose: vi.fn() };
     };
+    refreshTransactionState = vi.fn();
     return {
       getSelectedSession: () => selected,
+      refreshTransactionState,
       onDidChangeSelection: subscribe('selection'),
       onDidAddSession: subscribe('add'),
       onDidRemoveSession: subscribe('remove'),
@@ -123,7 +151,7 @@ describe('registering the status bar', () => {
   }
 
   function register() {
-    const context = { subscriptions: [] } as unknown as vscode.ExtensionContext;
+    context = { subscriptions: [] } as unknown as vscode.ExtensionContext;
     registerTransactionStatusBar(context, stubSessionManager());
     return vi.mocked(vscode.window.createStatusBarItem).mock.results.at(-1)!.value;
   }
@@ -131,6 +159,11 @@ describe('registering the status bar', () => {
   beforeEach(() => {
     vi.mocked(vscode.window.createStatusBarItem).mockClear();
     selected = undefined;
+  });
+
+  afterEach(() => {
+    context?.subscriptions.forEach((d) => d.dispose());
+    vi.useRealTimers();
   });
 
   it('hides itself when no session is selected — there is no mode to report', () => {
@@ -166,6 +199,58 @@ describe('registering the status bar', () => {
     selected = session('autoBegin', true);
     handlers[event].forEach((h) => h());
     expect(item.text).toBe('$(circle-filled) Auto-Begin');
+  });
+
+  describe('re-checking for uncommitted changes', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      selected = session('autoBegin', true, false);
+    });
+
+    function writeTo(id: number) {
+      autoCommitAfterWrite({ id } as ActiveSession, 'test write');
+    }
+
+    it('re-reads the session a write landed on, such as a save or an Inspector edit', () => {
+      register();
+      writeTo(5);
+      vi.runAllTimers();
+      expect(refreshTransactionState).toHaveBeenCalledWith(5);
+    });
+
+    it('re-reads the selected session after a method change Jasper announces', () => {
+      register();
+      announceMethodsChanged();
+      vi.runAllTimers();
+      expect(refreshTransactionState).toHaveBeenCalledWith(2);
+    });
+
+    it('reads each session once, however many signals arrive together', () => {
+      register();
+      // A method save writes and announces; a File In writes many times.
+      writeTo(2);
+      writeTo(2);
+      announceMethodsChanged();
+      writeTo(5);
+      vi.runAllTimers();
+      expect(refreshTransactionState.mock.calls).toEqual([[2], [5]]);
+    });
+
+    it('asks nothing for a method change when no session is selected', () => {
+      register();
+      selected = undefined;
+      announceMethodsChanged();
+      vi.runAllTimers();
+      expect(refreshTransactionState).not.toHaveBeenCalled();
+    });
+
+    it('stops listening for writes once disposed', () => {
+      register();
+      context.subscriptions.forEach((d) => d.dispose());
+      writeTo(2);
+      vi.runAllTimers();
+      expect(refreshTransactionState).not.toHaveBeenCalled();
+    });
   });
 
   it('hides again when the last session goes away', () => {
