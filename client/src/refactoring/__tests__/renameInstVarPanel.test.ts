@@ -297,7 +297,7 @@ describe('the preview page shared with other previews', () => {
     openDiff: true,
     opens: true,
   };
-  const mountPage = (cards: PreviewCard[] = [card], tickAll = false) => {
+  const mountPage = (cards: PreviewCard[] = [card], tickAll = false, reportTicks = false) => {
     const html = renderPreviewPage({
       pageTitle: 'Fix rounding',
       headingHtml: 'Fix rounding',
@@ -306,6 +306,7 @@ describe('the preview page shared with other previews', () => {
       nonce: 'test',
       script: '',
       tickAll,
+      reportTicks,
     });
     document.body.innerHTML = html.split(/<body[^>]*>/)[1].split('</body>')[0];
     const vscode = { postMessage: vi.fn() };
@@ -409,7 +410,7 @@ describe('the preview page shared with other previews', () => {
     expect(offered()).toEqual(['untickAll']);
   });
 
-  it('keeps a required change ticked when everything else is unticked', () => {
+  it('keeps a required change ticked when everything else is unticked, on any page that offers both', () => {
     const vscode = mountPage([{ ...card, id: 'r', required: true }, ...many(2)], true);
 
     button('untickAll').click();
@@ -417,6 +418,58 @@ describe('the preview page shared with other previews', () => {
 
     expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'apply', ids: ['r'] });
     expect(offered()).toEqual(['tickAll']);
+  });
+
+  it('draws a change the user had unticked unticked, and counts only the ticked ones', () => {
+    mountPage([{ ...card, id: '0', unticked: true }, ...many(3).slice(1)], true);
+
+    expect(
+      (document.querySelector('li.change[data-id="0"] .sel') as HTMLInputElement).checked,
+    ).toBe(false);
+    expect(document.getElementById('count')!.textContent).toBe('2');
+    expect(offered()).toEqual(['tickAll', 'untickAll']);
+  });
+
+  it('tells the host which changes are unticked each time a tick changes', () => {
+    const vscode = mountPage(many(3), true, true);
+
+    tick('1');
+    button('untickAll').click();
+
+    expect(vscode.postMessage).toHaveBeenNthCalledWith(1, { command: 'ticks', ids: ['1'] });
+    expect(vscode.postMessage).toHaveBeenNthCalledWith(2, {
+      command: 'ticks',
+      ids: ['0', '1', '2'],
+    });
+  });
+
+  it('tells the host nothing about ticks on a page that does not ask', () => {
+    const vscode = mountPage(many(3), true);
+
+    tick('1');
+
+    expect(vscode.postMessage).not.toHaveBeenCalled();
+  });
+
+  it('turns Tick all and Untick all off once Apply is pressed', () => {
+    mountPage(many(3), true);
+    tick('1');
+
+    apply();
+
+    expect(button('tickAll').disabled).toBe(true);
+    expect(button('untickAll').disabled).toBe(true);
+  });
+
+  it('moves the focus to the other button when the one pressed hides itself', () => {
+    mountPage(many(3), true);
+
+    button('untickAll').click();
+    const afterUntick = document.activeElement;
+    button('tickAll').click();
+
+    expect(afterUntick).toBe(button('tickAll'));
+    expect(document.activeElement).toBe(button('untickAll'));
   });
 
   it('offers no note, no hint, no Open diff and no Tick all on a refactoring preview', () => {

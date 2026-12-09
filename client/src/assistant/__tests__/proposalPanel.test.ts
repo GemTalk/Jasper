@@ -89,6 +89,7 @@ describe('the proposed changes tab', () => {
     expect(several).toContain('id="tickAll"');
     expect(several).toContain('id="untickAll"');
     expect(single).not.toContain('id="untickAll"');
+    expect(single).not.toContain('id="tickAll"');
   });
 
   it('offers neither Tick all nor Untick all once all but one change is applied', () => {
@@ -97,6 +98,7 @@ describe('the proposed changes tab', () => {
     const html = proposalHtml(proposal, appliedOne);
 
     expect(html).not.toContain('id="untickAll"');
+    expect(html).not.toContain('id="tickAll"');
   });
 
   it('tells the user a change opens its diff where it is, besides the button for a new tab', () => {
@@ -207,6 +209,32 @@ describe('the proposed changes tab', () => {
     expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
       'Could not read the changes again from the stone: busy',
     );
+  });
+
+  const tickedIn = (html: string): string[] =>
+    [...html.matchAll(/<li class="change[^"]*" data-id="(\d+)"[\s\S]*?class="sel"( checked)?/g)]
+      .filter((m) => m[2])
+      .map((m) => m[1]);
+
+  it('keeps a change the user unticked unticked when the tab is drawn again, as after an abort', async () => {
+    panels.show(proposal);
+    const { panel, send } = lastPanel();
+    await send({ command: 'ticks', ids: ['1'] });
+    reread.mockImplementationOnce(async (p: Proposal) => p);
+
+    await panels.refresh();
+
+    expect(tickedIn(panel.webview.html)).toEqual(['0']);
+  });
+
+  it('ticks every change of a different proposal shown under the same title', async () => {
+    panels.show(proposal);
+    const { send } = lastPanel();
+    await send({ command: 'ticks', ids: ['0', '1'] });
+
+    panels.show({ ...proposal, changes: [...proposal.changes, change('fee', '', 'fee\n\t^1')] });
+
+    expect(tickedIn(lastPanel().panel.webview.html)).toEqual(['0', '1', '2']);
   });
 
   it('offers changes to apply again once an abort took them back, in a tab left open', async () => {

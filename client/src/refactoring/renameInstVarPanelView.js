@@ -90,8 +90,14 @@
       const n = selectedIds().length;
       // Each is offered only when it would change something: both while the ticks are mixed.
       const ticked = countTicked();
-      if (tickAllBtn) tickAllBtn.hidden = ticked === optionalBoxes().length;
-      if (untickAllBtn) untickAllBtn.hidden = ticked === 0;
+      if (tickAllBtn) {
+        tickAllBtn.hidden = ticked === optionalBoxes().length;
+        tickAllBtn.disabled = applying;
+      }
+      if (untickAllBtn) {
+        untickAllBtn.hidden = ticked === 0;
+        untickAllBtn.disabled = applying;
+      }
       if (countEl) countEl.textContent = String(n);
       if (selCountEl) selCountEl.textContent = String(n);
       if (applyBtn) applyBtn.disabled = applying || n === 0;
@@ -101,26 +107,48 @@
       });
     };
 
+    // A page drawn again (the Jasper Assistant's proposed changes, after an abort, say) would
+    // otherwise come back with every change ticked, and Apply would take what the user left out.
+    const list = doc.querySelector('ul.changes');
+    const reportTicks = function () {
+      if (!list || !list.hasAttribute('data-report-ticks')) return;
+      const unticked = checkboxes()
+        .filter(function (cb) {
+          return !cb.checked;
+        })
+        .map(function (cb) {
+          return cb.closest('li.change').getAttribute('data-id');
+        });
+      vscode.postMessage({ command: 'ticks', ids: unticked });
+    };
+    const ticksChanged = function () {
+      refresh();
+      reportTicks();
+    };
+
     checkboxes().forEach(function (cb) {
-      cb.addEventListener('change', refresh);
+      cb.addEventListener('change', ticksChanged);
     });
 
     // Optional (the Jasper Assistant's proposed changes only): Untick all, then tick the few
     // wanted out of a long list; Tick all puts every one back.
-    const tickEvery = function (tick) {
+    // The button pressed hides itself, so the focus moves to the other one rather than to the
+    // page, where Enter would apply.
+    const tickEvery = function (tick, then) {
       optionalBoxes().forEach(function (cb) {
         cb.checked = tick;
       });
-      refresh();
+      ticksChanged();
+      if (then && !then.hidden) then.focus();
     };
     if (tickAllBtn) {
       tickAllBtn.addEventListener('click', function () {
-        tickEvery(true);
+        tickEvery(true, untickAllBtn);
       });
     }
     if (untickAllBtn) {
       untickAllBtn.addEventListener('click', function () {
-        tickEvery(false);
+        tickEvery(false, tickAllBtn);
       });
     }
 

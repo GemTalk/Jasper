@@ -42,6 +42,8 @@ export interface PreviewCard {
   opens?: boolean;
   /** Already made: shown with a mark instead of a tick box, so Apply leaves it out. */
   done?: boolean;
+  /** Drawn unticked, as the user left it before the page was drawn again. */
+  unticked?: boolean;
 }
 
 export function renderPreviewCard(card: PreviewCard): string {
@@ -54,7 +56,7 @@ export function renderPreviewCard(card: PreviewCard): string {
     ? '<span class="done-mark" title="applied" aria-label="applied">✓</span>'
     : card.required
       ? `<input type="checkbox" class="sel" checked disabled title="required" aria-label="${label} (required)">`
-      : `<input type="checkbox" class="sel" checked aria-label="Include ${label}">`;
+      : `<input type="checkbox" class="sel"${card.unticked ? '' : ' checked'} aria-label="Include ${label}">`;
   const openDiff = card.openDiff
     ? '<button class="open-diff linkish" title="Open it in the diff editor, to edit it and apply it there">Open diff in new tab</button>'
     : '';
@@ -128,8 +130,12 @@ export function renderPreviewPage(opts: {
   hint?: string;
   /** Offer Tick all and Untick all, for the changes the user may leave out. */
   tickAll?: boolean;
+  /** Tell the host which changes are unticked whenever that changes, so it can draw the page
+   *  again without ticking them. */
+  reportTicks?: boolean;
 }): string {
-  const { pageTitle, headingHtml, cardsHtml: cards, count: n, nonce, script, hint, tickAll } = opts;
+  const { pageTitle, headingHtml, cardsHtml: cards, count: n, nonce, script, hint } = opts;
+  const { tickAll, reportTicks } = opts;
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -288,7 +294,7 @@ export function renderPreviewPage(opts: {
     }
     <button id="toggleAll" class="linkish" aria-expanded="false">Expand all</button>
   </div>${hint ? `\n  <div class="hint">${escapeHtml(hint)}</div>` : ''}
-  <ul class="changes">
+  <ul class="changes"${reportTicks ? ' data-report-ticks' : ''}>
 ${cards}
   </ul>
   <script nonce="${nonce}">${script}</script>

@@ -43,6 +43,8 @@ interface OpenProposal {
   panel?: vscode.WebviewPanel;
   /** What each applied change did, by index, so its tab can still show it. */
   applied: Map<number, AppliedChange>;
+  /** The changes the user unticked, by index, kept through every redraw of the tab. */
+  unticked: Set<number>;
 }
 
 /** The changes a proposal makes, without the stone's side, which a reread replaces. */
@@ -75,11 +77,18 @@ export class ProposalPanels implements vscode.FileSystemProvider {
   /** Show `proposal` in its tab, a tab already open under its title showing it instead. Shown
    *  again after some of it was applied, the tab still shows what those changes did. */
   show(proposal: Proposal): void {
-    const entry: OpenProposal = this.open.get(proposal.title) ?? { proposal, applied: new Map() };
+    const entry: OpenProposal = this.open.get(proposal.title) ?? {
+      proposal,
+      applied: new Map(),
+      unticked: new Set(),
+    };
     // The tab's message handler holds this entry, so a different proposal under the same title
     // replaces its contents rather than the entry.
     const revised = proposalKey(entry.proposal) !== proposalKey(proposal);
-    if (revised) entry.applied = new Map();
+    if (revised) {
+      entry.applied = new Map();
+      entry.unticked = new Set();
+    }
     entry.proposal = proposal;
     if (revised) this.redrawDiffs(proposal);
     entry.applied = stillApplied(proposal, entry.applied);
@@ -99,16 +108,20 @@ export class ProposalPanels implements vscode.FileSystemProvider {
         entry.panel = undefined;
       });
     }
-    entry.panel.webview.html = proposalHtml(proposal, entry.applied);
+    this.draw(entry);
     entry.panel.reveal(undefined, true);
+  }
+
+  private draw(entry: OpenProposal): void {
+    if (entry.panel)
+      entry.panel.webview.html = proposalHtml(entry.proposal, entry.applied, entry.unticked);
   }
 
   /** Read every open tab's changes again from the stone, as after an abort, and redraw it. */
   async refresh(): Promise<void> {
     for (const entry of this.open.values()) {
       if (!entry.panel) continue;
-      if (await this.reread(entry))
-        entry.panel.webview.html = proposalHtml(entry.proposal, entry.applied);
+      if (await this.reread(entry)) this.draw(entry);
     }
   }
 
@@ -141,6 +154,7 @@ export class ProposalPanels implements vscode.FileSystemProvider {
       if (m.command === 'cancel') entry.panel?.dispose();
       else if (m.command === 'open') await this.openEntity(entry.proposal, Number(m.id));
       else if (m.command === 'openDiff') await this.openDiff(entry.proposal, Number(m.id));
+      else if (m.command === 'ticks') entry.unticked = new Set((m.ids ?? []).map(Number));
       else if (m.command === 'apply') await this.apply(entry, (m.ids ?? []).map(Number));
     } catch (e: unknown) {
       void vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
@@ -195,7 +209,7 @@ export class ProposalPanels implements vscode.FileSystemProvider {
     } catch (e: unknown) {
       // The page disabled Apply on the click; drawn again, it can be pressed once the cause
       // (no session, say) is put right.
-      if (entry.panel) entry.panel.webview.html = proposalHtml(entry.proposal, entry.applied);
+      this.draw(entry);
       throw e;
     }
     await this.after(entry, proposal, run.result, texts, run.undo);
@@ -231,7 +245,7 @@ export class ProposalPanels implements vscode.FileSystemProvider {
     // Redrawn even when the reread fails, from what it knew: a page left waiting on Apply has
     // nothing to press.
     await this.reread(entry);
-    if (entry.panel) entry.panel.webview.html = proposalHtml(entry.proposal, entry.applied);
+    this.draw(entry);
   }
 
   private async openEntity(p: Proposal, at: number): Promise<void> {
@@ -322,8 +336,11 @@ function escapeHtml(s: string): string {
 export function proposalHtml(
   p: Proposal,
   applied: ReadonlyMap<number, AppliedChange> = new Map(),
+  unticked: ReadonlySet<number> = new Set(),
 ): string {
-  const cards = proposalCards(p, applied);
+  const cards = proposalCards(p, applied).map((c) =>
+    unticked.has(Number(c.id)) ? { ...c, unticked: true } : c,
+  );
   return renderPreviewPage({
     pageTitle: p.title,
     headingHtml:
@@ -331,6 +348,7 @@ export function proposalHtml(
     cardsHtml: cards.map(renderPreviewCard).join('\n'),
     count: cards.filter((c) => !c.done).length,
     tickAll: cards.filter((c) => !c.done && !c.required).length > 1,
+    reportTicks: true,
     nonce: crypto.randomBytes(16).toString('hex'),
     script: panelJs,
     // By the cards, not the sources: a definition the stone rewords stays unequal once applied.
