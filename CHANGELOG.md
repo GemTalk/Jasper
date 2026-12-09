@@ -6,7 +6,7 @@ All notable changes to the **GemStone Smalltalk** extension will be documented i
 
 ### Added
 
-- **See at a glance that the session has uncommitted changes.** The transaction mode in the status bar gains a `*`, as on an unsaved file, while the session holds changes it hasn't committed. Hovering it says whether there are any, and that Commit keeps them and Abort discards them. It is checked again after every change Jasper makes (a save, an Execute It, an edit in the Inspector or Debugger, a change in the Explorer, a notebook cell), and after each commit and abort, but never while a run holds the session. ([#1015](https://github.com/GemTalk/Jasper/issues/1015))
+- **See at a glance that the session has uncommitted changes.** The transaction mode in the status bar gains a `*`, as on an unsaved file, while the session holds changes it hasn't committed. Hovering it says whether there are any, and that Commit keeps them and Abort discards them. It is checked again after every change Jasper makes (a save, an Execute It, an edit in the Inspector or Debugger, a change in the Explorer, a notebook cell), and after each commit and abort, but never while a run holds the session. The tooltips on the status bar item and on a session's row in **Logins & Sessions** now head the mode with "Transaction mode:", so a name like Auto-Begin says what it is. ([#1015](https://github.com/GemTalk/Jasper/issues/1015))
 
 ### Fixed
 

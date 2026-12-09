@@ -243,6 +243,17 @@ export function transactionStateLabel(
 }
 
 /**
+ * {@link transactionStateLabel} under a name that says what it is, for a tooltip
+ * heading: "Auto-Begin" alone means nothing to someone new to GemStone.
+ */
+export function transactionModeHeading(
+  mode: TransactionMode | undefined,
+  inTransaction: boolean | undefined,
+): string {
+  return `Transaction mode: ${transactionStateLabel(mode, inTransaction)}`;
+}
+
+/**
  * {@link transactionStateLabel}, or `undefined` while the mode has not been read
  * — for a row that should drop the segment rather than announce "Unknown".
  */

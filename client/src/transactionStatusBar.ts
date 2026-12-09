@@ -6,6 +6,7 @@ import {
   canBegin,
   canCommit,
   modeDescription,
+  transactionModeHeading,
   transactionStateLabel,
 } from './queries/transactionMode';
 
@@ -80,7 +81,7 @@ function beginAvailability(session: ActiveSession): string {
 export function transactionStatusTooltip(session: ActiveSession): vscode.MarkdownString {
   const md = new vscode.MarkdownString();
   md.appendMarkdown(
-    `**Session ${session.id} — ${transactionStateLabel(session.transactionMode, session.inTransaction)}**\n\n`,
+    `**Session ${session.id} — ${transactionModeHeading(session.transactionMode, session.inTransaction)}**\n\n`,
   );
   md.appendMarkdown(`${modeDescription(session.transactionMode)}\n\n`);
   md.appendMarkdown(`- Uncommitted changes: ${uncommittedChanges(session.needsCommit)}\n`);

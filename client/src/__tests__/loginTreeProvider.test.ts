@@ -321,6 +321,18 @@ describe('GemStoneSessionItem', () => {
     );
   });
 
+  // "Auto-Begin" alone means nothing to someone new to GemStone.
+  it('names the transaction mode as such in the tooltip', () => {
+    const session = {
+      ...makeSession(makeLogin(), 3),
+      transactionMode: 'autoBegin',
+      inTransaction: true,
+    } as unknown as ActiveSession;
+    const tooltip = new GemStoneSessionItem(session, false).tooltip as { value: string };
+
+    expect(tooltip.value).toContain('**Transaction mode: Auto-Begin**');
+  });
+
   it('keeps the icon SHAPE for the selection', () => {
     const session = makeSession(makeLogin(), 3);
     registerSessionAutoCommit(3, true);

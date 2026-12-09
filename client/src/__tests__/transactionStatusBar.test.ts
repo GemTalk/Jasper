@@ -78,6 +78,12 @@ describe('the status bar tooltip', () => {
     expect(md.value).toContain('Click to change the transaction mode');
   });
 
+  it('names the transaction mode as such in its heading', () => {
+    expect(transactionStatusTooltip(session('manualBegin', false)).value).toContain(
+      '**Session 2 — Transaction mode: Manual · not in transaction**',
+    );
+  });
+
   it.each([
     [true, 'Uncommitted changes: yes — Commit keeps them, Abort discards them'],
     [false, 'Uncommitted changes: none'],
