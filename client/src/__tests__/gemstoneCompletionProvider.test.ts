@@ -13,20 +13,51 @@ vi.mock('../browserQueries', () => ({
     }
   },
   getAllClassNames: vi.fn(() => []),
+  getDictionaryNames: vi.fn(() => []),
+  getAllGlobalNames: vi.fn(() => []),
   getInstVarNames: vi.fn(() => []),
   getAllSelectors: vi.fn(() => []),
+  getSelectorsStartingWith: vi.fn(() => ({ selectors: [], total: 0 })),
 }));
 
-import { Uri, CompletionItemKind, __setConfig, __resetConfig } from '../__mocks__/vscode';
+import {
+  Uri,
+  CompletionItemKind,
+  workspace,
+  __setConfig,
+  __resetConfig,
+} from '../__mocks__/vscode';
 import type * as vscode from 'vscode';
-import { GemStoneCompletionProvider } from '../gemstoneCompletionProvider';
+import { GemStoneCompletionProvider, SELECTOR_PREFIX_LIMIT } from '../gemstoneCompletionProvider';
 import { SessionManager } from '../sessionManager';
-import { getAllClassNames, getInstVarNames, getAllSelectors } from '../browserQueries';
+import { GemStoneNotebookKernel } from '../gemstoneNotebookKernel';
+import { COMPLETION_SELECTORS, SMALLTALK_LANGUAGE } from '../languageIds';
+import { symbolArea } from '../symbolGuide/symbolGuide';
+import {
+  getAllClassNames,
+  getDictionaryNames,
+  getAllGlobalNames,
+  getInstVarNames,
+  getAllSelectors,
+  getSelectorsStartingWith,
+} from '../browserQueries';
 import { fakeActiveSession } from './fakeActiveSession';
 
 const mockGetAllClassNames = vi.mocked(getAllClassNames);
 const mockGetInstVarNames = vi.mocked(getInstVarNames);
 const mockGetAllSelectors = vi.mocked(getAllSelectors);
+const mockGetDictionaryNames = vi.mocked(getDictionaryNames);
+const mockGetAllGlobalNames = vi.mocked(getAllGlobalNames);
+const mockGetSelectorsStartingWith = vi.mocked(getSelectorsStartingWith);
+
+function resetQueries(): void {
+  mockGetAllClassNames.mockReset().mockReturnValue([]);
+  mockGetDictionaryNames.mockReset().mockReturnValue([]);
+  mockGetAllGlobalNames.mockReset().mockReturnValue([]);
+  mockGetInstVarNames.mockReset().mockReturnValue([]);
+  mockGetAllSelectors.mockReset().mockReturnValue([]);
+  mockGetSelectorsStartingWith.mockReset().mockReturnValue({ selectors: [], total: 0 });
+}
 
 // The provider subscribes to both session-lifecycle events in its constructor, so the
 // listeners are captured here and can be fired by the tests that pin what they clear.
@@ -74,42 +105,46 @@ function makeSessionManager(hasSession: boolean): SessionManager {
   return makeSessions(hasSession).manager;
 }
 
-function makeDocument(uri: string) {
+function makeDocument(uri: string, line = '') {
   return {
     uri: Uri.parse(uri),
-    getText: vi.fn(() => ''),
-    getWordRangeAtPosition: vi.fn(() => undefined),
+    lineAt: vi.fn(() => ({ text: line })),
   } as unknown as vscode.TextDocument;
 }
 
+/** What the provider answers with the cursor at the end of `typed`, on the only line. */
+function completionList(provider: GemStoneCompletionProvider, uri: string, typed: string) {
+  return provider.provideCompletionItems(makeDocument(uri, typed), {
+    line: 0,
+    character: typed.length,
+  } as vscode.Position);
+}
+
+function complete(provider: GemStoneCompletionProvider, uri: string, typed: string) {
+  return completionList(provider, uri, typed).items;
+}
+
+const METHOD = 'gemstone://1/Globals/Array/instance/accessing/size';
+const FILE = 'file:///test.tpz';
+
 describe('GemStoneCompletionProvider', () => {
-  beforeEach(() => {
-    mockGetAllClassNames.mockReset();
-    mockGetInstVarNames.mockReset();
-    mockGetAllSelectors.mockReset();
-    mockGetAllClassNames.mockReturnValue([]);
-    mockGetInstVarNames.mockReturnValue([]);
-    mockGetAllSelectors.mockReturnValue([]);
-  });
+  beforeEach(resetQueries);
 
   describe('with no session', () => {
     it('returns empty when no session selected', () => {
       const provider = new GemStoneCompletionProvider(makeSessionManager(false));
-      const result = provider.provideCompletionItems(
-        makeDocument('gemstone://1/Globals/Array/instance/accessing/size'),
-      );
-      expect(result).toEqual([]);
+      expect(complete(provider, METHOD, 'si')).toEqual([]);
     });
   });
 
   describe('class name completions', () => {
-    it('returns class names from getAllClassNames', () => {
+    it('offers every class, with its dictionary, before anything is typed', () => {
       mockGetAllClassNames.mockReturnValue([
         { dictIndex: 1, dictName: 'Globals', className: 'Array' },
         { dictIndex: 1, dictName: 'Globals', className: 'String' },
       ]);
       const provider = new GemStoneCompletionProvider(makeSessionManager(true));
-      const result = provider.provideCompletionItems(makeDocument('file:///test.tpz'));
+      const result = complete(provider, FILE, '');
 
       const classItems = result.filter((i) => i.kind === CompletionItemKind.Class);
       expect(classItems).toHaveLength(2);
@@ -124,7 +159,7 @@ describe('GemStoneCompletionProvider', () => {
         { dictIndex: 2, dictName: 'UserGlobals', className: 'Array' },
       ]);
       const provider = new GemStoneCompletionProvider(makeSessionManager(true));
-      const result = provider.provideCompletionItems(makeDocument('file:///test.tpz'));
+      const result = complete(provider, FILE, 'A');
 
       const classItems = result.filter((i) => i.kind === CompletionItemKind.Class);
       expect(classItems).toHaveLength(1);
@@ -137,7 +172,7 @@ describe('GemStoneCompletionProvider', () => {
         { dictIndex: 1, dictName: 'Globals', className: 'Array' },
       ]);
       const provider = new GemStoneCompletionProvider(makeSessionManager(true));
-      const result = provider.provideCompletionItems(makeDocument('file:///test.tpz'));
+      const result = complete(provider, FILE, 'A');
 
       expect(result).toHaveLength(1);
       expect(result[0].kind).toBe(CompletionItemKind.Class);
@@ -145,14 +180,13 @@ describe('GemStoneCompletionProvider', () => {
 
     // No selection or removal event between the two requests, so only the cache key
     // keeps the first session's list from being served to the second.
-    it('serves each session its own class list, even with no event between them', () => {
+    it('serves each session its own names, even with no event between them', () => {
       mockGetAllClassNames.mockImplementation((s) => [
         { dictIndex: 1, dictName: 'Globals', className: s.id === 1 ? 'Array' : 'Bag' },
       ]);
       const sessions = makeSessions(true, 1);
       const provider = new GemStoneCompletionProvider(sessions.manager);
-      const labels = () =>
-        provider.provideCompletionItems(makeDocument('file:///test.tpz')).map((i) => i.label);
+      const labels = () => complete(provider, FILE, '').map((i) => i.label);
 
       const first = labels();
       vi.mocked(sessions.manager.getSelectedSession).mockReturnValue(
@@ -169,49 +203,95 @@ describe('GemStoneCompletionProvider', () => {
     it('completes from the session a stone method was opened from, not the selected one', () => {
       const provider = new GemStoneCompletionProvider(makeSessionManager(true));
 
-      provider.provideCompletionItems(
-        makeDocument('gemstone://2/Globals/Array/instance/accessing/size'),
-      );
+      const URI = 'gemstone://2/Globals/Array/instance/accessing/size';
+      complete(provider, URI, 'A');
+      complete(provider, URI, 's');
 
-      for (const query of [mockGetAllClassNames, mockGetInstVarNames, mockGetAllSelectors]) {
+      for (const query of [
+        mockGetAllClassNames,
+        mockGetDictionaryNames,
+        mockGetAllGlobalNames,
+        mockGetInstVarNames,
+        mockGetAllSelectors,
+        mockGetSelectorsStartingWith,
+      ]) {
         expect(query).toHaveBeenCalled();
         expect(query.mock.calls.every(([s]) => s.id === 2)).toBe(true);
       }
     });
 
+    describe('in a notebook cell', () => {
+      const CELL = 'vscode-notebook-cell:/demo.ipynb#cell1';
+      const notebook = {
+        getCells: () => [{ document: { uri: Uri.parse(CELL) } }],
+      } as unknown as vscode.NotebookDocument;
+      beforeEach(() => {
+        workspace.notebookDocuments = [notebook];
+      });
+      afterEach(() => {
+        workspace.notebookDocuments = [];
+        vi.restoreAllMocks();
+      });
+
+      it('is offered in the Smalltalk cells of a notebook', () => {
+        expect(COMPLETION_SELECTORS).toContainEqual({
+          scheme: 'vscode-notebook-cell',
+          language: SMALLTALK_LANGUAGE,
+        });
+      });
+
+      it('completes from the session its kernel always runs in, not the selected one', () => {
+        vi.spyOn(GemStoneNotebookKernel, 'sessionBoundTo').mockImplementation((nb) =>
+          nb === notebook ? 2 : undefined,
+        );
+        const provider = new GemStoneCompletionProvider(makeSessionManager(true));
+
+        complete(provider, CELL, 'A');
+        complete(provider, CELL, 's');
+
+        expect(mockGetAllClassNames.mock.calls.map(([s]) => s.id)).toEqual([2]);
+        expect(mockGetSelectorsStartingWith.mock.calls.map(([s]) => s.id)).toEqual([2]);
+      });
+
+      it('completes from the selected session when its kernel follows the selection', () => {
+        vi.spyOn(GemStoneNotebookKernel, 'sessionBoundTo').mockReturnValue(undefined);
+        const provider = new GemStoneCompletionProvider(makeSessionManager(true));
+
+        complete(provider, CELL, 'A');
+
+        expect(mockGetAllClassNames.mock.calls.map(([s]) => s.id)).toEqual([1]);
+      });
+    });
+
     it('offers nothing for a stone method whose session has logged out', () => {
       const provider = new GemStoneCompletionProvider(makeSessionManager(true));
 
-      const result = provider.provideCompletionItems(
-        makeDocument('gemstone://3/Globals/Array/instance/accessing/size'),
-      );
+      const result = complete(provider, 'gemstone://3/Globals/Array/instance/accessing/size', 's');
 
       expect(result).toEqual([]);
-      expect(mockGetAllClassNames).not.toHaveBeenCalled();
+      expect(mockGetSelectorsStartingWith).not.toHaveBeenCalled();
     });
   });
 
   describe('instance variable completions', () => {
     it('returns inst vars for gemstone:// documents', () => {
       mockGetAllClassNames.mockReturnValue([]);
-      mockGetInstVarNames.mockReturnValue(['name', 'age', 'email']);
+      mockGetInstVarNames.mockReturnValue(['name', 'nickname', 'number']);
       const provider = new GemStoneCompletionProvider(makeSessionManager(true));
-      const result = provider.provideCompletionItems(
-        makeDocument('gemstone://1/Globals/Person/instance/accessing/name'),
-      );
+      const result = complete(provider, 'gemstone://1/Globals/Person/instance/accessing/name', 'n');
 
       const fieldItems = result.filter((i) => i.kind === CompletionItemKind.Field);
       expect(fieldItems).toHaveLength(3);
       expect(fieldItems[0].label).toBe('name');
       expect(fieldItems[0].detail).toBe('Person inst var');
-      expect(fieldItems[1].label).toBe('age');
-      expect(fieldItems[2].label).toBe('email');
+      expect(fieldItems[1].label).toBe('nickname');
+      expect(fieldItems[2].label).toBe('number');
     });
 
     it('does not provide inst vars for file:// documents', () => {
       mockGetInstVarNames.mockReturnValue(['name']);
       const provider = new GemStoneCompletionProvider(makeSessionManager(true));
-      const result = provider.provideCompletionItems(makeDocument('file:///test.tpz'));
+      const result = complete(provider, FILE, 'n');
 
       const fieldItems = result.filter((i) => i.kind === CompletionItemKind.Field);
       expect(fieldItems).toHaveLength(0);
@@ -222,23 +302,21 @@ describe('GemStoneCompletionProvider', () => {
   describe('selector completions', () => {
     it('returns selectors for gemstone:// documents', () => {
       mockGetAllClassNames.mockReturnValue([]);
-      mockGetAllSelectors.mockReturnValue(['size', 'at:', 'at:put:']);
+      mockGetAllSelectors.mockReturnValue(['size', 'select:', 'sortBlock']);
       const provider = new GemStoneCompletionProvider(makeSessionManager(true));
-      const result = provider.provideCompletionItems(
-        makeDocument('gemstone://1/Globals/Array/instance/accessing/size'),
-      );
+      const result = complete(provider, METHOD, 's');
 
       const methodItems = result.filter((i) => i.kind === CompletionItemKind.Method);
       expect(methodItems).toHaveLength(3);
       expect(methodItems[0].label).toBe('size');
-      expect(methodItems[1].label).toBe('at:');
-      expect(methodItems[2].label).toBe('at:put:');
+      expect(methodItems[1].label).toBe('select:');
+      expect(methodItems[2].label).toBe('sortBlock');
     });
 
     it('does not provide selectors for file:// documents', () => {
       mockGetAllSelectors.mockReturnValue(['size']);
       const provider = new GemStoneCompletionProvider(makeSessionManager(true));
-      const result = provider.provideCompletionItems(makeDocument('file:///test.tpz'));
+      const result = complete(provider, FILE, 's');
 
       const methodItems = result.filter((i) => i.kind === CompletionItemKind.Method);
       expect(methodItems).toHaveLength(0);
@@ -247,7 +325,7 @@ describe('GemStoneCompletionProvider', () => {
   });
 
   // A busy session would otherwise raise the Stop notice as the user types.
-  it('asks the stone quietly, for classes, inst vars and selectors', () => {
+  it('asks the stone quietly, for every name it offers', () => {
     const quietly: boolean[] = [];
     const record =
       <T>(answer: T) =>
@@ -256,14 +334,17 @@ describe('GemStoneCompletionProvider', () => {
         return answer;
       };
     mockGetAllClassNames.mockImplementation(record([]));
+    mockGetDictionaryNames.mockImplementation(record([]));
+    mockGetAllGlobalNames.mockImplementation(record([]));
     mockGetInstVarNames.mockImplementation(record([]));
     mockGetAllSelectors.mockImplementation(record([]));
+    mockGetSelectorsStartingWith.mockImplementation(record({ selectors: [], total: 0 }));
 
-    new GemStoneCompletionProvider(makeSessionManager(true)).provideCompletionItems(
-      makeDocument('gemstone://1/Globals/Array/instance/accessing/size'),
-    );
+    const provider = new GemStoneCompletionProvider(makeSessionManager(true));
+    complete(provider, METHOD, 'A');
+    complete(provider, METHOD, 's');
 
-    expect(quietly).toHaveLength(3);
+    expect(quietly).toHaveLength(6);
     expect(quietly.every(Boolean)).toBe(true);
   });
 
@@ -273,8 +354,8 @@ describe('GemStoneCompletionProvider', () => {
         { dictIndex: 1, dictName: 'Globals', className: 'Array' },
       ]);
       const provider = new GemStoneCompletionProvider(makeSessionManager(true));
-      provider.provideCompletionItems(makeDocument('file:///test.tpz'));
-      provider.provideCompletionItems(makeDocument('file:///test.tpz'));
+      complete(provider, FILE, 'A');
+      complete(provider, FILE, 'S');
 
       expect(mockGetAllClassNames).toHaveBeenCalledTimes(1);
     });
@@ -283,9 +364,8 @@ describe('GemStoneCompletionProvider', () => {
       mockGetInstVarNames.mockReturnValue(['x']);
       mockGetAllSelectors.mockReturnValue(['size']);
       const provider = new GemStoneCompletionProvider(makeSessionManager(true));
-      const doc = makeDocument('gemstone://1/Globals/Array/instance/accessing/size');
-      provider.provideCompletionItems(doc);
-      provider.provideCompletionItems(doc);
+      complete(provider, METHOD, 's');
+      complete(provider, METHOD, 'x');
 
       expect(mockGetInstVarNames).toHaveBeenCalledTimes(1);
       expect(mockGetAllSelectors).toHaveBeenCalledTimes(1);
@@ -296,9 +376,9 @@ describe('GemStoneCompletionProvider', () => {
         { dictIndex: 1, dictName: 'Globals', className: 'Array' },
       ]);
       const provider = new GemStoneCompletionProvider(makeSessionManager(true));
-      provider.provideCompletionItems(makeDocument('file:///test.tpz'));
+      complete(provider, FILE, 'A');
       provider.invalidateCache();
-      provider.provideCompletionItems(makeDocument('file:///test.tpz'));
+      complete(provider, FILE, 'A');
 
       expect(mockGetAllClassNames).toHaveBeenCalledTimes(2);
     });
@@ -310,12 +390,12 @@ describe('GemStoneCompletionProvider', () => {
         throw new Error('GCI error');
       });
       const provider = new GemStoneCompletionProvider(makeSessionManager(true));
-      const result = provider.provideCompletionItems(makeDocument('file:///test.tpz'));
+      const result = complete(provider, FILE, 'A');
 
       expect(result).toEqual([]);
     });
 
-    it('returns class names when getInstVarNames throws', () => {
+    it('still offers method names when the instance variables cannot be read', () => {
       mockGetAllClassNames.mockReturnValue([
         { dictIndex: 1, dictName: 'Globals', className: 'Array' },
       ]);
@@ -324,19 +404,15 @@ describe('GemStoneCompletionProvider', () => {
       });
       mockGetAllSelectors.mockReturnValue(['size']);
       const provider = new GemStoneCompletionProvider(makeSessionManager(true));
-      const result = provider.provideCompletionItems(
-        makeDocument('gemstone://1/Globals/Array/instance/accessing/size'),
-      );
+      const result = complete(provider, METHOD, 's');
 
-      const classItems = result.filter((i) => i.kind === CompletionItemKind.Class);
       const fieldItems = result.filter((i) => i.kind === CompletionItemKind.Field);
       const methodItems = result.filter((i) => i.kind === CompletionItemKind.Method);
-      expect(classItems).toHaveLength(1);
       expect(fieldItems).toHaveLength(0);
       expect(methodItems).toHaveLength(1);
     });
 
-    it('returns class names when getAllSelectors throws', () => {
+    it("still offers instance variables when the class's methods cannot be read", () => {
       mockGetAllClassNames.mockReturnValue([
         { dictIndex: 1, dictName: 'Globals', className: 'Array' },
       ]);
@@ -345,14 +421,10 @@ describe('GemStoneCompletionProvider', () => {
         throw new Error('GCI error');
       });
       const provider = new GemStoneCompletionProvider(makeSessionManager(true));
-      const result = provider.provideCompletionItems(
-        makeDocument('gemstone://1/Globals/Array/instance/accessing/size'),
-      );
+      const result = complete(provider, METHOD, 'x');
 
-      const classItems = result.filter((i) => i.kind === CompletionItemKind.Class);
       const fieldItems = result.filter((i) => i.kind === CompletionItemKind.Field);
       const methodItems = result.filter((i) => i.kind === CompletionItemKind.Method);
-      expect(classItems).toHaveLength(1);
       expect(fieldItems).toHaveLength(1);
       expect(methodItems).toHaveLength(0);
     });
@@ -363,9 +435,7 @@ describe('GemStoneCompletionProvider', () => {
       mockGetAllClassNames.mockReturnValue([]);
       mockGetInstVarNames.mockReturnValue(['x']);
       const provider = new GemStoneCompletionProvider(makeSessionManager(true));
-      provider.provideCompletionItems(
-        makeDocument('gemstone://1/Globals/MyClass/instance/accessing/foo'),
-      );
+      complete(provider, 'gemstone://1/Globals/MyClass/instance/accessing/foo', 'x');
 
       expect(mockGetInstVarNames).toHaveBeenCalledWith(expect.anything(), 'MyClass');
     });
@@ -374,9 +444,7 @@ describe('GemStoneCompletionProvider', () => {
       mockGetAllClassNames.mockReturnValue([]);
       mockGetInstVarNames.mockReturnValue([]);
       const provider = new GemStoneCompletionProvider(makeSessionManager(true));
-      provider.provideCompletionItems(
-        makeDocument('gemstone://1/My%20Dict/My%20Class/instance/cat/sel'),
-      );
+      complete(provider, 'gemstone://1/My%20Dict/My%20Class/instance/cat/sel', 'x');
 
       expect(mockGetInstVarNames).toHaveBeenCalledWith(expect.anything(), 'My Class');
     });
@@ -385,7 +453,7 @@ describe('GemStoneCompletionProvider', () => {
       mockGetAllClassNames.mockReturnValue([]);
       mockGetInstVarNames.mockReturnValue(['x']);
       const provider = new GemStoneCompletionProvider(makeSessionManager(true));
-      provider.provideCompletionItems(makeDocument('gemstone://1/Globals/Array/definition'));
+      complete(provider, 'gemstone://1/Globals/Array/definition', 'x');
 
       // Should still extract "Array" as class name
       expect(mockGetInstVarNames).toHaveBeenCalledWith(expect.anything(), 'Array');
@@ -393,7 +461,7 @@ describe('GemStoneCompletionProvider', () => {
   });
 });
 
-// The three caches are only correct while the image they were read from is, and the
+// The caches are only correct while the image they were read from is, and the
 // stone announces nothing. invalidateCache had exactly one caller in the whole client
 // — the palette-only "Refresh Browser" command, named after a browser Jasper no longer
 // uses — so nothing an Explorer surface could reach ever cleared them: compile a new
@@ -403,13 +471,13 @@ describe('when the cached answers stop being true', () => {
   // These describes sit outside the file's main one, so its mock reset does not reach
   // them: without this, query calls accumulate across tests and the counts below are
   // whatever ran before them.
-  beforeEach(() => {
-    mockGetAllClassNames.mockReset().mockReturnValue([]);
-    mockGetInstVarNames.mockReset().mockReturnValue([]);
-    mockGetAllSelectors.mockReset().mockReturnValue([]);
-  });
+  beforeEach(resetQueries);
 
-  const doc = () => makeDocument('gemstone://1/Globals/Array/instance/accessing/size');
+  // A capital word asks for the names, a lowercase one for the methods.
+  const ask = (provider: GemStoneCompletionProvider) => {
+    complete(provider, METHOD, 'A');
+    complete(provider, METHOD, 's');
+  };
 
   function primed(selectedId = 1) {
     const sessions = makeSessions(true, selectedId);
@@ -419,12 +487,12 @@ describe('when the cached answers stop being true', () => {
     mockGetAllClassNames.mockReturnValue([
       { className: 'Array', dictName: 'Globals', dictIndex: 1 },
     ]);
-    provider.provideCompletionItems(doc());
+    ask(provider);
     // Everything is cached now, so a second request must not reach the stone at all.
     mockGetAllSelectors.mockClear();
     mockGetInstVarNames.mockClear();
     mockGetAllClassNames.mockClear();
-    provider.provideCompletionItems(doc());
+    ask(provider);
     expect(mockGetAllSelectors).not.toHaveBeenCalled();
     expect(mockGetAllClassNames).not.toHaveBeenCalled();
     return { provider, sessions };
@@ -434,24 +502,24 @@ describe('when the cached answers stop being true', () => {
     primed();
   });
 
-  it('refetches one class after a compile, without dropping the class list', () => {
+  it('refetches one class after a compile, without dropping the name list', () => {
     const { provider } = primed();
 
     provider.invalidateForCompiledUri(Uri.parse('gemstone://1/Globals/Array/instance/x/y'));
-    provider.provideCompletionItems(doc());
+    ask(provider);
 
     // The compiled class is re-read…
     expect(mockGetAllSelectors).toHaveBeenCalledTimes(1);
     expect(mockGetInstVarNames).toHaveBeenCalledTimes(1);
-    // …and the image-wide class list, much the most expensive of the three, is not.
+    // …and the image-wide name list, much the most expensive to refetch, is not.
     expect(mockGetAllClassNames).not.toHaveBeenCalled();
   });
 
-  it('also drops the class list when a class DEFINITION was compiled', () => {
+  it('also drops the name list when a class DEFINITION was compiled', () => {
     const { provider } = primed();
 
     provider.invalidateForCompiledUri(Uri.parse('gemstone://1/Globals/Array/definition'), true);
-    provider.provideCompletionItems(doc());
+    ask(provider);
 
     // A definition compile can introduce a name the list has never seen.
     expect(mockGetAllClassNames).toHaveBeenCalledTimes(1);
@@ -465,7 +533,7 @@ describe('when the cached answers stop being true', () => {
     const { provider } = primed(2);
 
     provider.invalidateForCompiledUri(Uri.parse('gemstone://1/Globals/Array/instance/x/y'));
-    provider.provideCompletionItems(doc());
+    ask(provider);
 
     // Session 2's Array was never stale, so it is still served from the cache.
     expect(mockGetAllSelectors).not.toHaveBeenCalled();
@@ -476,7 +544,7 @@ describe('when the cached answers stop being true', () => {
     const { provider } = primed();
 
     provider.invalidateForCompiledUri(Uri.parse('gemstone://1/Globals/Other/instance/x/y'));
-    provider.provideCompletionItems(doc());
+    ask(provider);
 
     expect(mockGetAllSelectors).not.toHaveBeenCalled();
   });
@@ -485,7 +553,7 @@ describe('when the cached answers stop being true', () => {
     const { provider, sessions } = primed();
 
     sessions.fireSelectionChanged();
-    provider.provideCompletionItems(doc());
+    ask(provider);
 
     expect(mockGetAllClassNames).toHaveBeenCalledTimes(1);
     expect(mockGetAllSelectors).toHaveBeenCalledTimes(1);
@@ -497,7 +565,7 @@ describe('when the cached answers stop being true', () => {
     const { provider, sessions } = primed();
 
     sessions.fireSessionRemoved();
-    provider.provideCompletionItems(doc());
+    ask(provider);
 
     expect(mockGetAllClassNames).toHaveBeenCalledTimes(1);
     expect(mockGetAllSelectors).toHaveBeenCalledTimes(1);
@@ -513,11 +581,7 @@ describe('warming a class ahead of the first request', () => {
   // These describes sit outside the file's main one, so its mock reset does not reach
   // them: without this, query calls accumulate across tests and the counts below are
   // whatever ran before them.
-  beforeEach(() => {
-    mockGetAllClassNames.mockReset().mockReturnValue([]);
-    mockGetInstVarNames.mockReset().mockReturnValue([]);
-    mockGetAllSelectors.mockReset().mockReturnValue([]);
-  });
+  beforeEach(resetQueries);
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -571,7 +635,7 @@ describe('warming a class ahead of the first request', () => {
     provider.primeClass(1, 'Array');
     vi.runAllTimers();
     mockGetAllSelectors.mockClear();
-    provider.provideCompletionItems(makeDocument('gemstone://1/Globals/Array/instance/a/size'));
+    complete(provider, 'gemstone://1/Globals/Array/instance/a/size', 's');
 
     expect(mockGetAllSelectors).not.toHaveBeenCalled();
   });
@@ -615,11 +679,12 @@ describe('with autocomplete turned off in settings', () => {
   const METHOD_URI = 'gemstone://1/Globals/Array/instance/accessing/size';
 
   beforeEach(() => {
-    mockGetAllClassNames
-      .mockReset()
-      .mockReturnValue([{ dictIndex: 1, dictName: 'Globals', className: 'Array' }]);
-    mockGetInstVarNames.mockReset().mockReturnValue(['tally']);
-    mockGetAllSelectors.mockReset().mockReturnValue(['size']);
+    resetQueries();
+    mockGetAllClassNames.mockReturnValue([
+      { dictIndex: 1, dictName: 'Globals', className: 'Array' },
+    ]);
+    mockGetInstVarNames.mockReturnValue(['tally']);
+    mockGetAllSelectors.mockReturnValue(['size']);
     __setConfig('gemstone', 'autoCompletion.enabled', false);
     vi.useFakeTimers();
   });
@@ -631,8 +696,11 @@ describe('with autocomplete turned off in settings', () => {
   it('offers no suggestions and asks the stone nothing', () => {
     const provider = new GemStoneCompletionProvider(makeSessionManager(true));
 
-    expect(provider.provideCompletionItems(makeDocument(METHOD_URI))).toEqual([]);
+    expect(complete(provider, METHOD_URI, '')).toEqual([]);
+    expect(complete(provider, METHOD_URI, 'A')).toEqual([]);
+    expect(complete(provider, METHOD_URI, 'si')).toEqual([]);
     expect(mockGetAllClassNames).not.toHaveBeenCalled();
+    expect(mockGetSelectorsStartingWith).not.toHaveBeenCalled();
     expect(mockGetInstVarNames).not.toHaveBeenCalled();
     expect(mockGetAllSelectors).not.toHaveBeenCalled();
   });
@@ -661,11 +729,200 @@ describe('with autocomplete turned off in settings', () => {
 
   it('offers suggestions again as soon as the setting is turned back on', () => {
     const provider = new GemStoneCompletionProvider(makeSessionManager(true));
-    expect(provider.provideCompletionItems(makeDocument(METHOD_URI))).toEqual([]);
+    expect(complete(provider, METHOD_URI, 'A')).toEqual([]);
 
     __setConfig('gemstone', 'autoCompletion.enabled', true);
-    const labels = provider.provideCompletionItems(makeDocument(METHOD_URI)).map((i) => i.label);
 
-    expect(labels).toEqual(expect.arrayContaining(['Array', 'tally', 'size']));
+    expect(complete(provider, METHOD_URI, 'A').map((i) => i.label)).toContain('Array');
+    expect(complete(provider, METHOD_URI, 's').map((i) => i.label)).toContain('size');
+  });
+});
+
+describe('what a word offers, by its first letter', () => {
+  beforeEach(resetQueries);
+
+  const WORKSPACE = 'untitled:Workspace';
+  const labels = (items: vscode.CompletionItem[]) => items.map((i) => i.label);
+
+  function withNames() {
+    mockGetAllClassNames.mockReturnValue([
+      { dictIndex: 1, dictName: 'Globals', className: 'DemoCompany' },
+      { dictIndex: 1, dictName: 'Globals', className: 'UserProfile' },
+    ]);
+    mockGetDictionaryNames.mockReturnValue(['UserGlobals', 'Globals']);
+    mockGetAllGlobalNames.mockReturnValue([
+      { dictIndex: 1, dictName: 'UserGlobals', name: 'UserGlobals', className: 'SymbolDictionary' },
+      { dictIndex: 1, dictName: 'Globals', name: 'Transcript', className: 'TranscriptStream' },
+    ]);
+    return new GemStoneCompletionProvider(makeSessionManager(true));
+  }
+
+  it('offers classes, symbol-list dictionaries and other globals for a capital, each once', () => {
+    const items = complete(withNames(), WORKSPACE, '');
+
+    expect(labels(items)).toEqual([
+      'DemoCompany',
+      'UserProfile',
+      'UserGlobals',
+      'Globals',
+      'Transcript',
+    ]);
+    const kind = (label: string) => items.find((i) => i.label === label)?.kind;
+    expect(kind('UserProfile')).toBe(CompletionItemKind.Class);
+    expect(kind('UserGlobals')).toBe(CompletionItemKind.Module);
+    expect(kind('Transcript')).toBe(CompletionItemKind.Variable);
+    expect(items.find((i) => i.label === 'Transcript')?.detail).toBe('Globals');
+  });
+
+  it('offers only names that start with the word, letter for letter', () => {
+    const provider = withNames();
+
+    expect(labels(complete(provider, WORKSPACE, 'User'))).toEqual(['UserProfile', 'UserGlobals']);
+    expect(labels(complete(provider, WORKSPACE, 'Glo'))).toEqual(['Globals']);
+    expect(labels(complete(provider, WORKSPACE, 'Pro'))).toEqual([]);
+    expect(labels(complete(provider, WORKSPACE, 'user'))).toEqual([]);
+  });
+
+  it('offers no method names for a capital', () => {
+    complete(withNames(), WORKSPACE, 'User');
+
+    expect(mockGetSelectorsStartingWith).not.toHaveBeenCalled();
+  });
+
+  it('offers method names, and no globals, for a lowercase word', () => {
+    mockGetSelectorsStartingWith.mockReturnValue({ selectors: ['allInstances'], total: 1 });
+
+    const items = complete(withNames(), WORKSPACE, 'x allInst');
+
+    expect(labels(items)).toEqual(['allInstances']);
+    expect(mockGetSelectorsStartingWith).toHaveBeenCalledWith(
+      expect.anything(),
+      'allInst',
+      SELECTOR_PREFIX_LIMIT,
+    );
+  });
+
+  it("offers a class's class-side methods after its name", () => {
+    mockGetAllSelectors.mockReturnValue(['allInstances', 'fastAllInstances', 'new']);
+
+    const items = complete(withNames(), WORKSPACE, 'DemoCompany allInst');
+
+    expect(labels(items)).toEqual(['allInstances']);
+    expect(mockGetAllSelectors).toHaveBeenCalledWith(expect.anything(), 'DemoCompany class');
+    expect(mockGetSelectorsStartingWith).not.toHaveBeenCalled();
+  });
+
+  it('offers method names from the whole image after a global or a number', () => {
+    const provider = withNames();
+    complete(provider, WORKSPACE, 'Transcript sho');
+    complete(provider, WORKSPACE, '3 print');
+
+    expect(mockGetSelectorsStartingWith.mock.calls.map(([, prefix]) => prefix)).toEqual([
+      'sho',
+      'print',
+    ]);
+    expect(mockGetAllSelectors).not.toHaveBeenCalled();
+  });
+
+  it("draws each kind of name with the icon the Symbol Guide's Objects section gives it", () => {
+    const ICON_OF_KIND: Record<number, string> = {
+      [CompletionItemKind.Class]: 'symbol-class',
+      // VS Code draws the Module kind as the same `{}` as symbol-namespace.
+      [CompletionItemKind.Module]: 'symbol-namespace',
+      [CompletionItemKind.Variable]: 'symbol-variable',
+      [CompletionItemKind.Method]: 'symbol-method',
+      [CompletionItemKind.Field]: 'symbol-field',
+    };
+    mockGetInstVarNames.mockReturnValue(['size']);
+    mockGetSelectorsStartingWith.mockReturnValue({ selectors: ['sqrt'], total: 1 });
+    const provider = withNames();
+    const kinds = new Set(
+      [...complete(provider, WORKSPACE, ''), ...complete(provider, METHOD, 's')].map((i) => i.kind),
+    );
+
+    const listed = symbolArea('objects').entries.map((e) => e.icon);
+    expect(kinds.size).toBe(5);
+    for (const k of kinds) expect(listed, String(k)).toContain(ICON_OF_KIND[k!]);
+  });
+
+  it('is asked again on every keystroke, so VS Code never narrows a list by its own rules', () => {
+    const provider = withNames();
+
+    expect(completionList(provider, WORKSPACE, '').isIncomplete).toBe(true);
+    expect(completionList(provider, WORKSPACE, 'User').isIncomplete).toBe(true);
+    expect(completionList(provider, WORKSPACE, 'DemoCompany new').isIncomplete).toBe(true);
+    expect(completionList(provider, WORKSPACE, 'al').isIncomplete).toBe(true);
+  });
+
+  it('asks the stone again for a longer word when the answer for a shorter one was cut off', () => {
+    const provider = withNames();
+    mockGetSelectorsStartingWith.mockReturnValueOnce({ selectors: ['at:'], total: 5000 });
+    complete(provider, WORKSPACE, 'a');
+
+    mockGetSelectorsStartingWith.mockReturnValueOnce({ selectors: ['allInstances'], total: 1 });
+    expect(labels(complete(provider, WORKSPACE, 'al'))).toEqual(['allInstances']);
+    expect(mockGetSelectorsStartingWith).toHaveBeenCalledTimes(2);
+  });
+
+  it('answers a longer word from a whole answer for a shorter one, without asking the stone', () => {
+    const provider = withNames();
+    mockGetSelectorsStartingWith.mockReturnValue({
+      selectors: ['allInstances', 'alsoThis'],
+      total: 2,
+    });
+    complete(provider, WORKSPACE, 'al');
+
+    const items = complete(provider, WORKSPACE, 'all');
+
+    expect(labels(items)).toEqual(['allInstances']);
+    expect(mockGetSelectorsStartingWith).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers the names when nothing is typed, and asks again once a letter is', () => {
+    const list = completionList(withNames(), WORKSPACE, '');
+
+    expect(labels(list.items)).toContain('UserGlobals');
+    expect(list.isIncomplete).toBe(true);
+  });
+
+  it("lists a method's own class first in a method editor, and each name once", () => {
+    mockGetInstVarNames.mockReturnValue(['size']);
+    mockGetAllSelectors.mockReturnValue(['sort']);
+    mockGetSelectorsStartingWith.mockReturnValue({ selectors: ['size', 'sort', 'sqrt'], total: 3 });
+
+    const items = complete(withNames(), METHOD, 's');
+
+    expect(labels(items)).toEqual(['size', 'sort', 'sqrt']);
+    expect(items.map((i) => i.sortText)).toEqual(['0size', '0sort', '1sqrt']);
+  });
+
+  it('asks the stone again for method names after a method is compiled', () => {
+    const provider = withNames();
+    complete(provider, WORKSPACE, 'al');
+
+    provider.invalidateForCompiledUri(Uri.parse('gemstone://1/Globals/Array/instance/x/y'));
+    complete(provider, WORKSPACE, 'al');
+
+    expect(mockGetSelectorsStartingWith).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads the names again after a commit or abort', () => {
+    const provider = withNames();
+    complete(provider, WORKSPACE, 'U');
+
+    provider.invalidateNames();
+    complete(provider, WORKSPACE, 'U');
+
+    expect(mockGetAllGlobalNames).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not keep an answer the stone refused', () => {
+    const provider = withNames();
+    mockGetAllGlobalNames.mockImplementationOnce(() => {
+      throw new Error('busy');
+    });
+    expect(complete(provider, WORKSPACE, 'T')).toEqual([]);
+
+    expect(labels(complete(provider, WORKSPACE, 'T'))).toContain('Transcript');
   });
 });

@@ -283,6 +283,8 @@ import {
   GrailStubReflection,
 } from './queries/grailStubReflection';
 import { getAllSelectors as sharedGetAllSelectors } from './queries/getAllSelectors';
+import { getSelectorsStartingWith as sharedGetSelectorsStartingWith } from './queries/getSelectorsStartingWith';
+import { getAllGlobalNames as sharedGetAllGlobalNames } from './queries/getAllGlobalNames';
 import { getMethodList as sharedGetMethodList } from './queries/getMethodList';
 import { getSourceOffsets as sharedGetSourceOffsets } from './queries/getSourceOffsets';
 import { getStepPointSelectorRanges as sharedGetStepPointSelectorRanges } from './debugger/queries/getStepPointSelectorRanges';
@@ -2639,6 +2641,14 @@ export function getGrailStubReflection(
 
 export function getAllSelectors(session: ActiveSession, className: string): string[] {
   return sharedGetAllSelectors(defaultQueryExecutorUsing(session), className);
+}
+
+export function getSelectorsStartingWith(session: ActiveSession, prefix: string, limit: number) {
+  return sharedGetSelectorsStartingWith(defaultQueryExecutorUsing(session), prefix, limit);
+}
+
+export function getAllGlobalNames(session: ActiveSession) {
+  return sharedGetAllGlobalNames(defaultQueryExecutorUsing(session));
 }
 
 export function getMethodList(session: ActiveSession, className: string) {

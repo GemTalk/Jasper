@@ -1034,8 +1034,16 @@ export class CompletionItem {
   ) {}
 }
 
+export class CompletionList {
+  constructor(
+    public items: CompletionItem[] = [],
+    public isIncomplete = false,
+  ) {}
+}
+
 export const CompletionItemKind = {
   Method: 1,
+  Module: 8,
   Field: 4,
   Variable: 5,
   Class: 6,

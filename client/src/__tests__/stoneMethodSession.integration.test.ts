@@ -75,8 +75,14 @@ describe('a method editor whose session is not the active one (integration)', ()
     const { manager, active, other } = activeAndOther();
     const provider = new GemStoneCompletionProvider(manager);
     onTestFinished(() => provider.dispose());
+    // The class name typed into the method, with the cursor after it.
     const labels = (doc: vscode.TextDocument) =>
-      provider.provideCompletionItems(doc).map((item) => item.label);
+      provider
+        .provideCompletionItems(
+          { ...doc, lineAt: () => ({ text: CLS }) } as unknown as vscode.TextDocument,
+          new Position(0, CLS.length) as unknown as vscode.Position,
+        )
+        .items.map((item) => item.label);
 
     expect(labels(methodOf(other, CLS, 'callsIt'))).toContain(CLS);
     expect(labels(methodOf(active, 'Object', 'printString'))).not.toContain(CLS);
