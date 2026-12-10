@@ -138,7 +138,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   __resetConfig();
   resetUndoStacks();
-  window.tabGroups.all = [];
   canClassBeWritten.mockReturnValue(true);
   deleteMethod.mockReturnValue('Deleted: Array >> at:');
   sendersOf.mockReturnValue([]);

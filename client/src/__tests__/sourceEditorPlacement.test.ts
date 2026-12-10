@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 import { SourceEditorPlacement } from '../sourceEditorPlacement';
 import { Uri, TabInputText, TabInputTextDiff, window } from '../__mocks__/vscode';
@@ -21,10 +21,6 @@ function setGroups(
 }
 
 describe('SourceEditorPlacement', () => {
-  beforeEach(() => {
-    window.tabGroups.all = [];
-  });
-
   describe('homeColumn', () => {
     it('creates a home region the first time, before it has opened anything', async () => {
       const createHome = vi.fn(async () => 7);

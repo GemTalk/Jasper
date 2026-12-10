@@ -1775,7 +1775,6 @@ describe('GemStoneFileSystemProvider', () => {
       await new Promise((resolve) => setImmediate(resolve));
 
       expect(window.tabGroups.close).toHaveBeenCalledWith([clean]);
-      window.tabGroups.all = [];
     });
 
     // VS Code shows this inside "Failed to save …": it must say what to do.
@@ -2387,7 +2386,6 @@ describe('closeGemstoneTabsForSession', () => {
     await closeGemstoneTabsForSession(1);
 
     expect(window.tabGroups.close).toHaveBeenCalledWith([s1def, s1method, s1diff]);
-    window.tabGroups.all = [];
   });
 
   // Closing a dirty tab asks to save it, and the session behind it has gone.
@@ -2403,7 +2401,6 @@ describe('closeGemstoneTabsForSession', () => {
     await closeGemstoneTabsForSession(1, { keepUnsaved: true });
 
     expect(window.tabGroups.close).toHaveBeenCalledWith([clean]);
-    window.tabGroups.all = [];
   });
 
   it('does nothing when no gemstone tab belongs to the session', async () => {
@@ -2415,7 +2412,6 @@ describe('closeGemstoneTabsForSession', () => {
     await closeGemstoneTabsForSession(1);
 
     expect(window.tabGroups.close).not.toHaveBeenCalled();
-    window.tabGroups.all = [];
   });
 });
 
@@ -2432,7 +2428,6 @@ describe('installStaleGemstoneTabReaper', () => {
     installStaleGemstoneTabReaper(noSessions);
 
     expect(window.tabGroups.close).toHaveBeenCalledWith([staleMethod]);
-    window.tabGroups.all = [];
   });
 
   // Its session is gone, so VS Code's "save?" could only fail; the text is the
@@ -2453,7 +2448,6 @@ describe('installStaleGemstoneTabReaper', () => {
     installStaleGemstoneTabReaper(noSessions);
 
     expect(window.tabGroups.close).toHaveBeenCalledWith([clean]);
-    window.tabGroups.all = [];
   });
 
   // Restored after a reload, it names a session of the window before; a login here
@@ -2473,7 +2467,6 @@ describe('installStaleGemstoneTabReaper', () => {
     installStaleGemstoneTabReaper(noSessions);
 
     expect(window.tabGroups.close).toHaveBeenCalledWith([restored]);
-    window.tabGroups.all = [];
   });
 
   // Its save left it looking saved, but the stone still has the old source.
@@ -2495,7 +2488,6 @@ describe('installStaleGemstoneTabReaper', () => {
     removedCb();
 
     expect(window.tabGroups.close).toHaveBeenCalledWith([stale]);
-    window.tabGroups.all = [];
   });
 
   it('leaves gemstone tabs whose session is live', () => {
@@ -2510,7 +2502,6 @@ describe('installStaleGemstoneTabReaper', () => {
     installStaleGemstoneTabReaper(mgr);
 
     expect(window.tabGroups.close).not.toHaveBeenCalled();
-    window.tabGroups.all = [];
   });
 
   it('does not throw with a stale tab present when no session manager is available', () => {
@@ -2525,7 +2516,6 @@ describe('installStaleGemstoneTabReaper', () => {
     ).not.toThrow();
 
     expect(window.tabGroups.close).toHaveBeenCalledWith([staleTab]);
-    window.tabGroups.all = [];
   });
 
   it('watches for tabs appearing after activation (wins the restore race)', () => {
@@ -2565,7 +2555,6 @@ describe('installStaleGemstoneTabReaper', () => {
     vi.mocked(window.tabGroups.close).mockClear();
     sessionCb();
     expect(window.tabGroups.close).toHaveBeenCalledWith([stale]);
-    window.tabGroups.all = [];
   });
 });
 
@@ -2843,16 +2832,12 @@ describe('listOpenGemstoneTabs', () => {
     window.tabGroups.all = [{ tabs: [tab] }];
 
     expect(listOpenGemstoneTabs()).toEqual([{ tab, uri }]);
-
-    window.tabGroups.all = [];
   });
 
   it('ignores editors that are not gemstone documents', () => {
     window.tabGroups.all = [{ tabs: [{ input: new TabInputText(Uri.parse('file:///tmp/x.st')) }] }];
 
     expect(listOpenGemstoneTabs()).toEqual([]);
-
-    window.tabGroups.all = [];
   });
 
   it('excludes the override-diff comparison, which is a diff tab not a source editor', () => {
@@ -2861,8 +2846,6 @@ describe('listOpenGemstoneTabs', () => {
     window.tabGroups.all = [{ tabs: [{ input: new TabInputTextDiff(baseUri, overUri) }] }];
 
     expect(listOpenGemstoneTabs()).toEqual([]);
-
-    window.tabGroups.all = [];
   });
 });
 

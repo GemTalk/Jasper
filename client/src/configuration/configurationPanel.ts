@@ -843,7 +843,7 @@ details[open] > summary .section-twist { transform: rotate(90deg); }
 .config-info { font: inherit; font-size: 0.92rem; line-height: 1; background: none; border: 0; padding: 0; color: var(--vscode-descriptionForeground, #9d9d9d); cursor: pointer; margin-left: 5px; vertical-align: -1px; opacity: .6; }
 .config-item:hover .config-info, .config-info:hover { opacity: 1; }
 .config-info:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; opacity: 1; }
-/* The ⓘ tooltip pinned on screen after a click, so a long description can be
+/* The info tooltip pinned on screen after a click, so a long description can be
    read without holding the pointer still. Positioned in the viewport by script. */
 .config-info-pop {
   position: fixed; z-index: 40; max-width: 340px; white-space: pre-line;

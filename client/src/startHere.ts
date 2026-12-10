@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { SYMBOLS } from './symbolGuide/symbolGuide';
 
 // A first-time user who just connected lands in the raw kernel with no signpost to
 // the basics — browse a class, open a workspace, search (issue #468). This
@@ -92,12 +93,12 @@ export class StartHereStatusBar {
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 90);
-    this.item.text = '$(mortar-board) GemStone - Start Here';
+    this.item.text = `$(${SYMBOLS.startHere.icon}) GemStone - Start Here`;
     // Purple foreground to stand out from the neutral status bar. `charts.purple` is
     // a theme-defined color, so it stays a sensible purple in light and dark themes
     // rather than a fixed hex that reads wrong in one of them. (Only the status-bar
     // background is restricted to warning/error; the foreground color is free.)
-    this.item.color = new vscode.ThemeColor('charts.purple');
+    this.item.color = new vscode.ThemeColor(SYMBOLS.startHere.color);
     this.item.tooltip =
       'New to Jasper? Browse a GemStone class, search your code, open a workspace, or take the tour.';
     this.item.command = START_HERE_STATUS_COMMAND;

@@ -7,6 +7,7 @@
  * then call openMethodVersionDiff from the panel's diff handler.
  */
 import * as vscode from 'vscode';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 const SCHEME = 'gemstone-method-history';
 
@@ -56,7 +57,7 @@ export async function openMethodVersionDiff(
     'vscode.diff',
     left,
     right,
-    `${methodLabel}: ${versionLabel} ⇄ current`,
+    `${methodLabel}: ${versionLabel} ${SYMBOLS.compareWithCurrent.glyph} current`,
     { preview: true },
   );
 }

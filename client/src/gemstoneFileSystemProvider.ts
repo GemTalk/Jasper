@@ -27,13 +27,14 @@ import { beginClassCategoryEdit } from './undo/recordClassCategoryEdit';
 import { beginClassCommentEdit } from './undo/recordClassComment';
 import { MethodSlot, slotLabel, UndoEntry } from './undo/undoTypes';
 import { collectClaimedSave, isCollecting } from './undo/undoStack';
+import { SYMBOLS } from './symbolGuide/symbolGuide';
 
 // A binary selector can contain '/', but a slash in a URI path segment (raw or
 // %2F-encoded) is collapsed by VS Code's path normalization, losing the
 // selector. Callers escape slashes to this sentinel — which is not a path
 // separator and never appears in a Smalltalk selector — for transport in the
 // path; parseUri reverses it.
-const SELECTOR_SLASH = '⁄'; // FRACTION SLASH
+const SELECTOR_SLASH = SYMBOLS.slashInTabTitle.glyph; // FRACTION SLASH
 export function escapeSelectorSlashes(selector: string): string {
   return selector.split('/').join(SELECTOR_SLASH);
 }

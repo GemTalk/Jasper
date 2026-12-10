@@ -29,7 +29,7 @@
  *                        `evaluate` with a column and an oop, the debugger `evalInFrame` with a
  *                        stack level; neither shape belongs here.
  *   • `syncText(text)` — the box's value was just set from here. The Inspector mirrors it on the
- *                        column it redraws from; both use it to show the ✕ only when there is
+ *                        column it redraws from; both use it to show the × only when there is
  *                        something to clear.
  *   • `showStatus(text)` / `restStatus()` — say something that is NOT a result, then go back to
  *                        rest. Both panes BORROW a surface for this, because neither has a spare

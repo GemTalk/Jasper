@@ -51,6 +51,7 @@ import { EditResult, SlotKind, SlotRef } from './queries/inspectorEditQueries';
 import { openLiveFilterBox, LiveFilterBox } from '../liveFilterBox';
 import { filterRegExp } from '../explorerFilter';
 import { SessionPanelRegistry } from '../sessionPanelRegistry';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 // All three webview scripts are read at runtime and injected as <script> tags —
 // they are NOT compiled into the bundle (see webviewAssets.ts, and the `!` lines
@@ -1695,10 +1696,10 @@ export class BasicInspector {
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
     .method-item::before {
-      content: '\\25B8'; display: inline-block; width: 12px;
+      content: '${SYMBOLS.collapsed.glyph}'; display: inline-block; width: 12px;
       color: var(--vscode-descriptionForeground); font-size: 0.85em;
     }
-    .method-item.open::before { content: '\\25BE'; }
+    .method-item.open::before { content: '${SYMBOLS.expanded.glyph}'; }
     .method-item:hover { background: var(--vscode-list-hoverBackground); color: var(--vscode-textLink-foreground); }
     .method-item.open { background: var(--vscode-list-inactiveSelectionBackground); }
     .method-source-box {

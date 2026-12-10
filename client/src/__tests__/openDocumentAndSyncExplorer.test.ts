@@ -40,7 +40,6 @@ const window = vscode.window as { activeTextEditor: unknown };
 
 beforeEach(() => {
   vi.clearAllMocks();
-  window.activeTextEditor = undefined;
   // As VS Code does: the document comes back under its new language.
   vi.mocked(vscode.languages.setTextDocumentLanguage).mockImplementation(
     async (doc: vscode.TextDocument, languageId: string) => ({ ...doc, languageId }),

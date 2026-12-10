@@ -11,6 +11,7 @@
  * Kept free of any `vscode` dependency so it unit-tests directly.
  */
 import { IvarChange, IvarOutOfScope, ivarChangeLabel } from './instVarStructurePreview';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 function escapeHtml(s: string): string {
   return s
@@ -46,7 +47,7 @@ function renderCard(change: IvarChange): string {
   <div class="change-head">
     ${cb}
     <span class="label">${label}</span>
-    <button class="toggle" title="Show/hide diff" aria-expanded="false">▸</button>
+    <button class="toggle" title="Show/hide diff" aria-expanded="false">${SYMBOLS.collapsed.glyph}</button>
   </div>
   ${body}
 </li>`;
@@ -59,12 +60,12 @@ export function renderIvarCards(changes: IvarChange[]): string {
 
 function renderBanner(oos: IvarOutOfScope): string {
   if (!oos.decline) return '';
-  return `<div class="oos">⛔ ${escapeHtml(oos.decline)}</div>`;
+  return `<div class="oos">${SYMBOLS.blocked.glyph} ${escapeHtml(oos.decline)}</div>`;
 }
 
 function renderNote(oos: IvarOutOfScope): string {
   if (!oos.note) return '';
-  return `<div class="note">ℹ️ ${escapeHtml(oos.note)}</div>`;
+  return `<div class="note">${SYMBOLS.information.glyph}️ ${escapeHtml(oos.note)}</div>`;
 }
 
 export interface IvarPanelHtmlOptions {

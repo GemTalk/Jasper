@@ -662,7 +662,8 @@ export function registerOmniSearch(
     OmniSearchPanel.onSessionSynced(sessionId);
   };
   // Quiet, since nobody asked for this reload. Its loads are synchronous and start before the
-  // hosts' first await, so `quietly` covers them.
+  // hosts' first await, so `quietly` covers them. On the Settings tab they wait for the next search on
+  // another tab instead, which is then the user asking, and not quiet.
   const loads = new RetryWhenFree(sessionManager, { retry: (id) => quietly(() => resync(id)) });
   refusedLoads = loads;
 
@@ -748,6 +749,10 @@ export function registerOmniSearch(
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('gemstone.omniSearch'))
         viewProvider.onConfigChanged((key) => e.affectsConfiguration(`gemstone.omniSearch.${key}`));
+      if (jasperSettings().some((s) => e.affectsConfiguration(s.key))) {
+        viewProvider.onSettingValueChanged();
+        OmniSearchPanel.onSettingValueChanged();
+      }
     }),
     vscode.window.registerWebviewViewProvider(OMNI_VIEW_ID, viewProvider, {
       webviewOptions: { retainContextWhenHidden: true },

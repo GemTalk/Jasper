@@ -32,6 +32,7 @@ import {
 import { HeldDisplay } from './heldDisplay';
 import { conversationMarkdown, LogMessage } from './conversationMarkdown';
 import type { ApprovalItem } from './assistantGuard';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 const assistantViewJs = readWebviewScript('assistantView.js', 'assistant');
 
@@ -581,7 +582,7 @@ export class AssistantPanel {
     <span class="spinner"></span><span id="workingLabel"></span><span id="workingTime" class="time"></span>
   </div>
   <label class="option"><input type="checkbox" id="guiUpdates" checked> Show results in Jasper (if possible)</label>
-  <div id="about" class="about" hidden><span>About:</span><span id="aboutLabel"></span><button type="button" id="aboutClear" title="Ask without it" aria-label="Ask without it">×</button></div>
+  <div id="about" class="about" hidden><span>About:</span><span id="aboutLabel"></span><button type="button" id="aboutClear" title="Ask without it" aria-label="Ask without it">${SYMBOLS.close.glyph}</button></div>
   <form id="composer" class="composer">
     <textarea id="input" rows="3" placeholder="Ask about your GemStone code or data, ask for new classes, or ask how long something takes. Enter sends, Shift+Enter for a new line, /help for more."></textarea>
     <div class="buttons">
@@ -653,9 +654,9 @@ code.mlink { color: var(--vscode-textLink-foreground); cursor: pointer; text-dec
 .tool summary { cursor: pointer; padding: .35rem .6rem; display: flex; gap: .5rem; align-items: baseline; }
 .tool summary .name { font-family: var(--vscode-editor-font-family); font-weight: 600; }
 .tool summary .args { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
-.tool summary .state::before { content: '…'; }
-.tool.done summary .state::before { content: '✓'; color: var(--ok); }
-.tool.failed summary .state::before { content: '✗'; color: var(--bad); }
+.tool summary .state::before { content: '${SYMBOLS.toolRunning.glyph}'; }
+.tool.done summary .state::before { content: '${SYMBOLS.toolDone.glyph}'; color: var(--ok); }
+.tool.failed summary .state::before { content: '${SYMBOLS.toolFailed.glyph}'; color: var(--bad); }
 .tool .body { padding: 0 .6rem .5rem; }
 .tool .label { color: var(--muted); font-size: .85em; margin-top: .4rem; }
 .tool pre { max-height: 24rem; overflow: auto; white-space: pre-wrap; margin: .25rem 0; }

@@ -8,6 +8,7 @@
  */
 import { RenameChange, changeLabel, isStructuralChange } from './renameInstVarPreview';
 import { lineDiff, DiffLine } from '../lineDiff';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 function escapeHtml(s: string): string {
   return s
@@ -53,7 +54,7 @@ export function renderPreviewCard(card: PreviewCard): string {
     : '';
   const diff = renderDiff(lineDiff(card.oldSource, card.newSource));
   const cb = card.done
-    ? '<span class="done-mark" title="applied" aria-label="applied">✓</span>'
+    ? `<span class="done-mark" title="applied" aria-label="applied">${SYMBOLS.done.glyph}</span>`
     : card.required
       ? `<input type="checkbox" class="sel" checked disabled title="required" aria-label="${label} (required)">`
       : `<input type="checkbox" class="sel"${card.unticked ? '' : ' checked'} aria-label="Include ${label}">`;
@@ -72,7 +73,7 @@ export function renderPreviewCard(card: PreviewCard): string {
         : `<span class="label">${label}</span>`
     }
     ${badge}${openDiff}
-    <button class="toggle" title="Show/hide diff" aria-expanded="false">▸</button>
+    <button class="toggle" title="Show/hide diff" aria-expanded="false">${SYMBOLS.collapsed.glyph}</button>
   </div>${note}
   <pre class="diff hidden">${diff}</pre>
 </li>`;

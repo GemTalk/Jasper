@@ -7,6 +7,7 @@ import { BreakpointManager } from './breakpointManager';
 import { loginLabel } from '../loginTypes';
 import { compareNames } from '../methodOrder';
 import { RuleParts, appendRuleMarkdown, rowDescription } from './breakpointRuleText';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 /**
  * The session heading, a class (or metaclass) heading under it, or one
@@ -193,7 +194,9 @@ export class BreakpointTreeProvider implements vscode.TreeDataProvider<Breakpoin
       const n = element.breakpoints.length;
       const disabled = element.breakpoints.filter((b) => b.disabled).length;
       item.description = disabled > 0 ? `${n} · ${disabled} disabled` : `${n}`;
-      item.iconPath = new vscode.ThemeIcon(element.className === '' ? 'terminal' : 'symbol-class');
+      item.iconPath = new vscode.ThemeIcon(
+        element.className === '' ? SYMBOLS.executedCodeBreakpoint.icon : 'symbol-class',
+      );
       item.contextValue = 'gemstoneBreakpointClass';
       return item;
     }
@@ -201,7 +204,7 @@ export class BreakpointTreeProvider implements vscode.TreeDataProvider<Breakpoin
     const bp = element.bp;
     const rule = this.breakpoints.ruleForStoneBreakpoint(bp);
     const item = new vscode.TreeItem(bp.selector === '' ? '(executed code)' : bp.selector);
-    item.description = `@ ${bp.stepPoint}${rowDescription(rule)}`;
+    item.description = `@${bp.stepPoint}${rowDescription(rule)}`;
     item.checkboxState = bp.disabled
       ? vscode.TreeItemCheckboxState.Unchecked
       : vscode.TreeItemCheckboxState.Checked;

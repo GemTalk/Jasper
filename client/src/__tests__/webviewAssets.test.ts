@@ -5,6 +5,7 @@ vi.mock('fs');
 import * as fs from 'fs';
 import * as path from 'path';
 import { readWebviewScript } from '../webviewAssets';
+import { webviewSymbolsPreamble } from '../symbolGuide/webviewSymbols';
 
 // The module under test lives one level up from this test file, so its
 // `__dirname` — the base of the lookup — is this directory's parent.
@@ -30,7 +31,16 @@ describe('reading a webview script from disk', () => {
     const script = readWebviewScript('panel.js', 'refactoring');
 
     expect(pathRead()).toBe(path.join(moduleDir, '..', 'src', 'refactoring', 'panel.js'));
-    expect(script).toBe('console.log("source");');
+    expect(script.endsWith('console.log("source");')).toBe(true);
+  });
+
+  it('gives the script the symbol list before its own code', () => {
+    scriptContents('console.log("source");');
+
+    const script = readWebviewScript('panel.js', 'refactoring');
+
+    expect(script.startsWith(webviewSymbolsPreamble())).toBe(true);
+    expect(webviewSymbolsPreamble()).toContain('"collapsed":"▸"');
   });
 
   it('reads the script as UTF-8 text rather than raw bytes', () => {

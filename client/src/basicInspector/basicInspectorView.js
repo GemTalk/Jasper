@@ -236,13 +236,17 @@
     root.innerHTML =
       '<div class="col-inner">' +
       '<div class="header">' +
-      '<button class="nav-btn nav-back" title="Back to the previously inspected object">&#8249;</button>' +
+      '<button class="nav-btn nav-back" title="Back to the previously inspected object">' +
+      JasperSymbols.back +
+      '</button>' +
       '<button class="nav-btn nav-fwd" title="Forward">&#8250;</button>' +
       '<span class="obj-class"></span>' +
       '<span class="obj-sep" style="display:none">&#8250;</span>' +
       '<span class="obj-label"></span>' +
       '<span class="header-oop"></span>' +
-      '<span class="col-close" title="Close">&#215;</span>' +
+      '<span class="col-close" title="Close">' +
+      JasperSymbols.close +
+      '</span>' +
       '</div>' +
       '<div class="tab-bar"></div>' +
       '<div class="content-pane"><div class="placeholder">Loading&#8230;</div></div>' +
@@ -526,7 +530,9 @@
       '">' +
       labelHead +
       (tab === 'slots'
-        ? '<span class="sort-mark">' + (slotSort === 'name' ? '\u25B4' : '\u2261') + '</span>'
+        ? '<span class="sort-mark">' +
+          (slotSort === 'name' ? JasperSymbols.sortAscending : JasperSymbols.declaredOrder) +
+          '</span>'
         : '') +
       '</th><th>Value</th><th class="cell-class">Class</th></tr></thead><tbody>';
 
@@ -566,7 +572,9 @@
               : tab === 'entries'
                 ? 'Remove the key you added'
                 : 'Remove the element you added') +
-            '">&#8634;</button> '
+            '">' +
+            JasperSymbols.revert +
+            '</button> '
           : '') +
         (filter ? showMatch(r.value, filter) : esc(r.value)) +
         '</td>' +
@@ -638,7 +646,8 @@
       ' loaded rows match.' +
       (partial ? ' Load more to search further.' : '') +
       ' <button class="revert-btn" data-clear-filter="1" title="Clear the filter">' +
-      '&#10005;</button></div>'
+      JasperSymbols.close +
+      '</button></div>'
     );
   }
 
@@ -1328,7 +1337,9 @@
           (item.isExpression ? '" data-copy-what="Expression' : '') +
           '" title="Copy this ' +
           (item.isExpression ? 'expression' : 'name') +
-          '">&#128203;</button>' +
+          '">' +
+          JasperSymbols.copy +
+          '</button>' +
           '</div>';
       }
     }
@@ -1357,7 +1368,9 @@
       // eval bar and the list filters already use.
       '<div class="eval-input-wrap">' +
       '<textarea class="eval-input" spellcheck="false"></textarea>' +
-      '<button class="clear-btn" data-eval-clear="1" tabindex="-1" title="Clear">&#10005;</button>' +
+      '<button class="clear-btn" data-eval-clear="1" tabindex="-1" title="Clear">' +
+      JasperSymbols.close +
+      '</button>' +
       '</div>' +
       '<div class="eval-out' +
       (col.evalOut && !col.evalOut.ok ? ' error' : '') +

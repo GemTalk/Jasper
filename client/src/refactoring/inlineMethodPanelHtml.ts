@@ -12,6 +12,7 @@
  */
 import { InlineChange, InlineOutOfScope, inlineChangeLabel } from './inlineMethodPreview';
 import { lineDiff, DiffLine } from '../lineDiff';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 function escapeHtml(s: string): string {
   return s
@@ -57,7 +58,7 @@ function renderCard(change: InlineChange, isCore: boolean): string {
     ${cb}
     <span class="label">${label}</span>
     ${badge}
-    <button class="toggle" title="Show/hide diff" aria-expanded="false">▸</button>
+    <button class="toggle" title="Show/hide diff" aria-expanded="false">${SYMBOLS.collapsed.glyph}</button>
   </div>
   <pre class="diff hidden">${diff}</pre>
 </li>`;
@@ -75,7 +76,7 @@ export function renderInlineCards(
 
 function renderBanner(oos: InlineOutOfScope): string {
   if (!oos.decline) return '';
-  return `<div class="oos">⛔ ${escapeHtml(oos.decline)}</div>`;
+  return `<div class="oos">${SYMBOLS.blocked.glyph} ${escapeHtml(oos.decline)}</div>`;
 }
 
 export interface InlinePanelHtmlOptions {

@@ -1354,7 +1354,7 @@ describe('DebuggerView.init — collapsible eval bar', () => {
     expect(document.activeElement).toBe(refs.evalInput);
   });
 
-  it('shows the ✕ only once there is something to clear', () => {
+  it('shows the × only once there is something to clear', () => {
     const { refs } = setup();
     expect(refs.evalbar!.classList.contains('has-text')).toBe(false);
 

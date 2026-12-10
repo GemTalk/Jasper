@@ -106,9 +106,11 @@ export default defineConfig({
           ],
           setupFiles: [
             'src/__tests__/vitest.windowSetup.cjs',
+            'src/__tests__/vitest.webviewSymbolsSetup.ts',
             'src/__tests__/vitest.uriSetup.ts',
             'src/__tests__/vitest.customErrorMatchers.ts',
             'src/__tests__/vitest.telemetrySetup.ts',
+            'src/__tests__/vitest.windowReset.ts',
           ],
           sequence: projectSequence,
           // health-check.yml sets VITEST_RETRY=1 in the merge queue only.

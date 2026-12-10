@@ -13,6 +13,7 @@
  */
 import { InlineTemporaryChange, InlineTemporaryOutOfScope } from './inlineTemporaryPreview';
 import { lineDiff, DiffLine } from '../lineDiff';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 function escapeHtml(s: string): string {
   return s
@@ -44,7 +45,7 @@ function renderCard(change: InlineTemporaryChange): string {
   <div class="change-head">
     <span class="label">${headerLabel(change)}</span>
     ${badge}
-    <button class="toggle" title="Show/hide diff" aria-expanded="false">▸</button>
+    <button class="toggle" title="Show/hide diff" aria-expanded="false">${SYMBOLS.collapsed.glyph}</button>
   </div>
   <pre class="diff hidden">${diff}</pre>
 </li>`;
@@ -57,7 +58,7 @@ export function renderInlineTemporaryCards(changes: InlineTemporaryChange[]): st
 function renderBanner(oos: InlineTemporaryOutOfScope): string {
   const lines: string[] = [];
   if (oos.decline) {
-    lines.push(`⚠ ${escapeHtml(oos.decline)}`);
+    lines.push(`${SYMBOLS.blocked.glyph} ${escapeHtml(oos.decline)}`);
   }
   lines.push('Changes are confined to this one method.');
   return `<div class="oos">${lines.join('<br>')}</div>`;

@@ -18,6 +18,7 @@
  * changeSignatureEditorView.js, read at runtime and injected under a nonce.
  */
 import { selectorParts, isKeywordSelector } from './changeSignaturePreview';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 function escapeHtml(s: string): string {
   return s
@@ -41,12 +42,11 @@ export interface SignatureEditorHtmlOptions {
 }
 
 const reorderControls = `<span class="reorder">
-      <button class="up" title="Move up" tabindex="-1">&#9650;</button>
-      <button class="down" title="Move down" tabindex="-1">&#9660;</button>
+      <button class="up" title="Move up" tabindex="-1">${SYMBOLS.moveUp.glyph}</button>
+      <button class="down" title="Move down" tabindex="-1">${SYMBOLS.moveDown.glyph}</button>
     </span>`;
 
-const removeControl =
-  '<button class="remove" title="Remove this parameter (must be unused in the body)" tabindex="-1">&#10005; Remove</button>';
+const removeControl = `<button class="remove" title="Remove this parameter (must be unused in the body)" tabindex="-1">${SYMBOLS.close.glyph} Remove</button>`;
 
 /** A reused-parameter row: an editable keyword part and a read-only argument (M5
  *  keeps reused argument names). `hasArg` is false for a unary selector's sole part,
@@ -222,7 +222,7 @@ export function renderSignatureEditorHtml(opts: SignatureEditorHtmlOptions): str
   <div class="body">
     <p class="hint">${
       keyword
-        ? 'Edit each keyword part in place; use ▲▼ to reorder (the argument moves with its keyword) and Remove to drop a parameter (it must be unused in the body). Add a parameter with the button below; each added parameter takes a default value spliced at every call site.'
+        ? `Edit each keyword part in place; use ${SYMBOLS.moveUp.glyph}${SYMBOLS.moveDown.glyph} to reorder (the argument moves with its keyword) and Remove to drop a parameter (it must be unused in the body). Add a parameter with the button below; each added parameter takes a default value spliced at every call site.`
         : 'Edit the selector name, or add a parameter (its default value is spliced at every call site). Typing a colon turns the selector into a keyword and gives the row an argument.'
     }</p>
     <ul class="rows">

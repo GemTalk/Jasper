@@ -81,7 +81,6 @@ const visited = (ctl: ExplorerController) => ctl.history.entries().map((l) => l.
 
 beforeEach(() => {
   vi.clearAllMocks();
-  window.activeTextEditor = undefined;
   sessionBusy = false;
   openTextDocument.mockImplementation(async (uri: unknown) => {
     if (sessionBusy) throw busy();

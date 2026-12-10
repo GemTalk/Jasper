@@ -9,6 +9,8 @@
  * test.
  */
 
+import { messageOf } from './messageOf';
+
 /**
  * GemStone's own complaint when a command runs without `GEMSTONE` set.
  *
@@ -101,6 +103,15 @@ const MISSING_KEY_FILE = /Unable to stat\(\) key file (.+?):[|\s]*(?:errno=\d+,[
 /** The free key file a GemStone install may ship, relative to its product tree. */
 export const STARTER_KEY_FILE = 'sys/community.starter.key';
 
+/** How long a WSL look for the free key file may block the editor before
+ *  Jasper says it could not check. */
+export const STARTER_KEY_CHECK_TIMEOUT_MS = 5000;
+
+/** The GemStone Admin log line for a look for the free key file that couldn't tell either way. */
+export function keyCheckFailedLogLine(failure: unknown): string {
+  return `Could not check for the free key file: ${messageOf(failure)}`;
+}
+
 /**
  * Name the missing key file a stone failed to start for, which GemStone leaves
  * as the last line of a long stone log excerpt, or return undefined to let the
@@ -109,9 +120,10 @@ export const STARTER_KEY_FILE = 'sys/community.starter.key';
  * GemStone Admin log.
  *
  * `findStarterKey` gives the install's free key file, only when it exists:
- * database creation leaves the key missing exactly when it isn't there, and
- * pointing the user at it would send them to the file creation just reported
- * missing. It throws when it can't tell, and the message then says so rather
+ * when database creation found none, pointing the user at it would send them
+ * to the file creation just reported missing. (Creation also leaves the key
+ * missing when WSL couldn't check; the file may then be there, and naming it
+ * is right.) It throws when it can't tell, and the message then says so rather
  * than claim the install has none. It is called only once the output is known
  * to be a missing key, because on Windows it is a synchronous call into WSL.
  * `showPath` writes each path as the user should see it.

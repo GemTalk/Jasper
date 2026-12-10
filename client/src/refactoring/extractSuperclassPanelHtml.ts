@@ -15,6 +15,7 @@ import {
   ExtractSuperOutOfScope,
   extractSuperChangeLabel,
 } from './extractSuperclassPreview';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 function escapeHtml(s: string): string {
   return s
@@ -49,7 +50,7 @@ function renderCard(change: ExtractSuperChange): string {
   <div class="change-head">
     ${cb}
     <span class="label">${label}</span>
-    <button class="toggle" title="Show/hide diff" aria-expanded="false">▸</button>
+    <button class="toggle" title="Show/hide diff" aria-expanded="false">${SYMBOLS.collapsed.glyph}</button>
   </div>
   ${body}
 </li>`;
@@ -62,12 +63,12 @@ export function renderExtractSuperCards(changes: ExtractSuperChange[]): string {
 
 function renderBanner(oos: ExtractSuperOutOfScope): string {
   if (!oos.decline) return '';
-  return `<div class="oos">⛔ ${escapeHtml(oos.decline)}</div>`;
+  return `<div class="oos">${SYMBOLS.blocked.glyph} ${escapeHtml(oos.decline)}</div>`;
 }
 
 function renderNote(oos: ExtractSuperOutOfScope): string {
   if (!oos.note) return '';
-  return `<div class="note">ℹ️ ${escapeHtml(oos.note)}</div>`;
+  return `<div class="note">${SYMBOLS.information.glyph}️ ${escapeHtml(oos.note)}</div>`;
 }
 
 export interface ExtractSuperPanelHtmlOptions {

@@ -165,8 +165,8 @@
               "panel"
             ],
             "enumDescriptions": [
-              "Editor-tab Spotter: a webview in an editor tab with labeled scope tabs, a source-preview pane, own match highlighting, and an always-on case indicator.",
-              "Bottom-panel view (default): the same webview docked in the panel strip (next to Terminal/Output). Stays out of the way; results open in the editor area above it."
+              "Opens in an editor tab, with scope tabs and a source preview.",
+              "Docked in the bottom panel, next to Terminal (default). Results open in the editor above it."
             ],
             "default": "panel",
             "markdownDescription": "Which GemStone Search experience to open: the **bottom panel** view (default) or the editor-tab **Spotter**."
@@ -179,22 +179,22 @@
               "prefix"
             ],
             "enumDescriptions": [
-              "Subsequence match: the typed characters appear in order (the Quick-Open feel).",
-              "The typed text appears as a contiguous run.",
-              "The result starts with the typed text."
+              "The letters you type appear in order, with gaps allowed (like Quick Open).",
+              "The typed text appears as one unbroken run.",
+              "The name starts with the typed text."
             ],
             "default": "fuzzy",
-            "markdownDescription": "How your typed query is matched against the names in each category: classes, method selectors, dictionaries, globals and class categories. **Source** and **Literals** match on the stone instead (whole method source / literal frames), so this setting does not affect them."
+            "markdownDescription": "How your search matches class, method, dictionary, global and class-category names. It doesn't affect **Source** and **Literals**, which the stone searches."
           },
           "gemstone.omniSearch.caseSensitive": {
             "type": "boolean",
             "default": false,
-            "description": "Match case-sensitively. Off by default."
+            "description": "Match case-sensitively."
           },
           "gemstone.omniSearch.regex": {
             "type": "boolean",
             "default": false,
-            "markdownDescription": "Start GemStone Search with regular-expression search (the `.*` button) on. Regex searches method source only, runs when you press Enter, and needs the server plugin's regex support (**GemStone: Install Server Support**). The button changes it for the session. Off by default."
+            "markdownDescription": "Start GemStone Search with regex search (the `.*` button) on. Regex searches method source only, runs when you press Enter, and needs Jasper's server support ([install it](command:gemstone.installServerSupport)). The button changes it for the session."
           },
           "gemstone.omniSearch.categories": {
             "type": "array",
@@ -228,7 +228,7 @@
               "literals",
               "categories"
             ],
-            "markdownDescription": "Which search scopes GemStone Search includes. Narrow a single search on the fly with the scope tabs above the results; the Clear-filter button resets to searching everything. **Source** (full method-source search), **Literals** (methods referencing a compilable literal you type, e.g. `#at:put:`) and **Class Categories** (class-category names) are heavyweight, so they never run in the default search — pick their tab to use them. The **Settings** tab (Jasper's own settings, matched by name or description) is always shown and isn't listed here; it also runs only from its tab, and it is the one scope available before you log in."
+            "markdownDescription": "Which scopes GemStone Search offers. **Source**, **Literals** and **Class Categories** are slow, so they run only when you pick their tab. The **Settings** tab is always shown, and is the only one available before you log in."
           },
           "gemstone.omniSearch.maxResultsPerCategory": {
             "type": "number",
@@ -249,24 +249,24 @@
             "default": 2,
             "minimum": 1,
             "maximum": 10,
-            "description": "Minimum characters before the Methods category queries the stone (method search hits the stone per keystroke). Raise it if per-keystroke method search feels slow on a large stone; lower it (to 1) to search selectors from the first character. A pasted method name such as Object>>printString is one lookup, not a scan, and is searched whatever its length."
+            "description": "How many characters you type before the Methods scope searches the stone. Raise it if method search is slow on a large stone. A pasted name such as Object>>printString is searched whatever its length."
           },
           "gemstone.omniSearch.maxServerScan": {
             "type": "number",
             "default": 200,
             "minimum": 20,
             "maximum": 20000,
-            "markdownDescription": "How many matching methods the **Methods** search, and a **regular-expression** search of method source, bring back from the stone.\n\nA regex search keeps the first methods it finds, in the order it reaches them; when it is cut off here, the line above the results says so and the count reads `200+ shown`.\n\nThe Methods search walks every selector of every class in your symbol list and keeps the best matches — an exact selector first, then ones starting with your term, then ones merely containing it — so what this limit cuts off is the least relevant tail. It is a limit on the *results*: when a search is cut off here, no amount of **Load more** or **Load all** can reach the matches beyond it — the footer says `Methods scan capped at 200` when that happens.\n\nRaise it to cast a wider net on broad terms (`add`, `at:`), at the cost of a bigger fetch on every keystroke. Narrowing your search term is usually faster than raising this."
+            "markdownDescription": "How many methods the **Methods** search, and a regex search of method source, bring back from the stone. Methods keeps the best matches; regex keeps the first it finds. Matches beyond the limit can't be reached with **Load more**, and the results say when it cut them off.\n\nRaise it for broad terms such as `at:`, at the cost of a slower search. Narrowing the term is usually faster."
           },
           "gemstone.omniSearch.referencesInPreview": {
             "type": "boolean",
             "default": true,
-            "markdownDescription": "Show a row's references/senders (Alt+Enter or the ↗ button) as a sticky list in the right-hand preview pane, leaving the results list in place — click an entry to open its source. Turn this **off** to use the classic behavior, where references replace the whole results list (a pivot you back out of with ← / Esc)."
+            "markdownDescription": "Show a row's references (Alt+Enter or ↗) as a list in the preview pane, keeping the results in place. Turn off to have them replace the results list instead (← or Esc goes back)."
           },
           "gemstone.omniSearch.previewPane": {
             "type": "boolean",
             "default": true,
-            "markdownDescription": "Show the source preview beside the results, filling in as you move down the list. The pane takes about **45%** of the width, which the bottom panel — wide but short — can least afford, so turning it off gives that room back to the result labels and also stops the per-row source fetches. This is the value the panel **starts** with; the ◧ button in the panel switches it for the current session without changing this setting."
+            "markdownDescription": "Show the source preview beside the results. Turn off to give its width (about 45%) back to the results, and to stop fetching source for each row. The ◧ button switches it for the current session only."
           },
           "gemstone.omniSearch.excludeFromAll": {
             "type": "array",
@@ -280,7 +280,7 @@
               ]
             },
             "default": [],
-            "markdownDescription": "Scopes to leave out of the **All** search while keeping their own tab, so you can still search them on purpose. Useful for **methods**, which queries the stone on every keystroke; a pasted method name such as `Object>>printString` still finds its method. This is different from `#gemstone.omniSearch.categories#`, which removes a scope altogether (no tab, no search). Source, Literals and Class Categories are always outside All and so cannot be listed here. This is the value the panel **starts** with; the **Scopes** button in the panel changes it for the current session without changing this setting."
+            "markdownDescription": "Scopes to leave out of the **All** search but keep as tabs. Useful for **methods**, which queries the stone on every keystroke; a pasted name such as `Object>>printString` still finds its method. To remove a scope entirely, use `#gemstone.omniSearch.categories#`. The **Scopes** button changes this for the current session only."
           }
         }
       },
@@ -290,7 +290,7 @@
           "gemstone.breakpoints.showRulesInEditor": {
             "type": "boolean",
             "default": true,
-            "markdownDescription": "Write what a breakpoint does beyond stopping \u2014 its condition, its log message, and the breakpoint that has to be reached before it stops \u2014 at the end of its line in GemStone method source, as a dimmed annotation (never as text in the method). Turn it off if a permanently visible label is distracting: the gutter still shows VS Code's conditional-breakpoint and logpoint icons, hovering the step point still reports all three in full, and the **GemStone Breakpoints** view still shows them on the row."
+            "markdownDescription": "Show a breakpoint's condition, log message, and the breakpoint it waits for, as a dimmed note at the end of its line. Turn off if the note distracts: hovering the step point and the **GemStone Breakpoints** view still show them."
           },
           "gemstone.stepPoints.display": {
             "type": "string",
@@ -301,16 +301,16 @@
             ],
             "enumDescriptions": [
               "Never number step points.",
-              "Number step points while a debug session is running (default) — they are what you want when reasoning about where execution is, and clutter the rest of the time.",
-              "Always number step points in GemStone method source."
+              "Number them only while a debug session is running (default).",
+              "Always number step points."
             ],
             "default": "debugging",
-            "markdownDescription": "When to number step points in GemStone method source, drawn as inlay hints. Each number is clickable and toggles a breakpoint at that step point. Whatever this is set to, hovering a step point always reports its number; hovering a NUMBER also offers a link that hides them again, and `#gemstone.breakpoints.toggleStepPoints#` flips them on or off from the editor's right-click menu or the command palette. Use the editor's own `#editor.inlayHints.enabled#` to restyle or suppress inlay hints everywhere."
+            "markdownDescription": "When to number step points in GemStone method source. Click a number to toggle a breakpoint there. **Toggle Step Point Numbers**, on the editor's right-click menu, switches them on or off."
           },
           "gemstone.gciLibraries": {
             "type": "object",
             "default": {},
-            "description": "Paths to GCI libraries, keyed by GemStone version (e.g. \"3.7.4.3\": \"/path/to/libgcits-3.7.4.3-64.dylib\"). Jasper fills this in when it downloads the files for a version; set it by hand only to use a library from somewhere else.",
+            "description": "GCI library paths, by GemStone version (e.g. \"3.7.4.3\": \"/path/to/libgcits-3.7.4.3-64.dylib\"). Jasper fills this in when it downloads a version's files; set it by hand only to use a library from elsewhere.",
             "additionalProperties": {
               "type": "string"
             }
@@ -319,7 +319,7 @@
             "type": "integer",
             "default": 0,
             "minimum": 0,
-            "description": "Maximum method dictionary environment to show when listing methods (0 = standard Smalltalk only, 2 = show environments 0–2). Applies wherever methods are listed — the GemStone Explorer, the System Browser, and hover, CodeLens, and Go to Definition."
+            "description": "Highest method environment to list methods from: 0 is standard Smalltalk only, 2 shows environments 0–2. Applies to the GemStone Explorer, hover, CodeLens and Go to Definition."
           },
           "gemstone.inspector.preferred": {
             "type": "string",
@@ -329,29 +329,29 @@
               "basic"
             ],
             "enumDescriptions": [
-              "Whichever the session can have: the Enhanced Inspector where its server support is installed, the tabbed Inspector everywhere else",
-              "The Enhanced Inspector where it is available (the same as auto — a setting cannot install server support)",
-              "The tabbed Inspector always, even on a session that has the Enhanced Inspector"
+              "The Enhanced Inspector where the session has its server support, the tabbed Inspector elsewhere.",
+              "Same as auto: a setting can't install server support.",
+              "The tabbed Inspector always."
             ],
             "default": "basic",
-            "markdownDescription": "Which Inspector **Inspect It** opens.\n\nBoth present an object as tabs over a miller-column strip. The tabbed Inspector is the default on every session: it is built on GCI primitives and kernel sends, so it works on every supported stone back to 3.6.2 and cannot be unavailable. The Enhanced Inspector adds per-class object views, but needs its server-side payload installed and a stone at 3.7.5 or later — set this to `auto` to get it wherever the session has it.\n\n**GemStone: Switch to Enhanced Inspector** (or **Switch to Basic Inspector**, whichever you are not on) changes this without opening settings. Inspectors already open are unaffected; the choice applies to the next **Inspect It**."
+            "markdownDescription": "Which Inspector **Inspect It** opens. The tabbed Inspector works on every stone. The Enhanced Inspector adds per-class views, but needs its server support installed and GemStone 3.7.5 or later.\n\n**GemStone: Switch to Enhanced Inspector** (or **Switch to Basic Inspector**) changes this too. It applies from the next **Inspect It**."
           },
           "gemstone.inspector.loadAllPageLimit": {
             "type": "integer",
             "default": 50,
             "minimum": 1,
             "maximum": 1000,
-            "markdownDescription": "How many pages one **Load all** click reads in the Inspector before it stops and leaves the rest.\n\nA page is 100 rows (400 bytes on the **Bytes** tab), so the default reads 5,000 rows a click. Each page is a synchronous round trip, so a collection of a million elements would otherwise hold the session — and the editor — for as long as the reads took. When a click stops here the toolbar says so (`Load all stopped at 5,000 — click again for the next 5,000`) and another click carries on from where it left off; nothing is out of reach, it just takes more clicks.\n\nRaise it to read more per click on a large collection, at the cost of a longer freeze while it reads."
+            "markdownDescription": "How many pages one **Load all** click reads in the Inspector. A page is 100 rows (400 bytes on the **Bytes** tab), so the default reads 5,000 rows a click. The session is busy while it reads; click again for the next lot.\n\nRaise it to read more per click, at the cost of a longer wait."
           },
           "gemstone.explorer.navigationSelectorsOnly": {
             "type": "boolean",
             "default": false,
-            "description": "List the GemStone Explorer's navigation trail by selector alone, dropping the class from each method's label — the class moves to the dimmed column beside it. Useful while working inside one class, where the repeated class name crowds out the part that differs. Toggle quickly from the Actions & Navigation pane's button row."
+            "description": "Show just the selector in the Explorer's navigation trail, with the class in the dimmed column beside it. Handy when working inside one class. The Actions & Navigation pane has a button for it."
           },
           "gemstone.explorer.groupMethodsByCategory": {
             "type": "boolean",
             "default": true,
-            "description": "Group methods in the GemStone Explorer's Methods pane under their categories. Turn off to list a class's methods flat, without the category level. Toggle quickly from the Methods pane title bar. Creating a method category turns this back on and says so, because a category has no row to appear on in a flat list."
+            "description": "Group methods under their categories in the Explorer's Methods pane. Turn off for a flat list; the pane's title bar has a button for it. Creating a method category turns this back on, and says so."
           },
           "gemstone.sessionMode": {
             "type": "string",
@@ -360,47 +360,47 @@
               "multiple"
             ],
             "default": "single",
-            "description": "Number of concurrent GemStone sessions allowed. 'single' (default) keeps one session at a time for a clearer mental model — the connected login shows an inline Logout action and the Sessions panel is hidden. 'multiple' (beta) re-enables concurrent sessions and the Sessions panel."
+            "description": "How many GemStone sessions can be open at once. 'single' (default) allows one, and hides the Sessions panel. 'multiple' (beta) allows several."
           },
           "gemstone.mirrorFolder": {
             "type": "string",
             "default": "",
             "scope": "machine",
-            "markdownDescription": "Folder for Jasper's read-only copy of each stone's classes as `.gs` files. Jasper adds a folder per host, stone and user below it, and keeps it across logout so a reconnect only fetches what changed. Leave empty to use Jasper's private storage. A path starting with `~`, or a relative one, is read from your home directory; the open workspace folder is not used."
+            "markdownDescription": "Folder for Jasper's read-only copy of each stone's classes as `.gs` files, kept across logouts so a reconnect fetches only what changed. Empty uses Jasper's private storage. A `~` or relative path is read from your home directory, not the workspace."
           },
           "gemstone.classSync.readOnlyMirror": {
             "type": "boolean",
             "default": true,
-            "description": "Write the local class-mirror .gs files as read-only, so they aren't edited directly (edit via the GemStone Explorer instead). Turn off to roughly halve the filesystem operations per class, which can noticeably speed up syncing on slow or network filesystems."
+            "description": "Make the class mirror's .gs files read-only, so they're edited in the GemStone Explorer, not directly. Turn off to sync faster on slow or network filesystems."
           },
           "gemstone.rootPath": {
             "type": "string",
             "default": "~/Documents/GemStone",
-            "description": "Folder on this computer, where VS Code runs: not on the server, and on Windows not inside WSL. It holds GemStone installations, databases and the files a login downloads. Supports ~ for home directory. Left empty, it means ~/Documents/GemStone; databases and versions in the folder set before stay on disk but are no longer listed.",
-            "markdownDescription": "Folder on this computer, where VS Code runs: not on the server you log in to, and on Windows not inside WSL. It holds GemStone installations, databases and the files a login downloads. Supports `~` for your home directory. Everything the **Databases & Versions** panel lists is found here.\n\nLeave it empty to use `~/Documents/GemStone`. Clearing it switches Jasper to that folder: the databases and versions in the old folder stay on disk, but the panel stops listing them until you set the folder back.\n\nOn Windows, use a Windows folder such as `C:\\GemStone`. It holds the files a login downloads, and WSL reaches it through its drive mount for databases and installed versions. A folder inside WSL (`\\\\wsl$\\…`) can't hold the login files, and a network share or mapped network drive can't hold databases, since WSL can't reach it. `~` means your Windows home for the login files but your WSL home for databases and installed versions.\n\n▶ [Choose a folder…](command:gemstone.chooseRootPath) — picks it rather than typing the path, and writes it back to the settings layer this value is already coming from."
+            "description": "Folder on this computer, where VS Code runs: not on the server, and on Windows not inside WSL. It holds GemStone versions, databases and the files a login downloads. ~ means your home directory. Left empty, it means ~/Documents/GemStone.",
+            "markdownDescription": "Folder on this computer, where VS Code runs: not on the server you log in to, and on Windows not inside WSL. It holds GemStone versions, databases and the files a login downloads, and the **Databases & Versions** panel lists what's in it. `~` means your home directory. Left empty, it means `~/Documents/GemStone`. After a change, the old folder's databases and versions stay on disk but aren't listed.\n\nOn Windows, use a Windows folder such as `C:\\GemStone`; WSL reaches it through its drive mount. A `\\\\wsl$\\…` folder can't hold the login files, and WSL can't reach a network share or mapped drive for databases. `~` is your Windows home for login files, and your WSL home for databases and versions.\n\n▶ [Choose a folder…](command:gemstone.chooseRootPath)"
           },
           "jasper.mcp.enabled": {
             "type": "boolean",
             "default": true,
-            "description": "Serve the Jasper MCP server, so Claude Code and Claude Desktop can run GemStone tools against the session selected in this window. When off, Jasper claims no MCP socket, starts no HTTPS/SSE listener and writes no client configuration, and the MCP commands leave the UI — except Show MCP Server, whose tab is what reports that MCP is off. Takes effect on window reload."
+            "description": "Run Jasper's MCP server, so Claude Code and Claude Desktop can use GemStone tools on this window's selected session. When off, there is no MCP listener, no client configuration is written, and the only MCP command left is Show MCP Server. Takes effect after a window reload."
           },
           "jasper.mcp.registerWithClaudeDesktop": {
             "type": "boolean",
             "default": true,
-            "description": "Automatically register the jasper MCP server with Claude Desktop. When enabled, Jasper writes a single user-scope `jasper` entry into Claude Desktop's global `claude_desktop_config.json` on activation (macOS: ~/Library/Application Support/Claude/, Windows: %APPDATA%\\Claude\\, Linux: ~/.config/Claude/). The entry stays put across VS Code restarts. Claude Code registration writes to `~/.claude.json` and is always on."
+            "description": "Add a `jasper` entry to Claude Desktop's `claude_desktop_config.json` when Jasper starts (macOS: ~/Library/Application Support/Claude/, Windows: %APPDATA%\\Claude\\, Linux: ~/.config/Claude/). Claude Code is always registered, in `~/.claude.json`."
           },
           "jasper.mcp.httpPort": {
             "type": "integer",
             "default": 27101,
             "minimum": 1024,
             "maximum": 65535,
-            "description": "Port on 127.0.0.1 where Jasper serves the MCP HTTPS/SSE surface. The URL to paste into connector UIs (e.g. Claude Desktop's 'Add custom connector') is https://127.0.0.1:<port>/sse. Jasper generates a self-signed TLS certificate on first run and stores it in the extension's global storage directory; trust it once via the 'GemStone: Install MCP TLS Certificate' command. First-come-first-served across VS Code windows — override this per-workspace in .vscode/settings.json to run multiple windows simultaneously."
+            "description": "Port on 127.0.0.1 for Jasper's MCP HTTPS/SSE server. Connectors such as Claude Desktop's 'Add custom connector' use https://127.0.0.1:<port>/sse. Trust its self-signed certificate once with 'GemStone: Install MCP TLS Certificate'. Only one VS Code window can use a port: to run several, set a different port per workspace."
           },
           "gemstone.logins": {
             "type": "array",
             "default": [],
             "scope": "application",
-            "markdownDescription": "The GemStone logins listed in **Logins & Sessions**, which adds, edits and deletes them. They are kept only in your user `settings.json`; a list in a folder's `.vscode/settings.json` is ignored.\n\nTo use them on another machine, open your user `settings.json` with the link below, copy the `\"gemstone.logins\"` entry, and paste it into the same file on the other machine. Or turn on VS Code's Settings Sync, which copies it for you. Passwords kept in the OS keychain are not copied: Jasper asks for them at the first login there.\n\n▶ [Open your user settings.json](command:workbench.action.openSettingsJson)",
+            "markdownDescription": "The logins listed in **Logins & Sessions**, where you add, edit and delete them. They're kept only in your user `settings.json`; a folder's `.vscode/settings.json` is ignored.\n\nTo use them on another machine, copy the `\"gemstone.logins\"` entry into its user `settings.json`, or turn on Settings Sync. Passwords in the OS keychain aren't copied; Jasper asks for them at the first login there.\n\n▶ [Open your user settings.json](command:workbench.action.openSettingsJson)",
             "items": {
               "type": "object",
               "properties": {
@@ -446,7 +446,7 @@
           "gemstone.enhancedInspectorPerfTracking": {
             "type": "boolean",
             "default": false,
-            "description": "Enable enhanced inspector perf tracking: count GCI round trips in the enhanced inspector. When enabled, shows a status bar counter and logs to the 'GemStone Enhanced Inspector Perf' output channel. Intended for performance tuning only."
+            "description": "Count GCI round trips in the Enhanced Inspector, shown in the status bar and logged to the 'GemStone Enhanced Inspector Perf' output channel. For performance tuning only."
           },
           "gemstone.autoStartDatabase": {
             "type": "string",
@@ -456,18 +456,18 @@
               "never"
             ],
             "enumDescriptions": [
-              "When a login fails because its database is not running, offer to start the database and then connect.",
-              "Start a stopped database and connect, without asking.",
-              "Never offer to start a database; report the login failure as-is."
+              "Offer to start the database, then connect.",
+              "Start the database and connect, without asking.",
+              "Never offer; report the login failure as it is."
             ],
             "default": "ask",
-            "description": "What to do when a login fails because the database it connects to is not running. Only applies to local databases Jasper manages — a remote or hand-rolled stone is never started. Starting a database starts both its stone and its NetLDI. The buttons on the prompt update this setting.",
+            "description": "What to do when a login fails because its database isn't running. Applies only to local databases Jasper manages. Starting a database starts its stone and its NetLDI. The prompt's buttons update this setting.",
             "scope": "application"
           },
           "gemstone.autoCommit.enableForNewSessions": {
             "type": "boolean",
             "default": false,
-            "markdownDescription": "Start every NEW session with auto-commit on, so each change is committed to the repository as soon as it is made.\n\nThis setting only decides what a new session starts at; it never changes one already logged in. **Auto-commit itself is per session**, because a transaction is \u2014 each session's row in the **Logins & Sessions** view says what that session is doing (`\u00b7 auto-commit ON` / `off` / `FAILED`, plus a red `!` badge when a commit has failed), and the button on that row is the switch. `GemStone: Toggle Auto-Commit for This Session` and the row's right-click menu reach the same switch.\n\nWith auto-commit on, **Abort no longer takes a change back** \u2014 it is already in the repository. Undo still works: it reverses a change by making the opposite one.",
+            "markdownDescription": "Start every new session with auto-commit on, so each change is committed as soon as it's made.\n\nThis never changes a session already logged in: auto-commit is per session, and each session's row in **Logins & Sessions** shows it and has the switch.\n\nWith auto-commit on, **Abort** can't take a change back. Undo still works, by making the opposite change.",
             "description": "Start every new session with auto-commit on. Off by default. Auto-commit is per session; this only decides where a new one starts."
           },
           "gemstone.displayItMode": {
@@ -477,11 +477,16 @@
               "insert"
             ],
             "enumDescriptions": [
-              "Non-destructive: show the result as an inline annotation that is not part of the document, so the file is never modified. Hover the result for Copy and Expand actions.",
-              "Classic: insert the result into the document as editable text (a single Backspace removes it). This dirties the file."
+              "Show the result as a note that isn't part of the file. Hover it to Copy or Expand.",
+              "Insert the result into the file as text (one Backspace removes it)."
             ],
             "default": "overlay",
             "description": "How 'Display It' (Ctrl+K D / Cmd+K D) shows its result."
+          },
+          "gemstone.autoCompletion.enabled": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "Offer autocomplete suggestions (class, global and method names) in GemStone editors. Turn off to stop them, and the stone queries behind them. VS Code's `#editor.quickSuggestions#` hides every extension's suggestions, and doesn't stop those queries."
           },
           "gemstone.serverSupport.autoInstall": {
             "type": "string",
@@ -491,12 +496,12 @@
               "never"
             ],
             "enumDescriptions": [
-              "When a stone lacks the recommended support, show one Install / Not Now / Always / Never prompt on connect.",
-              "Install the recommended support automatically on connect (uses the SystemUser default password; if the stone has another, one notification offers to install with a password prompt).",
-              "Never offer or install the recommended support."
+              "Ask on connect: Install, Not Now, Always or Never.",
+              "Install on connect. If SystemUser's password isn't the default, ask for it instead.",
+              "Never offer or install it."
             ],
             "default": "ask",
-            "markdownDescription": "What Jasper does when you connect to a stone missing the recommended server-side support — the **Enhanced Inspector** (GemStone 3.7.5+), the **refactoring engine** and **regex support** (all releases), installed together: `ask` shows one Install / Not Now / Always / Never prompt, `always` installs silently (when SystemUser's password isn't the default, it warns once instead, with Install… and Don't Ask Again), `never` does nothing. When a stone has support that isn't the one this Jasper ships, `always` replaces it at login and says so, edits made to it in the stone included, unless a newer Jasper installed it or SystemUser's password isn't the default; otherwise Jasper warns at each login and offers to reinstall. Installing needs a SystemUser login and commits the supporting classes to the database.\n\n▶ [Install GemStone support now](command:gemstone.installServerSupport)\n\n▶ [Uninstall GemStone support](command:gemstone.uninstallServerSupport) — removes all of it from the stone (does nothing if none is installed; also needs a SystemUser login and commits the removal)"
+            "markdownDescription": "What to do when you connect to a stone missing Jasper's server support: the **Enhanced Inspector** (GemStone 3.7.5+), the **refactoring engine** and **regex support**, installed together. Installing needs a SystemUser login and commits the classes to the database.\n\nWhen a stone has a different version of the support, `always` replaces it at login, edits made to it there included, unless a newer Jasper installed it or SystemUser's password isn't the default. Otherwise Jasper warns at each login and offers to reinstall.\n\n▶ [Install GemStone support now](command:gemstone.installServerSupport)\n\n▶ [Uninstall GemStone support](command:gemstone.uninstallServerSupport) — removes it from the stone and commits the removal; also needs a SystemUser login."
           }
         }
       },
@@ -836,6 +841,17 @@
             ]
           },
           {
+            "id": "symbols",
+            "title": "Learn what the symbols mean",
+            "description": "Most GemStone views and panels have a ? in their title bar that opens the Symbol Guide.\n[Open the Symbol Guide](command:gemstone.showSymbolGuide)",
+            "media": {
+              "markdown": "resources/walkthrough/symbols.md"
+            },
+            "completionEvents": [
+              "onCommand:gemstone.showSymbolGuide"
+            ]
+          },
+          {
             "id": "reopen",
             "title": "Reopen this walkthrough later",
             "description": "Closed this? Reopen it anytime from Help → Welcome, or the Command Palette.\n[Open Walkthrough...](command:welcome.showAllWalkthroughs)",
@@ -847,6 +863,84 @@
       }
     ],
     "commands": [
+      {
+        "command": "gemstone.showSymbolGuide",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.explorer",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.logins-sessions",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.databases",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.breakpoints",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.search",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.debugger",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.inspector",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.enhanced-inspector",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.history",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.refactoring",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.configuration",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.assistant",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
       {
         "command": "gemstone.enableEnhancedInspectorPerfTracking",
         "title": "Enable Enhanced Inspector Perf Tracking",
@@ -994,13 +1088,13 @@
         "command": "gemstone.autoCommit.turnOn",
         "title": "Turn Auto-Commit On for This Session",
         "category": "GemStone",
-        "icon": "$(sync-ignored)"
+        "icon": "$(sync)"
       },
       {
         "command": "gemstone.autoCommit.turnOff",
         "title": "Turn Auto-Commit Off for This Session",
         "category": "GemStone",
-        "icon": "$(sync)"
+        "icon": "$(sync-ignored)"
       },
       {
         "command": "gemstone.autoCommit.recover",
@@ -2414,6 +2508,54 @@
       ],
       "commandPalette": [
         {
+          "command": "gemstone.showSymbolGuide.explorer",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.logins-sessions",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.databases",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.breakpoints",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.search",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.debugger",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.inspector",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.enhanced-inspector",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.history",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.refactoring",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.configuration",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.assistant",
+          "when": "false"
+        },
+        {
           "command": "gemstone.switchInspector",
           "when": "false"
         },
@@ -2911,6 +3053,31 @@
         }
       ],
       "view/title": [
+        {
+          "command": "gemstone.showSymbolGuide.explorer",
+          "when": "view == gemstoneExplorerDicts || view == gemstoneExplorerCategories || view == gemstoneExplorerClasses || view == gemstoneExplorerClassHierarchy || view == gemstoneExplorerMethods",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.logins-sessions",
+          "when": "view == gemstoneLogins",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.databases",
+          "when": "view == gemstoneDatabases",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.breakpoints",
+          "when": "view == gemstoneBreakpoints",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.search",
+          "when": "view == gemstoneOmniSearchView",
+          "group": "navigation@99"
+        },
         {
           "command": "gemstone.search.refresh",
           "when": "view == gemstoneOmniSearchView",
@@ -3753,6 +3920,51 @@
           "group": "navigation@0"
         },
         {
+          "command": "gemstone.showSymbolGuide.debugger",
+          "when": "activeWebviewPanelId == 'gemstoneEnhancedDebugger'",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.inspector",
+          "when": "activeWebviewPanelId == 'gemstoneBasicInspector'",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.enhanced-inspector",
+          "when": "activeWebviewPanelId == 'gemstoneEnhancedInspector'",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.history",
+          "when": "activeWebviewPanelId == 'gemstoneMethodHistory' || activeWebviewPanelId == 'gemstoneClassHistory'",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.refactoring",
+          "when": "activeWebviewPanelId == 'gemstoneRenameClass' || activeWebviewPanelId == 'gemstoneRenameClassEditor' || activeWebviewPanelId == 'gemstoneRenameMethod' || activeWebviewPanelId == 'gemstoneRenameMethodEditor' || activeWebviewPanelId == 'gemstoneRenameInstVar' || activeWebviewPanelId == 'gemstoneRenameClassVar' || activeWebviewPanelId == 'gemstoneRenameTemporary' || activeWebviewPanelId == 'gemstoneChangeSignature' || activeWebviewPanelId == 'gemstoneChangeSignatureEditor' || activeWebviewPanelId == 'gemstoneExtractMethod' || activeWebviewPanelId == 'gemstoneExtractSuperclass' || activeWebviewPanelId == 'gemstoneExtractTemporary' || activeWebviewPanelId == 'gemstoneInlineMethod' || activeWebviewPanelId == 'gemstoneInlineTemporary' || activeWebviewPanelId == 'gemstoneInstVarRefactor' || activeWebviewPanelId == 'gemstoneInstVarStructure' || activeWebviewPanelId == 'gemstoneSplitClass' || activeWebviewPanelId == 'gemstoneMoveMethod' || activeWebviewPanelId == 'gemstonePushMethod' || activeWebviewPanelId == 'gemstoneClassRedefinition' || activeWebviewPanelId == 'gemstoneUndoRefactoring' || activeWebviewPanelId == 'gemstoneUndoPlan'",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.search",
+          "when": "activeWebviewPanelId == 'gemstoneOmniSearch'",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.databases",
+          "when": "activeWebviewPanelId == 'gemstoneDatabasesPanel'",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.configuration",
+          "when": "activeWebviewPanelId == 'gemstoneConfiguration'",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.assistant",
+          "when": "activeWebviewPanelId == 'jasperAssistant'",
+          "group": "navigation@99"
+        },
+        {
           "command": "jasper.copyAssistantLog",
           "when": "activeWebviewPanelId == 'jasperAssistant'",
           "group": "navigation@0"
@@ -4033,6 +4245,8 @@
     "watch": "tsc -b -w client/tsconfig.json server/tsconfig.json",
     "//generate:gci-optional-functions": "Regenerates client/src/gciLibrary/optionalFunctions.generated.ts from vendor/gci-headers/ and Prettier-formats it. Run after vendoring a header revision; CI's Lint & Format job reruns it and fails on any diff.",
     "generate:gci-optional-functions": "tsx scripts/generate-gci-optional-functions.mjs && prettier --write client/src/gciLibrary/optionalFunctions.generated.ts",
+    "//generate:symbol-guide": "Regenerates docs/reference/symbols.md, the Symbol Guide's list for reading on GitHub, from client/src/symbolGuide/symbolGuide.ts. A unit test fails while the two differ.",
+    "generate:symbol-guide": "tsx scripts/generate-symbol-guide.mjs",
     "//dev:fresh": "Launch a fresh, isolated dev editor window: isolates gemstone.rootPath to an empty dir so it opens in a clean brand-new-user state (no downloaded servers or stones). Leaves HOME untouched, so the jasper MCP integration keeps working.",
     "dev:fresh": "bash scripts/dev-fresh.sh",
     "//dev:fresh:keep-installs": "Like dev:fresh but reuses your real ~/Documents/GemStone so you can connect to servers/stones you've already downloaded.",

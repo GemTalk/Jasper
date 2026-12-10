@@ -202,6 +202,7 @@ import type { ReverseRenameKind } from './refactoring/queries/previewUndoRefacto
 import { explorerRowUri } from './activeEditorDecoration';
 import { compareNames } from './methodOrder';
 import { classScopeSeed } from './methodReference';
+import { SYMBOLS } from './symbolGuide/symbolGuide';
 
 const VIEW_DICTS = 'gemstoneExplorerDicts';
 const VIEW_CATEGORIES = 'gemstoneExplorerCategories';
@@ -224,7 +225,7 @@ type RefusedRead = 'dictionaries' | 'defaultDictionary' | 'rowDetails' | 'hierar
 // reads:/writes:/accesses: filter is active — theme-aware, styled like a search
 // match. One shared type for the extension's lifetime (disposed in activation).
 const ivarHighlightDecoration = vscode.window.createTextEditorDecorationType({
-  backgroundColor: new vscode.ThemeColor('editor.findMatchHighlightBackground'),
+  backgroundColor: new vscode.ThemeColor(SYMBOLS.matchHighlight.color),
   borderRadius: '2px',
 });
 
@@ -398,6 +399,12 @@ export class ClassCategoryItem extends vscode.TreeItem {
 // of anything the row might have — methods, subclasses, variables — and the tag is
 // the only place the class history surfaces in the pane, so there is nothing else on
 // screen to infer it from. The tooltip then says it in words for anyone still unsure.
+const ACCESS_MARKS = {
+  r: SYMBOLS.readsVariable.glyph,
+  w: SYMBOLS.writesVariable.glyph,
+  rw: SYMBOLS.readsAndWritesVariable.glyph,
+} as const;
+
 function versionTagOf(version: queries.ClassVersionInfo | undefined): string | undefined {
   return version ? `v${version.current}/${version.total}` : undefined;
 }
@@ -596,11 +603,11 @@ export class MethodItem extends vscode.TreeItem {
     // Indicators (tree items can't render italics, so we surface override/
     // session state via a compact glyph description + an explanatory tooltip).
     const marks: string[] = [];
-    if (accessMark) marks.push(accessMark);
-    if (info.overrideBits & 1) marks.push('▲');
-    if (info.overrideBits & 2) marks.push('▼');
-    if (info.sessionBit === 1) marks.push('+');
-    if (info.sessionBit === 2) marks.push('±');
+    if (accessMark) marks.push(ACCESS_MARKS[accessMark]);
+    if (info.overrideBits & 1) marks.push(SYMBOLS.overridesSuperclass.glyph);
+    if (info.overrideBits & 2) marks.push(SYMBOLS.overriddenBelow.glyph);
+    if (info.sessionBit === 1) marks.push(SYMBOLS.sessionExtension.glyph);
+    if (info.sessionBit === 2) marks.push(SYMBOLS.sessionOverride.glyph);
     this.description = marks.join(' ');
 
     // Encode the selector/side as a command-link argument so the tooltip lines
@@ -615,14 +622,22 @@ export class MethodItem extends vscode.TreeItem {
     lines.push(`[Implementors](${cmd('implementorsOf')}) · [Senders](${cmd('sendersOf')})`);
     if (info.overrideBits & 1) {
       lines.push(
-        `[▲ Superclass implementors](${cmd('superImplementors')}) — overrides a superclass method`,
+        `[${SYMBOLS.overridesSuperclass.glyph} Superclass implementors](${cmd('superImplementors')}) — overrides a superclass method`,
       );
     }
     if (info.overrideBits & 2) {
-      lines.push(`[▼ Subclass overrides](${cmd('subOverrides')}) — overridden in a subclass`);
+      lines.push(
+        `[${SYMBOLS.overriddenBelow.glyph} Subclass overrides](${cmd('subOverrides')}) — overridden in a subclass`,
+      );
     }
-    if (info.sessionBit === 1) lines.push('+ session method (extension — adds new behavior)');
-    if (info.sessionBit === 2) lines.push('± session method (overrides a persistent base method)');
+    if (info.sessionBit === 1)
+      lines.push(
+        `${SYMBOLS.sessionExtension.glyph} session method (extension — adds new behavior)`,
+      );
+    if (info.sessionBit === 2)
+      lines.push(
+        `${SYMBOLS.sessionOverride.glyph} session method (overrides a persistent base method)`,
+      );
     const tooltip = new vscode.MarkdownString(lines.join('\n\n'));
     tooltip.supportThemeIcons = true;
     tooltip.isTrusted = true; // required for command: links to be clickable
@@ -630,8 +645,8 @@ export class MethodItem extends vscode.TreeItem {
 
     if (info.sessionBit) {
       this.iconPath = new vscode.ThemeIcon(
-        'symbol-method',
-        new vscode.ThemeColor('gitDecoration.modifiedResourceForeground'),
+        SYMBOLS.sessionMethodIcon.icon,
+        new vscode.ThemeColor(SYMBOLS.sessionMethodIcon.color),
       );
     } else {
       this.iconPath = new vscode.ThemeIcon('symbol-method');
@@ -652,7 +667,7 @@ export class MethodItem extends vscode.TreeItem {
 // A "filter chip" root row shown while a pane's filter is active: a funnel icon,
 // the label "Filter:", and the pattern in grey description text — visually
 // distinct from method/selector rows. Clicking it re-runs the pane's filter
-// button; its inline ✕ clears the filter. Carries the owning view id so one
+// button; its inline × clears the filter. Carries the owning view id so one
 // clear command serves every pane.
 //
 // The label keeps its colon: seeing the pattern is easy, but NOTICING that a
@@ -671,11 +686,11 @@ export class FilterChipItem extends vscode.TreeItem {
     // The Methods pane has no filter editor to re-open — its button opens VS Code's own
     // find box, which narrows the rows this filter has already selected rather than editing
     // the filter itself. A Methods filter therefore comes from an instance-variable row's
-    // context menu, and ✕ (or re-running that menu item) is how it changes.
+    // context menu, and × (or re-running that menu item) is how it changes.
     this.tooltip =
       viewId === VIEW_METHODS
-        ? `Active filter: ${pattern} — click to search within it, ✕ to clear`
-        : `Active filter: ${pattern} — click to edit, ✕ to clear`;
+        ? `Active filter: ${pattern} — click to search within it, ${SYMBOLS.close.glyph} to clear`
+        : `Active filter: ${pattern} — click to edit, ${SYMBOLS.close.glyph} to clear`;
     this.command = { command: `${viewId}.filter`, title: '' };
   }
 }
@@ -789,8 +804,8 @@ export class HierarchyItem extends vscode.TreeItem {
       role === 'self'
         ? 'symbol-class'
         : role === 'ancestor'
-          ? 'arrow-small-up'
-          : 'arrow-small-down',
+          ? SYMBOLS.superclassRow.icon
+          : SYMBOLS.subclassRow.icon,
     );
   }
 
@@ -1029,7 +1044,7 @@ export interface ExplorerSunitHooks {
  * most IDEs, so a stale pass in yellow reads as a test that never ran.
  */
 function testResultIcon(result: ExplorerTestResult): vscode.ThemeIcon {
-  if (result.outcome === 'running') return new vscode.ThemeIcon('loading~spin');
+  if (result.outcome === 'running') return new vscode.ThemeIcon(SYMBOLS.statusWorking.icon);
   const [icon, color] =
     result.outcome === 'passed'
       ? ['pass', 'testing.iconPassed']
@@ -6215,7 +6230,7 @@ export class ExplorerController {
     void this.globalState.update(ExplorerController.KEEP_METHODS_HINT_KEY, true);
     void vscode.window.showInformationMessage(
       'Methods open in a single reusable preview tab, so clicking another method replaces the last. ' +
-        'Double-click a method — or use its 📌 Keep Method Open button — to keep it open while you browse others.',
+        `Double-click a method — or use its ${SYMBOLS.keepOpen.glyph} Keep Method Open button — to keep it open while you browse others.`,
       'Got it',
     );
   }
@@ -8689,7 +8704,7 @@ export class ExplorerController {
       void vscode.window.showWarningMessage('That row is not a method category.');
       return;
     }
-    const label = `${className} ${node.isMeta ? 'class' : 'instance'} ▸ ${node.category}`;
+    const label = `${className} ${node.isMeta ? 'class' : 'instance'} ${SYMBOLS.menuPath.glyph} ${node.category}`;
     await this.runFileOut({
       title: `File Out ${node.category}`,
       defaultFileName: fileOutFileName(`${className}-${node.category}`),
@@ -9667,7 +9682,7 @@ class MethodProvider extends RefreshableProvider<MethodNode> {
       const rows: MethodNode[] = !this.ctl.groupMethodsByCategory()
         ? this.ctl.flatMethods(isMeta, filter)
         : this.ctl.methodCategories(isMeta, filter);
-      // While filtering, lead with a filter chip (funnel row + inline ✕) so the
+      // While filtering, lead with a filter chip (funnel row + inline ×) so the
       // active filter reads distinctly from the method rows and can be cleared
       // here — the same helper the other three panes use.
       return withFilterChip(VIEW_METHODS, this.ctl, rows);
@@ -10155,11 +10170,11 @@ export function registerGemStoneExplorer(
       vscode.commands.registerCommand(`${viewId}.filter`, () => ctl.beginFilter(viewId)),
     ),
     // Per-pane clear-filter command (palette / programmatic). The in-pane filter
-    // chip's ✕ is the primary affordance now (see clearFilterChip below).
+    // chip's × is the primary affordance now (see clearFilterChip below).
     ...EXPLORER_VIEWS.map((viewId) =>
       vscode.commands.registerCommand(`${viewId}.clearFilter`, () => ctl.clearFilter(viewId)),
     ),
-    // The filter-chip row's inline ✕ — clears the filter for whichever pane the
+    // The filter-chip row's inline × — clears the filter for whichever pane the
     // chip belongs to (it carries its own view id).
     vscode.commands.registerCommand(
       'gemstone.explorer.clearFilterChip',

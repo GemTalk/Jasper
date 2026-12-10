@@ -24,6 +24,7 @@ import {
   instVarChangeSuffix,
 } from './instVarRefactorPreview';
 import { ambiguousClassNames, classNameSpan } from './qualifiedClassName';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 function escapeHtml(s: string): string {
   return s
@@ -72,7 +73,7 @@ function renderCard(change: InstVarChange, ambiguous: ReadonlySet<string>): stri
   const cb = `<input type="checkbox" class="sel" checked disabled title="This change is required" aria-label="${label} (required)">`;
   // Expand the definition edit by default so the added/removed instance variable is
   // visible immediately; the reparents stay collapsed (they are context).
-  const arrow = isEdit ? '▾' : '▸';
+  const arrow = isEdit ? SYMBOLS.expanded.glyph : SYMBOLS.collapsed.glyph;
   const preClass = isEdit ? 'diff' : 'diff hidden';
   return `<li class="change" data-id="${escapeHtml(change.id)}">
   <div class="change-head">
@@ -96,7 +97,7 @@ export function renderInstVarCards(changes: InstVarChange[]): string {
 
 function renderDeclineBanner(oos: InstVarOutOfScope): string {
   if (!oos.decline) return '';
-  return `<div class="oos">⛔ ${escapeHtml(oos.decline)}</div>`;
+  return `<div class="oos">${SYMBOLS.blocked.glyph} ${escapeHtml(oos.decline)}</div>`;
 }
 
 function renderWillNotRecompile(oos: InstVarOutOfScope): string {
@@ -107,7 +108,7 @@ function renderWillNotRecompile(oos: InstVarOutOfScope): string {
     .join('');
   const n = broken.length;
   return `<div class="warn-box">
-    <div class="warn-head">⚠ ${n} method${n === 1 ? '' : 's'} will NOT recompile onto the new class version and will be dropped:</div>
+    <div class="warn-head">${SYMBOLS.needsAttention.glyph} ${n} method${n === 1 ? '' : 's'} will NOT recompile onto the new class version and will be dropped:</div>
     <ul>${items}</ul>
   </div>`;
 }
@@ -118,8 +119,8 @@ function renderCommitControls(oos: InstVarOutOfScope): string {
     : `<div class="commit-note">Migrating instances and deleting history DO commit the transaction; nothing else does.</div>`;
   return `<div class="commit-box">
     ${note}
-    <label class="commit-item"><input type="checkbox" id="migrate"> Migrate existing instances to the new version <span class="warn-tag">⚠ commits</span></label>
-    <label class="commit-item"><input type="checkbox" id="deleteHistory"> Delete prior class versions (history) <span class="warn-tag">⚠ commits</span></label>
+    <label class="commit-item"><input type="checkbox" id="migrate"> Migrate existing instances to the new version <span class="warn-tag">${SYMBOLS.needsAttention.glyph} commits</span></label>
+    <label class="commit-item"><input type="checkbox" id="deleteHistory"> Delete prior class versions (history) <span class="warn-tag">${SYMBOLS.needsAttention.glyph} commits</span></label>
   </div>`;
 }
 
@@ -141,7 +142,7 @@ export interface InstVarPanelHtmlOptions {
 export function renderInstVarPanelHtml(opts: InstVarPanelHtmlOptions): string {
   const { title, total, changes, done, outOfScope, nonce, script, accessorNote } = opts;
   const accessorNoteHtml = accessorNote
-    ? `<div class="accessor-note">＋ ${escapeHtml(accessorNote)}</div>`
+    ? `<div class="accessor-note">${SYMBOLS.alsoAdded.glyph} ${escapeHtml(accessorNote)}</div>`
     : '';
   const cards = renderInstVarCards(changes);
   const pagerHidden = done ? ' hidden' : '';
@@ -281,7 +282,7 @@ export function renderInstVarPanelHtml(opts: InstVarPanelHtmlOptions): string {
     </div>
   </header>
   <div id="failBanner" class="fail-box hidden" role="alert" aria-live="assertive">
-    <div class="fail-head">✖ Apply failed</div>
+    <div class="fail-head">${SYMBOLS.applyFailed.glyph} Apply failed</div>
     <div id="failMsg" class="fail-msg"></div>
     <div class="fail-actions">
       <button id="abort" class="danger hidden">Abort Transaction</button>

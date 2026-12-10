@@ -21,6 +21,7 @@
 import * as vscode from 'vscode';
 import { parseUri } from './gemstoneFileSystemProvider';
 import { codePointMatchesToUtf16 } from './matchOffsets';
+import { SYMBOLS } from './symbolGuide/symbolGuide';
 
 export interface MatchOffsets {
   start: number;
@@ -65,7 +66,7 @@ const marked = new Set<string>();
 
 function matchDecoration(): vscode.TextEditorDecorationType {
   decoration ??= vscode.window.createTextEditorDecorationType({
-    backgroundColor: new vscode.ThemeColor('editor.findMatchHighlightBackground'),
+    backgroundColor: new vscode.ThemeColor(SYMBOLS.matchHighlight.color),
     borderColor: new vscode.ThemeColor('editor.findMatchHighlightBorder'),
     borderStyle: 'solid',
     borderWidth: '1px',

@@ -14,6 +14,7 @@
  */
 import { ExtractTemporaryChange, ExtractTemporaryOutOfScope } from './extractTemporaryPreview';
 import { lineDiff, DiffLine } from '../lineDiff';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 function escapeHtml(s: string): string {
   return s
@@ -45,7 +46,7 @@ function renderCard(change: ExtractTemporaryChange): string {
   <div class="change-head">
     <span class="label">${headerLabel(change)}</span>
     ${badge}
-    <button class="toggle" title="Show/hide diff" aria-expanded="false">▸</button>
+    <button class="toggle" title="Show/hide diff" aria-expanded="false">${SYMBOLS.collapsed.glyph}</button>
   </div>
   <pre class="diff hidden">${diff}</pre>
 </li>`;
@@ -62,11 +63,11 @@ function renderBanner(
 ): string {
   const lines: string[] = [];
   if (oos.decline) {
-    lines.push(`⚠ ${escapeHtml(oos.decline)}`);
+    lines.push(`${SYMBOLS.blocked.glyph} ${escapeHtml(oos.decline)}`);
   }
   if (oos.collision) {
     lines.push(
-      `⚠ ${escapeHtml(oos.collision)} — applying will fail unless you choose another name.`,
+      `${SYMBOLS.needsAttention.glyph} ${escapeHtml(oos.collision)} — applying will fail unless you choose another name.`,
     );
   }
   // The banner must reflect what is ACTUALLY being rewritten, not just how many

@@ -15,6 +15,7 @@
  */
 import { ClassVarRenameChange, ClassVarOutOfScope, SkippedMethod } from './renameClassVarPreview';
 import { lineDiff, DiffLine } from '../lineDiff';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 function escapeHtml(s: string): string {
   return s
@@ -54,7 +55,7 @@ function renderCard(change: ClassVarRenameChange): string {
   <div class="change-head">
     <span class="label">${headerLabel(change)}</span>
     ${kindBadge(change)}
-    <button class="toggle" title="Show/hide diff" aria-expanded="false">▸</button>
+    <button class="toggle" title="Show/hide diff" aria-expanded="false">${SYMBOLS.collapsed.glyph}</button>
   </div>
   <pre class="diff hidden">${diff}</pre>
 </li>`;
@@ -69,7 +70,7 @@ function renderBanner(oos: ClassVarOutOfScope, skippedMethods: SkippedMethod[]):
   const lines: string[] = [];
   if (oos.collision) {
     lines.push(
-      `⚠ ${escapeHtml(oos.collision)} — applying will fail unless you choose another name.`,
+      `${SYMBOLS.needsAttention.glyph} ${escapeHtml(oos.collision)} — applying will fail unless you choose another name.`,
     );
   }
   lines.push(

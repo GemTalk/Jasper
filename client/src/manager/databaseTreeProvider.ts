@@ -12,6 +12,7 @@ import {
   inspectDatabaseProcesses,
 } from '../databaseServerStatus';
 import { ExternalServer, ExternalServerFinding } from '../externalServerScan';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 export type DatabaseNode =
   | { kind: 'database'; db: GemStoneDatabase }
@@ -28,35 +29,29 @@ export type DatabaseNode =
  *  the other states at all — the tree used to say plain *Running* for anything
  *  gslist listed, so a stone whose NetLDI was unreachable, or one registered
  *  outside Jasper, looked healthy right up until the login failed. */
+const SERVER_LOOK = {
+  serverStopped: { icon: SYMBOLS.serverStopped.icon, color: SYMBOLS.serverStopped.color },
+  serverRunning: { icon: SYMBOLS.serverRunning.icon, color: SYMBOLS.serverRunning.color },
+  needsAttention: { icon: SYMBOLS.needsAttention.icon, color: SYMBOLS.needsAttention.color },
+};
+
 const STATUS_PRESENTATION: Record<
   ServerStatus,
   { label: string; icon: string; color: string; context: string }
 > = {
-  stopped: {
-    label: 'Stopped',
-    icon: 'debug-stop',
-    color: 'testing.iconFailed',
-    context: 'Stopped',
-  },
-  running: { label: 'Running', icon: 'play', color: 'testing.iconPassed', context: 'Running' },
+  stopped: { label: 'Stopped', ...SERVER_LOOK.serverStopped, context: 'Stopped' },
+  running: { label: 'Running', ...SERVER_LOOK.serverRunning, context: 'Running' },
   'not-responding': {
     label: 'Running — not responding',
-    icon: 'warning',
-    color: 'testing.iconErrored',
+    ...SERVER_LOOK.needsAttention,
     context: 'Running',
   },
   unreachable: {
     label: 'Running — not connectable',
-    icon: 'warning',
-    color: 'testing.iconErrored',
+    ...SERVER_LOOK.needsAttention,
     context: 'Running',
   },
-  external: {
-    label: 'Running outside Jasper',
-    icon: 'warning',
-    color: 'testing.iconErrored',
-    context: 'External',
-  },
+  external: { label: 'Running outside Jasper', ...SERVER_LOOK.needsAttention, context: 'External' },
 };
 
 /** The two rows whose appearance is driven by a server's status. */

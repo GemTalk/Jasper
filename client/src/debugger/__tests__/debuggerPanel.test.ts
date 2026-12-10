@@ -918,6 +918,22 @@ describe('DebuggerPanel', () => {
     }
   });
 
+  it("lets screen readers reach the busy overlay's Cancel button", () => {
+    DebuggerPanel.create(session, GS_PROCESS, ERROR_MSG);
+    const overlay = lastPanel().webview.html.match(/<div id="busyOverlay"[^>]*>/)?.[0];
+
+    expect(overlay).toBeDefined();
+    expect(overlay).not.toContain('aria-hidden');
+  });
+
+  it('offers a ? that explains the symbols in the Debugger', () => {
+    DebuggerPanel.create(session, GS_PROCESS, ERROR_MSG);
+    const html = lastPanel().webview.html;
+
+    expect(html).toContain('aria-label="Symbols in Debugger"');
+    expect(html).toContain('A temporary with no name.');
+  });
+
   it('styles editable variable rows with a pointer cursor (the editable affordance)', () => {
     DebuggerPanel.create(session, GS_PROCESS, ERROR_MSG);
     const html = lastPanel().webview.html;
@@ -6472,7 +6488,7 @@ describe('DebuggerPanel', () => {
       expect(html).toMatch(/\.evalbar\s*\{[^}]*flex-direction:\s*row/);
       expect(html).toMatch(/\.eval-input-wrap\s*\{[^}]*flex:\s*1 1 50%/);
       expect(html).toMatch(/\.eval-result\s*\{[^}]*flex:\s*1 1 50%/);
-      // A ✕ inside the input's right edge clears it, like the list filters.
+      // A × inside the input's right edge clears it, like the list filters.
       expect(html).toContain('id="evalClear"');
       expect(html).toMatch(/\.evalbar\.has-text \.clear-btn\s*\{[^}]*visibility:\s*visible/);
       // One line: a long printString scrolls sideways rather than growing the bar.

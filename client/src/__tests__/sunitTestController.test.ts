@@ -774,10 +774,6 @@ describe('SunitTestController', () => {
       return lastRun().passed.mock.calls[0][0].uri;
     }
 
-    afterEach(() => {
-      window.visibleTextEditors = [];
-    });
-
     it('puts the message on the line that failed', async () => {
       vi.mocked(sunit.runTestMethodNb).mockResolvedValueOnce(failingAt(5));
       const ctrl = new SunitTestController(makeSessionManager(true));

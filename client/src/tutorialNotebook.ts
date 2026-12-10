@@ -6,6 +6,7 @@ import {
 } from './smalltalkNotebookController';
 import { logInfo } from './gciLog';
 import { nextUntitledUri } from './untitledNames';
+import { SYMBOLS } from './symbolGuide/symbolGuide';
 
 // A GemStone Smalltalk tutorial delivered as a Jupyter notebook, modelled on
 // Prof Stef (the classic in-workspace Smalltalk syntax tutorial). The lessons
@@ -57,7 +58,7 @@ Smalltalk has very little syntax: you send *messages* to *objects*. \`3 + 4\` se
   },
   {
     title: 'The Transcript',
-    body: `The \`Transcript\` is a global output stream — the Smalltalk "console". Writing to it does not change a cell's result; instead the text appears in the **GemStone Transcript** output panel (View ▸ Output ▸ *GemStone Transcript*), which comes forward when it receives output.
+    body: `The \`Transcript\` is a global output stream — the Smalltalk "console". Writing to it does not change a cell's result; instead the text appears in the **GemStone Transcript** output panel (View ${SYMBOLS.menuPath.glyph} Output ${SYMBOLS.menuPath.glyph} *GemStone Transcript*), which comes forward when it receives output.
 
 \`show:\` writes a string; \`cr\` starts a new line.`,
     snippets: [

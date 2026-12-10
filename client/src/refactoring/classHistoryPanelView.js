@@ -19,7 +19,7 @@
       if (!detail) return;
       const hidden = detail.classList.toggle('hidden');
       if (btn) {
-        btn.textContent = hidden ? '▸' : '▾';
+        btn.textContent = hidden ? JasperSymbols.collapsed : JasperSymbols.expanded;
         btn.setAttribute('aria-expanded', String(!hidden));
       }
     };

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 vi.mock('../gciLog', () => ({ logInfo: vi.fn() }));
@@ -64,10 +64,6 @@ describe('openWorkspace', () => {
         },
       ];
     };
-
-    afterEach(() => {
-      window.tabGroups.all = [];
-    });
 
     it('opens "Workspace 2" while "Workspace" is open, rather than reusing it', async () => {
       openTabs(['Workspace']);

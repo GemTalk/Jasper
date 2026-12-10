@@ -78,7 +78,6 @@ describe('Explorer method categories (integration)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    window.tabGroups.all = [];
   });
 
   it('renames a populated instance-side category on the stone, carrying its method', async () => {

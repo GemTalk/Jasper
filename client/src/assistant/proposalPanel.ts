@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as crypto from 'crypto';
 import { readPreviewPanelScript } from '../webviewAssets';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 import type { TableRow } from './answerFormats';
 import { notifyUndoable, notifyUndoableFailure } from '../undo/undoableToast';
 import type { UndoEntry } from '../undo/undoTypes';
@@ -319,7 +320,7 @@ export class ProposalPanels implements vscode.FileSystemProvider {
       'vscode.diff',
       before,
       after,
-      `${changeName(c)}: in the stone ⇄ proposed`,
+      `${changeName(c)}: in the stone ${SYMBOLS.compareWithCurrent.glyph} proposed`,
       { preview: false },
     );
   }

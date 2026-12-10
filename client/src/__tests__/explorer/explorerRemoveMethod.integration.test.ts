@@ -119,7 +119,6 @@ describe('Explorer remove method (integration)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    window.tabGroups.all = [];
   });
 
   it('removes a method nothing sends without asking', async () => {

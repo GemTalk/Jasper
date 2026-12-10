@@ -8,6 +8,7 @@ import {
   transactionModeHeading,
   transactionStateLabel,
 } from './queries/transactionMode';
+import { SYMBOLS } from './symbolGuide/symbolGuide';
 
 // The always-on answer to "what will Commit do right now?".
 //
@@ -30,11 +31,11 @@ import {
  */
 export function transactionStatusIcon(session: ActiveSession): string {
   if (session.transactionMode === 'transactionless' && session.inTransaction === false) {
-    return 'eye';
+    return SYMBOLS.transactionless.icon;
   }
-  if (session.inTransaction === true) return 'circle-filled';
-  if (session.inTransaction === false) return 'circle-outline';
-  return 'question';
+  if (session.inTransaction === true) return SYMBOLS.inTransaction.icon;
+  if (session.inTransaction === false) return SYMBOLS.notInTransaction.icon;
+  return SYMBOLS.transactionUnknown.icon;
 }
 
 /**
@@ -44,7 +45,7 @@ export function transactionStatusIcon(session: ActiveSession): string {
  */
 export function transactionStatusText(session: ActiveSession): string {
   const label = transactionStateLabel(session.transactionMode, session.inTransaction);
-  return `$(${transactionStatusIcon(session)}) ${label}${session.needsCommit ? ' *' : ''}`;
+  return `$(${transactionStatusIcon(session)}) ${label}${session.needsCommit ? ` ${SYMBOLS.uncommittedChanges.glyph}` : ''}`;
 }
 
 function uncommittedChanges(needsCommit: boolean | undefined): string {

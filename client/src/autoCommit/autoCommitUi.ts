@@ -335,7 +335,7 @@ export async function offerAutoCommitRecovery(
     // Whether that puts auto-commit back to armed is decided by the abort itself, through
     // `autoCommitTransactionSettled` — it only settles the transaction if it actually ran.
     // Setting it here would arm a session over an abort the user backed out of at its own
-    // "unsaved exported .gs files" question, or one the stone refused.
+    // question about unsaved editors, or one the stone refused.
     await abort(session);
     return;
   }

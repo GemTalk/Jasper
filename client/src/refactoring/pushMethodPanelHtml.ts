@@ -31,6 +31,7 @@ import {
   renderAllOfType,
   renderRelocationPanelHtml,
 } from './methodRelocationPanelHtml';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 /** Push-specific CSS appended to the shared style block: the warning row + banner styling
  *  and the disabled-checkbox cursor override. */
@@ -77,14 +78,16 @@ function renderCard(change: PushChange): string {
   } else {
     cb = `<input type="checkbox" class="sel" checked title="Untick to skip this target" aria-label="${label}">`;
   }
-  const warn = change.warning ? `<div class="warn">⚠ ${escapeHtml(change.warning)}</div>` : '';
+  const warn = change.warning
+    ? `<div class="warn">${SYMBOLS.needsAttention.glyph} ${escapeHtml(change.warning)}</div>`
+    : '';
   const liClass = isOverwrite ? 'change warn deselected' : 'change';
   return `<li class="${liClass}" data-id="${escapeHtml(change.id)}">
   <div class="change-head">
     ${cb}
     <span class="label">${label}</span>
     ${badge}
-    <button class="toggle" title="Show/hide diff" aria-expanded="false">▸</button>
+    <button class="toggle" title="Show/hide diff" aria-expanded="false">${SYMBOLS.collapsed.glyph}</button>
   </div>
   ${warn}
   <pre class="diff hidden">${diff}</pre>

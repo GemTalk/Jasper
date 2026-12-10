@@ -2,18 +2,32 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 // Records whether each reload ran through `quietly`, which refuses without the busy notice.
 const quiet = vi.hoisted(() => ({ now: false }));
-vi.mock('../../browserQueries', async (orig) => ({
-  ...(await orig<typeof import('../../browserQueries')>()),
-  quietly: <T>(query: () => T): T => {
-    const was = quiet.now;
-    quiet.now = true;
-    try {
-      return query();
-    } finally {
-      quiet.now = was;
-    }
-  },
-}));
+// When set, collects the code sent through `defaultQueryExecutorUsing` instead of running it, or
+// throws as a stone that cannot be reached would.
+const stone = vi.hoisted(() => ({ sent: null as string[] | null, fails: false }));
+vi.mock('../../browserQueries', async (orig) => {
+  const actual = await orig<typeof import('../../browserQueries')>();
+  return {
+    ...actual,
+    defaultQueryExecutorUsing: (session: never) =>
+      stone.sent
+        ? (code: string) => {
+            if (stone.fails) throw new Error('the stone went away');
+            stone.sent!.push(code);
+            return 'ok';
+          }
+        : actual.defaultQueryExecutorUsing(session),
+    quietly: <T>(query: () => T): T => {
+      const was = quiet.now;
+      quiet.now = true;
+      try {
+        return query();
+      } finally {
+        quiet.now = was;
+      }
+    },
+  };
+});
 vi.mock('../../gciLog', async () => {
   const actual = await vi.importActual<typeof import('../../gciLog')>('../../gciLog');
   return { ...actual, logWarning: vi.fn() };
@@ -43,6 +57,7 @@ import { EventEmitter } from '../../__mocks__/vscode';
 import { BrowserQueryError } from '../../browserQueries';
 import { GCI_ERR_OP_IN_PROGRESS } from '../../gciConstants';
 import { RETRY_AFTER_FREE_MS } from '../../retryWhenFree';
+import { clearClassOrganizerCode } from '../../queries/classOrganizer';
 import type { ActiveSession, SessionManager } from '../../sessionManager';
 
 describe('buildOmniHandlers', () => {
@@ -346,6 +361,73 @@ describe('registerOmniSearch: keeping the search bound to the current session', 
   });
 });
 
+describe('registerOmniSearch: the ⟳ button', () => {
+  // Senders, Class Hierarchy and the refactorings read the same cached ClassOrganizer as Search, so ⟳
+  // must drop it whatever the panels do with their own reload: wait on the Settings tab, wait while
+  // collapsed, or not exist at all.
+  let order: string[];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    order = [];
+    stone.sent = order;
+    vi.spyOn(OmniSearchViewProvider.prototype, 'refresh').mockImplementation(async () => {
+      order.push('docked view refreshed');
+    });
+    vi.spyOn(OmniSearchPanel, 'refresh').mockImplementation(
+      () => void order.push('Spotter refreshed'),
+    );
+  });
+  afterEach(() => {
+    stone.sent = null;
+    stone.fails = false;
+    vi.restoreAllMocks();
+  });
+
+  async function pressRefresh(session: ActiveSession | undefined): Promise<void> {
+    const disposable = registerOmniSearch({
+      getSessions: () => (session ? [session] : []),
+      getSelectedSession: () => session,
+      onDidChangeSelection: () => ({ dispose: () => {} }),
+      onDidFreeSession: () => ({ dispose: () => {} }),
+    } as never);
+    const refresh = vi
+      .mocked(vscode.commands.registerCommand)
+      .mock.calls.find((c) => c[0] === 'gemstone.search.refresh')![1];
+    try {
+      await refresh();
+    } finally {
+      disposable.dispose();
+    }
+  }
+  const session = { id: 3, isLoggedOut: () => false } as unknown as ActiveSession;
+
+  it('gets a new class organizer before refreshing, even while an open panel waits on its Settings tab', async () => {
+    await pressRefresh(session);
+
+    expect(order).toEqual([
+      clearClassOrganizerCode(),
+      'docked view refreshed',
+      'Spotter refreshed',
+    ]);
+  });
+
+  it('still refreshes both panels when the stone cannot drop the organizer, and logs why', async () => {
+    stone.fails = true;
+
+    await pressRefresh(session);
+
+    expect(order).toEqual(['docked view refreshed', 'Spotter refreshed']);
+    expect(logWarning).toHaveBeenCalledWith(expect.stringContaining('the stone went away'));
+  });
+
+  it('sends nothing to a stone when no one is logged in, and still refreshes both panels', async () => {
+    await pressRefresh(undefined);
+
+    expect(order).toEqual(['docked view refreshed', 'Spotter refreshed']);
+  });
+});
+
 describe('registerOmniSearch: a GemStone Search setting changes', () => {
   beforeEach(() => vi.clearAllMocks());
 
@@ -378,12 +460,59 @@ describe('registerOmniSearch: a GemStone Search setting changes', () => {
   });
 });
 
-describe('opening GemStone Search on the editor selection, from the gem or the right-click menu', () => {
+describe("registerOmniSearch: any of Jasper's settings changes", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  afterEach(() => {
-    (vscode.window as { activeTextEditor: unknown }).activeTextEditor = undefined;
+  function listen() {
+    const view = vi
+      .spyOn(OmniSearchViewProvider.prototype, 'onSettingValueChanged')
+      .mockImplementation(() => {});
+    const spotter = vi.spyOn(OmniSearchPanel, 'onSettingValueChanged').mockImplementation(() => {});
+    const sessionManager = {
+      getSessions: () => [],
+      getSelectedSession: () => undefined,
+      onDidChangeSelection: () => ({ dispose: () => {} }),
+    };
+    const disposable = registerOmniSearch(sessionManager as never);
+    const listener = vi
+      .mocked(vscode.workspace.onDidChangeConfiguration)
+      .mock.calls.at(-1)![0] as (e: { affectsConfiguration: (section: string) => boolean }) => void;
+    return {
+      view,
+      spotter,
+      listener,
+      done: () => {
+        disposable.dispose();
+        view.mockRestore();
+        spotter.mockRestore();
+      },
+    };
+  }
+
+  it('tells both the docked panel and the Spotter, so a setting they show is read again', () => {
+    const { view, spotter, listener, done } = listen();
+    jasperSettings();
+
+    listener({ affectsConfiguration: (s) => s === 'gemstone.displayItMode' });
+
+    expect(view).toHaveBeenCalledOnce();
+    expect(spotter).toHaveBeenCalledOnce();
+    done();
   });
+
+  it("says nothing when the setting that changed is not one of Jasper's", () => {
+    const { view, spotter, listener, done } = listen();
+
+    listener({ affectsConfiguration: (s) => s === 'editor.fontSize' });
+
+    expect(view).not.toHaveBeenCalled();
+    expect(spotter).not.toHaveBeenCalled();
+    done();
+  });
+});
+
+describe('opening GemStone Search on the editor selection, from the gem or the right-click menu', () => {
+  beforeEach(() => vi.clearAllMocks());
 
   it('opens GemStone Search when a session is logged in', async () => {
     await openWithEditorSelection({ getSessions: () => [{}] } as never);
@@ -414,9 +543,6 @@ describe('opening GemStone Search on the editor selection, from the gem or the r
 
 describe('the text GemStone Search starts with when opened on the editor selection', () => {
   const window = vscode.window as { activeTextEditor: unknown };
-  afterEach(() => {
-    window.activeTextEditor = undefined;
-  });
 
   /** An editor showing `text` with characters `from`..`to` selected; `toLine` makes it span lines. */
   function editorWith(text: string, from: number, to: number, toLine = 0) {
@@ -473,9 +599,6 @@ describe('the text GemStone Search starts with when opened on the editor selecti
 
 describe('Search in GemStone appears on the right-click menu only for text it can search', () => {
   const window = vscode.window as { activeTextEditor: unknown };
-  afterEach(() => {
-    window.activeTextEditor = undefined;
-  });
 
   function select(fromLine: number, from: number, toLine: number, to: number) {
     window.activeTextEditor = {
