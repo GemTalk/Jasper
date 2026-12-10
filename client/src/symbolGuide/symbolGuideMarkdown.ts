@@ -27,6 +27,7 @@ export function renderSymbolGuideMarkdown(): string {
   return lines.join('\n') + '\n';
 }
 
+/** Escapes a backslash first, so one already before a `|` can't cancel that pipe's escape. */
 function cell(text: string): string {
-  return text.replace(/\|/g, '\\|');
+  return text.replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
 }
