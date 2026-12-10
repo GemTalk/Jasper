@@ -17,7 +17,7 @@ vi.mock('../browserQueries', () => ({
   getAllSelectors: vi.fn(() => []),
 }));
 
-import { Uri, CompletionItemKind } from '../__mocks__/vscode';
+import { Uri, CompletionItemKind, __setConfig, __resetConfig } from '../__mocks__/vscode';
 import type * as vscode from 'vscode';
 import { GemStoneCompletionProvider } from '../gemstoneCompletionProvider';
 import { SessionManager } from '../sessionManager';
@@ -608,5 +608,64 @@ describe('warming a class ahead of the first request', () => {
     vi.runAllTimers();
 
     expect(mockGetAllSelectors).not.toHaveBeenCalled();
+  });
+});
+
+describe('with autocomplete turned off in settings', () => {
+  const METHOD_URI = 'gemstone://1/Globals/Array/instance/accessing/size';
+
+  beforeEach(() => {
+    mockGetAllClassNames
+      .mockReset()
+      .mockReturnValue([{ dictIndex: 1, dictName: 'Globals', className: 'Array' }]);
+    mockGetInstVarNames.mockReset().mockReturnValue(['tally']);
+    mockGetAllSelectors.mockReset().mockReturnValue(['size']);
+    __setConfig('gemstone', 'autoCompletion.enabled', false);
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    __resetConfig();
+  });
+
+  it('offers no suggestions and asks the stone nothing', () => {
+    const provider = new GemStoneCompletionProvider(makeSessionManager(true));
+
+    expect(provider.provideCompletionItems(makeDocument(METHOD_URI))).toEqual([]);
+    expect(mockGetAllClassNames).not.toHaveBeenCalled();
+    expect(mockGetInstVarNames).not.toHaveBeenCalled();
+    expect(mockGetAllSelectors).not.toHaveBeenCalled();
+  });
+
+  it('does not warm a selected class in the background', () => {
+    const provider = new GemStoneCompletionProvider(makeSessionManager(true));
+
+    provider.primeClass(1, 'Array');
+    vi.runAllTimers();
+
+    expect(mockGetInstVarNames).not.toHaveBeenCalled();
+    expect(mockGetAllSelectors).not.toHaveBeenCalled();
+  });
+
+  it('cancels a warm-up already waiting when the setting is turned off', () => {
+    __setConfig('gemstone', 'autoCompletion.enabled', true);
+    const provider = new GemStoneCompletionProvider(makeSessionManager(true));
+    provider.primeClass(1, 'Array');
+
+    __setConfig('gemstone', 'autoCompletion.enabled', false);
+    provider.primeClass(1, 'String');
+    vi.runAllTimers();
+
+    expect(mockGetAllSelectors).not.toHaveBeenCalled();
+  });
+
+  it('offers suggestions again as soon as the setting is turned back on', () => {
+    const provider = new GemStoneCompletionProvider(makeSessionManager(true));
+    expect(provider.provideCompletionItems(makeDocument(METHOD_URI))).toEqual([]);
+
+    __setConfig('gemstone', 'autoCompletion.enabled', true);
+    const labels = provider.provideCompletionItems(makeDocument(METHOD_URI)).map((i) => i.label);
+
+    expect(labels).toEqual(expect.arrayContaining(['Array', 'tally', 'size']));
   });
 });

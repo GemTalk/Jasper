@@ -746,6 +746,10 @@ export function registerOmniSearch(
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('gemstone.omniSearch'))
         viewProvider.onConfigChanged((key) => e.affectsConfiguration(`gemstone.omniSearch.${key}`));
+      if (jasperSettings().some((s) => e.affectsConfiguration(s.key))) {
+        viewProvider.onSettingValueChanged();
+        OmniSearchPanel.onSettingValueChanged();
+      }
     }),
     vscode.window.registerWebviewViewProvider(OMNI_VIEW_ID, viewProvider, {
       webviewOptions: { retainContextWhenHidden: true },
