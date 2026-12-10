@@ -347,6 +347,57 @@ describe('registerOmniSearch: a GemStone Search setting changes', () => {
   });
 });
 
+describe("registerOmniSearch: any of Jasper's settings changes", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  function listen() {
+    const view = vi
+      .spyOn(OmniSearchViewProvider.prototype, 'onSettingValueChanged')
+      .mockImplementation(() => {});
+    const spotter = vi.spyOn(OmniSearchPanel, 'onSettingValueChanged').mockImplementation(() => {});
+    const sessionManager = {
+      getSessions: () => [],
+      getSelectedSession: () => undefined,
+      onDidChangeSelection: () => ({ dispose: () => {} }),
+    };
+    const disposable = registerOmniSearch(sessionManager as never);
+    const listener = vi
+      .mocked(vscode.workspace.onDidChangeConfiguration)
+      .mock.calls.at(-1)![0] as (e: { affectsConfiguration: (section: string) => boolean }) => void;
+    return {
+      view,
+      spotter,
+      listener,
+      done: () => {
+        disposable.dispose();
+        view.mockRestore();
+        spotter.mockRestore();
+      },
+    };
+  }
+
+  it('tells both the docked panel and the Spotter, so a setting they show is read again', () => {
+    const { view, spotter, listener, done } = listen();
+    jasperSettings();
+
+    listener({ affectsConfiguration: (s) => s === 'gemstone.displayItMode' });
+
+    expect(view).toHaveBeenCalledOnce();
+    expect(spotter).toHaveBeenCalledOnce();
+    done();
+  });
+
+  it("says nothing when the setting that changed is not one of Jasper's", () => {
+    const { view, spotter, listener, done } = listen();
+
+    listener({ affectsConfiguration: (s) => s === 'editor.fontSize' });
+
+    expect(view).not.toHaveBeenCalled();
+    expect(spotter).not.toHaveBeenCalled();
+    done();
+  });
+});
+
 describe('opening GemStone Search on the editor selection, from the gem or the right-click menu', () => {
   beforeEach(() => vi.clearAllMocks());
 

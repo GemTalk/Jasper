@@ -453,6 +453,11 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
     this.postView(view);
   }
 
+  /** A setting's value changed: the pane re-reads the details of a setting it is showing. */
+  onSettingValueChanged(): void {
+    this.post({ command: 'settingsChanged' });
+  }
+
   private post(msg: Record<string, unknown>): void {
     this.view?.webview.postMessage(msg);
   }
