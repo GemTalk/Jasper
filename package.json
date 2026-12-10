@@ -194,7 +194,7 @@
           "gemstone.omniSearch.regex": {
             "type": "boolean",
             "default": false,
-            "markdownDescription": "Start GemStone Search with regex search (the `.*` button) on. Regex searches method source only, runs when you press Enter, and needs Jasper's server support installed. The button changes it for the session."
+            "markdownDescription": "Start GemStone Search with regex search (the `.*` button) on. Regex searches method source only, runs when you press Enter, and needs Jasper's server support ([install it](command:gemstone.installServerSupport)). The button changes it for the session."
           },
           "gemstone.omniSearch.categories": {
             "type": "array",
@@ -501,7 +501,7 @@
               "Never offer or install it."
             ],
             "default": "ask",
-            "markdownDescription": "What to do when you connect to a stone missing Jasper's server support: the **Enhanced Inspector** (GemStone 3.7.5+), the **refactoring engine** and **regex support**, installed together. Installing needs a SystemUser login and commits the classes to the database.\n\nWhen a stone has a different version of the support, `always` replaces it at login, edits made to it there included, unless a newer Jasper installed it or SystemUser's password isn't the default. Otherwise Jasper warns at each login and offers to reinstall.\n\n▶ [Install GemStone support now](command:gemstone.installServerSupport)\n\n▶ [Uninstall GemStone support](command:gemstone.uninstallServerSupport) — removes it from the stone; also needs a SystemUser login."
+            "markdownDescription": "What to do when you connect to a stone missing Jasper's server support: the **Enhanced Inspector** (GemStone 3.7.5+), the **refactoring engine** and **regex support**, installed together. Installing needs a SystemUser login and commits the classes to the database.\n\nWhen a stone has a different version of the support, `always` replaces it at login, edits made to it there included, unless a newer Jasper installed it or SystemUser's password isn't the default. Otherwise Jasper warns at each login and offers to reinstall.\n\n▶ [Install GemStone support now](command:gemstone.installServerSupport)\n\n▶ [Uninstall GemStone support](command:gemstone.uninstallServerSupport) — removes it from the stone and commits the removal; also needs a SystemUser login."
           }
         }
       },

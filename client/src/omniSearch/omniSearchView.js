@@ -1254,6 +1254,8 @@
           if (typeof msg.placeholder === 'string') inputEl.placeholder = msg.placeholder;
           break;
         case 'results':
+          // Row ids are positions in the list, so a new list can give a non-setting row the same id.
+          settingPreviewId = null;
           setError('');
           setSettingsOnly(msg.settingsOnly);
           if (Array.isArray(msg.excludedFromAll)) excludedFromAll = msg.excludedFromAll.slice();
@@ -1299,8 +1301,10 @@
         case 'preview':
           // Ignore a stale preview for a row that's no longer active, or one that arrives while the
           // pane is showing a sticky references list (referencesInPreview mode).
-          if (previewMode === 'source' && msg.id === activeRowId())
+          if (previewMode === 'source' && msg.id === activeRowId()) {
             showPreview(msg.source, msg.title, msg.matches, msg.focus);
+            settingPreviewId = null;
+          }
           break;
         case 'settingPreview':
           if (previewMode === 'source' && msg.id === activeRowId()) {
@@ -1319,7 +1323,10 @@
         case 'refPreview':
           // Fill the preview pane with the row's references/senders — but only if that row is still
           // the active one (a fast re-selection could have superseded the request).
-          if (msg.forId === activeRowId()) showRefPreview(msg.title, msg.rows, msg.highlightTerm);
+          if (msg.forId === activeRowId()) {
+            showRefPreview(msg.title, msg.rows, msg.highlightTerm);
+            settingPreviewId = null;
+          }
           break;
         case 'referenceSource':
           // Inline source for an expanded reference row.

@@ -216,6 +216,43 @@ describe('a setting changed while the panel shows it', () => {
 
     expect(previewRequests(posted)).toEqual([]);
   });
+
+  it('leaves the pane alone when a new search puts a class where the setting row was', () => {
+    vi.useFakeTimers();
+    const { view, posted } = mountOmniView({ categories: [SETTINGS_TAB], scopeId: 'settings' });
+    view.renderResults(results([SETTING_ROW]));
+    view.onMessage({ data: { command: 'settingPreview', id: 4, setting: DETAILS } });
+    view.onMessage({
+      data: {
+        command: 'results',
+        ...results([{ ...CLASS_ROW, id: 4 }]),
+        categories: [CLASSES_TAB],
+        scopeId: null,
+      },
+    });
+    vi.advanceTimersByTime(500);
+    posted.length = 0;
+
+    view.onMessage({ data: { command: 'settingsChanged' } });
+    vi.advanceTimersByTime(500);
+
+    expect(previewRequests(posted)).toEqual([]);
+  });
+
+  it('leaves the pane alone once a class preview replaces the setting', () => {
+    vi.useFakeTimers();
+    const { view, posted } = mountOmniView({ categories: [SETTINGS_TAB], scopeId: 'settings' });
+    view.renderResults(results([SETTING_ROW]));
+    view.onMessage({ data: { command: 'settingPreview', id: 4, setting: DETAILS } });
+    view.onMessage({ data: { command: 'preview', id: 4, source: 'Object', title: 'Object' } });
+    vi.advanceTimersByTime(500);
+    posted.length = 0;
+
+    view.onMessage({ data: { command: 'settingsChanged' } });
+    vi.advanceTimersByTime(500);
+
+    expect(previewRequests(posted)).toEqual([]);
+  });
 });
 
 describe('picking the Settings tab', () => {
