@@ -660,7 +660,8 @@ export function registerOmniSearch(
     OmniSearchPanel.onSessionSynced(sessionId);
   };
   // Quiet, since nobody asked for this reload. Its loads are synchronous and start before the
-  // hosts' first await, so `quietly` covers them.
+  // hosts' first await, so `quietly` covers them. On the Settings tab they wait for the next search on
+  // another tab instead, which is then the user asking, and not quiet.
   const loads = new RetryWhenFree(sessionManager, { retry: (id) => quietly(() => resync(id)) });
   refusedLoads = loads;
 

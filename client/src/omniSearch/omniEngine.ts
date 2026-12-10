@@ -408,12 +408,16 @@ export interface OmniEngine {
   applyChange(change: OmniCorpusChange): Promise<OmniViewData | null>;
   /** Drop + rebuild every cached corpus (on a session sync — commit/abort), catching changes from
    *  outside this UI, then re-run the current term. Returns null while a pivot is showing: a commit is
-   *  not a request to disturb what the user is reading. */
+   *  not a request to disturb what the user is reading. Returns null on the Settings tab too, which
+   *  shows nothing from the stone. */
   resync(onError?: (message: string) => void): Promise<OmniViewData | null>;
   /** The USER asked for fresh state (the ⟳ button / `gemstone.search.refresh`). Rebuilds every cached
    *  corpus like `resync`, but where `resync` leaves a pivot alone this RE-FETCHES it from the stone —
    *  a references list is exactly as stale as the corpora, and a refresh that visibly did nothing reads
-   *  as a broken button. Returns null only when a newer call superseded this one. */
+   *  as a broken button. Returns null only when a newer call superseded this one.
+   *
+   *  On the Settings tab, this and `resync` reload nothing but regex support: Settings reads nothing
+   *  else from the stone, so the corpora wait until a search on another tab needs them. */
   refresh(onError?: (message: string) => void): Promise<OmniViewData | null>;
   /** Run the search for a raw field value and return the view (or null if superseded by a newer
    *  call). In the pivot, this filters the loaded reference rows client-side instead. */
@@ -457,6 +461,9 @@ export interface OmniEngine {
   resultFor(rowId: number): OmniResult | undefined;
   /** The regex search answer on screen, for `carriedEngineState`. */
   lastRegexAnswer(): RegexAnswer | null;
+  /** Whether the next search off the Settings tab must first load the corpora, so a host can show
+   *  it is busy. */
+  reloadOwed(): boolean;
   /** The engine is being thrown away (a settings change, another session, a logout, a closed
    *  Spotter): stop its regex search, which would otherwise keep the session busy out of sight.
    *  True when that search was for the pattern in the box, so a rebuilt engine can run it again. */
@@ -643,6 +650,27 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
     );
   }
 
+  // Set while the Settings tab shows, by a prime, resync or refresh that would otherwise load the
+  // stone's lists: Settings reads none of them, so they load when a search first needs them rather
+  // than freezing the editor for nothing. Holds what that load owes.
+  let owed: { onError?: (message: string) => void } | null = null;
+  // The owed load a search off the Settings tab started, so a search typed meanwhile waits for it
+  // rather than reading the lists it is replacing.
+  let reloading: Promise<unknown> | null = null;
+  const onSettingsTab = (): boolean => scopeId === CATEGORY_BY_ID.settings.id && !pivot && !regex;
+
+  /** Reload every corpus now, or note it as owed while the Settings tab shows. Answers whether it
+   *  reloaded. Clears `owed` before awaiting: a search run after it must not reload a second time. */
+  async function reloadCorpora(onError: ((message: string) => void) | undefined): Promise<boolean> {
+    if (onSettingsTab()) {
+      owed = { onError: onError ?? owed?.onError };
+      return false;
+    }
+    owed = null;
+    await reprimeAll(onError);
+    return true;
+  }
+
   /** Drop + reload every cached corpus. A provider that throws just keeps the cache it had — a partial
    *  reload is better than none, and the error is surfaced rather than swallowed (see `loadFailed`). */
   async function reprimeAll(onError?: (message: string) => void): Promise<void> {
@@ -766,6 +794,23 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
     rawValue: string,
     opts: { runRegex?: boolean } = {},
   ): Promise<OmniViewData | null> {
+    // Waits only when a reload is owed or under way: a search that awaits nothing must start before its
+    // caller's next line. It claims a generation first, so a newer search made meanwhile wins.
+    if ((owed && !onSettingsTab()) || reloading) {
+      const gen = ++generation;
+      if (owed && !onSettingsTab()) {
+        const load = reloadCorpora(owed.onError);
+        reloading = load;
+        try {
+          await load;
+        } finally {
+          if (reloading === load) reloading = null;
+        }
+      } else {
+        await reloading;
+      }
+      if (gen !== generation) return null;
+    }
     // In the reference view, typing filters the loaded rows client-side (no provider fan-out); don't
     // touch `lastRawValue` (it holds the search to restore when the pivot is dismissed).
     if (pivot) {
@@ -851,6 +896,10 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
 
   return {
     async prime(onError) {
+      if (onSettingsTab()) {
+        owed = { onError };
+        return;
+      }
       await Promise.all(
         providers.map(async (p) => {
           try {
@@ -862,6 +911,8 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
       );
     },
     async applyChange(change) {
+      // The owed reload replaces every cache, so folding one class into them now is wasted work.
+      if (owed) return null;
       let changed = false;
       for (const p of providers) {
         if (!p.applyChange) continue;
@@ -895,14 +946,15 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
     },
     async resync(onError) {
       recheckRegexAvailable();
-      await reprimeAll(onError);
+      // On the Settings tab nothing shown came from the stone, so there is nothing to redraw.
+      if (!(await reloadCorpora(onError))) return null;
       // Don't disturb a pivot; otherwise re-run the current term against the rebuilt corpora.
       if (pivot) return null;
       return await runSearch(lastRawValue);
     },
     async refresh(onError) {
       recheckRegexAvailable();
-      await reprimeAll(onError);
+      if (!(await reloadCorpora(onError))) return await runSearch(lastRawValue);
       // A refresh is the user asking for fresh answers, so a regex search that had run for the pattern
       // in the box runs again. One that was typed but never submitted still waits for Enter.
       if (regex && !pivot)
@@ -1066,6 +1118,7 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
     referenceResultFor: (refId) => referenceRows[refId],
     resultFor: (rowId) => current[rowId],
     lastRegexAnswer: () => regexAnswer,
+    reloadOwed: () => owed !== null,
     dispose() {
       const searching = regexInFlight?.key === regexKey(lastRawValue.trim());
       ++generation;

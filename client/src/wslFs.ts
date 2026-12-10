@@ -40,6 +40,44 @@ export function wslExistsSync(p: string): boolean {
   }
 }
 
+/** How much of WSL's unexpected output the GemStone Admin log keeps. */
+const WSL_OUTPUT_LOG_LIMIT = 200;
+
+/** WSL's output on one short line. `wsl.exe`'s own messages can be UTF-16,
+ *  which reads as a NUL between every letter. */
+function wslOutputAsLogLine(output: string): string {
+  const line = output.replace(/\0/g, '').replace(/\s+/g, ' ').trim();
+  return line.length > WSL_OUTPUT_LOG_LIMIT ? `${line.slice(0, WSL_OUTPUT_LOG_LIMIT)}…` : line;
+}
+
+/**
+ * Whether `wslPath`, a path inside WSL, exists. Throws when WSL can't say (it
+ * failed, or didn't answer within `timeoutMs`) rather than answering false.
+ */
+export function existsInWslOrThrow(wslPath: string, timeoutMs: number): boolean {
+  // The answer comes back as text, so that only the check itself can say
+  // "absent": a WSL failure throws or prints something else. The last line
+  // counts, since WSL may print a notice of its own first.
+  const output = wslExecSync(
+    `test -e ${shellQuote(wslPath)} && echo found || echo absent`,
+    undefined,
+    {
+      timeout: timeoutMs,
+    },
+  );
+  // `wsl.exe`'s own notices can be UTF-16, leaving a NUL beside every letter of the answer line.
+  const answer = output.replace(/\0/g, '').trim().split(/\r?\n/).pop()?.trim();
+  if (answer === 'found') return true;
+  if (answer === 'absent') return false;
+  throw new Error(`WSL gave no answer about ${wslPath}: ${wslOutputAsLogLine(output)}`);
+}
+
+/** {@link wslExistsSync}, but throwing when WSL can't say. See {@link existsInWslOrThrow}. */
+export function wslExistsOrThrow(p: string, timeoutMs: number): boolean {
+  if (!shouldRoute(p)) return fs.existsSync(p);
+  return existsInWslOrThrow(windowsPathToWsl(p), timeoutMs);
+}
+
 export function wslIsDirectory(p: string): boolean {
   if (!shouldRoute(p)) {
     try {

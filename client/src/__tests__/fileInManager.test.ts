@@ -88,22 +88,6 @@ function createMockExportManager(
   } as unknown as ExportManager;
 }
 
-function createMockDocument(
-  fsPath: string,
-  options: { scheme?: string; isDirty?: boolean; authority?: string } = {},
-): vscode.TextDocument {
-  return {
-    uri: {
-      scheme: options.scheme ?? 'file',
-      fsPath,
-      authority: options.authority ?? '',
-      toString: () => `${options.scheme ?? 'file'}://${fsPath}`,
-    },
-    isDirty: options.isDirty ?? false,
-    getText: vi.fn(() => ''),
-  } as unknown as vscode.TextDocument;
-}
-
 describe('FileInManager', () => {
   let manager: FileInManager;
   let mockSessionManager: SessionManager;
@@ -171,84 +155,6 @@ describe('FileInManager', () => {
       const fsPath = '/workspace/gemstone/remote/prod/Admin/1-Globals/Object.gs';
       const result = manager.resolveSessionFromPath(fsPath);
       expect(result).toBe(session2);
-    });
-  });
-
-  describe('hasUnsavedChanges', () => {
-    it('returns true when dirty .gs files exist under session root', () => {
-      const doc = createMockDocument(
-        '/workspace/gemstone/localhost/gs64stone/DataCurator/1-UserGlobals/MyClass.gs',
-        { isDirty: true },
-      );
-      (vscode.workspace as unknown as { textDocuments: unknown[] }).textDocuments = [doc];
-
-      expect(manager.hasUnsavedChanges(mockSession)).toBe(true);
-    });
-
-    it('returns false when no dirty files exist', () => {
-      const doc = createMockDocument(
-        '/workspace/gemstone/localhost/gs64stone/DataCurator/1-UserGlobals/MyClass.gs',
-        { isDirty: false },
-      );
-      (vscode.workspace as unknown as { textDocuments: unknown[] }).textDocuments = [doc];
-
-      expect(manager.hasUnsavedChanges(mockSession)).toBe(false);
-    });
-
-    it('returns false for dirty files outside session root', () => {
-      const doc = createMockDocument(
-        '/workspace/gemstone/otherhost/otherstone/otheruser/1-Dict/Other.gs',
-        { isDirty: true },
-      );
-      (vscode.workspace as unknown as { textDocuments: unknown[] }).textDocuments = [doc];
-
-      expect(manager.hasUnsavedChanges(mockSession)).toBe(false);
-    });
-
-    it("ignores a dirty file in a second session's _2 folder", () => {
-      // `…/DataCurator` is a string prefix of `…/DataCurator_2`.
-      const doc = createMockDocument(
-        '/workspace/gemstone/localhost/gs64stone/DataCurator_2/1-UserGlobals/MyClass.gs',
-        { isDirty: true },
-      );
-      (vscode.workspace as unknown as { textDocuments: unknown[] }).textDocuments = [doc];
-
-      expect(manager.hasUnsavedChanges(mockSession)).toBe(false);
-    });
-
-    it('returns true for dirty gemstone:// method editors for this session', () => {
-      const doc = {
-        uri: { scheme: 'gemstone', authority: '1', fsPath: '', toString: () => 'gemstone://1/...' },
-        isDirty: true,
-        getText: vi.fn(() => ''),
-      } as unknown as vscode.TextDocument;
-      (vscode.workspace as unknown as { textDocuments: unknown[] }).textDocuments = [doc];
-
-      expect(manager.hasUnsavedChanges(mockSession)).toBe(true);
-    });
-
-    it('returns false for dirty gemstone:// editors for a different session', () => {
-      const doc = {
-        uri: {
-          scheme: 'gemstone',
-          authority: '99',
-          fsPath: '',
-          toString: () => 'gemstone://99/...',
-        },
-        isDirty: true,
-        getText: vi.fn(() => ''),
-      } as unknown as vscode.TextDocument;
-      (vscode.workspace as unknown as { textDocuments: unknown[] }).textDocuments = [doc];
-
-      expect(manager.hasUnsavedChanges(mockSession)).toBe(false);
-    });
-
-    it('returns false when session root is undefined', () => {
-      (mockExportManager.getSessionRoot as ReturnType<typeof vi.fn>).mockReturnValue(undefined);
-      const doc = createMockDocument('/some/path/MyClass.gs', { isDirty: true });
-      (vscode.workspace as unknown as { textDocuments: unknown[] }).textDocuments = [doc];
-
-      expect(manager.hasUnsavedChanges(mockSession)).toBe(false);
     });
   });
 
