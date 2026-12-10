@@ -182,7 +182,7 @@ describe('finding the Claude Code the assistant runs', () => {
 
     expect(looked).toEqual(
       installFolders('darwin').map(
-        (dir) => dir.replace(/^~/, '/Users/ann').replace('*', 'v22.3.0') + '/claude',
+        (dir) => dir.replace(/^~/, '/Users/ann').replace(/\*/g, 'v22.3.0') + '/claude',
       ),
     );
   });
