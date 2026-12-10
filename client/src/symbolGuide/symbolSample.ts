@@ -56,7 +56,7 @@ const STYLE_WORDS: Record<SampleClass, string> = {
   'busy-field': 'search box with a light band across it',
 };
 
-const COLOR_WORDS: Record<string, string> = {
+export const COLOR_WORDS: Record<string, string> = {
   'charts.blue': 'blue',
   'charts.green': 'green',
   'charts.red': 'red',
@@ -66,6 +66,7 @@ const COLOR_WORDS: Record<string, string> = {
   'testing.iconErrored': 'orange',
   'gitDecoration.addedResourceForeground': 'green',
   'gitDecoration.deletedResourceForeground': 'red',
+  disabledForeground: 'grey',
 };
 
 /** The symbol in words, in Markdown, for a page that can't draw it. */

@@ -44,7 +44,7 @@ export function showSymbolGuide(extensionUri: vscode.Uri, area?: SymbolAreaId): 
       'Symbol Guide',
       // Beside, so a panel whose ? opened it stays in view next to it.
       vscode.ViewColumn.Beside,
-      { enableScripts: true, localResourceRoots: [codicons] },
+      { enableScripts: true, enableFindWidget: true, localResourceRoots: [codicons] },
     );
     panel.webview.html = renderSymbolGuideHtml({
       codiconCssUri: panel.webview

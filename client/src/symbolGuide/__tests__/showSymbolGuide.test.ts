@@ -63,6 +63,17 @@ describe('opening the Symbol Guide', () => {
     expect(html).toContain('show("databases")');
   });
 
+  it('lets the user search the panel with Find', () => {
+    showSymbolGuide(extensionUri);
+
+    expect(vscode.window.createWebviewPanel).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ enableFindWidget: true }),
+    );
+  });
+
   it('brings back the open panel at the new section instead of opening another', () => {
     showSymbolGuide(extensionUri, 'databases');
     showSymbolGuide(extensionUri, 'debugger');

@@ -44,7 +44,7 @@ Not listed: symbols whose hover already says what they mean, such as the buttons
 | You see | It means |
 |---|---|
 | green `circle-filled` icon `Running` on a stone or NetLDI | The stone or NetLDI is running and can be reached. |
-| coloured `circle-outline` icon `Stopped` on a stone or NetLDI | The stone or NetLDI is stopped. |
+| grey `circle-outline` icon `Stopped` on a stone or NetLDI | The stone or NetLDI is stopped. |
 | orange `warning` icon, or `⚠` with words that say what | Something needs attention: a server that is not responding, or a change to read before applying. The words say what. |
 | `⧗` on a session | The session holds back commit records: the stone cannot free old data until it commits or aborts. |
 | shaded `gs64stone` a database row, listed first | The database the selected session is connected to. |

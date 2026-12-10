@@ -3,7 +3,7 @@ import * as path from 'path';
 import ts from 'typescript';
 import { describe, it, expect } from 'vitest';
 import { PUNCTUATION, SYMBOL_AREAS, SYMBOLS, type SymbolEntry } from '../symbolGuide';
-import { renderSample } from '../symbolSample';
+import { COLOR_WORDS, renderSample } from '../symbolSample';
 import { renderSymbolGuideMarkdown } from '../symbolGuideMarkdown';
 
 const repoRoot = path.resolve(__dirname, '..', '..', '..', '..');
@@ -124,6 +124,13 @@ describe('the symbol guide', () => {
       return looks.filter((look, i) => looks.indexOf(look) !== i).map((look) => `${a.id}: ${look}`);
     });
     expect(clashes).toEqual([]);
+  });
+
+  it('names the colour of every symbol it shows, so the doc page never says just "coloured"', () => {
+    const unnamed = SYMBOL_AREAS.flatMap((a) => a.entries)
+      .filter((e) => e.color && !e.sample?.className && !(e.color in COLOR_WORDS))
+      .map((e) => e.color);
+    expect(unnamed).toEqual([]);
   });
 
   it('lists the sections in alphabetical order', () => {
