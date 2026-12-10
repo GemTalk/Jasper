@@ -320,7 +320,9 @@ another extension's settings or VS Code's, and needs no stone. The manifest is r
   Workspace, from `inspect()` with no resource, which is how Jasper reads them too), the default when
   the value differs, the description with the searched words marked, every fixed choice with the
   current one marked, and any deprecation. It travels as its own `settingPreview` message, so the
-  method-source preview is untouched.
+  method-source preview is untouched. When any Jasper setting changes, both hosts post
+  `settingsChanged`, and the page asks again for the details it is showing, if that row is still
+  selected.
 - **Opening**: Enter or double-click runs `workbench.action.openSettings` with `@id:<key>`, which shows
   exactly that setting. Right-click offers **Copy Setting ID** and **Open in settings.json** (the
   workspace file when the value in effect is set there, the user's otherwise), via the row's

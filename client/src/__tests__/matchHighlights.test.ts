@@ -268,7 +268,6 @@ describe('showMatches', () => {
 
     expect(elsewhere.selection).toBeUndefined();
     expect(setDecorations).not.toHaveBeenCalled();
-    (vscode.window as unknown as { visibleTextEditors: unknown[] }).visibleTextEditors = [];
   });
 
   it('applies them to a new editor once, not again each time the user switches back to it', async () => {

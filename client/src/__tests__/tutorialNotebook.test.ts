@@ -241,31 +241,27 @@ describe('tutorial notebook', () => {
       const tutorial = { notebook: { metadata: buildTutorialNotebook().metadata } };
       const other = { notebook: { metadata: {} } };
       (vscode.window as { activeNotebookEditor: unknown }).activeNotebookEditor = tutorial;
-      try {
-        registerTutorialContext();
-        expect(vscode.commands.executeCommand).toHaveBeenLastCalledWith(
-          'setContext',
-          TUTORIAL_ACTIVE_CONTEXT,
-          true,
-        );
+      registerTutorialContext();
+      expect(vscode.commands.executeCommand).toHaveBeenLastCalledWith(
+        'setContext',
+        TUTORIAL_ACTIVE_CONTEXT,
+        true,
+      );
 
-        const onChange = vi.mocked(vscode.window.onDidChangeActiveNotebookEditor).mock
-          .calls[0][0] as (e: unknown) => void;
-        onChange(other);
-        expect(vscode.commands.executeCommand).toHaveBeenLastCalledWith(
-          'setContext',
-          TUTORIAL_ACTIVE_CONTEXT,
-          false,
-        );
-        onChange(undefined);
-        expect(vscode.commands.executeCommand).toHaveBeenLastCalledWith(
-          'setContext',
-          TUTORIAL_ACTIVE_CONTEXT,
-          false,
-        );
-      } finally {
-        (vscode.window as { activeNotebookEditor: unknown }).activeNotebookEditor = undefined;
-      }
+      const onChange = vi.mocked(vscode.window.onDidChangeActiveNotebookEditor).mock
+        .calls[0][0] as (e: unknown) => void;
+      onChange(other);
+      expect(vscode.commands.executeCommand).toHaveBeenLastCalledWith(
+        'setContext',
+        TUTORIAL_ACTIVE_CONTEXT,
+        false,
+      );
+      onChange(undefined);
+      expect(vscode.commands.executeCommand).toHaveBeenLastCalledWith(
+        'setContext',
+        TUTORIAL_ACTIVE_CONTEXT,
+        false,
+      );
     });
   });
 });

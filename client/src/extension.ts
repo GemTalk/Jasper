@@ -192,6 +192,7 @@ import {
   withGemstoneLanguage,
 } from './languageIds';
 import { provideDocumentFormattingEdits } from './formattingMiddleware';
+import { provideCompletionItem } from './completionSetting';
 import { promptComment, openCodeWorkspace, openExampleWorkspace, openWorkspace } from './workspace';
 import { HeldDisplay } from './assistant/heldDisplay';
 import {
@@ -1167,7 +1168,7 @@ export function activate(context: vscode.ExtensionContext) {
     ],
     // Class definitions are the one document in this selector the formatter declines,
     // and an LSP server cannot say so per URI. See formattingMiddleware.ts.
-    middleware: { provideDocumentFormattingEdits },
+    middleware: { provideDocumentFormattingEdits, provideCompletionItem },
     synchronize: {
       configurationSection: 'gemstoneSmalltalk',
     },

@@ -609,7 +609,7 @@ All formats include:
 - Syntax highlighting (TextMate grammars)
 - Semantic token highlighting (LSP)
 - Hover documentation
-- Autocompletion
+- Autocompletion (turn it off with `gemstone.autoCompletion.enabled`)
 - Go to Definition and Find References
 - Document and workspace symbols
 - Code formatting with configurable options
@@ -627,6 +627,7 @@ The Smalltalk formatter has eleven knobs under `gemstoneSmalltalk.formatter.*` (
 | `gemstone.mirrorFolder`                | `""`                   | Folder for the class mirror; empty uses Jasper's private storage                                                                                                                                   |
 | `gemstone.classSync.readOnlyMirror`    | true                   | Write exported `.gs` mirror files as read-only; turn off to speed up syncing on slow or network filesystems                                                                                        |
 | `gemstone.displayItMode`               | `overlay`              | How Display It shows its result: `overlay` (non-destructive annotation) or `insert` (into the document)                                                                                            |
+| `gemstone.autoCompletion.enabled`      | true                   | Offer autocomplete suggestions in GemStone editors; turn off to stop them and the stone queries behind them                                                                                        |
 | `gemstone.maxEnvironment`              | 0                      | Method environments to display in browser                                                                                                                                                          |
 | `gemstone.inspector.preferred`         | `basic`                | Which Inspector **Inspect It** opens: `basic` (the tabbed Inspector everywhere, whatever the session has installed), or `auto` for the Enhanced Inspector where the session has its server support |
 | `gemstone.inspector.loadAllPageLimit`  | 50                     | Pages one **Load all** click reads in the Inspector before stopping (a page is 100 rows, 400 bytes on the Bytes tab), so the default reads 5,000 rows a click                                      |

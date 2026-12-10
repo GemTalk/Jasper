@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { SessionManager, ActiveSession } from './sessionManager';
 import * as queries from './browserQueries';
 import { sessionForDocument } from './selectorProviders';
+import { completionEnabled } from './completionSetting';
 
 /** How long a class selection settles before its completions are fetched. Clicking
  *  through classes is a navigation gesture, so a prime must not fire once per row
@@ -102,6 +103,7 @@ export class GemStoneCompletionProvider implements vscode.CompletionItemProvider
    */
   primeClass(sessionId: number, className: string): void {
     if (this.primeTimer) clearTimeout(this.primeTimer);
+    if (!completionEnabled()) return;
     this.primeTimer = setTimeout(() => {
       this.primeTimer = undefined;
       // Gone in the meantime (logged out, session closed) — nothing to warm, and the
@@ -122,6 +124,7 @@ export class GemStoneCompletionProvider implements vscode.CompletionItemProvider
   }
 
   provideCompletionItems(document: vscode.TextDocument): vscode.CompletionItem[] {
+    if (!completionEnabled()) return [];
     const session = sessionForDocument(this.sessionManager, document);
     if (!session) return [];
 

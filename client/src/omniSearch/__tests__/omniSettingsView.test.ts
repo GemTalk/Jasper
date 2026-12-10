@@ -3,7 +3,7 @@
  * What the GemStone Search panel shows for Jasper's settings: the logged-out layout, where Settings is
  * the only scope, the details pane for a selected setting, and the right-click menu on a setting row.
  */
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import { loadOmniView, mountOmniView } from './omniViewHarness';
 import { placeholderFor, renderOmniHtml } from '../omniSearchShared';
 
@@ -163,6 +163,95 @@ describe('a selected setting', () => {
     const row = document.querySelector('#results .row') as HTMLElement;
     row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     expect(posted).toContainEqual({ command: 'activate', id: 4, side: false });
+  });
+});
+
+describe('a setting changed while the panel shows it', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const previewRequests = (posted: Array<Record<string, unknown>>) =>
+    posted.filter((m) => m.command === 'preview');
+
+  it('reads the selected setting again, so the pane shows its new value', () => {
+    vi.useFakeTimers();
+    const { view, posted } = mountOmniView({ categories: [SETTINGS_TAB], scopeId: 'settings' });
+    view.renderResults(results([SETTING_ROW]));
+    vi.advanceTimersByTime(500);
+    view.onMessage({ data: { command: 'settingPreview', id: 4, setting: DETAILS } });
+    posted.length = 0;
+
+    view.onMessage({ data: { command: 'settingsChanged' } });
+    vi.advanceTimersByTime(500);
+
+    expect(previewRequests(posted)).toEqual([{ command: 'preview', id: 4 }]);
+  });
+
+  it('leaves the pane alone when the selected row is not a setting', () => {
+    vi.useFakeTimers();
+    const { view, posted } = mountOmniView({ categories: [CLASSES_TAB], scopeId: null });
+    view.renderResults(results([CLASS_ROW]));
+    view.onMessage({ data: { command: 'preview', id: 5, source: 'Object', title: 'Object' } });
+    vi.advanceTimersByTime(500);
+    posted.length = 0;
+
+    view.onMessage({ data: { command: 'settingsChanged' } });
+    vi.advanceTimersByTime(500);
+
+    expect(previewRequests(posted)).toEqual([]);
+  });
+
+  it('leaves the pane alone once a different row is selected', () => {
+    vi.useFakeTimers();
+    const { view, posted } = mountOmniView({ categories: [SETTINGS_TAB], scopeId: 'settings' });
+    view.renderResults(results([SETTING_ROW]));
+    view.onMessage({ data: { command: 'settingPreview', id: 4, setting: DETAILS } });
+    view.renderResults(results([CLASS_ROW, SETTING_ROW]));
+    vi.advanceTimersByTime(500);
+    posted.length = 0;
+
+    view.onMessage({ data: { command: 'settingsChanged' } });
+    vi.advanceTimersByTime(500);
+
+    expect(previewRequests(posted)).toEqual([]);
+  });
+
+  it('leaves the pane alone when a new search puts a class where the setting row was', () => {
+    vi.useFakeTimers();
+    const { view, posted } = mountOmniView({ categories: [SETTINGS_TAB], scopeId: 'settings' });
+    view.renderResults(results([SETTING_ROW]));
+    view.onMessage({ data: { command: 'settingPreview', id: 4, setting: DETAILS } });
+    view.onMessage({
+      data: {
+        command: 'results',
+        ...results([{ ...CLASS_ROW, id: 4 }]),
+        categories: [CLASSES_TAB],
+        scopeId: null,
+      },
+    });
+    vi.advanceTimersByTime(500);
+    posted.length = 0;
+
+    view.onMessage({ data: { command: 'settingsChanged' } });
+    vi.advanceTimersByTime(500);
+
+    expect(previewRequests(posted)).toEqual([]);
+  });
+
+  it('leaves the pane alone once a class preview replaces the setting', () => {
+    vi.useFakeTimers();
+    const { view, posted } = mountOmniView({ categories: [SETTINGS_TAB], scopeId: 'settings' });
+    view.renderResults(results([SETTING_ROW]));
+    view.onMessage({ data: { command: 'settingPreview', id: 4, setting: DETAILS } });
+    view.onMessage({ data: { command: 'preview', id: 4, source: 'Object', title: 'Object' } });
+    vi.advanceTimersByTime(500);
+    posted.length = 0;
+
+    view.onMessage({ data: { command: 'settingsChanged' } });
+    vi.advanceTimersByTime(500);
+
+    expect(previewRequests(posted)).toEqual([]);
   });
 });
 

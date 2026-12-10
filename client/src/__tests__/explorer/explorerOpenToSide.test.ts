@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
 import type * as vscode from 'vscode';
@@ -48,11 +48,7 @@ const closeTab = window.tabGroups.close as ReturnType<typeof vi.fn>;
 
 describe('openGemstoneDocument', () => {
   beforeEach(() => {
-    window.tabGroups.all = [];
     vi.clearAllMocks();
-  });
-  afterEach(() => {
-    window.tabGroups.all = [];
   });
 
   describe('single-click navigation', () => {

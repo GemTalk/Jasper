@@ -429,12 +429,59 @@ describe('registerOmniSearch: a GemStone Search setting changes', () => {
   });
 });
 
-describe('opening GemStone Search on the editor selection, from the gem or the right-click menu', () => {
+describe("registerOmniSearch: any of Jasper's settings changes", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  afterEach(() => {
-    (vscode.window as { activeTextEditor: unknown }).activeTextEditor = undefined;
+  function listen() {
+    const view = vi
+      .spyOn(OmniSearchViewProvider.prototype, 'onSettingValueChanged')
+      .mockImplementation(() => {});
+    const spotter = vi.spyOn(OmniSearchPanel, 'onSettingValueChanged').mockImplementation(() => {});
+    const sessionManager = {
+      getSessions: () => [],
+      getSelectedSession: () => undefined,
+      onDidChangeSelection: () => ({ dispose: () => {} }),
+    };
+    const disposable = registerOmniSearch(sessionManager as never);
+    const listener = vi
+      .mocked(vscode.workspace.onDidChangeConfiguration)
+      .mock.calls.at(-1)![0] as (e: { affectsConfiguration: (section: string) => boolean }) => void;
+    return {
+      view,
+      spotter,
+      listener,
+      done: () => {
+        disposable.dispose();
+        view.mockRestore();
+        spotter.mockRestore();
+      },
+    };
+  }
+
+  it('tells both the docked panel and the Spotter, so a setting they show is read again', () => {
+    const { view, spotter, listener, done } = listen();
+    jasperSettings();
+
+    listener({ affectsConfiguration: (s) => s === 'gemstone.displayItMode' });
+
+    expect(view).toHaveBeenCalledOnce();
+    expect(spotter).toHaveBeenCalledOnce();
+    done();
   });
+
+  it("says nothing when the setting that changed is not one of Jasper's", () => {
+    const { view, spotter, listener, done } = listen();
+
+    listener({ affectsConfiguration: (s) => s === 'editor.fontSize' });
+
+    expect(view).not.toHaveBeenCalled();
+    expect(spotter).not.toHaveBeenCalled();
+    done();
+  });
+});
+
+describe('opening GemStone Search on the editor selection, from the gem or the right-click menu', () => {
+  beforeEach(() => vi.clearAllMocks());
 
   it('opens GemStone Search when a session is logged in', async () => {
     await openWithEditorSelection({ getSessions: () => [{}] } as never);
@@ -465,9 +512,6 @@ describe('opening GemStone Search on the editor selection, from the gem or the r
 
 describe('the text GemStone Search starts with when opened on the editor selection', () => {
   const window = vscode.window as { activeTextEditor: unknown };
-  afterEach(() => {
-    window.activeTextEditor = undefined;
-  });
 
   /** An editor showing `text` with characters `from`..`to` selected; `toLine` makes it span lines. */
   function editorWith(text: string, from: number, to: number, toLine = 0) {
@@ -524,9 +568,6 @@ describe('the text GemStone Search starts with when opened on the editor selecti
 
 describe('Search in GemStone appears on the right-click menu only for text it can search', () => {
   const window = vscode.window as { activeTextEditor: unknown };
-  afterEach(() => {
-    window.activeTextEditor = undefined;
-  });
 
   function select(fromLine: number, from: number, toLine: number, to: number) {
     window.activeTextEditor = {

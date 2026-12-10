@@ -236,13 +236,9 @@ describe('source-editor ivar highlighting', () => {
     const editor = fakeEditor(METHOD_URI, 'count\n\t^count');
     window.visibleTextEditors = [editor];
 
-    try {
-      ctl.refreshIvarHighlights();
+    ctl.refreshIvarHighlights();
 
-      expect(editor.setDecorations).toHaveBeenCalledTimes(1);
-      expect((editor.setDecorations.mock.calls[0][1] as unknown[]).length).toBe(2);
-    } finally {
-      window.visibleTextEditors = [];
-    }
+    expect(editor.setDecorations).toHaveBeenCalledTimes(1);
+    expect((editor.setDecorations.mock.calls[0][1] as unknown[]).length).toBe(2);
   });
 });

@@ -47,8 +47,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   openTabs();
   Object.defineProperty(vscode.workspace, 'textDocuments', { value: [], writable: true });
-  Object.defineProperty(vscode.window, 'visibleTextEditors', { value: [], writable: true });
-  Object.defineProperty(vscode.window, 'activeTextEditor', { value: undefined, writable: true });
   vi.mocked(vscode.window.tabGroups.close).mockResolvedValue(true);
   vi.mocked(vscode.commands.executeCommand).mockResolvedValue(undefined);
 });
