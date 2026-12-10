@@ -37,7 +37,6 @@ function closeAllHandler(): () => void {
 
 describe('Close All GemStone Editors status-bar button', () => {
   afterEach(() => {
-    window.tabGroups.all = [];
     vi.clearAllMocks();
   });
 

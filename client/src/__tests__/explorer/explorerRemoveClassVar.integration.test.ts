@@ -78,7 +78,6 @@ describe('Explorer remove class variable (integration)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    window.tabGroups.all = [];
   });
 
   it('removes a class variable no method reads without asking', async () => {

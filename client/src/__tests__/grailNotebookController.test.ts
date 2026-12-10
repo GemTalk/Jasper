@@ -92,7 +92,6 @@ describe('classifyCellResult', () => {
 describe('GrailNotebookController', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    (window as { activeNotebookEditor: unknown }).activeNotebookEditor = undefined;
   });
 
   it('registers a controller for the jupyter-notebook type with python cells', () => {
@@ -280,7 +279,6 @@ describe('GrailNotebookController', () => {
       expect(python.resetPythonScope).toHaveBeenCalledWith(sessionThree, 'file:///pinned.ipynb');
       expect(manager.resolveSession).not.toHaveBeenCalled();
     } finally {
-      (window as { activeNotebookEditor: unknown }).activeNotebookEditor = undefined;
       pinned.dispose();
       ctrl.dispose();
     }

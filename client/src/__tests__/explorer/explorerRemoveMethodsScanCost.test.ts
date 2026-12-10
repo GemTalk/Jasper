@@ -117,7 +117,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   __resetConfig();
   resetUndoStacks();
-  window.tabGroups.all = [];
   // Three method environments the user can see. The removal still scans environment 0 only,
   // so seeing more environments must not add queries either.
   __setConfig('gemstone', 'maxEnvironment', 2);

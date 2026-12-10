@@ -401,10 +401,6 @@ describe("registerOmniSearch: any of Jasper's settings changes", () => {
 describe('opening GemStone Search on the editor selection, from the gem or the right-click menu', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  afterEach(() => {
-    (vscode.window as { activeTextEditor: unknown }).activeTextEditor = undefined;
-  });
-
   it('opens GemStone Search when a session is logged in', async () => {
     await openWithEditorSelection({ getSessions: () => [{}] } as never);
 
@@ -434,9 +430,6 @@ describe('opening GemStone Search on the editor selection, from the gem or the r
 
 describe('the text GemStone Search starts with when opened on the editor selection', () => {
   const window = vscode.window as { activeTextEditor: unknown };
-  afterEach(() => {
-    window.activeTextEditor = undefined;
-  });
 
   /** An editor showing `text` with characters `from`..`to` selected; `toLine` makes it span lines. */
   function editorWith(text: string, from: number, to: number, toLine = 0) {
@@ -493,9 +486,6 @@ describe('the text GemStone Search starts with when opened on the editor selecti
 
 describe('Search in GemStone appears on the right-click menu only for text it can search', () => {
   const window = vscode.window as { activeTextEditor: unknown };
-  afterEach(() => {
-    window.activeTextEditor = undefined;
-  });
 
   function select(fromLine: number, from: number, toLine: number, to: number) {
     window.activeTextEditor = {

@@ -43,7 +43,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(vscode.window.showTextDocument).mockResolvedValue(undefined as never);
   vi.mocked(vscode.commands.executeCommand).mockResolvedValue(undefined);
-  Object.defineProperty(vscode.window, 'activeTextEditor', { value: undefined, writable: true });
   openDocuments();
 });
 
