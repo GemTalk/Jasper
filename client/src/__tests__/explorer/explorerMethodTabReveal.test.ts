@@ -9,7 +9,7 @@ vi.mock('../../browserQueries', () => ({
 }));
 
 import { ExplorerController, MethodItem, selfOpenKey } from '../../gemstoneExplorer';
-import { Uri, window, workspace } from '../../__mocks__/vscode';
+import { Uri, workspace } from '../../__mocks__/vscode';
 import type { SessionManager, ActiveSession } from '../../sessionManager';
 
 /**
@@ -90,7 +90,6 @@ function controllerShowingSelectedMethod() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  window.tabGroups.all = [];
 });
 
 describe('focusing a method editor tab after the Methods pane was rebuilt', () => {

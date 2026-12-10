@@ -18,7 +18,7 @@ Mock test helpers:
 
 - `__resetConfig()` — clears all stored configuration values; call in `beforeEach` if your test uses `workspace.getConfiguration`.
 - `__setConfig(section, key, value)` — pre-seeds a config value before the test runs.
-- `__resetWindow()` — closes every editor and notebook in the mock window. It already runs before every test (see `vitest.windowReset.ts` below), so a test never needs to clear `activeTextEditor`, `activeNotebookEditor` or `visibleTextEditors` itself.
+- `__resetWindow()` — closes every editor, notebook and tab in the mock window. It already runs before every test (see `vitest.windowReset.ts` below), so a test never needs to clear `activeTextEditor`, `activeNotebookEditor`, `visibleTextEditors` or `tabGroups.all` itself.
 
 The default project's vitest setup files (`setupFiles` in `client/vitest.config.ts`) run before every suite: `vitest.windowSetup.cjs` (polyfills `CSS.escape` for jsdom), `vitest.uriSetup.ts` (registers a URI equality tester so `expect(uri).toEqual(otherUri)` compares by string value rather than object identity), `vitest.customErrorMatchers.ts` (custom error matchers), `vitest.telemetrySetup.ts` (mocks the telemetry package, which can't load otherwise) and `vitest.windowReset.ts` (calls `__resetWindow()` before every test, ahead of the file's own hooks).
 

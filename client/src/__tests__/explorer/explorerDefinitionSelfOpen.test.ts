@@ -38,7 +38,6 @@ async function arrayDefinitionUri(): Promise<vscode.Uri> {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  window.tabGroups.all = [];
 });
 
 describe("the Explorer's own class-definition opens", () => {

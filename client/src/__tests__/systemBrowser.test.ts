@@ -287,7 +287,6 @@ describe('SystemBrowser', () => {
     (SystemBrowser as unknown as { sharedExportManager: unknown }).sharedExportManager = undefined;
     (SystemBrowser as unknown as { pendingNavigation: Map<number, unknown> }).pendingNavigation =
       new Map();
-    window.tabGroups.all = [];
 
     session = makeSession();
     exportManager = makeExportManager();
@@ -838,7 +837,6 @@ describe('SystemBrowser', () => {
         const lastOpen = vi.mocked(window.showTextDocument).mock.invocationCallOrder.at(-1)!;
         const lastClose = vi.mocked(window.tabGroups.close).mock.invocationCallOrder.at(-1)!;
         expect(lastOpen).toBeLessThan(lastClose);
-        window.tabGroups.all = [];
       });
 
       it('ignores a second ± click while the first toggle is still opening', async () => {
@@ -880,7 +878,6 @@ describe('SystemBrowser', () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
 
         expect(window.tabGroups.close).toHaveBeenCalledWith(diffTab);
-        window.tabGroups.all = [];
       });
     });
 
@@ -2834,7 +2831,6 @@ describe('SystemBrowser', () => {
         expect.anything(),
         expect.objectContaining({ viewColumn: ViewColumn.Active }),
       );
-      window.tabGroups.all = [];
     });
 
     it('splits a group below on first navigation, then reuses that same group for later methods', async () => {
@@ -2872,7 +2868,6 @@ describe('SystemBrowser', () => {
         expect.anything(),
         expect.objectContaining({ viewColumn: ViewColumn.Two }),
       );
-      window.tabGroups.all = [];
     });
   });
 
@@ -3141,7 +3136,6 @@ describe('SystemBrowser', () => {
       expect(GlobalsBrowser.disposeForSession).toHaveBeenCalledWith(session.id);
       expect(CommentBrowser.disposeForSession).toHaveBeenCalledWith(session.id);
       expect(window.tabGroups.close).toHaveBeenCalledWith([editorTab]);
-      window.tabGroups.all = [];
     });
 
     it('leaves companion tabs alone while another browser for the session remains open', () => {
