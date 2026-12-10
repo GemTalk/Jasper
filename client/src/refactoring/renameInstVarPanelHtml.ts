@@ -1,8 +1,10 @@
 /**
- * Pure HTML rendering for the rename-instance-variable preview panel. Kept free
- * of any `vscode` dependency so it unit-tests directly; the panel plumbing that
- * creates the webview and handles messages lives in renameInstVarPanel.ts, which
- * imports renderRenamePanelHtml from here.
+ * Pure HTML rendering for the rename-instance-variable preview panel, and the
+ * preview page and change card it is built from, which the Jasper Assistant's
+ * proposed changes (assistant/proposalPanel.ts) draw too. Kept free of any
+ * `vscode` dependency so it unit-tests directly; the panel plumbing that creates
+ * the webview and handles messages lives in renameInstVarPanel.ts, which imports
+ * renderRenamePanelHtml from here.
  */
 import { RenameChange, changeLabel, isStructuralChange } from './renameInstVarPreview';
 import { lineDiff, DiffLine } from '../lineDiff';
@@ -23,32 +25,76 @@ function renderDiff(diff: DiffLine[]): string {
     .join('');
 }
 
-function renderCard(change: RenameChange): string {
-  const label = escapeHtml(changeLabel(change));
-  const badge =
-    change.kind === 'classDefinitionEdit'
-      ? '<span class="badge def">class definition</span>'
-      : change.category
-        ? `<span class="badge">${escapeHtml(change.category)}</span>`
-        : '';
-  const diff = renderDiff(lineDiff(change.oldSource, change.newSource));
-  // A structural change is checked and DISABLED so it can't be deselected; see
-  // isStructuralChange for why. (Mirrors the class-rename panel.)
-  const structural = isStructuralChange(change);
-  const cb = structural
-    ? `<input type="checkbox" class="sel" checked disabled title="required" aria-label="${label} (required)">`
-    : `<input type="checkbox" class="sel" checked aria-label="Include ${label}">`;
+/** One change in a preview: a tick box (disabled when `required`), a label, an optional badge
+ *  and note, and its before/after diff. The refactorings' changes and the Jasper Assistant's
+ *  proposed changes are both drawn as these. */
+export interface PreviewCard {
+  id: string;
+  label: string;
+  badge?: { text: string; dashed?: boolean };
+  /** Why the change is made, under its label. */
+  note?: string;
+  oldSource: string;
+  newSource: string;
+  required: boolean;
+  /** Offer a button that opens the change in VS Code's diff editor. */
+  openDiff?: boolean;
+  /** The label opens what the change is to, as it is now. */
+  opens?: boolean;
+  /** Already made: shown with a mark instead of a tick box, so Apply leaves it out. */
+  done?: boolean;
+  /** Drawn unticked, as the user left it before the page was drawn again. */
+  unticked?: boolean;
+}
+
+export function renderPreviewCard(card: PreviewCard): string {
+  const label = escapeHtml(card.label);
+  const badge = card.badge
+    ? `<span class="badge${card.badge.dashed ? ' def' : ''}">${escapeHtml(card.badge.text)}</span>`
+    : '';
+  const diff = renderDiff(lineDiff(card.oldSource, card.newSource));
+  const cb = card.done
+    ? `<span class="done-mark" title="applied" aria-label="applied">${SYMBOLS.done.glyph}</span>`
+    : card.required
+      ? `<input type="checkbox" class="sel" checked disabled title="required" aria-label="${label} (required)">`
+      : `<input type="checkbox" class="sel"${card.unticked ? '' : ' checked'} aria-label="Include ${label}">`;
+  const openDiff = card.openDiff
+    ? '<button class="open-diff linkish" title="Open it in the diff editor, to edit it and apply it there">Open diff in new tab</button>'
+    : '';
+  const note = card.note ? `\n  <div class="note">${escapeHtml(card.note)}</div>` : '';
   // Diffs start collapsed so the list is a scannable set of change headers;
   // click a row (or its chevron) to expand its before/after.
-  return `<li class="change" data-id="${escapeHtml(change.id)}">
+  return `<li class="change${card.done ? ' done' : ''}" data-id="${escapeHtml(card.id)}">
   <div class="change-head">
     ${cb}
-    <span class="label">${label}</span>
-    ${badge}
+    ${
+      card.opens
+        ? `<span class="label"><button class="open-entity linkish" title="Open ${label}">${label}</button></span>`
+        : `<span class="label">${label}</span>`
+    }
+    ${badge}${openDiff}
     <button class="toggle" title="Show/hide diff" aria-expanded="false">${SYMBOLS.collapsed.glyph}</button>
-  </div>
+  </div>${note}
   <pre class="diff hidden">${diff}</pre>
 </li>`;
+}
+
+function renderCard(change: RenameChange): string {
+  return renderPreviewCard({
+    id: change.id,
+    label: changeLabel(change),
+    badge:
+      change.kind === 'classDefinitionEdit'
+        ? { text: 'class definition', dashed: true }
+        : change.category
+          ? { text: change.category }
+          : undefined,
+    oldSource: change.oldSource,
+    newSource: change.newSource,
+    // A structural change is checked and DISABLED so it can't be deselected; see
+    // isStructuralChange for why. (Mirrors the class-rename panel.)
+    required: isStructuralChange(change),
+  });
 }
 
 export interface RenamePanelHtmlOptions {
@@ -62,15 +108,42 @@ export interface RenamePanelHtmlOptions {
 /** Build the panel's HTML. Pure (no vscode) so it unit-tests directly. */
 export function renderRenamePanelHtml(opts: RenamePanelHtmlOptions): string {
   const { oldName, newName, changes, nonce, script } = opts;
-  const cards = changes.map(renderCard).join('\n');
-  const n = changes.length;
+  return renderPreviewPage({
+    pageTitle: 'Rename Instance Variable',
+    headingHtml: `Rename <code>${escapeHtml(oldName)}</code> &rarr; <code>${escapeHtml(newName)}</code>`,
+    cardsHtml: changes.map(renderCard).join('\n'),
+    count: changes.length,
+    nonce,
+    script,
+  });
+}
+
+/** A preview page: a heading, Apply and Cancel, and the change cards, wired by
+ *  renameInstVarPanelView.js. `headingHtml` is already escaped. */
+export function renderPreviewPage(opts: {
+  pageTitle: string;
+  headingHtml: string;
+  cardsHtml: string;
+  count: number;
+  nonce: string;
+  script: string;
+  /** A line under the count, such as how to see a change's diff. */
+  hint?: string;
+  /** Offer Tick all and Untick all, for the changes the user may leave out. */
+  tickAll?: boolean;
+  /** Tell the host which changes are unticked whenever that changes, so it can draw the page
+   *  again without ticking them. */
+  reportTicks?: boolean;
+}): string {
+  const { pageTitle, headingHtml, cardsHtml: cards, count: n, nonce, script, hint } = opts;
+  const { tickAll, reportTicks } = opts;
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';">
-  <title>Rename Instance Variable</title>
+  <title>${escapeHtml(pageTitle)}</title>
   <style>
     body {
       font-family: var(--vscode-font-family);
@@ -83,6 +156,8 @@ export function renderRenamePanelHtml(opts: RenamePanelHtmlOptions): string {
     header {
       position: sticky;
       top: 0;
+      /* Above the cards: a note's opacity puts it in a layer of its own, painted over an unraised header. */
+      z-index: 1;
       background: var(--vscode-editor-background);
       border-bottom: 1px solid var(--vscode-panel-border, transparent);
       padding: 12px 16px;
@@ -164,6 +239,14 @@ export function renderRenamePanelHtml(opts: RenamePanelHtmlOptions): string {
       font-family: var(--vscode-editor-font-family, monospace);
       flex: 1;
     }
+    button.open-entity {
+      font-family: var(--vscode-editor-font-family, monospace);
+      font-size: inherit;
+      color: var(--vscode-foreground);
+    }
+    button.open-entity:hover { color: var(--vscode-textLink-foreground); }
+    .done-mark { width: 13px; text-align: center; color: var(--vscode-testing-iconPassed, #388a34); }
+    li.change.done .label { opacity: 0.8; }
     .badge {
       font-size: 0.8em;
       opacity: 0.75;
@@ -172,6 +255,9 @@ export function renderRenamePanelHtml(opts: RenamePanelHtmlOptions): string {
       padding: 1px 8px;
     }
     .badge.def { border-style: dashed; }
+    .hint { padding: 0 16px 4px; font-size: 0.9em; opacity: 0.75; }
+    .note { padding: 0 12px 8px 36px; opacity: 0.85; }
+    .reason { font-size: 0.85em; opacity: 0.85; margin-top: 4px; }
     pre.diff {
       margin: 0;
       padding: 6px 0;
@@ -192,19 +278,24 @@ export function renderRenamePanelHtml(opts: RenamePanelHtmlOptions): string {
     }
   </style>
 </head>
-<body>
+<body data-vscode-context='{"preventDefaultContextMenuItems": true}'>
   <header>
-    <div class="title">Rename <code>${escapeHtml(oldName)}</code> &rarr; <code>${escapeHtml(newName)}</code></div>
+    <div class="title">${headingHtml}</div>
     <div class="actions">
       <button id="apply">Apply <span id="count">${n}</span></button>
       <button id="cancel" class="secondary">Cancel</button>
     </div>
   </header>
   <div class="summary">
-    <span id="selcount">${n}</span> of ${n} change${n === 1 ? '' : 's'} selected
+    <span id="selcount">${n}</span> of ${n} change${n === 1 ? '' : 's'} selected${
+      tickAll
+        ? '\n    <button id="tickAll" class="linkish" hidden>Tick all</button>' +
+          '\n    <button id="untickAll" class="linkish">Untick all</button>'
+        : ''
+    }
     <button id="toggleAll" class="linkish" aria-expanded="false">Expand all</button>
-  </div>
-  <ul class="changes">
+  </div>${hint ? `\n  <div class="hint">${escapeHtml(hint)}</div>` : ''}
+  <ul class="changes"${reportTicks ? ' data-report-ticks' : ''}>
 ${cards}
   </ul>
   <script nonce="${nonce}">${script}</script>

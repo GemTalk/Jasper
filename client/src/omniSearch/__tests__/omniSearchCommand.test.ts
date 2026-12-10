@@ -96,6 +96,37 @@ describe('buildOmniHandlers', () => {
     );
   });
 
+  it("opens a class by its dictionary's position, or by its name when the position is unknown", async () => {
+    const open = (dictIndex: number) =>
+      buildOmniHandlers().openClass({
+        kind: 'openClass',
+        sessionId: 1,
+        dictName: 'UserGlobals',
+        className: 'Order',
+        dictIndex,
+      });
+
+    void open(3);
+    void open(0);
+
+    await vi.waitFor(() =>
+      expect(
+        vi
+          .mocked(vscode.commands.executeCommand)
+          .mock.calls.filter((c) => c[0] === 'gemstone.openDocument'),
+      ).toHaveLength(2),
+    );
+    const uris = vi
+      .mocked(vscode.commands.executeCommand)
+      .mock.calls.filter((c) => c[0] === 'gemstone.openDocument')
+      .map((c) => c[1] as vscode.Uri)
+      .map((u) => [u.path, u.query]);
+    expect(uris).toEqual([
+      ['/UserGlobals/Order/definition', 'dict=3'],
+      ['/UserGlobals/Order/definition', ''],
+    ]);
+  });
+
   it('opens a method without stealing focus when preserveFocus is set (references-list open)', () => {
     void buildOmniHandlers({ preserveFocus: true, preview: false }).openMethod({
       kind: 'openMethod',

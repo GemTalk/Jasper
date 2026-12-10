@@ -107,7 +107,13 @@ import type { ClassRedefinition } from '../browserQueries';
 import type { ExportManager } from '../exportManager';
 import { captureMethodSlots } from '../undo/queries/methodSlotQueries';
 import { captureClassSlots, releaseStashKeys } from '../undo/queries/classSlotQueries';
-import { peekUndoEntry, popUndoEntry, resetUndoStacks } from '../undo/undoStack';
+import {
+  claimSave,
+  peekUndoEntry,
+  popUndoEntry,
+  resetUndoStacks,
+  UndoCollector,
+} from '../undo/undoStack';
 import { fakeActiveSession } from './fakeActiveSession';
 import { onDidChangeMethods } from '../methodsChanged';
 
@@ -3477,6 +3483,35 @@ describe('recording a class definition save for revert (#434)', () => {
     expect(panel.reveal).toHaveBeenCalled();
     expect(window.createWebviewPanel).toHaveBeenCalledTimes(1);
     expect(window.showWarningMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('opens no details page, and shows no notice, for a save an action claimed as its own', () => {
+    vi.mocked(captureClassSlots)
+      .mockReturnValueOnce([boundState('1')])
+      .mockReturnValueOnce([boundState('2')]);
+    vi.mocked(queries.redefineClass).mockReturnValue(
+      redefined('Array', {
+        newVersion: true,
+        notCopied: [
+          {
+            className: 'Array',
+            isMeta: false,
+            selector: 'total',
+            offset: 0,
+            reason: 'undefined symbol: a',
+            source: 'total\n  ^ a',
+          },
+        ],
+      }),
+    );
+    const collector: UndoCollector = { sessionId: 1, entries: [] };
+    claimSave(definitionUri.toString(), DEF, collector);
+
+    write(definitionUri, DEF);
+
+    expect(window.createWebviewPanel).not.toHaveBeenCalled();
+    expect(window.showWarningMessage).not.toHaveBeenCalled();
+    expect(collector.entries.map((e) => e.kind)).toEqual(['classEdit']);
   });
 
   it('opens no details page when everything came across', () => {

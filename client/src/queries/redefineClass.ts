@@ -109,7 +109,7 @@ export function redefineClass(
   execute: QueryExecutor,
   source: string,
   className: string,
-  dict: number | string,
+  dict: number | string | undefined,
   stashPrefix?: string,
 ): ClassRedefinition {
   const stashKeyExpr = stashPrefix ? `'${escapeString(stashPrefix)}_s', n printString` : 'nil';

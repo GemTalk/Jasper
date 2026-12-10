@@ -151,7 +151,7 @@ import { FS_CHANGED_COMMAND, SEARCH_RESYNC_COMMAND } from './undo/afterUndo';
 import { resyncEditorsAfterAbort } from './afterAbort';
 import { GlobalsBrowser } from './globalsBrowser/globalsBrowser';
 import { BasicInspector } from './basicInspector/basicInspector';
-import { clearUndoStack, onUndoStackChanged } from './undo/undoStack';
+import { clearUndoStack, onUndoStackChanged, recordAsOne } from './undo/undoStack';
 import {
   AUTO_COMMIT_NEEDS_AUTO_BEGIN,
   autoCommitBlockedByMode,
@@ -159,6 +159,7 @@ import {
 } from './autoCommit/autoCommitState';
 import {
   autoCommitTransactionSettled,
+  runWithAutoCommitDeferred,
   setAutoCommitCommittedHandler,
   setAutoCommitFailureHandler,
 } from './autoCommit/autoCommitRunner';
@@ -208,6 +209,9 @@ import {
 import { methodHistoryLines, readMethodHistory } from './methodHistory/readMethodHistory';
 import { gemConfiguration, stoneConfiguration } from './configuration/queries/configurationReport';
 import { ChartPanels } from './assistant/chartPanel';
+import { ProposalPanels, proposalSessionGone } from './assistant/proposalPanel';
+import { proposalApplyDeps, rereadWhenFree } from './assistant/proposalApply';
+import { rereadProposal } from './assistant/queries/proposalSources';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
 import { openScratchNotebook } from './scratchNotebook';
 import {
@@ -806,10 +810,25 @@ export async function dropStoneCaches(deps: {
   if (session) await deps.exportManager.refreshSession(session);
 }
 
+/** Whether `uri` is open in an editor tab, the proposed side of a diff included. A save made
+ *  without one (the Jasper Assistant's Apply) opens nothing afterwards: it would take the user
+ *  away from what they were doing, and its reads would hold the session the next save needs. */
+function isOpenInTab(uri: vscode.Uri): boolean {
+  const target = uri.toString();
+  return vscode.window.tabGroups.all.some((group) =>
+    group.tabs.some(
+      (tab) =>
+        (tab.input instanceof vscode.TabInputText && tab.input.uri.toString() === target) ||
+        (tab.input instanceof vscode.TabInputTextDiff && tab.input.modified.toString() === target),
+    ),
+  );
+}
+
 export async function handleMethodCompiled(event: MethodCompiledEvent) {
   if (event.uri.toString() === event.previousUri.toString()) {
     return;
   }
+  if (!isOpenInTab(event.previousUri)) return;
 
   await openTextEditorOn(event.uri);
 
@@ -819,6 +838,7 @@ export async function handleMethodCompiled(event: MethodCompiledEvent) {
 }
 
 export async function handleClassDefinitionCompiled(event: ClassDefinitionCompiledEvent) {
+  if (!isOpenInTab(event.previousUri)) return;
   if (event.uri.toString() !== event.previousUri.toString()) {
     await openTextEditorOn(event.uri);
   }
@@ -2179,6 +2199,8 @@ export function activate(context: vscode.ExtensionContext) {
    * Factored out of abortSession so the three cannot drift apart — a browser left
    * showing a view that no longer exists is the same bug however it got there.
    */
+  // Set once the Jasper Assistant's proposal tabs exist: an abort reads them again too.
+  let proposalPanels: ProposalPanels | undefined;
   const refreshAfterViewReplaced = async (
     session: ActiveSession,
     // False when the caller cannot be sure the view moved (a mode switch that threw).
@@ -2197,6 +2219,7 @@ export function activate(context: vscode.ExtensionContext) {
     dropCachedClassOrganizer(session);
     omniSearch?.notifySessionSynced(session.id);
     explorer.onSessionAborted(session.id);
+    void proposalPanels?.refresh(session.id);
     // The view moved underneath every recorded undo, so each entry now describes a
     // "before" state that never existed in the transaction the session is now in.
     // Offering them would put back source this view never had.
@@ -2681,6 +2704,8 @@ export function activate(context: vscode.ExtensionContext) {
     // which land in the one dispatcher.
     vscode.commands.registerCommand('gemstone.undoLast', async () => {
       await undoLastCommand(sessionManager);
+      // An undo can take back a change a proposal tab shows as applied.
+      void proposalPanels?.refresh();
     }),
 
     // The same dispatcher under a second name, so the palette entry and the keybinding can
@@ -2691,6 +2716,8 @@ export function activate(context: vscode.ExtensionContext) {
     // verb. Nothing else differs: whichever is invoked reverses whatever is on top.
     vscode.commands.registerCommand('gemstone.revertLast', async () => {
       await undoLastCommand(sessionManager);
+      // An undo can take back a change a proposal tab shows as applied.
+      void proposalPanels?.refresh();
     }),
 
     // An undo binds and unbinds classes behind GemStone Search's cached corpora, so without
@@ -3908,6 +3935,33 @@ export function activate(context: vscode.ExtensionContext) {
         ),
       editPrompt: (prompt) => AssistantPanel.draft(assistantDeps(), prompt),
     });
+    // A proposal's changes were read from one session, and are applied to that one alone.
+    const proposalSession = (sessionId: number) => {
+      const session = sessionManager.getSession(sessionId);
+      if (!session) throw new Error(proposalSessionGone(sessionId));
+      return session;
+    };
+    const proposals = new ProposalPanels({
+      // One undo entry, and one auto-commit at the end: committed save by save, a reshaped
+      // class would be committed before the methods copied onto its new version.
+      applyAsOne: async (sessionId, p, label, apply) => {
+        const session = proposalSession(sessionId);
+        const { result, entry } = await recordAsOne(session.id, label, (collector) =>
+          runWithAutoCommitDeferred(session, 'apply', () =>
+            apply(proposalApplyDeps(session, collector, p)),
+          ),
+        );
+        return { result, undo: entry };
+      },
+      reread: async (sessionId, p) => await rereadWhenFree(proposalSession(sessionId), p),
+      sessionName: (sessionId) => {
+        const session = sessionManager.getSession(sessionId);
+        return session && describeSession(session);
+      },
+      openRow: (row) => omniSearch.openAnswerRow(row),
+    });
+    proposals.register(context);
+    proposalPanels = proposals;
     const openMethodHistoryPanel = async (
       className: string,
       selector: string,
@@ -3957,7 +4011,7 @@ export function activate(context: vscode.ExtensionContext) {
       heldDisplay,
       answers,
       selectAnswerTab: (title) => void omniSearch.selectAnswerTab(title),
-      revealChart: (title) => charts.reveal(title),
+      revealChart: (title) => charts.reveal(title) || proposals.reveal(title),
       showAnswerAs: async (data, format) => {
         const prompt = answers.promptFor(data.title);
         const panel = data.kind === 'table' ? data.panel : undefined;
@@ -3972,6 +4026,15 @@ export function activate(context: vscode.ExtensionContext) {
         }
         if (format === 'configPanel' && panel?.kind === 'configuration') {
           return await openConfigurationPanel(panel.filter);
+        }
+        if (format === 'changes' && data.kind === 'changes') {
+          return proposals.show(
+            rereadProposal(
+              queries.defaultQueryExecutorUsing(proposalSession(data.sessionId)),
+              data,
+            ),
+            data.sessionId,
+          );
         }
         const chart = answerChart(data, format);
         if (chart) return charts.show(chart, chartSource(), prompt);
@@ -4079,6 +4142,28 @@ export function activate(context: vscode.ExtensionContext) {
         const what = `a flame graph of ${profile.samples} samples (${profile.ms} ms)`;
         return await heldDisplay.show(async () => {
           const chart = answerChart(data, 'flameGraph');
+          if (chart) charts.show(chart, chartSource(), heldDisplay.question);
+          return `Showing ${what} ${inTab}.`;
+        }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
+      },
+      showProposal: async (proposal, sessionId) => {
+        const data: AnswerData = { kind: 'changes', sessionId, ...proposal };
+        answers.remember(data, heldDisplay.question);
+        const n = proposal.changes.length;
+        const what = `${n} proposed ${n === 1 ? 'change' : 'changes'}`;
+        const inTab = `in an editor tab titled "${proposal.title}", for the user to review and apply`;
+        return await heldDisplay.show(async () => {
+          proposals.show(proposal, sessionId);
+          return `Showing ${what} ${inTab}. Nothing has been compiled.`;
+        }, `Will show ${what} ${inTab}, ${whenAnswered}. Nothing has been compiled.`);
+      },
+      showCallGraph: async (title, subtitle, graph) => {
+        const data: AnswerData = { kind: 'callGraph', title, subtitle, ...graph };
+        answers.remember(data, heldDisplay.question);
+        const inTab = `in an editor tab titled "${title}"`;
+        const what = `a call graph of ${graph.methods.length} methods and ${graph.calls.length} calls`;
+        return await heldDisplay.show(async () => {
+          const chart = answerChart(data, 'callGraph');
           if (chart) charts.show(chart, chartSource(), heldDisplay.question);
           return `Showing ${what} ${inTab}.`;
         }, `Will show ${what} ${inTab}, ${whenAnswered}.`);

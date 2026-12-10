@@ -396,6 +396,21 @@ describe('tools', () => {
       expect(code).toContain("(Object subclass: 'Foo' inDictionary: 'Globals')");
       expect(result.content[0].text).toBe('Class: Foo');
     });
+
+    it('keeps the methods of a reshaped class, and names any left on the earlier version', async () => {
+      vi.mocked(session.executeFetchString).mockReturnValue(
+        'Foo\nnewVersion\nnotCopied\tFoo\t0\tx\t0\tundefined symbol: x\tx ^x\n',
+      );
+
+      const result = await server.getTool('compile_class_definition')!.handler({
+        source: "Object subclass: 'Foo' instVarNames: #() inDictionary: UserGlobals",
+      });
+
+      const code = vi.mocked(session.executeFetchString).mock.calls[0][0];
+      expect(code).toContain("objectNamed: #'UserGlobals'");
+      expect(code).toContain('compileMethod:');
+      expect(result.content[0].text).toContain('Foo>>x (undefined symbol: x)');
+    });
   });
 
   describe('delete_class', () => {

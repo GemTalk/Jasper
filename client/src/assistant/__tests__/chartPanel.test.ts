@@ -291,4 +291,44 @@ describe('the menu on a right-clicked bar, frame or event', () => {
       'SortedCollection>>add:',
     ]);
   });
+
+  it("opens, copies or asks about a call graph's method, telling the assistant its calls", async () => {
+    const m = (className: string, selector: string) => ({
+      name: `${className}>>${selector}`,
+      method: { ...method, className, selector },
+    });
+    const graph: Chart = {
+      type: 'callGraph',
+      title: 'How an order is totalled',
+      nodes: [
+        m('Order', 'total'),
+        { ...m('OrderLine', 'price'), note: 'each line' },
+        m('Money', '*'),
+      ],
+      calls: [
+        { from: 0, to: 1, found: true },
+        { from: 1, to: 2, found: true },
+      ],
+    };
+    const openRow = vi.fn();
+    charts = new ChartPanels({ openRow, openWorkspace: vi.fn(), editPrompt: vi.fn() });
+    charts.show(graph, 's');
+
+    await lastPanel().send({ command: 'open', index: 1 });
+    await lastPanel().send({ command: 'markMenu', action: 'copy', kind: 'node', index: 1 });
+    await lastPanel().send({ command: 'markMenu', action: 'ask', kind: 'node', index: 1 });
+
+    expect(openRow).toHaveBeenCalledWith({
+      cells: [],
+      opens: { kind: 'method', method: graph.nodes[1].method },
+    });
+    expect(vscode.env.clipboard.writeText).toHaveBeenCalledWith('OrderLine>>price');
+    const [, about] = vi.mocked(vscode.commands.executeCommand).mock.calls[0] as [
+      string,
+      { context: string },
+    ];
+    expect(about.context).toContain('the note "each line"');
+    expect(about.context).toContain('it is called by Order>>total');
+    expect(about.context).toContain('it calls Money>>*');
+  });
 });

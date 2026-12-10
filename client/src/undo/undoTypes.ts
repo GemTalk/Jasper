@@ -338,7 +338,19 @@ export interface ClassCategoryUndoEntry extends UndoEntryBase {
   changes: ClassCategoryChange[];
 }
 
+/**
+ * Several entries recorded by one action, undone together: the Jasper Assistant's Apply,
+ * which saves a class definition and methods one by one. Undo takes back all of it or, when
+ * one part cannot be taken back, stops there and keeps the rest on offer.
+ */
+export interface GroupUndoEntry extends UndoEntryBase {
+  kind: 'group';
+  /** In the order they were recorded; undone last first. Never a refactoring or a group. */
+  entries: UndoEntry[];
+}
+
 export type UndoEntry =
+  | GroupUndoEntry
   | MethodEditUndoEntry
   | ClassEditUndoEntry
   | ClassCommentUndoEntry
@@ -352,6 +364,7 @@ export type UndoEntry =
  *  a union of Omits rather than `Omit<UndoEntry, 'id'>`, which would flatten the union
  *  into a single object type and lose every kind-specific field. */
 export type NewUndoEntry =
+  | Omit<GroupUndoEntry, 'id'>
   | Omit<MethodEditUndoEntry, 'id'>
   | Omit<ClassEditUndoEntry, 'id'>
   | Omit<ClassCommentUndoEntry, 'id'>
@@ -385,7 +398,8 @@ export function methodCategorySlotLabel(slot: MethodCategorySlot): string {
 }
 
 /**
- * What to call reversing this entry: `Revert` for a class edit, `Undo` for everything else.
+ * What to call reversing this entry: `Revert` for a class edit, and for a group holding one,
+ * `Undo` for everything else.
  *
  * A class edit binds an earlier class version rather than rolling anything back -- anything
  * written on the newer version since goes with it -- so calling it an undo would
@@ -396,5 +410,7 @@ export function methodCategorySlotLabel(slot: MethodCategorySlot): string {
  * PURE parts (the plan, and its tests) can reach it without pulling the editor in.
  */
 export function undoVerb(entry: UndoEntry): 'Undo' | 'Revert' {
+  if (entry.kind === 'group')
+    return entry.entries.some((e) => undoVerb(e) === 'Revert') ? 'Revert' : 'Undo';
   return entry.kind === 'classEdit' ? 'Revert' : 'Undo';
 }

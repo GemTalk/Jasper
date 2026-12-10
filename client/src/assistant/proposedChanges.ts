@@ -1,0 +1,260 @@
+import type { TableRow } from './answerFormats';
+import type { PreviewCard } from '../refactoring/renameInstVarPanelHtml';
+
+/**
+ * A change the Jasper Assistant proposes to the user's code, with the source it replaces as the
+ * stone had it when the proposal was read. Nothing is compiled until the user applies it.
+ */
+export type ProposedChange =
+  | {
+      kind: 'method';
+      className: string;
+      isMeta: boolean;
+      dictName: string;
+      selector: string;
+      category: string;
+      /** Empty for a method that does not exist yet. */
+      oldSource: string;
+      newSource: string;
+      why?: string;
+    }
+  | {
+      kind: 'deleteMethod';
+      className: string;
+      isMeta: boolean;
+      dictName: string;
+      selector: string;
+      /** Where the method is filed: a method's editor is opened by it. */
+      category: string;
+      oldSource: string;
+      why?: string;
+    }
+  | {
+      kind: 'classDefinition';
+      className: string;
+      dictName: string;
+      /** The definition as Jasper's definition editor shows it, its category on a line of its
+       *  own; empty for a class that does not exist yet. */
+      oldSource: string;
+      newSource: string;
+      why?: string;
+    };
+
+export interface Proposal {
+  title: string;
+  /** Why the changes are made, in a sentence or two. */
+  reason?: string;
+  changes: ProposedChange[];
+}
+
+/** The most changes one proposal holds. */
+export const PROPOSAL_LIMIT = 40;
+
+/** The selector a method's source defines, read from its first line: `size`, `+ other`,
+ *  `at: i put: v`. Undefined when the source starts with none. */
+export function selectorOfSource(source: string): string | undefined {
+  const text = source.replace(/^\s+/, '');
+  // Keyword parts follow each other with nothing between them but their argument names.
+  const part = /([A-Za-z_][A-Za-z0-9_]*:)\s*[A-Za-z_][A-Za-z0-9_]*\s*/y;
+  const parts: string[] = [];
+  for (let m = part.exec(text); m; m = part.exec(text)) parts.push(m[1]);
+  if (parts.length > 0) return parts.join('');
+  const binary = /^([-+*/\\~<>=@%|&?,]+)\s*[A-Za-z_]/.exec(text);
+  if (binary) return binary[1];
+  const unary = /^([A-Za-z_][A-Za-z0-9_]*)\b(?!:)/.exec(text);
+  return unary ? unary[1] : undefined;
+}
+
+/** `Class>>selector`, `Class class>>selector`, or `Class (class definition)`. */
+export function changeName(c: ProposedChange): string {
+  if (c.kind === 'classDefinition') return `${c.className} (class definition)`;
+  return `${c.className}${c.isMeta ? ' class' : ''}>>${c.selector}`;
+}
+
+export function changeNewSource(c: ProposedChange): string {
+  return c.kind === 'deleteMethod' ? '' : c.newSource;
+}
+
+/** What the change does, in a word or two, for its badge. */
+export function changeAction(c: ProposedChange): string {
+  if (c.kind === 'deleteMethod') return 'delete';
+  if (c.kind === 'classDefinition') return c.oldSource ? 'class definition' : 'new class';
+  return c.oldSource ? 'changed' : 'new method';
+}
+
+/** The order changes are applied in: class definitions first, so a method that uses a new
+ *  instance variable compiles; then methods; deletions last, so a method a change still
+ *  calls is not gone before the change that stops calling it. */
+export function applyOrder(changes: readonly ProposedChange[]): number[] {
+  const rank = { classDefinition: 0, method: 1, deleteMethod: 2 };
+  return changes
+    .map((c, i) => ({ i, r: rank[c.kind] }))
+    .sort((a, b) => a.r - b.r || a.i - b.i)
+    .map((e) => e.i);
+}
+
+/** The class or method a proposed change is to, as the stone has it now: nothing when it is not
+ *  there yet, or no longer. */
+export function changeOpens(c: ProposedChange): TableRow['opens'] {
+  if (!c.oldSource) return undefined;
+  if (c.kind === 'classDefinition') {
+    return {
+      kind: 'class',
+      entry: { dictIndex: 0, dictName: c.dictName, className: c.className },
+    };
+  }
+  return {
+    kind: 'method',
+    method: {
+      dictName: c.dictName,
+      className: c.className,
+      isMeta: c.isMeta,
+      selector: c.selector,
+      category: c.category,
+      environmentId: 0,
+    },
+  };
+}
+
+/** What applying a change did: the source it replaced, and the text that replaced it. */
+export interface AppliedChange {
+  before: string;
+  after: string;
+}
+
+/** The applied changes the stone has not gone back on: one whose source is again what it replaced
+ *  (an abort, or an undo, took it back) is offered to apply again. Judged by what it replaced, both
+ *  read from the stone alike, rather than by the text applied, which GemStone may lay out its own
+ *  way, as it does a class definition. */
+export function stillApplied(
+  p: Proposal,
+  applied: ReadonlyMap<number, AppliedChange>,
+): Map<number, AppliedChange> {
+  return new Map([...applied].filter(([i, done]) => p.changes[i]?.oldSource !== done.before));
+}
+
+/** The changes as the refactorings' preview draws them, in the order they are applied. One still
+ *  to apply is optional and can be opened in the diff editor. One already applied (`applied`,
+ *  by index) stays, to show what it changed, but cannot be ticked; so does one the stone already
+ *  has some other way, showing just its source. The name of a change to something the stone has
+ *  opens it. */
+export function proposalCards(
+  p: Proposal,
+  applied: ReadonlyMap<number, AppliedChange> = new Map(),
+): PreviewCard[] {
+  return applyOrder(p.changes).map((i) => {
+    const c = p.changes[i];
+    const common = {
+      id: String(i),
+      label: changeName(c),
+      ...(c.why ? { note: c.why } : {}),
+      required: false,
+      opens: !!changeOpens(c),
+    };
+    const done = applied.get(i);
+    if (done) {
+      return {
+        ...common,
+        // Named as it was before it was applied: a new method is "changed" once it is there.
+        badge: { text: `${changeAction({ ...c, oldSource: done.before })}: applied` },
+        oldSource: done.before,
+        newSource: done.after,
+        done: true,
+      };
+    }
+    if (c.oldSource === changeNewSource(c)) {
+      return {
+        ...common,
+        badge: { text: 'already in the stone' },
+        oldSource: c.oldSource,
+        newSource: c.oldSource,
+        done: true,
+      };
+    }
+    return {
+      ...common,
+      badge: { text: changeAction(c), dashed: c.kind !== 'method' },
+      oldSource: c.oldSource,
+      newSource: changeNewSource(c),
+      openDiff: true,
+    };
+  });
+}
+
+/** What applying one change needs from Jasper; each throws with a message the user can read. */
+export interface ApplyDeps {
+  /** The change's source as the stone has it now: empty when it is not there. */
+  currentSource(c: ProposedChange): Promise<string>;
+  /** Applies it, answering anything the user should know that did not stop it. */
+  apply(c: ProposedChange, newSource: string): Promise<string | void>;
+}
+
+export interface ApplyOutcome {
+  applied: ProposedChange[];
+  /** The change that stopped the run, and why; the ones after it were not tried. */
+  failed?: { change: ProposedChange; message: string };
+  notTried: ProposedChange[];
+  /** What applied changes left the user to know, such as methods a new class shape lost. */
+  notes: string[];
+}
+
+/**
+ * Apply the changes at `ids` (indexes into the proposal) in applyOrder, each with its text in
+ * `texts` when the user edited it. A change whose source moved on since the proposal was read is
+ * not applied over: the run stops there, as it does at the first change that fails.
+ */
+export async function applyChanges(
+  p: Proposal,
+  ids: readonly number[],
+  deps: ApplyDeps,
+  texts: ReadonlyMap<number, string> = new Map(),
+): Promise<ApplyOutcome> {
+  const order = applyOrder(p.changes).filter((i) => ids.includes(i));
+  const applied: ProposedChange[] = [];
+  const notes: string[] = [];
+  for (let k = 0; k < order.length; k++) {
+    const c = p.changes[order[k]];
+    const rest = order.slice(k + 1).map((i) => p.changes[i]);
+    try {
+      const now = await deps.currentSource(c);
+      if (now !== c.oldSource) {
+        return {
+          applied,
+          failed: {
+            change: c,
+            message:
+              'it changed in the stone after the assistant proposed this, so it was not ' +
+              'overwritten. Its tab now shows it against the current source.',
+          },
+          notTried: rest,
+          notes,
+        };
+      }
+      const note = await deps.apply(c, texts.get(order[k]) ?? changeNewSource(c));
+      if (note) notes.push(note);
+      applied.push(c);
+    } catch (e: unknown) {
+      return {
+        applied,
+        failed: { change: c, message: e instanceof Error ? e.message : String(e) },
+        notTried: rest,
+        notes,
+      };
+    }
+  }
+  return { applied, notTried: [], notes };
+}
+
+/** The outcome in a sentence or two, for a notification. */
+export function outcomeText(o: ApplyOutcome): string {
+  const notes = o.notes.map((n) => ` ${n}`).join('');
+  const done = o.applied.length;
+  const total = done + (o.failed ? 1 : 0) + o.notTried.length;
+  if (!o.failed) return `Applied ${done === 1 ? 'the change' : `all ${done} changes`}.${notes}`;
+  const message = o.failed.message.trim().replace(/([^.!?])$/, '$1.');
+  const stopped = `${changeName(o.failed.change)} was not applied: ${message}`;
+  const rest = o.notTried.length
+    ? ` The ${o.notTried.length} after it ${o.notTried.length === 1 ? 'was' : 'were'} not tried.`
+    : '';
+  return `Applied ${done} of ${total} changes.${notes} ${stopped}${rest}`;
+}

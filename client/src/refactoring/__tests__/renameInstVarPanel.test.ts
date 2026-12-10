@@ -2,7 +2,12 @@
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
-import { renderRenamePanelHtml } from '../renameInstVarPanelHtml';
+import {
+  PreviewCard,
+  renderPreviewCard,
+  renderPreviewPage,
+  renderRenamePanelHtml,
+} from '../renameInstVarPanelHtml';
 import { RenameChange } from '../renameInstVarPreview';
 import '../../webview/enterToApply.js';
 
@@ -60,7 +65,7 @@ function mount(changes: RenameChange[]): { vscode: { postMessage: ReturnType<typ
     nonce: 'test',
     script: '',
   });
-  document.body.innerHTML = html.split('<body>')[1].split('</body>')[0];
+  document.body.innerHTML = html.split(/<body[^>]*>/)[1].split('</body>')[0];
   const vscode = { postMessage: vi.fn() };
   api().wire(document, vscode);
   return { vscode };
@@ -277,5 +282,204 @@ describe('rename panel interactions', () => {
     cb.dispatchEvent(new Event('change'));
 
     expect(apply.disabled).toBe(true);
+  });
+});
+
+describe('the preview page shared with other previews', () => {
+  const card = {
+    id: '4',
+    label: 'Order>>total',
+    badge: { text: 'changed' },
+    note: 'rounds instead of cutting',
+    oldSource: 'total\n\t^x',
+    newSource: 'total\n\t^x rounded',
+    required: false,
+    openDiff: true,
+    opens: true,
+  };
+  const mountPage = (cards: PreviewCard[] = [card], tickAll = false, reportTicks = false) => {
+    const html = renderPreviewPage({
+      pageTitle: 'Fix rounding',
+      headingHtml: 'Fix rounding',
+      cardsHtml: cards.map(renderPreviewCard).join('\n'),
+      count: cards.length,
+      nonce: 'test',
+      script: '',
+      tickAll,
+      reportTicks,
+    });
+    document.body.innerHTML = html.split(/<body[^>]*>/)[1].split('</body>')[0];
+    const vscode = { postMessage: vi.fn() };
+    api().wire(document, vscode);
+    return vscode;
+  };
+
+  it("shows a change's note, and its Open diff asks to open it without expanding the card", () => {
+    const vscode = mountPage();
+
+    document.querySelector<HTMLButtonElement>('.open-diff')!.click();
+
+    expect(document.querySelector('.note')?.textContent).toBe('rounds instead of cutting');
+    expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'openDiff', id: '4' });
+    expect(document.querySelector('pre.diff')!.classList.contains('hidden')).toBe(true);
+  });
+
+  it('opens what a change is to from its name, without expanding the card', () => {
+    const vscode = mountPage();
+
+    document.querySelector<HTMLButtonElement>('.open-entity')!.click();
+
+    expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'open', id: '4' });
+    expect(document.querySelector('pre.diff')!.classList.contains('hidden')).toBe(true);
+  });
+
+  it('leaves a change already made out of Apply, with no tick box to put it back', () => {
+    const vscode = mountPage([{ ...card, id: '2', done: true, openDiff: false }, card]);
+
+    (document.getElementById('apply') as HTMLButtonElement).click();
+
+    expect(document.querySelector('li.change[data-id="2"] .sel')).toBeNull();
+    expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'apply', ids: ['4'] });
+  });
+
+  it('offers no Cut, Copy and Paste menu, which a preview has nothing to use for', () => {
+    const html = renderPreviewPage({
+      pageTitle: 't',
+      headingHtml: 't',
+      cardsHtml: '',
+      count: 0,
+      nonce: 'n',
+      script: '',
+    });
+
+    expect(html).toContain(`<body data-vscode-context='{"preventDefaultContextMenuItems": true}'>`);
+  });
+
+  const many = (n: number): PreviewCard[] =>
+    Array.from({ length: n }, (_, i) => ({ ...card, id: String(i), label: `Order>>m${i}` }));
+  const button = (id: string) => document.getElementById(id) as HTMLButtonElement;
+  const offered = () => ['tickAll', 'untickAll'].filter((id) => !button(id).hidden);
+  const tick = (id: string) =>
+    (document.querySelector(`li.change[data-id="${id}"] .sel`) as HTMLInputElement).click();
+  const apply = () => button('apply').click();
+
+  it('offers only Untick all while every change is ticked', () => {
+    mountPage(many(3), true);
+
+    expect(offered()).toEqual(['untickAll']);
+  });
+
+  it('offers both Tick all and Untick all while some changes are ticked and some not', () => {
+    mountPage(many(3), true);
+
+    tick('0');
+
+    expect(offered()).toEqual(['tickAll', 'untickAll']);
+  });
+
+  it('unticks every change at once, then offers only Tick all, with Apply off', () => {
+    mountPage(many(40), true);
+
+    button('untickAll').click();
+
+    expect(document.querySelectorAll('li.change .sel:checked')).toHaveLength(0);
+    expect(document.getElementById('selcount')!.textContent).toBe('0');
+    expect(button('apply').disabled).toBe(true);
+    expect(offered()).toEqual(['tickAll']);
+  });
+
+  it('applies only the few changes ticked again after unticking all', () => {
+    const vscode = mountPage(many(40), true);
+    button('untickAll').click();
+
+    tick('3');
+    tick('17');
+    apply();
+
+    expect(document.getElementById('count')!.textContent).toBe('2');
+    expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'apply', ids: ['3', '17'] });
+  });
+
+  it('ticks every change again from a mix, then offers only Untick all', () => {
+    mountPage(many(3), true);
+    tick('0');
+
+    button('tickAll').click();
+
+    expect(document.querySelectorAll('li.change .sel:checked')).toHaveLength(3);
+    expect(offered()).toEqual(['untickAll']);
+  });
+
+  it('keeps a required change ticked when everything else is unticked, on any page that offers both', () => {
+    const vscode = mountPage([{ ...card, id: 'r', required: true }, ...many(2)], true);
+
+    button('untickAll').click();
+    apply();
+
+    expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'apply', ids: ['r'] });
+    expect(offered()).toEqual(['tickAll']);
+  });
+
+  it('draws a change the user had unticked unticked, and counts only the ticked ones', () => {
+    mountPage([{ ...card, id: '0', unticked: true }, ...many(3).slice(1)], true);
+
+    expect(
+      (document.querySelector('li.change[data-id="0"] .sel') as HTMLInputElement).checked,
+    ).toBe(false);
+    expect(document.getElementById('count')!.textContent).toBe('2');
+    expect(offered()).toEqual(['tickAll', 'untickAll']);
+  });
+
+  it('tells the host which changes are unticked each time a tick changes', () => {
+    const vscode = mountPage(many(3), true, true);
+
+    tick('1');
+    button('untickAll').click();
+
+    expect(vscode.postMessage).toHaveBeenNthCalledWith(1, { command: 'ticks', ids: ['1'] });
+    expect(vscode.postMessage).toHaveBeenNthCalledWith(2, {
+      command: 'ticks',
+      ids: ['0', '1', '2'],
+    });
+  });
+
+  it('tells the host nothing about ticks on a page that does not ask', () => {
+    const vscode = mountPage(many(3), true);
+
+    tick('1');
+
+    expect(vscode.postMessage).not.toHaveBeenCalled();
+  });
+
+  it('turns Tick all and Untick all off once Apply is pressed', () => {
+    mountPage(many(3), true);
+    tick('1');
+
+    apply();
+
+    expect(button('tickAll').disabled).toBe(true);
+    expect(button('untickAll').disabled).toBe(true);
+  });
+
+  it('moves the focus to the other button when the one pressed hides itself', () => {
+    mountPage(many(3), true);
+
+    button('untickAll').click();
+    const afterUntick = document.activeElement;
+    button('tickAll').click();
+
+    expect(afterUntick).toBe(button('tickAll'));
+    expect(document.activeElement).toBe(button('untickAll'));
+  });
+
+  it('offers no note, no hint, no Open diff and no Tick all on a refactoring preview', () => {
+    mount([method(), method({ id: '2', selector: 'baz' })]);
+
+    expect(document.getElementById('tickAll')).toBeNull();
+    expect(document.getElementById('untickAll')).toBeNull();
+    expect(document.querySelector('.note')).toBeNull();
+    expect(document.querySelector('.hint')).toBeNull();
+    expect(document.querySelector('.open-diff')).toBeNull();
+    expect(document.querySelector('.open-entity')).toBeNull();
   });
 });

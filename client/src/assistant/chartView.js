@@ -1,6 +1,6 @@
-// The Jasper Assistant's chart tab: a bar chart, line chart, flame graph or timeline, drawn as one SVG
-// holding its title, plot, legend and footer, so Save keeps all of it. Plain JS run in the webview;
-// see chartPanel.ts.
+// The Jasper Assistant's chart tab: a bar chart, line chart, flame graph, timeline or call graph,
+// drawn as one SVG holding its title, plot, legend and footer, so Save keeps all of it. Plain JS
+// run in the webview; see chartPanel.ts.
 (function () {
   'use strict';
 
@@ -108,6 +108,132 @@
     }, 0);
   }
 
+  /**
+   * A call graph's layers: each method one layer past the furthest caller that reaches it, so
+   * every chain reads one way. A call back to a method already on the path (recursion, a cycle)
+   * is a `back` call, left out of the layers and drawn looping round. A call across several
+   * layers passes through a waypoint in each layer between, which takes a place in that layer
+   * like a method, so it is routed between the boxes rather than through them. Within a layer,
+   * places are ordered by where their neighbours sit, a few sweeps each way, so arrows cross less.
+   * Places below `count` are methods; the rest are waypoints. `route[k]` is call k's places.
+   */
+  function graphLayout(count, calls) {
+    var out = [];
+    var into = [];
+    for (var i = 0; i < count; i++) {
+      out.push([]);
+      into.push([]);
+    }
+    calls.forEach(function (c, k) {
+      if (c.from !== c.to) {
+        out[c.from].push(k);
+        into[c.to].push(k);
+      }
+    });
+    var back = calls.map(function (c) {
+      return c.from === c.to;
+    });
+    var state = []; // undefined: not seen; 1: on the path; 2: done
+    var visit = function (v) {
+      state[v] = 1;
+      out[v].forEach(function (k) {
+        var w = calls[k].to;
+        if (state[w] === 1) back[k] = true;
+        else if (state[w] === undefined) visit(w);
+      });
+      state[v] = 2;
+    };
+    for (var r = 0; r < count; r++) if (into[r].length === 0 && state[r] === undefined) visit(r);
+    for (var s = 0; s < count; s++) if (state[s] === undefined) visit(s);
+
+    // Longest path from a start over the forward calls, taking each method after all its callers.
+    var layer = [];
+    var waiting = [];
+    var ready = [];
+    for (var v = 0; v < count; v++) {
+      layer.push(0);
+      waiting.push(
+        into[v].filter(function (k) {
+          return !back[k];
+        }).length,
+      );
+      if (waiting[v] === 0) ready.push(v);
+    }
+    while (ready.length) {
+      var u = ready.shift();
+      out[u].forEach(function (k) {
+        if (back[k]) return;
+        var w = calls[k].to;
+        layer[w] = Math.max(layer[w], layer[u] + 1);
+        if (--waiting[w] === 0) ready.push(w);
+      });
+    }
+    var up = [];
+    var down = [];
+    for (var n = 0; n < count; n++) {
+      up.push([]);
+      down.push([]);
+    }
+    var route = calls.map(function (c, k) {
+      if (back[k]) return [c.from, c.to];
+      var path = [c.from];
+      for (var l = layer[c.from] + 1; l < layer[c.to]; l++) {
+        layer.push(l);
+        up.push([]);
+        down.push([]);
+        path.push(layer.length - 1);
+      }
+      path.push(c.to);
+      for (var p = 1; p < path.length; p++) {
+        down[path[p - 1]].push(path[p]);
+        up[path[p]].push(path[p - 1]);
+      }
+      return path;
+    });
+    var layers = [];
+    layer.forEach(function (l, at) {
+      while (layers.length <= l) layers.push([]);
+      layers[l].push(at);
+    });
+    var spot = [];
+    var place = function () {
+      layers.forEach(function (ids) {
+        ids.forEach(function (m, k) {
+          spot[m] = k / Math.max(1, ids.length - 1);
+        });
+      });
+    };
+    place();
+    var sweep = function (ids, ends) {
+      var keyed = ids.map(function (m, k) {
+        var near = ends[m];
+        var key = near.length
+          ? near.reduce(function (a, o) {
+              return a + spot[o];
+            }, 0) / near.length
+          : spot[m];
+        return { m: m, key: key, k: k };
+      });
+      keyed.sort(function (a, b) {
+        return a.key - b.key || a.k - b.k;
+      });
+      return keyed.map(function (e) {
+        return e.m;
+      });
+    };
+    for (var pass = 0; pass < 4; pass++) {
+      for (var a = 1; a < layers.length; a++) {
+        layers[a] = sweep(layers[a], up);
+        place();
+      }
+      for (var b = layers.length - 2; b >= 0; b--) {
+        layers[b] = sweep(layers[b], down);
+        place();
+      }
+    }
+    return { layers: layers, layer: layer, back: back, route: route };
+  }
+
   function wire(doc, vscode) {
     var chart = null;
     var source = '';
@@ -132,6 +258,8 @@
     var laneWidth = null;
     // The stretch of a timeline zoomed into, as { lo, hi } in its own time; null shows it all.
     var zoom = null;
+    // How a call graph is laid: 'across' or 'down' once the user picks; null picks what fits.
+    var graphDir = null;
     var zoomAllEl = doc.getElementById('zoomAll');
     var reportEl = doc.getElementById('report');
     var codeBox = doc.getElementById('codeBox');
@@ -331,6 +459,16 @@
       var width = Math.max(320, plotEl.clientWidth || 800);
       if (chart.type === 'flame') {
         return renderFlame({ ink: ink, muted: muted, surface: surface, font: font, width: width });
+      }
+      if (chart.type === 'callGraph') {
+        return renderCallGraph({
+          colors: colors,
+          ink: ink,
+          muted: muted,
+          surface: surface,
+          font: font,
+          width: width,
+        });
       }
       if (chart.type === 'timeline') {
         return renderTimeline({
@@ -740,6 +878,475 @@
       svg.setAttribute('height', height);
       svg.setAttribute('viewBox', '0 0 ' + c.width + ' ' + height);
       plotEl.appendChild(svg);
+    }
+
+    /** Where each of a call graph's places goes, laid `across` (callers left of what they call)
+     *  or down (callers above): a box per method, a point per waypoint, each layer centred. */
+    function placeGraph(layout, boxW, across) {
+      var boxH = 38;
+      var mainGap = across ? 64 : 44;
+      var crossGap = across ? 14 : 16;
+      var mainSize = function (i) {
+        return i < boxW.length ? (across ? boxW[i] : boxH) : 0;
+      };
+      var crossSize = function (i) {
+        return i < boxW.length ? (across ? boxH : boxW[i]) : 6;
+      };
+      var crossLen = layout.layers.map(function (ids) {
+        return ids.reduce(function (a, i) {
+          return a + crossSize(i) + crossGap;
+        }, -crossGap);
+      });
+      var widest = Math.max.apply(null, crossLen);
+      var spots = [];
+      var bands = [];
+      var main = 0;
+      layout.layers.forEach(function (ids, l) {
+        var thick = Math.max.apply(null, ids.map(mainSize).concat([6]));
+        bands.push({ lo: main, hi: main + thick });
+        var cross = (widest - crossLen[l]) / 2;
+        ids.forEach(function (i) {
+          var m = main + (thick - mainSize(i)) / 2;
+          var w = across ? mainSize(i) : crossSize(i);
+          var h = across ? crossSize(i) : mainSize(i);
+          spots[i] = across ? { x: m, y: cross, w: w, h: h } : { x: cross, y: m, w: w, h: h };
+          cross += crossSize(i) + crossGap;
+        });
+        main += thick + mainGap;
+      });
+      var length = main - mainGap;
+      return {
+        spots: spots,
+        bands: bands,
+        width: across ? length : widest,
+        height: across ? widest : length,
+      };
+    }
+
+    /** The call graph: a box per method, class over selector, placed by graphLayout; an arrow
+     *  from each caller to what it calls, a call back looping round outside the boxes. */
+    function renderCallGraph(c) {
+      var nodes = chart.nodes;
+      var calls = chart.calls;
+      var layout = graphLayout(nodes.length, calls);
+      var parts = nodes.map(function (n) {
+        // The first `>>`: a selector may hold one (`Behavior>>>>`, `Number>>>=`), a class never.
+        var cut = n.name.indexOf('>>');
+        return { cls: n.name.slice(0, cut), sel: n.name.slice(cut + 2) };
+      });
+      var boxW = parts.map(function (p) {
+        return Math.min(240, Math.max(90, 20 + CHAR * Math.max(p.cls.length, p.sel.length)));
+      });
+      var anyBack = layout.back.some(function (b) {
+        return b;
+      });
+      // Each call back gets its own lane round the outside and its own line in the gaps, so two
+      // of them never share a line and leave the reader guessing which goes where.
+      var LANE = 8;
+      var lanes = [];
+      var laneCount = 0;
+      calls.forEach(function (call, k) {
+        if (layout.back[k] && call.from !== call.to) lanes[k] = laneCount++;
+      });
+      var loop = anyBack ? 44 + LANE * Math.max(0, laneCount - 1) : 0;
+      var acrossFit = placeGraph(layout, boxW, true);
+      var downFit = placeGraph(layout, boxW, false);
+      var across =
+        graphDir !== null
+          ? graphDir === 'across'
+          : acrossFit.width <= c.width || acrossFit.width < downFit.width + loop;
+      setPressed('data-graphdir', across ? 'across' : 'down');
+      var fit = across ? acrossFit : downFit;
+      var plotTop = 72 + (across ? 0 : 6);
+      // Across, a call back runs into the first layer from the left and out of the last to the
+      // right, and a call to itself loops past its box: room on both sides for them.
+      var left = across && anyBack ? 32 : 0;
+      var spots = fit.spots.map(function (p) {
+        return { x: p.x + left, y: p.y + plotTop, w: p.w, h: p.h };
+      });
+      var bands = fit.bands.map(function (b) {
+        return across ? { lo: b.lo + left, hi: b.hi + left } : b;
+      });
+      var width = Math.max(c.width, fit.width + (across ? left + (anyBack ? 30 : 0) : loop) + 4);
+      // A call back from the last layer runs through the gap past it: room for that too.
+      var plotBottom = plotTop + fit.height + (across ? loop : anyBack ? 32 : 0);
+
+      var svg = el('svg', {
+        xmlns: NS,
+        role: 'img',
+        'aria-label': chart.title,
+        'font-family': c.font,
+        'font-size': 12,
+      });
+      el('rect', { x: 0, y: 0, width: '100%', height: '100%', fill: c.surface }, svg);
+      text(svg, 0, 24, chart.title, {
+        'font-family': 'Georgia, "Times New Roman", serif',
+        'font-size': 19,
+        fill: c.ink,
+      });
+      var counts = fmt(nodes.length) + ' methods, ' + fmt(calls.length) + ' calls';
+      text(svg, 0, 46, (chart.subtitle ? chart.subtitle + ' · ' : '') + counts, {
+        fill: c.muted,
+        'font-size': 12.5,
+      });
+      var defs = el('defs', {}, svg);
+      var arrow = function (id, color) {
+        var m = el(
+          'marker',
+          {
+            id: id,
+            viewBox: '0 0 10 10',
+            refX: 9,
+            refY: 5,
+            markerWidth: 7,
+            markerHeight: 7,
+            orient: 'auto',
+          },
+          defs,
+        );
+        el('path', { d: 'M0,0 L10,5 L0,10 z', fill: color }, m);
+      };
+      arrow('cg-arrow', c.muted);
+      arrow('cg-arrow-on', c.colors[0]);
+      arrow('cg-arrow-unfound', c.colors[1]);
+
+      var pt = function (x, y) {
+        return x + ',' + y;
+      };
+      // Where a call leaves a place and where it enters one, on the edges facing along the layers.
+      var exitOf = function (i) {
+        var p = spots[i];
+        if (i >= nodes.length) {
+          var band = bands[layout.layer[i]];
+          return across
+            ? { x: band.hi, y: p.y + p.h / 2 }
+            : { x: p.x + p.w / 2, y: band.hi + plotTop };
+        }
+        return across ? { x: p.x + p.w, y: p.y + p.h / 2 } : { x: p.x + p.w / 2, y: p.y + p.h };
+      };
+      var entryOf = function (i) {
+        var p = spots[i];
+        if (i >= nodes.length) {
+          var band = bands[layout.layer[i]];
+          return across
+            ? { x: band.lo, y: p.y + p.h / 2 }
+            : { x: p.x + p.w / 2, y: band.lo + plotTop };
+        }
+        return across ? { x: p.x, y: p.y + p.h / 2 } : { x: p.x + p.w / 2, y: p.y };
+      };
+      // A line through `points`, each corner rounded.
+      var corners = function (points) {
+        var d = 'M' + pt(points[0][0], points[0][1]);
+        for (var q = 1; q < points.length - 1; q++) {
+          var p0 = points[q - 1];
+          var p1 = points[q];
+          var p2 = points[q + 1];
+          var r = Math.min(
+            8,
+            Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) / 2,
+            Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) / 2,
+          );
+          var toward = function (from, to) {
+            var len = Math.hypot(to[0] - from[0], to[1] - from[1]) || 1;
+            return [
+              from[0] + ((to[0] - from[0]) * r) / len,
+              from[1] + ((to[1] - from[1]) * r) / len,
+            ];
+          };
+          var inAt = toward(p1, p0);
+          var outAt = toward(p1, p2);
+          d += ' L' + pt(inAt[0], inAt[1]) + ' Q' + pt(p1[0], p1[1]) + ' ' + pt(outAt[0], outAt[1]);
+        }
+        var last = points[points.length - 1];
+        return d + ' L' + pt(last[0], last[1]);
+      };
+      var curve = function (a, b) {
+        if (across) {
+          var mx = (b.x - a.x) / 2;
+          return ' C' + pt(a.x + mx, a.y) + ' ' + pt(b.x - mx, b.y) + ' ' + pt(b.x, b.y);
+        }
+        var my = (b.y - a.y) / 2;
+        return ' C' + pt(a.x, a.y + my) + ' ' + pt(b.x, b.y - my) + ' ' + pt(b.x, b.y);
+      };
+      var callPath = function (call, k) {
+        var a = spots[call.from];
+        var b = spots[call.to];
+        if (call.from === call.to) {
+          var cx = a.x + a.w;
+          return (
+            'M' +
+            pt(cx - 16, a.y) +
+            ' C' +
+            pt(cx - 10, a.y - 24) +
+            ' ' +
+            pt(cx + 26, a.y - 12) +
+            ' ' +
+            pt(cx, a.y + 10)
+          );
+        }
+        // A call back runs only through the gaps: out of the caller into the gap past its layer,
+        // round the outside of the graph, and into the callee from the gap before its layer.
+        if (layout.back[k]) {
+          var from = bands[layout.layer[call.from]];
+          var to = bands[layout.layer[call.to]];
+          var lane = lanes[k];
+          var gap = 10 + 6 * (lane % 4);
+          if (across) {
+            var low = plotTop + fit.height + 30 + LANE * lane;
+            var ay = a.y + a.h * 0.75;
+            var by = b.y + b.h * 0.75;
+            return corners([
+              [a.x + a.w, ay],
+              [from.hi + gap, ay],
+              [from.hi + gap, low],
+              [to.lo - gap, low],
+              [to.lo - gap, by],
+              [b.x, by],
+            ]);
+          }
+          // Left of the three-quarter mark, clear of a call to itself at the box's corner.
+          var right = fit.width + 30 + LANE * lane;
+          var ax = a.x + a.w * 0.65;
+          var bx = b.x + b.w * 0.65;
+          return corners([
+            [ax, a.y + a.h],
+            [ax, from.hi + plotTop + gap],
+            [right, from.hi + plotTop + gap],
+            [right, to.lo + plotTop - gap],
+            [bx, to.lo + plotTop - gap],
+            [bx, b.y],
+          ]);
+        }
+        var route = layout.route[k];
+        var at = exitOf(route[0]);
+        var d = 'M' + pt(at.x, at.y);
+        for (var r = 1; r < route.length; r++) {
+          var into = entryOf(route[r]);
+          d += curve(at, into);
+          at = exitOf(route[r]);
+          if (r < route.length - 1) d += ' L' + pt(at.x, at.y);
+        }
+        return d;
+      };
+
+      var edges = el('g', { class: 'calls' }, svg);
+      var edgeEls = calls.map(function (call, k) {
+        var d = callPath(call, k);
+        var g = el('g', { class: 'call', 'data-call': k }, edges);
+        var line = el(
+          'path',
+          {
+            d: d,
+            fill: 'none',
+            stroke: call.found ? c.muted : c.colors[1],
+            'stroke-width': 1.3,
+            'marker-end': 'url(#' + (call.found ? 'cg-arrow' : 'cg-arrow-unfound') + ')',
+          },
+          g,
+        );
+        if (!call.found) line.setAttribute('stroke-dasharray', '5 4');
+        // A wide, clear stroke over the thin one, so an arrow is easy to hover.
+        el('path', { d: d, fill: 'none', stroke: 'transparent', 'stroke-width': 10 }, g);
+        g.addEventListener('mousemove', function (ev) {
+          if (!dragged) showCallTip(k, ev);
+        });
+        g.addEventListener('mouseleave', hideTip);
+        return line;
+      });
+
+      var light = function (on, i) {
+        calls.forEach(function (call, k) {
+          var mine = call.from === i || call.to === i;
+          var lit = on && mine;
+          var line = edgeEls[k];
+          line.setAttribute('stroke', lit ? c.colors[0] : call.found ? c.muted : c.colors[1]);
+          line.setAttribute('stroke-width', lit ? 2.2 : 1.3);
+          line.setAttribute(
+            'marker-end',
+            'url(#' + (lit ? 'cg-arrow-on' : call.found ? 'cg-arrow' : 'cg-arrow-unfound') + ')',
+          );
+          line.setAttribute('opacity', on && !mine ? 0.35 : 1);
+        });
+      };
+      var boxes = el('g', {}, svg);
+      nodes.forEach(function (n, i) {
+        var p = spots[i];
+        var start = layout.layer[i] === 0;
+        var g = el('g', { class: 'method opens', 'data-node': i }, boxes);
+        el(
+          'rect',
+          {
+            x: p.x,
+            y: p.y,
+            width: p.w,
+            height: p.h,
+            rx: 4,
+            fill: c.surface,
+            stroke: c.colors[0],
+            'stroke-width': start ? 2 : 1,
+          },
+          g,
+        );
+        el(
+          'rect',
+          { x: p.x, y: p.y, width: p.w, height: p.h, rx: 4, fill: c.colors[0], opacity: 0.1 },
+          g,
+        );
+        var room = Math.floor((p.w - 16) / CHAR);
+        text(g, p.x + 8, p.y + 15, clip(parts[i].cls, room), { fill: c.muted, 'font-size': 11 });
+        text(g, p.x + 8, p.y + 30, clip(parts[i].sel, room), {
+          fill: c.ink,
+          'font-weight': 600,
+        });
+        g.addEventListener('mouseenter', function () {
+          light(true, i);
+        });
+        g.addEventListener('mousemove', function (ev) {
+          if (!dragged) showNodeTip(i, ev);
+        });
+        g.addEventListener('mouseleave', function () {
+          light(false, i);
+          hideTip();
+        });
+        g.addEventListener('click', function () {
+          if (!dragged) vscode.postMessage({ command: 'open', index: i });
+        });
+      });
+      grabToMove(svg);
+
+      var height = plotBottom + 30;
+      var key = el('g', { class: 'graph-key' }, svg);
+      el(
+        'path',
+        { d: 'M0,' + height + ' L28,' + height, stroke: c.muted, 'marker-end': 'url(#cg-arrow)' },
+        key,
+      );
+      text(key, 34, height + 4, 'calls', { fill: c.muted, 'font-size': 11 });
+      if (
+        calls.some(function (call) {
+          return !call.found;
+        })
+      ) {
+        el(
+          'path',
+          {
+            d: 'M80,' + height + ' L108,' + height,
+            stroke: c.colors[1],
+            'stroke-dasharray': '5 4',
+            'marker-end': 'url(#cg-arrow-unfound)',
+          },
+          key,
+        );
+        text(key, 114, height + 4, "not found in the caller's code", {
+          fill: c.muted,
+          'font-size': 11,
+        });
+      }
+      height += 40;
+      var narrow = c.width < NARROW;
+      if (narrow) height += 16;
+      text(svg, 0, height - (narrow ? 26 : 10), source ? 'Source: ' + source : '', {
+        fill: c.muted,
+        'font-size': 11,
+      });
+      text(
+        svg,
+        narrow ? 0 : c.width,
+        height - 10,
+        'Jasper Assistant' + (when ? ' · ' + when : ''),
+        { 'text-anchor': narrow ? 'start' : 'end', fill: c.muted, 'font-size': 11 },
+      );
+      svg.setAttribute('width', width);
+      svg.setAttribute('height', height);
+      svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+      plotEl.appendChild(svg);
+    }
+
+    // Whether the press that just ended moved the graph: then its click opens nothing.
+    var dragged = false;
+
+    /** Drag the graph to scroll it, from anywhere on it, a box too: a press that moves a few
+     *  pixels is a drag, one that does not is a click. */
+    function grabToMove(svg) {
+      svg.classList.add('grab');
+      svg.addEventListener('mousedown', function (down) {
+        if (down.button !== 0) return;
+        down.preventDefault();
+        var left = plotEl.scrollLeft;
+        var top = plotEl.scrollTop;
+        dragged = false;
+        var move = function (ev) {
+          var dx = ev.clientX - down.clientX;
+          var dy = ev.clientY - down.clientY;
+          if (!dragged && Math.abs(dx) + Math.abs(dy) < 4) return;
+          if (!dragged) {
+            dragged = true;
+            svg.classList.add('grabbing');
+            hideTip();
+          }
+          plotEl.scrollLeft = left - dx;
+          plotEl.scrollTop = top - dy;
+        };
+        var up = function () {
+          doc.removeEventListener('mousemove', move);
+          doc.removeEventListener('mouseup', up);
+          svg.classList.remove('grabbing');
+          // The click this press ends comes after mouseup: let it see `dragged` first.
+          setTimeout(function () {
+            dragged = false;
+          }, 0);
+        };
+        doc.addEventListener('mousemove', move);
+        doc.addEventListener('mouseup', up);
+      });
+    }
+
+    function tipLines(head, lines, hint) {
+      tipEl.textContent = '';
+      var h = doc.createElement('div');
+      h.className = 'tip-head';
+      h.textContent = head;
+      tipEl.appendChild(h);
+      lines.forEach(function (l) {
+        var line = doc.createElement('div');
+        line.className = 'tip-note';
+        line.textContent = l;
+        tipEl.appendChild(line);
+      });
+      if (hint) {
+        var foot = doc.createElement('div');
+        foot.className = 'tip-hint';
+        foot.textContent = hint;
+        tipEl.appendChild(foot);
+      }
+    }
+
+    function showNodeTip(i, ev) {
+      var n = chart.nodes[i];
+      var callers = 0;
+      var callees = 0;
+      chart.calls.forEach(function (call) {
+        if (call.to === i && call.from !== i) callers++;
+        if (call.from === i && call.to !== i) callees++;
+      });
+      var lines = n.note ? [n.note] : [];
+      lines.push('Called by ' + callers + ' here, calls ' + callees);
+      tipLines(n.name, lines, 'Click to open');
+      placeTip(ev);
+    }
+
+    function showCallTip(k, ev) {
+      var call = chart.calls[k];
+      var lines = [chart.nodes[call.from].name + ' calls', chart.nodes[call.to].name];
+      if (call.note) lines.push(call.note);
+      if (!call.found) {
+        lines.push(
+          "Jasper did not find this send in the caller's code: it may be a perform:, or not a " +
+            'call at all.',
+        );
+      }
+      tipLines(call.from === call.to ? 'Calls itself' : 'Call', lines);
+      placeTip(ev);
     }
 
     /** The timeline: a lane per session or class down the left, time across, each event a bar from
@@ -1750,6 +2357,12 @@
         render();
       });
     });
+    doc.querySelectorAll('[data-graphdir]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        graphDir = b.getAttribute('data-graphdir');
+        render();
+      });
+    });
     doc.querySelectorAll('[data-view]').forEach(function (b) {
       b.addEventListener('click', function () {
         flameView = b.getAttribute('data-view');
@@ -1811,8 +2424,8 @@
       vscode.postMessage({ command: 'editPrompt' });
     });
 
-    // Right-click: Jasper's own menu on a bar, frame, event or their label, and never the webview's
-    // Cut/Copy/Paste, which has nothing to cut or paste on a chart. Text boxes keep theirs.
+    // Right-click: Jasper's own menu on a bar, frame, event, box or their label, and never the
+    // webview's Cut/Copy/Paste, which has nothing to cut or paste on a chart. Text boxes keep theirs.
     var menuEl = doc.getElementById('menu');
     function hideMenu() {
       menuEl.hidden = true;
@@ -1931,6 +2544,8 @@
       zoomAllEl.hidden = true;
       doc.getElementById('flameTools').hidden = !flame;
       if (flame) {
+        doc.getElementById('graphTools').hidden = true;
+        doc.documentElement.classList.remove('fill-tab');
         doc.getElementById('barTools').hidden = true;
         doc.getElementById('lineTools').hidden = true;
         flameRoot = 0;
@@ -1943,7 +2558,10 @@
       }
       flameView = 'graph';
       showFlameView();
-      if (chart.type === 'timeline') {
+      doc.getElementById('graphTools').hidden = chart.type !== 'callGraph';
+      doc.documentElement.classList.toggle('fill-tab', chart.type === 'callGraph');
+      if (chart.type === 'timeline' || chart.type === 'callGraph') {
+        graphDir = null;
         doc.getElementById('barTools').hidden = true;
         doc.getElementById('lineTools').hidden = true;
         hidden = {};
@@ -2002,11 +2620,12 @@
           flameRoot: flameRoot,
           flameDown: flameDown,
           flameView: flameView,
+          graphDir: graphDir,
         };
       },
     };
   }
 
-  window.JasperChartView = { wire: wire, niceTicks: niceTicks };
+  window.JasperChartView = { wire: wire, niceTicks: niceTicks, graphLayout: graphLayout };
   if (typeof acquireVsCodeApi === 'function') wire(document, acquireVsCodeApi());
 })();

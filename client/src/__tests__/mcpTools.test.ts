@@ -24,6 +24,7 @@ vi.mock('../browserQueries', () => ({
   fileOutClass: vi.fn(() => ''),
   compileMethod: vi.fn(() => ''),
   compileClassDefinition: vi.fn(() => ''),
+  saveClassDefinition: vi.fn(() => ({ className: '' })),
   setClassComment: vi.fn(() => ''),
   deleteMethod: vi.fn(() => ''),
   deleteClass: vi.fn(() => ''),
@@ -617,13 +618,13 @@ describe('registerMcpTools', () => {
       );
     });
 
-    it('add_dictionary / remove_dictionary / set_class_comment / delete_class / delete_method delegate to queries', async () => {
+    it('add_dictionary / remove_dictionary / set_class_comment / delete_class / delete_method / compile_class_definition delegate to queries', async () => {
       vi.mocked(queries.addDictionary).mockReturnValue('Added dictionary: X');
       vi.mocked(queries.removeDictionary).mockReturnValue('Removed dictionary: X');
       vi.mocked(queries.setClassComment).mockReturnValue('Comment set: Foo');
       vi.mocked(queries.deleteClass).mockReturnValue('Deleted class: Foo');
       vi.mocked(queries.deleteMethod).mockReturnValue('Deleted: Foo >> bar');
-      vi.mocked(queries.compileClassDefinition).mockReturnValue('Foo');
+      vi.mocked(queries.saveClassDefinition).mockReturnValue({ className: 'Foo' });
 
       const adr = await server.getTool('add_dictionary')!.handler({ dictionaryName: 'X' });
       expect(queries.addDictionary).toHaveBeenCalledWith(session, 'X');
@@ -651,11 +652,37 @@ describe('registerMcpTools', () => {
       const ccd = await server
         .getTool('compile_class_definition')!
         .handler({ source: "Object subclass: 'Foo'" });
-      expect(queries.compileClassDefinition).toHaveBeenCalledWith(
-        session,
-        "Object subclass: 'Foo'",
-      );
+      expect(queries.saveClassDefinition).toHaveBeenCalledWith(session, "Object subclass: 'Foo'");
       expect(ccd.content[0].text).toBe('Class: Foo');
+    });
+
+    it('tells the agent when a class definition left methods on the earlier version, and why', async () => {
+      vi.mocked(queries.saveClassDefinition).mockReturnValue({
+        className: 'Foo',
+        redefinition: {
+          className: 'Foo',
+          newVersion: true,
+          oldDefinition: '',
+          newDefinition: '',
+          reversionedSubclasses: [],
+          notReversioned: [],
+          notCopied: ['a', 'b', 'c', 'd'].map((selector) => ({
+            className: 'Foo',
+            isMeta: false,
+            selector,
+            reason: 'undefined symbol: x',
+            offset: 0,
+            source: '',
+          })),
+        },
+      });
+
+      const answer = await server
+        .getTool('compile_class_definition')!
+        .handler({ source: "Object subclass: 'Foo'" });
+
+      expect(answer.content[0].text).toContain('Class: Foo. Its shape changed');
+      expect(answer.content[0].text).toContain('Foo>>d (undefined symbol: x)');
     });
 
     it('run_test_method auto-discovers the dictionary and passes it through', async () => {

@@ -351,6 +351,37 @@ describe('planUndo', () => {
   });
 });
 
+describe('the plan for a group', () => {
+  it("lists its parts' rows last recorded first, as Undo takes them back", () => {
+    const save = (selector: string): UndoEntry => ({
+      kind: 'methodEdit',
+      id: 1,
+      sessionId: 1,
+      label: `Save Order>>#${selector}`,
+      slots: [
+        { dict: 'UserGlobals', className: 'Order', isMeta: false, selector, environmentId: 0 },
+      ],
+      before: [{ exists: false, source: null, category: null }],
+      after: [{ exists: true, source: `${selector}\n\t^0`, category: 'accessing' }],
+    });
+    const group: UndoEntry = {
+      kind: 'group',
+      id: 3,
+      sessionId: 1,
+      label: 'Apply "Add tax"',
+      entries: [save('tax'), save('rate')],
+    };
+
+    const plan = planUndo(group);
+
+    expect([plan?.verb, plan?.label, plan?.rows.map((r) => r.target)]).toEqual([
+      'Undo',
+      'Apply "Add tax"',
+      ['Order >> #rate', 'Order >> #tax'],
+    ]);
+  });
+});
+
 describe('the branches a reader would check the plan against', () => {
   /**
    * Each of these stayed green when its branch was inverted, which is the same as having no

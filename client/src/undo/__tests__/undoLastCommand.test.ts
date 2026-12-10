@@ -1,6 +1,18 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 vi.mock('../../gciLog', () => ({ logInfo: vi.fn(), logWarning: vi.fn() }));
+const region = vi.hoisted(() => ({ depth: 0 }));
+vi.mock('../../autoCommit/autoCommitRunner', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../autoCommit/autoCommitRunner')>()),
+  runWithAutoCommitDeferred: async (_s: unknown, _what: string, run: () => Promise<unknown>) => {
+    region.depth++;
+    try {
+      return await run();
+    } finally {
+      region.depth--;
+    }
+  },
+}));
 vi.mock('../reverseMethodEdit', () => ({ reverseMethodEdit: vi.fn() }));
 vi.mock('../reverseClassEdit', () => ({ reverseClassEdit: vi.fn() }));
 vi.mock('../reverseClassComment', () => ({ reverseClassComment: vi.fn() }));
@@ -51,7 +63,14 @@ import { getDictionaryNames } from '../../browserQueries';
 import { readLiveState, undoLastCommand } from '../undoLastCommand';
 import { captureMethodSlots } from '../queries/methodSlotQueries';
 import { captureClassVar } from '../queries/classVarQueries';
-import { peekUndoEntry, pushUndoEntry, resetUndoStacks, undoStackDepth } from '../undoStack';
+import {
+  peekUndoEntry,
+  pushUndoEntry,
+  collectInto,
+  recordAsOne,
+  resetUndoStacks,
+  undoStackDepth,
+} from '../undoStack';
 import type { NewUndoEntry } from '../undoTypes';
 import type { SessionManager } from '../../sessionManager';
 import {
@@ -204,6 +223,113 @@ describe('undoLastCommand', () => {
     expect(reverseMethodEdit).toHaveBeenCalled();
     expect(undoLastRefactoringCommand).not.toHaveBeenCalled();
     expect(undoStackDepth(session.id)).toBe(0);
+  });
+
+  it('undoes a group in one go, last part first, after one plan panel and with one notice', async () => {
+    await recordAsOne(session.id, 'Apply "Add tax"', async (c) =>
+      collectInto(c, () => {
+        pushUndoEntry(classEdit('Redefine class Order'));
+        pushUndoEntry(methodEdit('Save Order>>#tax'));
+      }),
+    );
+    const order: string[] = [];
+    vi.mocked(reverseMethodEdit).mockImplementation(async (_s, e) => (order.push(e.label), true));
+    vi.mocked(reverseClassEdit).mockImplementation(async (_s, e) => (order.push(e.label), true));
+
+    await undoLastCommand(sessions);
+
+    expect(order).toEqual(['Save Order>>#tax', 'Redefine class Order']);
+    expect(showUndoPlanPanel).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(reverseMethodEdit).mock.calls[0][2]).toEqual({ quiet: true });
+    expect(vi.mocked(vscode.window.showInformationMessage).mock.calls[0][0]).toMatch(
+      /^Undid Apply "Add tax"\./,
+    );
+    expect(undoStackDepth(session.id)).toBe(0);
+  });
+
+  it('shows the plan of a group that changed a class definition as a Revert', async () => {
+    await recordAsOne(session.id, 'Apply "Add tax"', async (c) =>
+      collectInto(c, () => {
+        pushUndoEntry(classEdit('Redefine class Order'));
+        pushUndoEntry(methodEdit('Save Order>>#tax'));
+      }),
+    );
+    vi.mocked(showUndoPlanPanel).mockResolvedValueOnce(false);
+
+    await undoLastCommand(sessions);
+
+    expect(vi.mocked(showUndoPlanPanel).mock.calls[0][0].verb).toBe('Revert');
+  });
+
+  it('takes a group back inside one auto-commit region, and reports once it has closed', async () => {
+    await recordAsOne(session.id, 'Apply "Add tax"', async (c) =>
+      collectInto(c, () => {
+        pushUndoEntry(classEdit('Redefine class Order'));
+        pushUndoEntry(methodEdit('Save Order>>#tax'));
+      }),
+    );
+    const depthAt: number[] = [];
+    vi.mocked(reverseMethodEdit).mockImplementation(async () => (depthAt.push(region.depth), true));
+    vi.mocked(reverseClassEdit).mockImplementation(async () => (depthAt.push(region.depth), true));
+    let depthAtNotice = -1;
+    vi.mocked(vscode.window.showInformationMessage).mockImplementation(async () => {
+      depthAtNotice = region.depth;
+      return undefined;
+    });
+
+    await undoLastCommand(sessions);
+
+    expect(depthAt).toEqual([1, 1]);
+    expect(depthAtNotice).toBe(0);
+  });
+
+  it('says nothing of a group as a whole when a part of it was undone only partly', async () => {
+    await recordAsOne(session.id, 'Apply "Add tax"', async (c) =>
+      collectInto(c, () => {
+        pushUndoEntry(classEdit('Redefine class Order'));
+        pushUndoEntry(methodEdit('Save Order>>#tax'));
+      }),
+    );
+    vi.mocked(reverseMethodEdit).mockResolvedValue('partial');
+    vi.mocked(reverseClassEdit).mockResolvedValue(true);
+
+    await undoLastCommand(sessions);
+
+    expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+    expect(undoStackDepth(session.id)).toBe(0);
+  });
+
+  it('tells the user when a group holds a part Undo cannot take back with it', async () => {
+    await recordAsOne(session.id, 'Apply "Add tax"', async (c) =>
+      collectInto(c, () => {
+        pushUndoEntry(methodEdit('Save Order>>#tax'));
+        pushUndoEntry({ kind: 'refactoring', sessionId: session.id, label: 'Rename', sequence: 1 });
+      }),
+    );
+
+    await undoLastCommand(sessions);
+
+    expect(vi.mocked(vscode.window.showWarningMessage).mock.calls[0][0]).toMatch(
+      /^Apply "Add tax" cannot be undone: it holds a refactoring/,
+    );
+  });
+
+  it('stops a group at a part it cannot undo, and offers the rest again', async () => {
+    await recordAsOne(session.id, 'Apply "Add tax"', async (c) =>
+      collectInto(c, () => {
+        pushUndoEntry(classEdit('Redefine class Order'));
+        pushUndoEntry(methodEdit('Save Order>>#tax'));
+      }),
+    );
+    vi.mocked(reverseMethodEdit).mockResolvedValue(true);
+    vi.mocked(reverseClassEdit).mockResolvedValue(false);
+
+    await undoLastCommand(sessions);
+
+    const left = peekUndoEntry(session.id);
+    expect(left?.kind === 'group' && left.entries.map((e) => e.label)).toEqual([
+      'Redefine class Order',
+    ]);
   });
 
   it('hands a class edit to the class reverser, after the same plan panel', async () => {

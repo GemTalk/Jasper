@@ -27,9 +27,15 @@ import { appendTranscriptOutput } from './transcriptChannel';
 import { VIEW_REFRESH_CODE } from './queries/transactionMode';
 import { compareMethods } from './methodOrder';
 import { commitTransaction } from './queries/commitTransaction';
+import { savedClassDefinitionText } from './queries/saveClassDefinition';
 import type { MethodSearchResult } from './queries/methodSearch';
 import { methodsFromCode } from './assistant/queries/methodsFromCode';
-import { MethodNote, startingPointNotes, startingPoints } from './assistant/queries/startingPoints';
+import {
+  MethodNote,
+  methodNoteKey,
+  startingPointNotes,
+  startingPoints,
+} from './assistant/queries/startingPoints';
 import { classesFromCode } from './assistant/queries/classesFromCode';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
 import { TABLE_ROW_LIMIT, tableFromCode } from './assistant/queries/tableFromCode';
@@ -39,6 +45,14 @@ import type { TableRow } from './assistant/answerFormats';
 import { checkExample } from './assistant/queries/checkExample';
 import { classMethodsCode } from './assistant/queries/classMethodsCode';
 import { FoundStep, matchTrail, trailMethods } from './assistant/queries/trail';
+import { PROPOSAL_LIMIT, Proposal } from './assistant/proposedChanges';
+import { ChangeSpec, readProposal } from './assistant/queries/proposalSources';
+import {
+  CALL_GRAPH_LIMIT,
+  CallGraph,
+  callGraphFromCalls,
+  parseMethodRef,
+} from './assistant/queries/callGraph';
 import type { ClassNameEntry } from './queries/getAllClassNames';
 
 /** More classes than this, and a class list with methods leaves out where reading starts. */
@@ -68,6 +82,11 @@ export interface McpUiHooks {
   showHierarchy(title: string, classes: ClassNameEntry[], chains: ClassChain[]): Promise<string>;
   /** The methods to read, in order, to see how something works, each with its note. */
   showTrail(title: string, steps: FoundStep[]): Promise<string>;
+  /** Changes to the user's code, read from session `sessionId`, for the user to review as diffs
+   *  and apply there; nothing compiles until they do. */
+  showProposal(proposal: Proposal, sessionId: number): Promise<string>;
+  /** Methods and the calls between them as a graph, in a tab of its own. */
+  showCallGraph(title: string, subtitle: string | undefined, graph: CallGraph): Promise<string>;
   /** Rows under `columns`, sortable by each; with `chart`, a stacked bar chart, a line chart or a
    *  timeline in a tab of its own, laid out as `layout` says. */
   showTable(
@@ -399,6 +418,9 @@ export function registerMcpTools(
     'compile_class_definition',
     "Evaluate a class-definition expression (e.g. `Object subclass: 'Foo' ... inDictionary: 'UserGlobals'`). " +
       'Creates the class if new, updates it if it exists. The source embeds its own dictionary target. ' +
+      'A change of shape (instance variables added or removed) makes a new class version: its methods ' +
+      'are copied to it and its subclasses get new versions too; the answer names any method that ' +
+      'no longer compiles, which stays only on the earlier version. ' +
       'Not committed unless the session has auto-commit on.',
     {
       source: z
@@ -409,7 +431,7 @@ export function registerMcpTools(
     },
     async (args) =>
       wrap<typeof args>((session, a) => {
-        return `Class: ${queries.compileClassDefinition(session, a.source)}`;
+        return savedClassDefinitionText(queries.saveClassDefinition(session, a.source));
       })(args),
   );
 
@@ -1382,6 +1404,174 @@ export function registerMcpTools(
             (s) => `${s.className}${s.classSide ? ' class' : ''}>>${s.selector}`,
           );
           return `${shown} Left out, since no such method exists: ${names.join(', ')}.`;
+        })(),
+    );
+
+    const methodName = z
+      .string()
+      .min(1)
+      .describe('A method as Class>>selector, or Class class>>selector for a class-side one');
+    server.tool(
+      'show_call_graph_in_jasper',
+      'Show how methods call each other as a call graph in an editor tab of its own: a box per ' +
+        'method, an arrow from each caller to each method it calls, laid out from where the chains ' +
+        'start. Use it when the user asks about call chains: what calls a method, what a method ' +
+        'ends up calling, how one method reaches another, or which paths lead somewhere. Follow ' +
+        'the real sends (read the methods; use senders and implementors) and give each call once. ' +
+        "Jasper checks each call against the caller's compiled code: a call whose selector the " +
+        'caller does not send (a perform: of a computed Symbol, a guess) is drawn dashed and ' +
+        `named in the answer. At most ${CALL_GRAPH_LIMIT} methods. Afterwards reply with one or ` +
+        'two sentences; do not repeat the graph.',
+      {
+        title: z
+          .string()
+          .min(1)
+          .describe('What the graph shows, e.g. "How a commit reaches the log"'),
+        subtitle: z
+          .string()
+          .optional()
+          .describe('A few words on what the graph shows, under the title'),
+        calls: z
+          .array(
+            z.object({
+              caller: methodName,
+              callee: methodName,
+              note: z
+                .string()
+                .optional()
+                .describe('Why or when it makes this call, under 60 characters'),
+            }),
+          )
+          .min(1)
+          .max(120),
+        notes: z
+          .array(z.object({ method: methodName, note: z.string().min(1) }))
+          .optional()
+          .describe("A method's part in the chains, under 60 characters, for the ones worth one"),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const notes = new Map<string, string>();
+          for (const n of args.notes ?? []) {
+            const ref = parseMethodRef(n.method);
+            if (ref) notes.set(methodNoteKey(ref.className, ref.classSide, ref.selector), n.note);
+          }
+          const { graph, unknown, overLimit } = callGraphFromCalls(
+            (code) => executeString(session, code),
+            args.calls,
+            notes,
+          );
+          if (graph.calls.length === 0) {
+            return (
+              'No call joins two methods that exist, so nothing was shown.' +
+              (unknown.length ? ` Not methods: ${unknown.join(', ')}.` : '')
+            );
+          }
+          const said = [await ui.showCallGraph(args.title, args.subtitle, graph)];
+          if (unknown.length)
+            said.push(`Left out, since no such method exists: ${unknown.join(', ')}.`);
+          if (overLimit) {
+            said.push(`Only the first ${CALL_GRAPH_LIMIT} methods are placed.`);
+          }
+          const unfound = graph.calls.filter((c) => !c.found);
+          if (unfound.length) {
+            const name = (i: number) => {
+              const m = graph.methods[i].method;
+              return methodNoteKey(m.className, m.isMeta, m.selector);
+            };
+            said.push(
+              "Drawn dashed, since the caller's code does not send the selector: " +
+                unfound.map((c) => `${name(c.from)} -> ${name(c.to)}`).join(', ') +
+                '.',
+            );
+          }
+          return said.join(' ');
+        })(),
+    );
+
+    server.tool(
+      'propose_changes_in_jasper',
+      "Propose changes to the user's code for them to review and apply: changed or new " +
+        'methods, deleted methods, and changed or new class definitions. Jasper shows each as a ' +
+        'diff against what the stone has now, in a tab where the user ticks the changes they want ' +
+        'and applies them, or opens one in the diff editor to edit it first. Nothing is compiled ' +
+        'until the user applies it. Use it for a fix, or any change to code that already exists, ' +
+        'unless the user asked you to make the change yourself; then say in a sentence what the ' +
+        'changes do. Give a method its whole source, starting with its selector line; a class ' +
+        'definition as the subclass: message that defines it. Jasper applies class definitions ' +
+        'first, then methods, then deletions, and copies methods forward when a definition makes ' +
+        `a new version of a class. At most ${PROPOSAL_LIMIT} changes.`,
+      {
+        title: z
+          .string()
+          .min(1)
+          .describe('What the changes do, e.g. "Fix rounding in Order>>total"'),
+        reason: z
+          .string()
+          .optional()
+          .describe('Why, in a sentence or two, shown above the changes'),
+        changes: z
+          .array(
+            z.object({
+              kind: z.enum(['method', 'deleteMethod', 'classDefinition']),
+              className: z
+                .string()
+                .optional()
+                .describe('The class of a method or deleted method, e.g. "Order"'),
+              classSide: z.boolean().optional().describe('True for a class-side method'),
+              dictionary: z.string().optional().describe("The class's dictionary, if ambiguous"),
+              source: z.string().optional().describe("A method's whole new source"),
+              category: z.string().optional().describe("A new method's category"),
+              selector: z.string().optional().describe('The selector of a method to delete'),
+              definition: z
+                .string()
+                .optional()
+                .describe('A class definition, as subclass: message'),
+              why: z.string().optional().describe('Why this change, under 80 characters'),
+            }),
+          )
+          .min(1)
+          .max(PROPOSAL_LIMIT),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const specs: ChangeSpec[] = [];
+          const problems: string[] = [];
+          for (const c of args.changes) {
+            if (c.kind === 'classDefinition') {
+              if (c.definition) specs.push({ kind: c.kind, definition: c.definition, why: c.why });
+              else problems.push('a class definition with no definition');
+            } else if (!c.className) {
+              problems.push(`a ${c.kind === 'method' ? 'method' : 'deletion'} that names no class`);
+            } else if (c.kind === 'method' && c.source) {
+              specs.push({ ...c, kind: 'method', className: c.className, source: c.source });
+            } else if (c.kind === 'deleteMethod' && c.selector) {
+              specs.push({
+                ...c,
+                kind: 'deleteMethod',
+                className: c.className,
+                selector: c.selector,
+              });
+            } else {
+              problems.push(
+                `${c.className}: a ${c.kind === 'method' ? 'method with no source' : 'deletion with no selector'}`,
+              );
+            }
+          }
+          const read = readProposal(
+            (code) => executeString(session, code),
+            args.title,
+            args.reason,
+            specs,
+          );
+          problems.push(...read.problems);
+          const leftOut = problems.length ? ` Left out: ${problems.join('; ')}.` : '';
+          if (read.proposal.changes.length === 0) return `Nothing was proposed.${leftOut}`;
+          return (await ui.showProposal(read.proposal, session.id)) + leftOut;
         })(),
     );
 

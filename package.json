@@ -1004,6 +1004,12 @@
         "category": "GemStone"
       },
       {
+        "command": "jasper.applyProposedChange",
+        "title": "Apply This Change",
+        "category": "GemStone",
+        "icon": "$(check)"
+      },
+      {
         "command": "jasper.copyAssistantLog",
         "title": "Copy Jasper Assistant Log",
         "category": "GemStone",
@@ -2982,6 +2988,10 @@
           "when": "jasper.assistantStarted"
         },
         {
+          "command": "jasper.applyProposedChange",
+          "when": "false"
+        },
+        {
           "command": "jasper.copyAssistantLog",
           "when": "jasper.mcpAvailable && jasper.assistantStarted"
         },
@@ -3904,6 +3914,11 @@
         }
       ],
       "editor/title": [
+        {
+          "command": "jasper.applyProposedChange",
+          "when": "resourceScheme == jasper-proposal && resourcePath =~ /\\/proposed\\//",
+          "group": "navigation@0"
+        },
         {
           "command": "gemstone.showSymbolGuide.debugger",
           "when": "activeWebviewPanelId == 'gemstoneEnhancedDebugger'",

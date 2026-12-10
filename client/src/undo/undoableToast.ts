@@ -29,7 +29,7 @@
 import * as vscode from 'vscode';
 import { UNDO_COMMAND, undoVerb } from './undoUi';
 import { UndoEntry } from './undoTypes';
-import { peekUndoEntry } from './undoStack';
+import { isCollecting, peekUndoEntry } from './undoStack';
 
 /**
  * Announce a completed action, offering Undo when one was recorded for it.
@@ -80,6 +80,9 @@ function offerUndo(
   entry: UndoEntry | undefined,
   extra?: NoticeAction,
 ): void {
+  // An action recording as one reports once, with its own Undo: VS Code shows three notices at
+  // a time, so one per step would bury that report under the bell.
+  if (isCollecting()) return;
   // The button says what pressing it does: "Revert" for a class edit, which binds an
   // earlier version rather than rolling anything back, and "Undo" for everything else.
   const action = entry ? undoVerb(entry) : undefined;

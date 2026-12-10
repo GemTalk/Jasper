@@ -36,16 +36,18 @@
 import * as vscode from 'vscode';
 import { ActiveSession, SessionManager } from '../sessionManager';
 import { logInfo } from '../gciLog';
-import { dropUndoEntry, peekUndoEntry } from './undoStack';
+import { dropUndoEntry, peekUndoEntry, spendLastPart } from './undoStack';
 import { refreshUndoUi } from './undoUi';
-import { LiveState, liveMethodSlots, planUndo } from './undoPlan';
+import { LiveState, liveMethodSlots, planGroup, planUndo } from './undoPlan';
 import { captureMethodSlots } from './queries/methodSlotQueries';
 import { captureClassVar } from './queries/classVarQueries';
 import { captureClassSlots, getClassDefinitionPairs } from './queries/classSlotQueries';
 import { defaultQueryExecutorUsing } from '../browserQueries';
 import { dictionaryNameLookup } from '../refactoring/dictionaryLabel';
 import { showUndoPlanPanel } from './undoPlanPanel';
-import { UndoEntry } from './undoTypes';
+import { GroupUndoEntry, RefactoringUndoEntry, UndoEntry } from './undoTypes';
+import { commitStateNote } from '../autoCommit/autoCommitState';
+import { runWithAutoCommitDeferred } from '../autoCommit/autoCommitRunner';
 import { reverseMethodEdit } from './reverseMethodEdit';
 import { reverseClassEdit } from './reverseClassEdit';
 import { reverseClassComment } from './reverseClassComment';
@@ -120,38 +122,12 @@ async function reverseTopEntry(sessions: SessionManager, session: ActiveSession)
     // Popping is enough: the stack's change listener updates the button and the context key.
     // Leaving the entry in place when it was not spent is what keeps a cancelled or
     // unreadable undo on offer.
-    if (entry.kind === 'methodEdit') {
-      if (await reverseMethodEdit(session, entry)) spend();
+    if (entry.kind === 'group') {
+      if (await reverseGroup(session, entry)) spend();
       return;
     }
-
-    if (entry.kind === 'classEdit') {
-      if (await reverseClassEdit(session, entry)) spend();
-      return;
-    }
-
-    if (entry.kind === 'classComment') {
-      if (await reverseClassComment(session, entry)) spend();
-      return;
-    }
-
-    if (entry.kind === 'classVarEdit') {
-      if (await reverseClassVarEdit(session, entry)) spend();
-      return;
-    }
-
-    if (entry.kind === 'methodCategoryEdit') {
-      if (await reverseMethodCategoryEdit(session, entry)) spend();
-      return;
-    }
-
-    if (entry.kind === 'dictionaryEdit') {
-      if (await reverseDictionaryEdit(session, entry)) spend();
-      return;
-    }
-
-    if (entry.kind === 'classCategoryEdit') {
-      if (await reverseClassCategoryEdit(session, entry)) spend();
+    if (entry.kind !== 'refactoring') {
+      if (await reverseRecorded(session, entry)) spend();
       return;
     }
 
@@ -173,6 +149,75 @@ async function reverseTopEntry(sessions: SessionManager, session: ActiveSession)
     if (!after.available || after.sequence !== entry.sequence) dropUndoEntry(session.id, entry.id);
     return;
   }
+}
+
+/** Reverse one entry recorded on the client; `quiet` leaves out its own success notice. */
+async function reverseRecorded(
+  session: ActiveSession,
+  entry: Exclude<UndoEntry, GroupUndoEntry | RefactoringUndoEntry>,
+  quiet = false,
+): Promise<boolean | 'partial'> {
+  switch (entry.kind) {
+    case 'methodEdit':
+      return await reverseMethodEdit(session, entry, { quiet });
+    case 'classEdit':
+      return await reverseClassEdit(session, entry, { quiet });
+    case 'classComment':
+      return await reverseClassComment(session, entry);
+    case 'classVarEdit':
+      return await reverseClassVarEdit(session, entry);
+    case 'methodCategoryEdit':
+      return await reverseMethodCategoryEdit(session, entry);
+    case 'dictionaryEdit':
+      return await reverseDictionaryEdit(session, entry);
+    case 'classCategoryEdit':
+      return await reverseClassCategoryEdit(session, entry);
+  }
+}
+
+/**
+ * Reverse a group's parts, last recorded first, and say so once. Whether it is spent: true when
+ * every part was. A part that cannot be taken back stops it there (that part has said why), and
+ * the group keeps the parts not yet taken back, so Undo offers just those again. A part taken
+ * back only partly has said so too, so the group does not then claim the whole was undone.
+ */
+async function reverseGroup(session: ActiveSession, group: GroupUndoEntry): Promise<boolean> {
+  // Committed once, at the end, as Apply was: part by part, a reshaped class could be committed
+  // with its methods taken back while the class itself was not.
+  const done = await runWithAutoCommitDeferred(session, 'undo', () =>
+    reverseGroupParts(session, group),
+  );
+  // Said after the commit, which it reports on.
+  if (done === 'whole') {
+    void vscode.window.showInformationMessage(
+      `Undid ${group.label}. ` +
+        commitStateNote(session.id, 'Compiled but NOT committed — commit when ready.'),
+    );
+  }
+  return done !== false;
+}
+
+/** Whether the parts were all taken back: wholly, partly (that part said so), or not at all. */
+async function reverseGroupParts(
+  session: ActiveSession,
+  group: GroupUndoEntry,
+): Promise<'whole' | 'partial' | false> {
+  let partial = false;
+  while (group.entries.length > 0) {
+    const part = group.entries[group.entries.length - 1];
+    if (part.kind === 'group' || part.kind === 'refactoring') {
+      logInfo(`[undo] #${group.id} holds a ${part.kind}, which a group cannot reverse`);
+      void vscode.window.showWarningMessage(
+        `${group.label} cannot be undone: it holds a ${part.kind === 'group' ? 'group of changes' : 'refactoring'}, which Undo cannot take back as part of it.`,
+      );
+      return false;
+    }
+    const spent = await reverseRecorded(session, part, true);
+    if (!spent) return false;
+    if (spent === 'partial') partial = true;
+    spendLastPart(group);
+  }
+  return partial ? 'partial' : 'whole';
 }
 
 /**
@@ -241,7 +286,14 @@ async function confirmUndo(entry: UndoEntry, session: ActiveSession): Promise<bo
   // in: a slot records a SymbolList index as often as a name, and an index means nothing to a
   // reader -- least of all when the point is telling two same-named classes apart (#396). One
   // lookup for the whole plan, so the symbol list is read once rather than once per row.
-  const plan = planUndo(entry, dictionaryNameLookup(session), readLiveState(entry, session));
+  const names = dictionaryNameLookup(session);
+  const plan =
+    entry.kind === 'group'
+      ? planGroup(
+          entry,
+          entry.entries.map((part) => planUndo(part, names, readLiveState(part, session))),
+        )
+      : planUndo(entry, names, readLiveState(entry, session));
   // planUndo answers undefined only for a refactoring, and the caller has already sent those
   // down their own path -- their reversal is paged from the stone, not derived here. So this is
   // not a "no plan, go ahead": it is a kind that should never have reached this function.

@@ -34,12 +34,13 @@ import {
 } from './afterUndo';
 
 /** Whether the entry is finished with — true when it was reversed (or found already
- *  reversed), false when the user backed out or the reversal could not run at all, so
+ *  reversed), 'partial' when only some of it was (spent all the same, see below), false when the user backed out or the reversal could not run at all, so
  *  the caller knows whether to keep offering it. */
 export async function reverseMethodEdit(
   session: ActiveSession,
   entry: MethodEditUndoEntry,
-): Promise<boolean> {
+  { quiet = false }: { quiet?: boolean } = {},
+): Promise<boolean | 'partial'> {
   const execute = defaultQueryExecutorUsing(session);
 
   let now;
@@ -124,9 +125,11 @@ export async function reverseMethodEdit(
     // exactly what it held, and the entry still describes it. Spending it there was visible as
     // the button moving on to the previous change immediately after a failure was reported,
     // which reads as the undo having been silently used up (review of #507).
-    return succeeded.length > 0;
+    return succeeded.length > 0 ? 'partial' : false;
   }
 
+  // A group says it once for all its parts.
+  if (quiet) return true;
   void vscode.window.showInformationMessage(
     `Undid ${entry.label} — ${describeOps(succeeded)}. ` +
       commitStateNote(session.id, 'Compiled but NOT committed — commit when ready.'),

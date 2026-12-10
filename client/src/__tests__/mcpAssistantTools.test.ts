@@ -40,6 +40,8 @@ function fakeUi(): McpUiHooks {
     showTrail: vi.fn(async () => 'trail shown.'),
     showTable: vi.fn(async () => 'table shown.'),
     showProfile: vi.fn(async () => 'profile shown.'),
+    showCallGraph: vi.fn(async () => 'graph shown.'),
+    showProposal: vi.fn(async () => 'proposal shown.'),
     showClass: vi.fn(async () => 'class shown'),
     showMethodHistory: vi.fn(async () => 'history shown'),
     showConfiguration: vi.fn(async () => 'configuration shown'),
@@ -65,7 +67,9 @@ const method = (cls: string, sel: string) => `UserGlobals\t${cls}\t0\t${sel}\tac
 
 const UI_TOOLS = [
   'profile_in_jasper',
+  'propose_changes_in_jasper',
   'show_bar_chart_in_jasper',
+  'show_call_graph_in_jasper',
   'show_classes_in_search',
   'show_configuration_in_jasper',
   'show_example_in_workspace',
@@ -172,6 +176,103 @@ describe("the assistant's tools that show answers in Jasper", () => {
     expect(found.map((s) => s.note)).toEqual(['checks the book is in']);
     expect(result.content[0].text).toContain(
       'Left out, since no such method exists: Library>>ghost',
+    );
+  });
+
+  it('show a call graph of the methods that exist, naming dashed calls and missing methods', async () => {
+    stoneAnswers([
+      [/_selectorPool/, '10'],
+      [
+        TRAIL,
+        [
+          `${method('Order', 'total')}\t1`,
+          `${method('OrderLine', 'price')}\t2`,
+          `${method('Money', '*')}\t3`,
+        ].join('\n'),
+      ],
+    ]);
+
+    const result = await tools.get('show_call_graph_in_jasper')!({
+      title: 'How an order is totalled',
+      calls: [
+        { caller: 'Order>>total', callee: 'OrderLine>>price' },
+        { caller: 'OrderLine>>price', callee: 'Money>>*' },
+        { caller: 'Money>>*', callee: 'Ghost>>boo' },
+      ],
+      notes: [{ method: 'OrderLine>>price', note: 'quantity times unit price' }],
+    });
+
+    const [title, , graph] = vi.mocked(ui.showCallGraph).mock.calls[0];
+    expect(title).toBe('How an order is totalled');
+    expect(graph.methods.map((m) => m.note)).toEqual([
+      undefined,
+      'quantity times unit price',
+      undefined,
+    ]);
+    expect(graph.calls.map((c) => c.found)).toEqual([true, false]);
+    expect(result.content[0].text).toBe(
+      'graph shown. Left out, since no such method exists: Ghost>>boo. ' +
+        "Drawn dashed, since the caller's code does not send the selector: " +
+        'OrderLine>>price -> Money>>*.',
+    );
+  });
+
+  it('propose changes against what the stone has, for the session it read them from, naming the ones it cannot make', async () => {
+    const F = '\u0001';
+    const R = '\u0002';
+    stoneAnswers([
+      [
+        /dictionaryAndSymbolOf/,
+        [
+          `2${F}UserGlobals${F}accessing${F}total\n\t^x`,
+          `0${F}${F}${F}`,
+          `1${F}UserGlobals${F}${F}`,
+        ].join(R),
+      ],
+    ]);
+
+    const result = await tools.get('propose_changes_in_jasper')!({
+      title: 'Fix rounding',
+      changes: [
+        { kind: 'method', className: 'Order', source: 'total\n\t^x rounded', why: 'rounds' },
+        { kind: 'method', className: 'Ghost', source: 'boo\n\t^1' },
+        { kind: 'deleteMethod', className: 'Order', selector: 'gone' },
+        { kind: 'method', className: 'Order', source: '^3' },
+      ],
+    });
+
+    const [proposal, sessionId] = vi.mocked(ui.showProposal).mock.calls[0];
+    expect(sessionId).toBe(1);
+    expect(proposal.changes).toEqual([
+      {
+        kind: 'method',
+        className: 'Order',
+        isMeta: false,
+        dictName: 'UserGlobals',
+        selector: 'total',
+        category: 'accessing',
+        oldSource: 'total\n\t^x',
+        newSource: 'total\n\t^x rounded',
+        why: 'rounds',
+      },
+    ]);
+    expect(result.content[0].text).toBe(
+      'proposal shown. Left out: source for Order that does not start with a selector; ' +
+        'Ghost>>boo, since there is no class Ghost; the deletion of Order>>gone, which does not exist.',
+    );
+  });
+
+  it('show no call graph when no call joins two methods that exist', async () => {
+    stoneAnswers([[TRAIL, '']]);
+
+    const result = await tools.get('show_call_graph_in_jasper')!({
+      title: 'Nothing',
+      calls: [{ caller: 'Ghost>>boo', callee: 'Not a method' }],
+    });
+
+    expect(ui.showCallGraph).not.toHaveBeenCalled();
+    expect(result.content[0].text).toBe(
+      'No call joins two methods that exist, so nothing was shown. Not methods: Not a method, Ghost>>boo.',
     );
   });
 

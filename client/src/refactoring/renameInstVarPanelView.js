@@ -1,6 +1,7 @@
 /**
  * Webview-side behavior for the rename-instance-variable preview panel
- * (renameInstVarPanel.ts).
+ * (renameInstVarPanel.ts), the rename-method panel, and the Jasper Assistant's
+ * proposed changes (assistant/proposalPanel.ts), which share its page.
  *
  * Like listFilter.js / methodListView.js / debuggerView.js, this is read at
  * runtime via fs.readFileSync and injected into the webview as a <script> tag —
@@ -27,6 +28,8 @@
     const countEl = doc.getElementById('count');
     const selCountEl = doc.getElementById('selcount');
     const toggleAllBtn = doc.getElementById('toggleAll');
+    const tickAllBtn = doc.getElementById('tickAll');
+    const untickAllBtn = doc.getElementById('untickAll');
 
     // Applying is one-shot. The host already ignores a second `apply` (its `finish` is
     // latched), but disabling Apply stops the panel from looking live while it closes, and
@@ -71,8 +74,30 @@
         });
     };
 
+    // A required change's box is disabled, so ticking or unticking all leaves it ticked.
+    const optionalBoxes = function () {
+      return checkboxes().filter(function (cb) {
+        return !cb.disabled;
+      });
+    };
+    const countTicked = function () {
+      return optionalBoxes().filter(function (cb) {
+        return cb.checked;
+      }).length;
+    };
+
     const refresh = function () {
       const n = selectedIds().length;
+      // Each is offered only when it would change something: both while the ticks are mixed.
+      const ticked = countTicked();
+      if (tickAllBtn) {
+        tickAllBtn.hidden = ticked === optionalBoxes().length;
+        tickAllBtn.disabled = applying;
+      }
+      if (untickAllBtn) {
+        untickAllBtn.hidden = ticked === 0;
+        untickAllBtn.disabled = applying;
+      }
       if (countEl) countEl.textContent = String(n);
       if (selCountEl) selCountEl.textContent = String(n);
       if (applyBtn) applyBtn.disabled = applying || n === 0;
@@ -82,17 +107,62 @@
       });
     };
 
+    // A page drawn again (the Jasper Assistant's proposed changes, after an abort, say) would
+    // otherwise come back with every change ticked, and Apply would take what the user left out.
+    const list = doc.querySelector('ul.changes');
+    const reportTicks = function () {
+      if (!list || !list.hasAttribute('data-report-ticks')) return;
+      const unticked = checkboxes()
+        .filter(function (cb) {
+          return !cb.checked;
+        })
+        .map(function (cb) {
+          return cb.closest('li.change').getAttribute('data-id');
+        });
+      vscode.postMessage({ command: 'ticks', ids: unticked });
+    };
+    const ticksChanged = function () {
+      refresh();
+      reportTicks();
+    };
+
     checkboxes().forEach(function (cb) {
-      cb.addEventListener('change', refresh);
+      cb.addEventListener('change', ticksChanged);
     });
 
+    // Optional (the Jasper Assistant's proposed changes only): Untick all, then tick the few
+    // wanted out of a long list; Tick all puts every one back.
+    // The button pressed hides itself, so the focus moves to the other one rather than to the
+    // page, where Enter would apply.
+    const tickEvery = function (tick, then) {
+      optionalBoxes().forEach(function (cb) {
+        cb.checked = tick;
+      });
+      ticksChanged();
+      if (then && !then.hidden) then.focus();
+    };
+    if (tickAllBtn) {
+      tickAllBtn.addEventListener('click', function () {
+        tickEvery(true, untickAllBtn);
+      });
+    }
+    if (untickAllBtn) {
+      untickAllBtn.addEventListener('click', function () {
+        tickEvery(false, tickAllBtn);
+      });
+    }
+
     // Clicking anywhere on a change header expands/collapses its diff — except
-    // the checkbox itself, which just toggles selection.
+    // the checkbox, which just toggles selection, and the buttons that open something.
     cards().forEach(function (li) {
       const head = li.querySelector('.change-head');
       if (!head) return;
       head.addEventListener('click', function (event) {
-        if (event.target && event.target.classList && event.target.classList.contains('sel'))
+        const cls = event.target && event.target.classList;
+        if (
+          cls &&
+          (cls.contains('sel') || cls.contains('open-diff') || cls.contains('open-entity'))
+        )
           return;
         setExpanded(li, !isExpanded(li));
         syncToggleAll();
@@ -128,6 +198,22 @@
         showSkippedBtn.setAttribute('aria-expanded', String(!hidden));
       });
     }
+
+    // Optional (the Jasper Assistant's proposed changes only): a change's "Open diff in new tab" asks the
+    // host to open it in VS Code's diff editor. Panels that render no such button are unaffected.
+    // Optional too: a change's name opens the method or class it is to.
+    doc.querySelectorAll('li.change .open-entity').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const li = btn.closest('li.change');
+        if (li) vscode.postMessage({ command: 'open', id: li.getAttribute('data-id') });
+      });
+    });
+    doc.querySelectorAll('li.change .open-diff').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const li = btn.closest('li.change');
+        if (li) vscode.postMessage({ command: 'openDiff', id: li.getAttribute('data-id') });
+      });
+    });
 
     if (applyBtn) {
       applyBtn.addEventListener('click', function () {

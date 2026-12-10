@@ -29,7 +29,7 @@
  * removal each pin an object in the stone's SessionTemps, and dropping the entry does not
  * release it. See `releaseStash.ts`.
  */
-import { NewUndoEntry, UndoEntry } from './undoTypes';
+import { GroupUndoEntry, NewUndoEntry, UndoEntry } from './undoTypes';
 
 /** Why entries left the stack. Only `cleared` says the SESSION's whole record is gone, which
  *  is what lets a release listener sweep up state no surviving entry can name. */
@@ -121,14 +121,131 @@ export function pushUndoEntry(entry: NewUndoEntry): UndoEntry {
   }
   const stored = { ...entry, id: nextId };
   nextId += 1;
-  stack.push(stored);
+  if (collecting && collecting.sessionId === entry.sessionId) {
+    collecting.entries.push(stored);
+    if (gone.length > 0) {
+      released(entry.sessionId, gone, 'evicted');
+      notify();
+    }
+    return stored;
+  }
+  push(stored, gone);
+  return stored;
+}
+
+/** Put `entry` on its session's stack, evicting the oldest past the bound. */
+function push(entry: UndoEntry, gone: UndoEntry[] = []): void {
+  const stack = stackFor(entry.sessionId);
+  stack.push(entry);
   while (stack.length > MAX_UNDO_DEPTH) {
     const evicted = stack.shift();
     if (evicted) gone.push(evicted);
   }
   released(entry.sessionId, gone, 'evicted');
   notify();
-  return stored;
+}
+
+/** Where an action recording as one (see `recordAsOne`) puts the entries its own steps make. */
+export interface UndoCollector {
+  readonly sessionId: number;
+  readonly entries: UndoEntry[];
+}
+
+/** Every action recording as one that is still running, so a clear reaches what it collected. */
+const running = new Set<UndoCollector>();
+
+/** The collector of the step running now (see `collectInto`). */
+let collecting: UndoCollector | undefined;
+
+/**
+ * Run `step`, putting what it records in `collector` rather than on the stack. Only for a
+ * synchronous step: nothing else can record while it runs, so what lands in the collector is the
+ * step's own and never an edit the user makes meanwhile. Their notices are held back too (see
+ * `isCollecting`).
+ */
+export function collectInto<R>(collector: UndoCollector, step: () => R): R {
+  const outer = collecting;
+  collecting = collector;
+  try {
+    const result = step();
+    if (result instanceof Promise) throw new Error('collectInto takes a synchronous step');
+    return result;
+  } finally {
+    collecting = outer;
+  }
+}
+
+/** Whether a step's entries are being collected now, so its notices are held back: the action
+ *  reports once, with its own Undo. */
+export function isCollecting(): boolean {
+  return collecting !== undefined;
+}
+
+/** Saves an action has said it is about to make through VS Code, by document. */
+const claimedSaves = new Map<string, { text: string; collector: UndoCollector }>();
+
+/**
+ * Say that the save of `text` to the document `key` is the action's own, so the save is
+ * collected when it lands (see `collectClaimedSave`). A save goes through VS Code, so it cannot
+ * be run inside `collectInto` from here. Answers a disposer, for once the save has landed or
+ * failed.
+ */
+export function claimSave(key: string, text: string, collector: UndoCollector): () => void {
+  const claim = { text, collector };
+  claimedSaves.set(key, claim);
+  return () => {
+    if (claimedSaves.get(key) === claim) claimedSaves.delete(key);
+  };
+}
+
+/** Run a save of `text` to `key`, collected when an action claimed it (see `claimSave`). A save
+ *  of other text to the same document is the user's, and goes on the stack as usual. */
+export function collectClaimedSave<R>(key: string, text: string, save: () => R): R {
+  const claim = claimedSaves.get(key);
+  if (!claim || claim.text !== text) return save();
+  claimedSaves.delete(key);
+  return collectInto(claim.collector, save);
+}
+
+/**
+ * Run `action`, and make what its steps record in `sessionId` one entry labelled `label`, so one
+ * Undo takes it all back. The action hands its steps to `collectInto` (or `claimSave`) with the
+ * collector it is given; nothing else is collected, so an edit the user makes while it runs keeps
+ * its own entry and notice. Entries are held aside, not pushed: pushed one by one, an action that
+ * records more than the stack holds would evict its own first entries. Answers the action's
+ * answer, and the entry now on top for it: the group, the one entry when there was just one, or
+ * undefined when it recorded nothing.
+ */
+export async function recordAsOne<T>(
+  sessionId: number,
+  label: string,
+  action: (collector: UndoCollector) => Promise<T>,
+): Promise<{ result: T; entry?: UndoEntry }> {
+  const collector: UndoCollector = { sessionId, entries: [] };
+  let result: T;
+  let entry: UndoEntry | undefined;
+  running.add(collector);
+  try {
+    result = await action(collector);
+  } finally {
+    running.delete(collector);
+    // Also when the action throws part-way: what its steps did stays undoable.
+    const { entries } = collector;
+    entry =
+      entries.length <= 1 ? entries[0] : { kind: 'group', sessionId, label, entries, id: nextId++ };
+    if (entry) push(entry);
+  }
+  return { result, entry };
+}
+
+/**
+ * Take the last part off `group`, once it has been undone, and let go of what it held: a part
+ * no longer in its group is not released with it.
+ */
+export function spendLastPart(group: GroupUndoEntry): void {
+  const part = group.entries.pop();
+  if (part) released(group.sessionId, [part], 'spent');
+  notify();
 }
 
 /** The entry an undo would reverse next, without removing it. */
@@ -164,6 +281,11 @@ export function dropUndoEntry(sessionId: number, id: number): void {
 export function clearUndoStack(sessionId: number): void {
   const stack = stacks.get(sessionId) ?? [];
   stacks.delete(sessionId);
+  // An action still running has recorded only into its collector; what it did before the abort
+  // is gone with the rest. Its later steps are recorded against the new view, and kept.
+  for (const collector of running) {
+    if (collector.sessionId === sessionId) stack.push(...collector.entries.splice(0));
+  }
   // Announced even for an empty stack, and this is the one reason `released` lets a
   // zero-entry call through: a `cleared` is also how anything stashed by a recording that
   // never made it onto the stack -- an edit that failed after its capture -- gets let go.
@@ -180,6 +302,9 @@ export function undoStackDepth(sessionId: number | undefined): number {
 /** Test seam: drop every stack and every listener. */
 export function resetUndoStacks(): void {
   stacks.clear();
+  running.clear();
+  collecting = undefined;
+  claimedSaves.clear();
   listeners.clear();
   releaseListeners.clear();
   nextId = 1;

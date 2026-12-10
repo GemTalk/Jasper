@@ -45,8 +45,8 @@ import { refreshExplorer, refreshSearch, reloadGemstoneEditors } from './afterUn
 /**
  * Whether the entry is finished with.
  *
- * True when the revert landed, in whole or in part, and when the class was found already
- * back the way it was. False when the user backed out at a prompt, when the current state
+ * True when the revert landed, 'partial' when only part of it did (spent all the same), and
+ * true when the class was found already back the way it was. False when the user backed out at a prompt, when the current state
  * could not be read, and when the reversal was refused outright — nothing was written, so
  * the entry still describes the stone and stays on offer rather than being spent on a
  * failure that may have been transient. That matters more here than for a method edit: the
@@ -57,7 +57,8 @@ import { refreshExplorer, refreshSearch, reloadGemstoneEditors } from './afterUn
 export async function reverseClassEdit(
   session: ActiveSession,
   entry: ClassEditUndoEntry,
-): Promise<boolean> {
+  { quiet = false }: { quiet?: boolean } = {},
+): Promise<boolean | 'partial'> {
   const execute = defaultQueryExecutorUsing(session);
 
   let now;
@@ -142,9 +143,11 @@ export async function reverseClassEdit(
     // nothing the stone holds, so re-offering it would revert from a state it does not know;
     // a total failure wrote nothing at all, and an entry that still describes the stone must
     // stay on offer rather than have the button move on to the change before it.
-    return succeeded.length > 0;
+    return succeeded.length > 0 ? 'partial' : false;
   }
 
+  // A group says it once for all its parts.
+  if (quiet) return true;
   void vscode.window.showInformationMessage(
     `Reverted ${entry.label} — ${describeClassOps(succeeded)}. ` +
       commitStateNote(session.id, 'Compiled but NOT committed — commit when ready.'),

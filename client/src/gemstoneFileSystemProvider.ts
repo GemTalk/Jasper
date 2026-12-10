@@ -26,6 +26,7 @@ import { beginClassEdit } from './undo/recordClassEdit';
 import { beginClassCategoryEdit } from './undo/recordClassCategoryEdit';
 import { beginClassCommentEdit } from './undo/recordClassComment';
 import { MethodSlot, slotLabel, UndoEntry } from './undo/undoTypes';
+import { collectClaimedSave, isCollecting } from './undo/undoStack';
 import { SYMBOLS } from './symbolGuide/symbolGuide';
 
 // A binary selector can contain '/', but a slash in a URI path segment (raw or
@@ -956,26 +957,29 @@ export class GemStoneFileSystemProvider implements vscode.FileSystemProvider {
 
     try {
       // A definition save writes the definition, then its category; a commit between them
-      // would file the class under the category it is leaving.
-      runWithAutoCommitDeferredSync(session, 'save', () => {
-        switch (parsed.kind) {
-          case 'method':
-            this.compileMethod(uri, parsed, source, session);
-            break;
-          case 'definition':
-            this.compileClassDefinition(uri, parsed, source, session);
-            break;
-          case 'comment':
-            this.saveClassComment(parsed, source, session);
-            break;
-          case 'new-class':
-            this.compileClassDefinition(uri, parsed, source, session);
-            break;
-          case 'new-method':
-            this.compileMethod(uri, parsed, source, session);
-            break;
-        }
-      });
+      // would file the class under the category it is leaving. A save the Jasper Assistant's
+      // Apply claimed is recorded as part of the Apply.
+      collectClaimedSave(uri.toString(), source, () =>
+        runWithAutoCommitDeferredSync(session, 'save', () => {
+          switch (parsed.kind) {
+            case 'method':
+              this.compileMethod(uri, parsed, source, session);
+              break;
+            case 'definition':
+              this.compileClassDefinition(uri, parsed, source, session);
+              break;
+            case 'comment':
+              this.saveClassComment(parsed, source, session);
+              break;
+            case 'new-class':
+              this.compileClassDefinition(uri, parsed, source, session);
+              break;
+            case 'new-method':
+              this.compileMethod(uri, parsed, source, session);
+              break;
+          }
+        }),
+      );
 
       this.diagnostics.delete(uri);
       this._onDidChangeFile.fire([{ type: vscode.FileChangeType.Changed, uri }]);
@@ -1327,7 +1331,10 @@ export class GemStoneFileSystemProvider implements vscode.FileSystemProvider {
     redefinition: ClassRedefinition,
     session: ActiveSession,
     entry: UndoEntry | undefined,
-  ): NoticeAction {
+  ): NoticeAction | undefined {
+    // A save an action collects (the Jasper Assistant's Apply) has no notice to hang this on,
+    // and the action reports what the class left behind itself.
+    if (isCollecting()) return undefined;
     const open = (): vscode.WebviewPanel => {
       const opened = showClassRedefinitionPanel({
         redefinition,

@@ -7,6 +7,7 @@ import * as q from '../../browserQueries';
 import type { ActiveSession } from '../../sessionManager';
 import { testActiveSession } from '../../__tests__/testActiveSession';
 import { redefineClass } from '../redefineClass';
+import { saveClassDefinition, savedClassDefinitionText } from '../saveClassDefinition';
 import {
   applyClassSlotOps,
   captureClassSlots,
@@ -80,6 +81,21 @@ describe('saving a class definition that changes its shape (integration)', () =>
     expect(ask(`${CLS} categoryOfSelector: #deposit:`)).toBe("#'writing'");
     expect(ask(`${CLS} class categoryOfSelector: #open`)).toBe("#'instance creation'");
     expect(ask(`(${CLS} new deposit: 5; yourself) balance`)).toBe('5');
+  });
+
+  it('keeps the methods and subclasses when saved from its source alone, as the MCP tools save it', () => {
+    defineHierarchy();
+
+    const saved = saveClassDefinition(exec, definition(CLS, 'Object', 'owner'));
+
+    expect(ask(`${CLS} instVarNames`)).toBe("anArray( #'owner')");
+    expect(ask(`(${CLS} includesSelector: #kind) & (${CLS} class includesSelector: #open)`)).toBe(
+      'true',
+    );
+    expect(ask(`${SUB} superclass == ${CLS}`)).toBe('true');
+    expect(savedClassDefinitionText(saved)).toContain(
+      `${CLS}>>balance (undefined symbol: balance)`,
+    );
   });
 
   it('copies a method the compiler only warns about, and keeps going', () => {

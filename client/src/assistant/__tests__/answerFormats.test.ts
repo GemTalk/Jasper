@@ -52,15 +52,21 @@ describe('the formats an answer is offered in', () => {
     expect(firsts).toEqual(['list', 'trail', 'list', 'byClass']);
   });
 
+  it('says what every format is good for, in a line', () => {
+    const entries = Object.values(formatMenu()).flatMap((m) => [...m.suggested, ...m.more]);
+
+    expect(entries.every((f) => f.use.length > 0 && !f.use.includes('\n'))).toBe(true);
+  });
+
   it('offers every format for every kind of answer, between its buttons and More…', () => {
     const { methodHistory, configuration, ...ordinary } = formatMenu();
 
     const counts = Object.values(ordinary).map((m) => m.suggested.length + m.more.length);
     const menu = formatMenu();
 
-    expect(new Set(counts)).toEqual(new Set([10]));
+    expect(new Set(counts)).toEqual(new Set([12]));
     expect([methodHistory, configuration].map((m) => m.suggested.length + m.more.length)).toEqual([
-      11, 11,
+      13, 13,
     ]);
     expect(menu.methods.more.map((f) => f.label)).toEqual([
       'Steps',
@@ -69,6 +75,8 @@ describe('the formats an answer is offered in', () => {
       'Line Chart',
       'Flame Graph',
       'Timeline',
+      'Call Graph',
+      'Proposed Changes',
     ]);
   });
 });
@@ -727,5 +735,165 @@ describe('a timeline', () => {
     expect(answerTimeline(counts)).toBeUndefined();
     expect(needsAssistant(counts, 'timeline')).toBe(true);
     expect(needsAssistant(locks, 'timeline')).toBe(false);
+  });
+});
+
+describe('a call graph', () => {
+  const graph: AnswerData = {
+    kind: 'callGraph',
+    title: 'How an order is totalled',
+    methods: [
+      { method: method('Order', 'total'), note: 'sums the lines' },
+      { method: method('OrderLine', 'price') },
+      { method: method('Money', '*') },
+    ],
+    calls: [
+      { from: 0, to: 1, note: 'each line', found: true },
+      { from: 1, to: 2, found: false },
+      { from: 0, to: 2, found: true },
+    ],
+  };
+
+  it('opens as a graph first, then as steps, a table or text', () => {
+    expect(formatMenu().callGraph.suggested.map((f) => f.id)).toEqual([
+      'callGraph',
+      'trail',
+      'table',
+      'text',
+    ]);
+    expect(defaultFormat(graph)).toBe('callGraph');
+  });
+
+  it('is drawn by Jasper from a call graph only, and asked of the assistant otherwise', () => {
+    expect(needsAssistant(graph, 'callGraph')).toBe(false);
+    expect(needsAssistant(methods, 'callGraph')).toBe(true);
+    expect(answerChart(methods, 'callGraph')).toBeUndefined();
+  });
+
+  it('draws a box per method, named in full, and keeps which calls were not found', () => {
+    const chart = answerChart(graph, 'callGraph');
+
+    expect(chart?.type).toBe('callGraph');
+    if (chart?.type !== 'callGraph') return;
+    expect(chart.nodes.map((n) => [n.name, n.note])).toEqual([
+      ['Order>>total', 'sums the lines'],
+      ['OrderLine>>price', undefined],
+      ['Money>>*', undefined],
+    ]);
+    expect(chart.calls.map((c) => c.found)).toEqual([true, false, true]);
+  });
+
+  it('lists a row per call as a table, saying which calls were not found in the code', () => {
+    const { columns, rows } = answerTable(graph);
+
+    expect(columns).toEqual(['Caller', 'Calls', 'Note', 'In its code']);
+    expect(rows.map((r) => r.cells)).toEqual([
+      ['Order>>total', 'OrderLine>>price', 'each line', 'Yes'],
+      ['OrderLine>>price', 'Money>>*', '', 'Not found'],
+      ['Order>>total', 'Money>>*', '', 'Yes'],
+    ]);
+  });
+
+  it('reads as steps from where its chains start, each method once, a callee one deeper', () => {
+    expect(answerSteps(graph).map((s) => [s.method.selector, s.depth, s.note])).toEqual([
+      ['total', 0, 'sums the lines'],
+      ['price', 1, ''],
+      ['*', 2, ''],
+    ]);
+  });
+
+  it('writes the chains as indented lines, a method met again only by name', () => {
+    expect(answerText(graph).split('\n').slice(2)).toEqual([
+      '- `Order>>total` — sums the lines',
+      '   - `OrderLine>>price`',
+      "      - `Money>>*` (not found in its caller's code)",
+      '   - `Money>>*` (see above)',
+    ]);
+  });
+
+  it('says a call was not found in the code where its method is met again too', () => {
+    const calls = graph.kind === 'callGraph' ? graph.calls : [];
+
+    const text = answerText({
+      ...graph,
+      calls: calls.map((c) => ({ ...c, found: c.from !== 0 || c.to !== 2 })),
+    });
+
+    expect(text).toContain("   - `Money>>*` (see above) (not found in its caller's code)");
+  });
+
+  it('offers its methods, with their notes, to the other formats', () => {
+    const { methods: found, notes } = answerMethods(graph);
+
+    expect(found.map((m) => m.selector)).toEqual(['total', 'price', '*']);
+    expect(notes?.get('Order>>total')?.text).toBe('sums the lines');
+  });
+});
+
+describe('proposed changes', () => {
+  const changes: AnswerData = {
+    kind: 'changes',
+    sessionId: 1,
+    title: 'Fix rounding',
+    reason: 'Totals were cut, not rounded.',
+    changes: [
+      {
+        kind: 'method',
+        className: 'Order',
+        isMeta: false,
+        dictName: 'UserGlobals',
+        selector: 'total',
+        category: 'accessing',
+        oldSource: 'total\n\t^x',
+        newSource: 'total\n\t^x rounded',
+        why: 'rounds',
+      },
+      {
+        kind: 'deleteMethod',
+        className: 'Order',
+        isMeta: true,
+        dictName: 'UserGlobals',
+        selector: 'old',
+        category: 'deprecated',
+        oldSource: 'old',
+      },
+    ],
+  };
+
+  it('open as their tab first, then as a table or text, and only Jasper draws the tab', () => {
+    expect(formatMenu().changes.suggested.map((f) => f.id)).toEqual(['changes', 'table', 'text']);
+    expect(needsAssistant(changes, 'changes')).toBe(false);
+    expect(needsAssistant(methods, 'changes')).toBe(true);
+  });
+
+  it('list a row per change saying what it does, opening each method that is there now', () => {
+    const { rows } = answerTable(changes);
+
+    expect(rows.map((r) => r.cells)).toEqual([
+      ['Order>>total', 'changed', 'rounds'],
+      ['Order class>>old', 'delete', ''],
+    ]);
+    expect(
+      rows.map(
+        (r) =>
+          r.opens?.kind === 'method' &&
+          `${r.opens.method.isMeta ? 'class ' : ''}${r.opens.method.category}/${r.opens.method.selector}`,
+      ),
+    ).toEqual(['accessing/total', 'class deprecated/old']);
+  });
+
+  it('write each change in chat with its new source, after the reason', () => {
+    expect(answerText(changes).split('\n').slice(2)).toEqual([
+      'Totals were cut, not rounded.',
+      '',
+      '**changed:** `Order>>total` — rounds',
+      '```smalltalk',
+      'total',
+      '\t^x rounded',
+      '```',
+      '',
+      '**delete:** `Order class>>old`',
+      '',
+    ]);
   });
 });
