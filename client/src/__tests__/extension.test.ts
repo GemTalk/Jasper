@@ -1412,40 +1412,32 @@ describe('transactionModeSwitchDetail', () => {
   // says what the abort would actually cost.
   it('always names the abort, whatever the session is holding', () => {
     for (const needsCommit of [true, false, undefined]) {
-      expect(extension.transactionModeSwitchDetail(needsCommit)).toContain(
+      expect(extension.transactionModeSwitchDetail(needsCommit, [])).toContain(
         'aborts the current transaction',
       );
     }
   });
 
   it('names the uncommitted changes it would discard', () => {
-    expect(extension.transactionModeSwitchDetail(true)).toContain(
+    expect(extension.transactionModeSwitchDetail(true, [])).toContain(
       'discards this session’s uncommitted changes',
     );
   });
 
-  it('warns about unsaved exported edits, which the post-switch refresh overwrites', () => {
-    expect(extension.transactionModeSwitchDetail(false, { exportEdits: true, tabs: [] })).toContain(
-      extension.UNSAVED_EXPORT_EDITS_WARNING,
-    );
-  });
+  it('says nothing is lost when only a method tab is unsaved, since it keeps its text', () => {
+    const detail = extension.transactionModeSwitchDetail(false, ['Array>>at:']);
 
-  it('says an unsaved method tab keeps its text through the switch', () => {
-    const detail = extension.transactionModeSwitchDetail(false, {
-      exportEdits: false,
-      tabs: ['Array>>at:'],
-    });
-    expect(detail).toContain('1 unsaved edit (Array>>at:) stays in its tab.');
+    expect(detail).toContain('nothing is lost');
     expect(detail).not.toContain('.gs');
   });
 
   it('says plainly when nothing is at stake, rather than warning about nothing', () => {
-    expect(extension.transactionModeSwitchDetail(false)).toContain('nothing is lost');
+    expect(extension.transactionModeSwitchDetail(false, [])).toContain('nothing is lost');
   });
 
   it('warns anyway when the commit state could not be checked', () => {
     // A failed probe is not evidence that there is nothing to lose.
-    expect(extension.transactionModeSwitchDetail(undefined)).toContain('could not be checked');
+    expect(extension.transactionModeSwitchDetail(undefined, [])).toContain('could not be checked');
   });
 });
 
@@ -1517,67 +1509,46 @@ describe('sessionActionConfirmation', () => {
 });
 
 describe('abortConfirmMessage', () => {
-  const none = { exportEdits: false, tabs: [] };
-  const exportEdits = { exportEdits: true, tabs: [] };
-
-  it('needs no confirmation when the transaction is clean and no editors are dirty', () => {
-    expect(extension.abortConfirmMessage(false, none)).toBeNull();
+  it('needs no confirmation when the transaction is clean', () => {
+    expect(extension.abortConfirmMessage(false, [])).toBeNull();
   });
 
   it('warns about the transaction when there are uncommitted changes', () => {
-    expect(extension.abortConfirmMessage(true, none)).toMatch(/uncommitted changes/);
+    expect(extension.abortConfirmMessage(true, [])).toMatch(/uncommitted changes/);
   });
 
   it('warns that it cannot be sure when the commit state is unknown', () => {
-    expect(extension.abortConfirmMessage(undefined, none)).toMatch(/could not be checked/);
+    expect(extension.abortConfirmMessage(undefined, [])).toMatch(/could not be checked/);
   });
 
-  it('warns that unsaved exported .gs files will be overwritten, even when the transaction is clean', () => {
-    expect(extension.abortConfirmMessage(false, exportEdits)).toBe(
-      extension.UNSAVED_EXPORT_EDITS_WARNING,
+  it('asks nothing when unsaved method tabs are all there is, since the abort leaves them alone', () => {
+    expect(extension.abortConfirmMessage(false, ['Array>>at:', 'Account comment'])).toBeNull();
+  });
+
+  it('names unsaved method tabs beside a loss, and says they keep their text', () => {
+    const message = extension.abortConfirmMessage(true, ['Array>>at:', 'Account comment']);
+
+    expect(message).toBe(
+      'This discards this session’s uncommitted changes.\n' +
+        '2 unsaved edits (Array>>at:, Account comment) stay in their tabs.',
     );
   });
 
-  it('names unsaved method tabs and says they keep their text, not that .gs files are overwritten', () => {
-    expect(
-      extension.abortConfirmMessage(false, {
-        exportEdits: false,
-        tabs: ['Array>>at:', 'Account comment'],
-      }),
-    ).toBe('2 unsaved edits (Array>>at:, Account comment) stay in their tabs.');
-  });
+  it('says a single unsaved tab stays in its tab', () => {
+    const message = extension.abortConfirmMessage(undefined, ['Array>>at:']);
 
-  it('mentions every stake when the transaction is dirty and editors of both kinds are unsaved', () => {
-    const message = extension.abortConfirmMessage(true, {
-      exportEdits: true,
-      tabs: ['Array>>at:'],
-    });
-    expect(message).toMatch(/uncommitted changes/);
     expect(message).toContain('1 unsaved edit (Array>>at:) stays in its tab.');
-    expect(message).toContain(extension.UNSAVED_EXPORT_EDITS_WARNING);
   });
 });
 
-describe('what the question before a Commit says about unsaved editors', () => {
-  it('asks nothing when no editor is unsaved', () => {
-    expect(extension.commitUnsavedWarning({ exportEdits: false, tabs: [] })).toBeNull();
+describe('what the question before a Commit says about unsaved tabs', () => {
+  it('asks nothing when no tab is unsaved', () => {
+    expect(extension.commitUnsavedWarning([])).toBeNull();
   });
 
   it('names unsaved method tabs and says the commit leaves them out', () => {
-    expect(extension.commitUnsavedWarning({ exportEdits: false, tabs: ['Array>>at:'] })).toBe(
+    expect(extension.commitUnsavedWarning(['Array>>at:'])).toBe(
       '1 unsaved edit (Array>>at:) won’t be committed.',
-    );
-  });
-
-  it('warns only about exported .gs files when no method tab is unsaved', () => {
-    expect(extension.commitUnsavedWarning({ exportEdits: true, tabs: [] })).toBe(
-      extension.UNSAVED_EXPORT_EDITS_WARNING,
-    );
-  });
-
-  it('keeps the .gs warning for unsaved exported files, which the refresh after it overwrites', () => {
-    expect(extension.commitUnsavedWarning({ exportEdits: true, tabs: ['Array>>at:'] })).toBe(
-      `1 unsaved edit (Array>>at:) won’t be committed.\n${extension.UNSAVED_EXPORT_EDITS_WARNING}`,
     );
   });
 });
@@ -1593,24 +1564,22 @@ describe("the Commit question names only the committing session's unsaved tabs",
     }) as unknown as vscode.TextDocument;
   const documents = [dirtyTab(1, 'at%3A'), dirtyTab(2, 'size')];
 
-  it("asks about session 1's unsaved tab, not session 2's, and not about .gs files", () => {
-    const one = session(1);
-    const exportEdits = vi.fn(() => false);
-    const unsaved = extension.unsavedWorkOn(one, exportEdits, documents);
+  it("names the committing session's own unsaved tabs, never another session's", () => {
+    const tabs = extension.unsavedTabsOn(session(1), documents);
 
-    const confirmation = extension.commitConfirmation(one, unsaved, false);
+    const confirmation = extension.commitConfirmation(session(1), tabs, false);
 
-    expect(exportEdits).toHaveBeenCalledWith(one);
     expect(confirmation?.detail).toContain('1 unsaved edit (Array>>at:) won’t be committed.');
     expect(confirmation?.detail).not.toContain('size');
-    expect(confirmation?.detail).not.toContain('.gs');
     expect(confirmation?.confirmLabel).toBe('Commit Anyway');
   });
 
   it('commits without asking when only another session has unsaved tabs', () => {
-    const unsaved = extension.unsavedWorkOn(session(3), () => false, documents);
+    const tabs = extension.unsavedTabsOn(session(3), documents);
 
-    expect(extension.commitConfirmation(session(3), unsaved, false)).toBeNull();
+    const confirmation = extension.commitConfirmation(session(3), tabs, false);
+
+    expect(confirmation).toBeNull();
   });
 });
 

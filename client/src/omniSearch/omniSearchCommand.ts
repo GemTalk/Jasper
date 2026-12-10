@@ -660,7 +660,8 @@ export function registerOmniSearch(
     OmniSearchPanel.onSessionSynced(sessionId);
   };
   // Quiet, since nobody asked for this reload. Its loads are synchronous and start before the
-  // hosts' first await, so `quietly` covers them.
+  // hosts' first await, so `quietly` covers them. On the Settings tab they wait for the next search on
+  // another tab instead, which is then the user asking, and not quiet.
   const loads = new RetryWhenFree(sessionManager, { retry: (id) => quietly(() => resync(id)) });
   refusedLoads = loads;
 
@@ -793,18 +794,17 @@ export function registerOmniSearch(
     // The ⟳ in the panel title bar, and a palette entry. Sent to BOTH hosts: only one is in use for a
     // given `ui` setting, and each no-ops when it has nothing open, so there is nothing to branch on.
     vscode.commands.registerCommand('gemstone.search.refresh', async () => {
-      // The session's cached ClassOrganizer goes first, because the corpora
-      // rebuilt below are not the only thing that can be stale: Source, Literals
-      // and the senders/references pivot all run through that organizer, whose
-      // class list is a snapshot (see queries/classOrganizer.ts). A commit or an
-      // abort drops it, and so does Jasper's own class compile — but a class
-      // created by executing `subclass:` in a workspace does neither, and this ⟳
-      // is the gesture that says "ask the stone again". The ⟳ inside the panel
-      // reaches the same drop through its deps' `dropClassIndex`, and an open,
-      // visible host repeats it below -- harmless, and this one is still needed:
-      // a collapsed panel defers its reload, dropping nothing until it reopens.
+      // An open, visible host reloads now, and its engine drops the session's cached ClassOrganizer
+      // first (later, on the Settings tab, which needs neither). Otherwise drop it here: Source,
+      // Literals and the senders/references pivot all run through that organizer, whose class list is
+      // a snapshot (see queries/classOrganizer.ts). A commit or an abort drops it, and so does Jasper's
+      // own class compile, but a class created by executing `subclass:` in a workspace does neither,
+      // and this ⟳ is the gesture that says "ask the stone again". A collapsed panel defers its reload
+      // until it reopens, so it counts as not handled.
+      const panelHandled = await viewProvider.refresh();
+      const spotterHandled = OmniSearchPanel.refresh();
       const session = currentSession(sessionManager);
-      if (session) {
+      if (session && !panelHandled && !spotterHandled) {
         try {
           defaultQueryExecutorUsing(session)(clearClassOrganizerCode());
         } catch (e: unknown) {
@@ -815,8 +815,6 @@ export function registerOmniSearch(
           );
         }
       }
-      await viewProvider.refresh();
-      OmniSearchPanel.refresh();
     }),
   );
 

@@ -69,7 +69,7 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
      **client-side**. Those three loads are image-wide **synchronous GCI executes**, so reloading them
      is never done on a background path: a **hidden** docked panel that hears a session sync only marks
      its corpora stale (`syncPending`) and rebuilds on the next reveal or search — the same `visible`
-     gate `onConfigChanged` uses. A visible panel still refreshes live.
+     gate `onConfigChanged` uses. A visible panel still refreshes live, except on the Settings tab (below).
    - Keeping those cached corpora honest between primes — **who announces what**:
 
      | Change in the image | Hook | Cost |
@@ -78,7 +78,7 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
      | A class removed (Explorer → Remove Class) | `notifyClassRemoved` → `applyChange`, fired **once per class** because the delete takes the subtree | re-fetch per name; the lookup comes back empty and the entry drops |
      | Dictionary add / remove / rename | `onSymbolListChanged` → `notifySessionSynced` | full `resync` |
      | Commit / abort / file-in | `notifySessionSynced` | full `resync`, deferred while hidden or on the Settings tab |
-     | The user presses ⟳ / runs `gemstone.search.refresh` | `refresh` | the session's cached `ClassOrganizer` is dropped first, then a full reload + the references list; deferred while the docked panel is collapsed, and on the Settings tab |
+     | The user presses ⟳ / runs `gemstone.search.refresh` | `refresh` | the session's cached `ClassOrganizer` is dropped first, then a full reload + the references list; deferred while the docked panel is collapsed, and on the Settings tab. An open, visible host's engine drops the organizer; the command drops it only when no host took the refresh on |
 
      Everything else — a global created by evaluating code, a class or method compiled by a workspace
      doit, a class removed by another session — announces nothing this panel can listen for, so short of
@@ -94,9 +94,11 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
      but running the command while the docked panel is COLLAPSED is: its view is disposed, so the reload
      would pay three image-wide executes to post results to nobody. That request is remembered
      (`refreshPending`) and paid on the next reveal, so the panel you come back to is the fresh one you
-     asked for. On the **Settings** tab, `refresh` and `resync` only redraw the settings and mark the
-     stone's lists stale: Settings reads nothing from the stone, so nobody should wait for those image-wide
-     executes while looking at it. The next search on another tab reloads them first
+     asked for. On the **Settings** tab, `prime`, `refresh` and `resync` load no corpus and drop no
+     `ClassOrganizer`; they only note the load as owed. Settings reads nothing from the stone but regex
+     support (still re-checked, so `.*` is right), so nobody should wait for those image-wide executes
+     while looking at it. The next search on another tab pays the owed load first, with the panel
+     showing busy, and a search typed meanwhile waits for it
      ([#1053](https://github.com/GemTalk/Jasper/issues/1053)). The control lives in the webview chrome (so both surfaces have it) AND in the view's
      title bar (so it is discoverable where VS Code users look for a refresh).
 

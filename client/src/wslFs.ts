@@ -45,7 +45,7 @@ const WSL_OUTPUT_LOG_LIMIT = 200;
 
 /** WSL's output on one short line. `wsl.exe`'s own messages can be UTF-16,
  *  which reads as a NUL between every letter. */
-export function wslOutputAsLogLine(output: string): string {
+function wslOutputAsLogLine(output: string): string {
   const line = output.replace(/\0/g, '').replace(/\s+/g, ' ').trim();
   return line.length > WSL_OUTPUT_LOG_LIMIT ? `${line.slice(0, WSL_OUTPUT_LOG_LIMIT)}…` : line;
 }
@@ -65,7 +65,8 @@ export function existsInWslOrThrow(wslPath: string, timeoutMs: number): boolean 
       timeout: timeoutMs,
     },
   );
-  const answer = output.trim().split(/\r?\n/).pop()?.trim();
+  // `wsl.exe`'s own notices can be UTF-16, leaving a NUL beside every letter of the answer line.
+  const answer = output.replace(/\0/g, '').trim().split(/\r?\n/).pop()?.trim();
   if (answer === 'found') return true;
   if (answer === 'absent') return false;
   throw new Error(`WSL gave no answer about ${wslPath}: ${wslOutputAsLogLine(output)}`);

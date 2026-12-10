@@ -121,33 +121,62 @@ describe('wslFs', () => {
   describe('an existence check that never mistakes a WSL failure for "absent"', () => {
     beforeEach(() => vi.mocked(needsWsl).mockReturnValue(true));
 
-    it('answers true or false only from the check itself, even after a WSL notice', () => {
-      vi.mocked(wslExecSync).mockReturnValueOnce('found\n');
-      expect(wslExistsOrThrow(UNC, 5000)).toBe(true);
-      vi.mocked(wslExecSync).mockReturnValueOnce('wsl: a notice of its own\r\nabsent\r\n');
-      expect(wslExistsOrThrow(UNC, 5000)).toBe(false);
+    it('reads "found" as there', () => {
+      vi.mocked(wslExecSync).mockReturnValue('found\n');
+
+      const exists = wslExistsOrThrow(UNC, 5000);
+
+      expect(exists).toBe(true);
+    });
+
+    it('reads the last line, so a notice WSL prints first does not hide the answer', () => {
+      vi.mocked(wslExecSync).mockReturnValue('wsl: a notice of its own\r\nabsent\r\n');
+
+      const exists = wslExistsOrThrow(UNC, 5000);
+
+      expect(exists).toBe(false);
+    });
+
+    it('reads the answer after a notice WSL printed in UTF-16', () => {
+      vi.mocked(wslExecSync).mockReturnValue('w\0s\0l\0:\0 \0n\0o\0t\0e\0\r\0\n\0found\n');
+
+      const exists = wslExistsOrThrow(UNC, 5000);
+
+      expect(exists).toBe(true);
     });
 
     it('gives WSL the time limit it is handed', () => {
       vi.mocked(wslExecSync).mockReturnValue('found\n');
+
       wslExistsOrThrow(UNC, 1234);
+
       expect(vi.mocked(wslExecSync).mock.calls[0][2]).toEqual({ timeout: 1234 });
     });
 
-    it('throws, naming the path and what WSL printed, when WSL fails or answers something else', () => {
-      vi.mocked(wslExecSync).mockImplementationOnce(() => {
+    it('throws when WSL itself fails', () => {
+      vi.mocked(wslExecSync).mockImplementation(() => {
         throw new Error('ETIMEDOUT');
       });
-      expect(() => wslExistsOrThrow(UNC, 5000)).toThrow('ETIMEDOUT');
-      vi.mocked(wslExecSync).mockReturnValueOnce('W\0S\0L\0 broke');
-      expect(() => wslExistsOrThrow(UNC, 5000)).toThrow(
-        'WSL gave no answer about /home/james/db-1: WSL broke',
-      );
+
+      const check = () => wslExistsOrThrow(UNC, 5000);
+
+      expect(check).toThrow('ETIMEDOUT');
+    });
+
+    it('throws, naming the path and what WSL printed, when WSL answers something else', () => {
+      vi.mocked(wslExecSync).mockReturnValue('W\0S\0L\0 broke');
+
+      const check = () => wslExistsOrThrow(UNC, 5000);
+
+      expect(check).toThrow('WSL gave no answer about /home/james/db-1: WSL broke');
     });
 
     it('checks a path outside WSL directly, without WSL', () => {
       vi.mocked(fs.existsSync).mockReturnValue(true);
-      expect(wslExistsOrThrow('C:\\GemStone\\key', 5000)).toBe(true);
+
+      const exists = wslExistsOrThrow('C:\\GemStone\\key', 5000);
+
+      expect(exists).toBe(true);
       expect(wslExecSync).not.toHaveBeenCalled();
     });
   });

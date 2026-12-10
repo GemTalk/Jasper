@@ -215,20 +215,6 @@ export class FileInManager {
     });
   }
 
-  /**
-   * Whether an open exported `.gs` file of this session has unsaved edits, which
-   * the refresh after a commit or abort rewrites. Unsaved `gemstone:` tabs are
-   * `unsavedEditsOn`'s: the refresh leaves those alone.
-   */
-  hasUnsavedExportEdits(session: ActiveSession): boolean {
-    const sessionRoot = this.exportManager.getSessionRoot(session);
-    if (!sessionRoot) return false;
-    return vscode.workspace.textDocuments.some(
-      (doc) =>
-        doc.isDirty && doc.uri.scheme === 'file' && isInsideRoot(sessionRoot, doc.uri.fsPath),
-    );
-  }
-
   dispose(): void {
     for (const d of this.disposables) d.dispose();
   }

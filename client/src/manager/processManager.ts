@@ -43,6 +43,7 @@ import {
 import {
   explainMissingInstall,
   explainMissingKeyFile,
+  keyCheckFailedLogLine,
   STARTER_KEY_CHECK_TIMEOUT_MS,
   STARTER_KEY_FILE,
   explainStartFailure,
@@ -988,9 +989,7 @@ export class ProcessManager {
           try {
             return this.starterKeyIn(gsPath);
           } catch (lookFailure) {
-            appendSysadmin(
-              `Could not check for the free key file: ${lookFailure instanceof Error ? lookFailure.message : String(lookFailure)}`,
-            );
+            appendSysadmin(keyCheckFailedLogLine(lookFailure));
             throw lookFailure;
           }
         },

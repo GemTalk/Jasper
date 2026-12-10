@@ -11,7 +11,11 @@ import {
   registeredRefusal,
 } from './registeredDatabase';
 import { appendSysadmin } from '../sysadminChannel';
-import { STARTER_KEY_CHECK_TIMEOUT_MS, STARTER_KEY_FILE } from '../startFailureMessage';
+import {
+  keyCheckFailedLogLine,
+  STARTER_KEY_CHECK_TIMEOUT_MS,
+  STARTER_KEY_FILE,
+} from '../startFailureMessage';
 import { inBothPathForms, needsWsl, windowsPathToWsl, wslExecSync } from '../wslBridge';
 import { shellQuote } from '../shellQuote';
 import {
@@ -51,9 +55,7 @@ function starterKeyFound(keySource: string): boolean | undefined {
   try {
     return wslExistsOrThrow(keySource, STARTER_KEY_CHECK_TIMEOUT_MS);
   } catch (e) {
-    appendSysadmin(
-      `Could not check for the free key file: ${e instanceof Error ? e.message : String(e)}`,
-    );
+    appendSysadmin(keyCheckFailedLogLine(e));
     return undefined;
   }
 }

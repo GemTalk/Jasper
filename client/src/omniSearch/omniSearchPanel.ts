@@ -43,9 +43,9 @@ export interface OmniPanelDeps extends OmniEngineDeps {
   /** What the preview pane shows for a Settings row; undefined for a key Jasper doesn't contribute. */
   settingDetails?: (key: string) => SettingDetails | undefined;
   onError?: (message: string) => void;
-  /** Drop the session's cached ClassOrganizer. Run first by an explicit refresh: Source, Literals
-   *  and the senders/references pivot search through it, so rebuilding only the corpora would leave
-   *  them blind to a class created in a workspace. */
+  /** Drop the session's cached ClassOrganizer. The engine runs it on an explicit refresh, just before
+   *  reloading: Source, Literals and the senders/references pivot search through it, so rebuilding
+   *  only the corpora would leave them blind to a class created in a workspace. */
   dropClassIndex?: () => void;
 }
 
@@ -170,9 +170,14 @@ export class OmniSearchPanel {
 
   /** The user asked for a refresh (⟳ in the panel / `gemstone.search.refresh`): rebuild every cached
    *  corpus from the stone and re-run the current search, so code created or removed by EXECUTING it
-   *  (a workspace doit, a `compileMethod:`) is picked up without waiting for a commit or abort. */
-  static refresh(): void {
-    void OmniSearchPanel.current?.refresh();
+   *  (a workspace doit, a `compileMethod:`) is picked up without waiting for a commit or abort. On the
+   *  Settings tab the engine defers that until another tab needs it. Answers whether a Spotter is
+   *  open to take it on. */
+  static refresh(): boolean {
+    const panel = OmniSearchPanel.current;
+    if (!panel?.engine) return false;
+    void panel.refresh();
+    return true;
   }
 
   private constructor(
@@ -266,7 +271,6 @@ export class OmniSearchPanel {
   private async refresh(): Promise<void> {
     const engine = this.engine;
     if (!engine) return; // logged out: nothing to reload, and the notice is already up
-    this.deps.dropClassIndex?.();
     this.panel.webview.postMessage({ command: 'busy', on: true });
     let view: OmniViewData | null = null;
     try {
@@ -424,8 +428,12 @@ export class OmniSearchPanel {
 
   /** Run an engine call that returns a view (or null if superseded) and post it if fresh. */
   private async run(op: () => Promise<OmniViewData | null>): Promise<void> {
+    // Leaving the Settings tab can load every corpus first; show that it is working meanwhile.
+    const mayReload = this.engine?.reloadOwed() ?? false;
+    if (mayReload) this.panel.webview.postMessage({ command: 'busy', on: true });
     const view = await op();
     if (view) this.postView(view);
+    else if (mayReload) this.panel.webview.postMessage({ command: 'busy', on: false });
   }
 
   private dispose(): void {

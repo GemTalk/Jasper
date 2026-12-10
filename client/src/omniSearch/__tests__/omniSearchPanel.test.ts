@@ -33,6 +33,7 @@ vi.mock('../omniEngine', () => ({
     // Read for the config message a rebind sends.
     state: vi.fn(() => ({ scopeId: null, regex: false, regexAvailable: false })),
     dispose: vi.fn(),
+    reloadOwed: vi.fn(() => false),
   })),
 }));
 
@@ -203,23 +204,17 @@ describe('OmniSearchPanel refresh', () => {
   });
   afterEach(() => panel?.dispose());
 
-  it('drops the cached class list when the panel’s own ⟳ is pressed', async () => {
+  it('hands the engine the class-list drop, which its refresh runs before reloading', () => {
     // The Source and Literals scopes search through the session's cached ClassOrganizer, so a
     // refresh that rebuilt only the corpora would still miss a class created in a workspace.
     const dropClassIndex = vi.fn();
+
     OmniSearchPanel.show({ ...deps(1), dropClassIndex });
+
     const created = vi.mocked(vscode.window.createWebviewPanel).mock.results;
-    const p = (panel = created[created.length - 1].value);
-    const engines = vi.mocked(createOmniEngine).mock.results;
-    const engine = engines[engines.length - 1].value;
-
-    messagesTo(p)({ command: 'refresh' });
-
-    await vi.waitFor(() => expect(engine.refresh).toHaveBeenCalled());
-    expect(dropClassIndex).toHaveBeenCalled();
-    expect(dropClassIndex.mock.invocationCallOrder[0]).toBeLessThan(
-      engine.refresh.mock.invocationCallOrder[0],
-    );
+    panel = created[created.length - 1].value;
+    const calls = vi.mocked(createOmniEngine).mock.calls;
+    expect(calls[calls.length - 1][0].dropClassIndex).toBe(dropClassIndex);
   });
 });
 
@@ -428,6 +423,7 @@ describe('the Spotter opened with text to search for', () => {
           search: vi.fn(async () => null),
           state: vi.fn(() => ({ scopeId: null, regex: false, regexAvailable: false })),
           dispose: vi.fn(),
+          reloadOwed: vi.fn(() => false),
         }) as never,
     );
     OmniSearchPanel.show(deps(1), 'Foo');

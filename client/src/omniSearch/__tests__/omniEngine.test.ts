@@ -5,7 +5,6 @@ import {
   providersInScope,
   PIVOT_EXIT_HINT,
   ReferenceView,
-  type OmniEngineDeps,
 } from '../omniEngine';
 import { createMethodsProvider, SERVER_OVERFETCH } from '../providers/methodsProvider';
 import { SelectorSearchResult } from '../../queries/searchSelectors';
@@ -1370,83 +1369,142 @@ describe('createOmniEngine — a corpus load a busy session refused', () => {
   });
 });
 
-describe('createOmniEngine — refreshing while the Settings tab shows', () => {
-  /** A stone-backed corpus that counts its reloads, beside a Settings corpus that never reloads. */
+describe('refreshing while GemStone Search shows its Settings tab', () => {
+  /** A stone-backed class list that counts its reloads and answers what its pool holds now, beside a
+   *  Settings list that never touches the stone. */
   function setup() {
-    const reloads = { classes: 0, regexProbes: 0 };
-    let reprime: () => void | Promise<void> = () => void reloads.classes++;
+    const counts = { reloads: 0, regexProbes: 0, classIndexDrops: 0 };
+    let pool = [classResult('Foo')];
+    let reprime: () => void | Promise<void> = () => void counts.reloads++;
     const classes: OmniProvider = {
       category: CATEGORY_BY_ID.classes,
       prime: () => {},
       reprime: () => reprime(),
-      search: () => [classResult('Foo')],
+      search: () => pool,
+      applyChange: vi.fn(() => true),
+    };
+    const settingRow: OmniResult = {
+      categoryId: 'settings',
+      label: 'gemstone.omniSearch.ui',
+      score: 1,
+      ranges: [],
+      action: { kind: 'openSetting', key: 'gemstone.omniSearch.ui' },
     };
     const settings: OmniProvider = {
       category: CATEGORY_BY_ID.settings,
-      search: () => [
-        {
-          categoryId: 'settings',
-          label: 'gemstone.omniSearch.ui',
-          score: 1,
-          ranges: [],
-          action: { kind: 'openSetting', settingId: 'gemstone.omniSearch.ui' },
-        } as unknown as OmniResult,
-      ],
+      search: () => [settingRow],
     };
     const onError = vi.fn();
     const engine = createOmniEngine({
       providers: [classes, settings],
       config: cfg({ regex: false }),
       regexAvailable: () => true,
-      regexSearch: { search: vi.fn(), cancel: vi.fn() } as unknown as OmniEngineDeps['regexSearch'],
-      refreshRegexAvailable: () => void reloads.regexProbes++,
+      regexSearch: vi.fn(() => ({ outcome: new Promise<never>(() => {}), cancel: vi.fn() })),
+      refreshRegexAvailable: () => void counts.regexProbes++,
+      dropClassIndex: () => void counts.classIndexDrops++,
     });
     const reprimeWith = (f: () => void | Promise<void>) => (reprime = f);
-    return { engine, reloads, onError, reprimeWith };
+    const poolBecomes = (next: OmniResult[]) => (pool = next);
+    return { engine, counts, onError, classes, reprimeWith, poolBecomes };
   }
 
-  it('asks the stone nothing on ⟳ or a commit, and still redraws the settings', async () => {
-    const { engine, reloads, onError } = setup();
+  async function onSettingsAfterRefresh() {
+    const t = setup();
+    await t.engine.prime();
+    await t.engine.setScope('settings');
+    await t.engine.refresh(t.onError);
+    return t;
+  }
+
+  it('loads no stone list and drops no class index on ⟳, and still redraws the settings', async () => {
+    const { engine, counts, onError } = setup();
     await engine.prime();
     await engine.setScope('settings');
-    const probesBefore = reloads.regexProbes;
 
     const refreshed = await engine.refresh(onError);
-    await engine.resync(onError);
 
-    expect(reloads.classes).toBe(0);
-    expect(reloads.regexProbes).toBe(probesBefore);
+    expect(counts.reloads).toBe(0);
+    expect(counts.classIndexDrops).toBe(0);
     expect(refreshed!.rows.map((r) => r.label)).toEqual(['gemstone.omniSearch.ui']);
   });
 
-  it('reloads the stone lists once, when the user moves to a tab that searches them', async () => {
-    const { engine, reloads, onError } = setup();
+  it('leaves the settings list alone on a commit, keeping the row the user is reading', async () => {
+    const { engine, counts, onError } = setup();
     await engine.prime();
     await engine.setScope('settings');
+
+    const resynced = await engine.resync(onError);
+
+    expect(resynced).toBeNull();
+    expect(counts.reloads).toBe(0);
+  });
+
+  it('still asks the stone whether regex search is installed, so .* is right when the user turns to it', async () => {
+    const { engine, counts, onError } = setup();
+    await engine.prime();
+    await engine.setScope('settings');
+    const probesBefore = counts.regexProbes;
+
     await engine.refresh(onError);
+    await engine.resync(onError);
+
+    expect(counts.regexProbes).toBe(probesBefore + 2);
+  });
+
+  it('loads the stone lists, and drops the class index, once, when the user moves to a tab that searches them', async () => {
+    const { engine, counts } = await onSettingsAfterRefresh();
     await engine.search('gem');
-    expect(reloads.classes).toBe(0);
 
     await engine.setScope('classes');
     await engine.search('Fo');
 
-    expect(reloads.classes).toBe(1);
+    expect(counts.reloads).toBe(1);
+    expect(counts.classIndexDrops).toBe(1);
   });
 
-  it('reloads at once on any other tab, as before', async () => {
-    const { engine, reloads, onError } = setup();
+  it('says a load is owed while it waits, so a host can show it is busy', async () => {
+    const { engine } = await onSettingsAfterRefresh();
+    const owedOnSettings = engine.reloadOwed();
+
+    await engine.setScope('classes');
+
+    expect(owedOnSettings).toBe(true);
+    expect(engine.reloadOwed()).toBe(false);
+  });
+
+  it('reloads at once on any other tab', async () => {
+    const { engine, counts, onError } = setup();
     await engine.prime();
 
     await engine.refresh(onError);
 
-    expect(reloads.classes).toBe(1);
+    expect(counts.reloads).toBe(1);
+    expect(counts.classIndexDrops).toBe(1);
   });
 
-  it('reports a failed deferred reload through the refresh that deferred it', async () => {
-    const { engine, onError, reprimeWith } = setup();
-    await engine.prime();
-    await engine.setScope('settings');
-    await engine.refresh(onError);
+  it('loads nothing when the engine is built already on the Settings tab, until another tab needs it', async () => {
+    const t = setup();
+    await t.engine.setScope('settings');
+    const primed = vi.spyOn(t.classes, 'prime');
+
+    await t.engine.prime(t.onError);
+    await t.engine.setScope('classes');
+
+    expect(primed).not.toHaveBeenCalled();
+    expect(t.counts.reloads).toBe(1);
+  });
+
+  it('skips folding a compiled class into lists that are about to be reloaded anyway', async () => {
+    const { engine, classes } = await onSettingsAfterRefresh();
+
+    const view = await engine.applyChange({ kind: 'class', className: 'Bar' });
+
+    expect(view).toBeNull();
+    expect(classes.applyChange).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed deferred load through the refresh that deferred it', async () => {
+    const { engine, onError, reprimeWith } = await onSettingsAfterRefresh();
     reprimeWith(() => {
       throw new Error('the stone went away');
     });
@@ -1456,32 +1514,34 @@ describe('createOmniEngine — refreshing while the Settings tab shows', () => {
     expect(onError).toHaveBeenCalledWith('the stone went away');
   });
 
-  it('reloads the stone lists when regex search moves the panel off Settings', async () => {
-    const { engine, reloads, onError } = setup();
-    await engine.prime();
-    await engine.setScope('settings');
-    await engine.refresh(onError);
+  it('loads the stone lists when regex search moves the panel off Settings', async () => {
+    const { engine, counts } = await onSettingsAfterRefresh();
 
     await engine.toggleRegex();
-    expect(engine.state().scopeId).toBe('source');
     await engine.search('Fo');
 
-    expect(reloads.classes).toBe(1);
+    expect(engine.state().scopeId).toBe('source');
+    expect(counts.reloads).toBe(1);
   });
 
-  it('lets a search typed while the deferred reload runs win over the one that started it', async () => {
-    const { engine, onError, reprimeWith } = setup();
-    await engine.prime();
-    await engine.setScope('settings');
-    await engine.refresh(onError);
-    let finishReload!: () => void;
-    reprimeWith(() => new Promise<void>((resolve) => (finishReload = resolve)));
+  it('shows a search typed while the deferred load runs against the freshly loaded lists', async () => {
+    const { engine, reprimeWith, poolBecomes } = await onSettingsAfterRefresh();
+    let finishLoad!: () => void;
+    reprimeWith(
+      () =>
+        new Promise<void>((resolve) => {
+          finishLoad = () => {
+            poolBecomes([classResult('Foo'), classResult('Fob')]);
+            resolve();
+          };
+        }),
+    );
 
     const leaving = engine.setScope('classes');
     const typed = engine.search('Fo');
-    finishReload();
+    finishLoad();
 
     expect(await leaving).toBeNull();
-    expect((await typed)!.rows.map((r) => r.label)).toEqual(['Foo']);
+    expect((await typed)!.rows.map((r) => r.label)).toEqual(['Fob', 'Foo']);
   });
 });
