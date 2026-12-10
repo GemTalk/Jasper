@@ -1,7 +1,8 @@
 // Experimental chat panel: a Claude conversation whose only tools are Jasper's MCP tools.
 //
-// It runs the user's installed Claude Code headless (`claude -p` with stream-json in and out),
-// so it uses their existing Claude login and needs no API key. The process lives as long as
+// It runs the user's installed Claude Code headless (`claude -p` with stream-json in and out;
+// findClaude.ts says where it looks), so it uses their existing Claude login and needs no API
+// key. The process lives as long as
 // the conversation; Stop kills it, and the next message resumes the same session with
 // `--resume`. The webview (assistantView.js) does all the rendering from the raw events.
 //
@@ -33,6 +34,17 @@ import { HeldDisplay } from './heldDisplay';
 import { conversationMarkdown, LogMessage } from './conversationMarkdown';
 import type { ApprovalItem } from './assistantGuard';
 import { SYMBOLS } from '../symbolGuide/symbolGuide';
+import {
+  CLAUDE_CODE_EXTENSION_ID,
+  CLAUDE_INSTALL_URL,
+  CLAUDE_PATH_SETTING,
+  FoundClaude,
+  describeClaude,
+  askLoginShell,
+  findClaude,
+  installFolders,
+  realFiles,
+} from './findClaude';
 
 const assistantViewJs = readWebviewScript('assistantView.js', 'assistant');
 
@@ -112,7 +124,8 @@ type Inbound =
   | { command: 'clearAbout' }
   | { command: 'showAs'; title: string; format: AnswerFormat }
   | { command: 'showAsMore'; title: string }
-  | { command: 'approvalAnswer'; id: string; allowed: boolean[] };
+  | { command: 'approvalAnswer'; id: string; allowed: boolean[] }
+  | { command: 'claudeAction'; action: 'install' | 'choose' | 'openSetting' | 'retry' };
 
 /** How long a request for approval waits for the user before it counts as refused. */
 export const APPROVAL_WAIT_MS = 30 * 60_000;
@@ -143,7 +156,9 @@ export class AssistantPanel {
   private child: ChildProcessWithoutNullStreams | undefined;
   // The conversation outlives the panel: closing it and opening it again shows the same messages,
   // and the next one continues the same Claude session. Only Clear (or a window reload) ends it.
-  private static conversation: { sessionId?: string; log: LogMessage[] } = { log: [] };
+  private static conversation: { sessionId?: string; claudePath?: string; log: LogMessage[] } = {
+    log: [],
+  };
   // Processes we ended ourselves. Claude Code traps SIGTERM and exits with 143, so the exit
   // signal alone can't tell a Stop from a crash.
   private readonly killed = new WeakSet<ChildProcessWithoutNullStreams>();
@@ -155,6 +170,12 @@ export class AssistantPanel {
   // Text for the message box that a new panel's page may not be ready to take yet.
   private pendingDraft: string | undefined;
   private readonly approvals = new Map<string, PendingApproval>();
+  // Where the login shell says `claude` is: asked once while the chat is open, as a slow shell
+  // takes seconds.
+  private shellAnswer: Promise<string | undefined> | undefined;
+  // Counts Stop, Clear, a restart and closing the chat, for a start still waiting on the search.
+  private stops = 0;
+  private claudeMissingShown = false;
 
   static show(deps: AssistantPanelDeps): void {
     if (AssistantPanel.current) {
@@ -248,6 +269,11 @@ export class AssistantPanel {
       null,
       this.disposables,
     );
+    vscode.workspace.onDidChangeConfiguration(
+      (e) => e.affectsConfiguration(CLAUDE_PATH_SETTING) && this.claudeSettingChanged(),
+      null,
+      this.disposables,
+    );
   }
 
   private async handleMessage(msg: Inbound): Promise<void> {
@@ -263,6 +289,7 @@ export class AssistantPanel {
         if (this.pendingDraft !== undefined)
           this.post({ command: 'draft', text: this.pendingDraft });
         this.pendingDraft = undefined;
+        void this.checkClaude();
         return;
       case 'send': {
         this.postToolSession();
@@ -289,6 +316,7 @@ export class AssistantPanel {
         this.about = undefined;
         AssistantPanel.conversation = { log: [] };
         this.post({ command: 'cleared' });
+        void this.checkClaude();
         return;
       case 'setGuiUpdates':
         await this.deps.memento.update(GUI_UPDATES_KEY, msg.on);
@@ -321,6 +349,8 @@ export class AssistantPanel {
       case 'approvalAnswer':
         this.settleApproval(msg.id, msg.allowed);
         return;
+      case 'claudeAction':
+        return await this.claudeAction(msg.action);
       case 'showAs':
         return await this.showAnswerAs(msg.title, msg.format);
       case 'showAsMore': {
@@ -360,6 +390,105 @@ export class AssistantPanel {
     }
   }
 
+  /** A running answer keeps its Claude Code; the next question starts the newly chosen one, and
+   *  says then if there is none. */
+  private claudeSettingChanged(): void {
+    if (this.child) this.restartBeforeNextSend = true;
+    else void this.checkClaude();
+  }
+
+  private claudeSetting(): string {
+    return vscode.workspace.getConfiguration('jasper.assistant').get<string>('claudePath', '');
+  }
+
+  private searchForClaude(
+    shellPath: string | undefined,
+    extension: boolean,
+  ): FoundClaude | undefined {
+    return findClaude({
+      setting: this.claudeSetting(),
+      pathEnv: process.env.PATH,
+      home: os.homedir(),
+      platform: process.platform,
+      appData: process.env.APPDATA,
+      localAppData: process.env.LOCALAPPDATA,
+      shellPath,
+      extensionPath: extension
+        ? vscode.extensions.getExtension(CLAUDE_CODE_EXTENSION_ID)?.extensionPath
+        : undefined,
+      nodePath: process.execPath,
+      files: realFiles,
+    });
+  }
+
+  /** The setting, the PATH and the usual folders, which answer at once; then, only when they
+   *  find nothing, the login shell (asked once while the chat is open) and the Claude Code
+   *  extension. `fresh` asks the shell again. */
+  private async locateClaude(fresh = false): Promise<FoundClaude | undefined> {
+    const quick = this.searchForClaude(undefined, false);
+    if (quick || this.claudeSetting().trim()) return quick;
+    let shellPath: string | undefined;
+    if (process.platform !== 'win32') {
+      if (fresh || !this.shellAnswer) this.shellAnswer = askLoginShell();
+      shellPath = await this.shellAnswer;
+    }
+    return this.searchForClaude(shellPath, true);
+  }
+
+  /** Tell the page whether Claude Code can be found: it shows how to fix it when not, and, once it
+   *  is found again, which one the chat will use. */
+  private async checkClaude(fresh = false): Promise<FoundClaude | undefined> {
+    const found = await this.locateClaude(fresh);
+    this.postClaudeStatus(found);
+    return found;
+  }
+
+  private postClaudeStatus(found: FoundClaude | undefined): void {
+    if (AssistantPanel.current !== this) return;
+    // Found again after the card said it was missing: say which one, once, as a start would.
+    if (found && this.claudeMissingShown) this.noteClaudeUsed(found);
+    this.claudeMissingShown = !found;
+    this.post({
+      command: 'claudeStatus',
+      found: found ? describeClaude(found) : null,
+      setting: this.claudeSetting(),
+      folders: installFolders(process.platform),
+      askedShell: process.platform !== 'win32',
+    });
+  }
+
+  private async claudeAction(
+    action: 'install' | 'choose' | 'openSetting' | 'retry',
+  ): Promise<void> {
+    switch (action) {
+      case 'install':
+        await vscode.env.openExternal(vscode.Uri.parse(CLAUDE_INSTALL_URL));
+        return;
+      case 'openSetting':
+        await vscode.commands.executeCommand('workbench.action.openSettings', CLAUDE_PATH_SETTING);
+        return;
+      case 'choose': {
+        const picked = await vscode.window.showOpenDialog({
+          title: 'Choose the Claude Code program (claude)',
+          openLabel: 'Use This Claude Code',
+          canSelectFiles: true,
+          canSelectFolders: false,
+          canSelectMany: false,
+        });
+        if (!picked?.[0]) return;
+        await vscode.workspace
+          .getConfiguration('jasper.assistant')
+          .update('claudePath', picked[0].fsPath, vscode.ConfigurationTarget.Global);
+        // The configuration listener does this too; this one answers in a test's fake.
+        this.claudeSettingChanged();
+        return;
+      }
+      case 'retry':
+        await this.checkClaude(true);
+        return;
+    }
+  }
+
   private guiUpdates(): boolean {
     return this.deps.memento.get<boolean>(GUI_UPDATES_KEY, true);
   }
@@ -370,16 +499,36 @@ export class AssistantPanel {
       this.restartBeforeNextSend = false;
       this.killChild();
     }
-    const child = this.child ?? this.startChild();
-    if (!child) {
+    if (this.child) return this.write(this.child, text, question);
+    const quick = this.searchForClaude(undefined, false);
+    if (quick) {
+      this.postClaudeStatus(quick);
+      const child = this.startChild(quick);
+      if (child) this.write(child, text, question);
       return;
     }
+    const stops = this.stops;
+    void this.checkClaude().then((found) => {
+      // Stop, Clear or closing the chat while the search ran drops the question with it.
+      if (!found || this.stops !== stops) return;
+      const child = this.child ?? this.startChild(found);
+      if (child) this.write(child, text, question);
+    });
+  }
+
+  private noteClaudeUsed(claude: FoundClaude): void {
+    if (AssistantPanel.conversation.claudePath === claude.path) return;
+    AssistantPanel.conversation.claudePath = claude.path;
+    this.postLog({ command: 'claudeUsed', text: describeClaude(claude) });
+  }
+
+  private write(child: ChildProcessWithoutNullStreams, text: string, question: string): void {
     const line = { type: 'user', message: { role: 'user', content: text } };
     this.deps.heldDisplay.hold(question);
     child.stdin.write(JSON.stringify(line) + '\n');
   }
 
-  private startChild(): ChildProcessWithoutNullStreams | undefined {
+  private startChild(claude: FoundClaude): ChildProcessWithoutNullStreams | undefined {
     // `npm run compile` (the F5 task) only type-checks the proxy; `npm run bundle` builds it.
     if (!fs.existsSync(this.deps.proxyScriptPath)) {
       this.postLog({
@@ -430,13 +579,18 @@ export class AssistantPanel {
       args.push('--resume', sessionId);
     }
     const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
+    this.noteClaudeUsed(claude);
 
     let child: ChildProcessWithoutNullStreams;
     try {
       // A tool waiting for the user's approval must not time out first.
-      child = spawn('claude', args, {
+      child = spawn(claude.command, [...claude.prefix, ...args], {
         cwd,
-        env: { ...process.env, MCP_TOOL_TIMEOUT: String(APPROVAL_WAIT_MS + 60_000) },
+        env: {
+          ...process.env,
+          MCP_TOOL_TIMEOUT: String(APPROVAL_WAIT_MS + 60_000),
+          ...(claude.viaNode ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+        },
       });
     } catch (err) {
       this.postLog({ command: 'error', text: `Could not start Claude Code: ${String(err)}` });
@@ -471,11 +625,20 @@ export class AssistantPanel {
     child.stdin.on('error', () => {});
     child.on('error', (err: NodeJS.ErrnoException) => {
       failed = true;
-      const text =
-        err.code === 'ENOENT'
-          ? 'Claude Code (`claude`) is not on the PATH VS Code was started with.'
-          : `Claude Code failed: ${err.message}`;
-      this.postLog({ command: 'error', text });
+      // Gone since it was found (an update removed it): with no other, the page says how to fix it.
+      if (err.code !== 'ENOENT') {
+        this.postLog({ command: 'error', text: `Claude Code failed: ${err.message}` });
+        return;
+      }
+      void this.checkClaude().then((other) => {
+        if (!other || AssistantPanel.current !== this) return;
+        // Still there, so something it needs is missing, such as a script's interpreter.
+        const text =
+          other.path === claude.path
+            ? `Claude Code at ${claude.path} could not start: ${err.message}`
+            : `Claude Code is no longer at ${claude.path}. Send the question again.`;
+        this.postLog({ command: 'error', text });
+      });
     });
     child.on('close', (code, signal) => {
       if (this.child === child) {
@@ -539,6 +702,7 @@ export class AssistantPanel {
   }
 
   private killChild(): void {
+    this.stops++;
     for (const id of [...this.approvals.keys()]) this.settleApproval(id, undefined);
     const child = this.child;
     this.child = undefined;
@@ -703,7 +867,13 @@ code.mlink { color: var(--vscode-textLink-foreground); cursor: pointer; text-dec
 .msg.approval ul.choices pre { margin-left: 1.5rem; }
 .msg.approval.answered { border-color: var(--line); background: none; }
 .msg.approval pre { margin: .3rem 0; white-space: pre-wrap; }
-.msg.approval .approval-buttons { display: flex; gap: .5rem; }
+.msg.approval .approval-buttons, .msg.claude-missing .claude-buttons { display: flex; gap: .5rem; flex-wrap: wrap; }
+.msg.claude-missing {
+  max-width: 90ch; padding: .6rem .8rem; border-radius: 4px;
+  border: 1px solid var(--vscode-inputValidation-errorBorder, var(--bad));
+}
+.msg.claude-missing .claude-title { font-weight: 600; }
+.msg.claude-missing p { margin: .4rem 0; }
 .msg.shown .shown-by { color: var(--muted); font-size: .85em; }
 .about { margin: .4rem 1rem 0; padding: .2rem .5rem; display: flex; gap: .4rem; align-items: center; border-left: 3px solid var(--vscode-focusBorder); background: var(--vscode-editorWidget-background); color: var(--muted); }
 .about[hidden] { display: none; }

@@ -396,6 +396,12 @@
             "maximum": 65535,
             "description": "Port on 127.0.0.1 for Jasper's MCP HTTPS/SSE server. Connectors such as Claude Desktop's 'Add custom connector' use https://127.0.0.1:<port>/sse. Trust its self-signed certificate once with 'GemStone: Install MCP TLS Certificate'. Only one VS Code window can use a port: to run several, set a different port per workspace."
           },
+          "jasper.assistant.claudePath": {
+            "type": "string",
+            "scope": "machine",
+            "default": "",
+            "markdownDescription": "The Claude Code program (`claude`) the Jasper Assistant runs, when Jasper doesn't find it by itself. `~` means your home directory, and a relative path starts there. Left empty, Jasper looks on the PATH; then in `~/.local/bin`, `~/.claude/local`, `/opt/homebrew/bin`, `/usr/local/bin`, `~/.nvm/versions/node/*/bin`, `~/.volta/bin`, `~/.npm-global/bin`, `~/.asdf/shims` and `~/.bun/bin` (`*` is every Node version, newest first), or on Windows in `%USERPROFILE%\\.local\\bin`, `%APPDATA%\\npm` and `%LOCALAPPDATA%\\Volta\\bin`; then, except on Windows, asks your login shell; then looks in the Claude Code VS Code extension."
+          },
           "gemstone.logins": {
             "type": "array",
             "default": [],
