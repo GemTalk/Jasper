@@ -45,6 +45,7 @@ import type { TableRow } from './assistant/answerFormats';
 import { checkExample } from './assistant/queries/checkExample';
 import { classMethodsCode } from './assistant/queries/classMethodsCode';
 import { FoundStep, matchTrail, trailMethods } from './assistant/queries/trail';
+import { HIGHLIGHT_LIMIT, LocatedHighlight, locateHighlights } from './assistant/highlightPlaces';
 import { PROPOSAL_LIMIT, Proposal } from './assistant/proposedChanges';
 import { ChangeSpec, readProposal } from './assistant/queries/proposalSources';
 import {
@@ -85,6 +86,13 @@ export interface McpUiHooks {
   /** Changes to the user's code, read from session `sessionId`, for the user to review as diffs
    *  and apply there; nothing compiles until they do. */
   showProposal(proposal: Proposal, sessionId: number): Promise<string>;
+  /** Code in `method` marked in its editor, each piece with its note; `source` is what was read. */
+  showCodeHighlights(
+    title: string,
+    method: MethodSearchResult,
+    source: string,
+    highlights: LocatedHighlight[],
+  ): Promise<string>;
   /** Methods and the calls between them as a graph, in a tab of its own. */
   showCallGraph(title: string, subtitle: string | undefined, graph: CallGraph): Promise<string>;
   /** Rows under `columns`, sortable by each; with `chart`, a stacked bar chart, a line chart or a
@@ -1488,6 +1496,78 @@ export function registerMcpTools(
             );
           }
           return said.join(' ');
+        })(),
+    );
+
+    server.tool(
+      'highlight_code_in_jasper',
+      "Open one method in Jasper's editor with the code you point out highlighted, each piece " +
+        'with a note shown at the end of its line and on hover; the user steps through them with ' +
+        'Next and Previous. Use it whenever the user asks to see, find or point out things inside one ' +
+        'method: its strings, comments, literals or sends of a selector, where in it something ' +
+        'happens, which code in it does something ("the code in this test that adds to the ' +
+        'collection"), or what to look at in it; and for a problem you find in a method when you ' +
+        'have no fix to propose ' +
+        '(with a fix, use propose_changes_in_jasper). Quote the code exactly as it is in the ' +
+        "method's source, a statement or a few lines each, never line numbers: Jasper finds each " +
+        'quote and highlights every place it is. Mark a piece as a problem to give it a squiggle ' +
+        `and a row in the Problems panel. One method per call; at most ${HIGHLIGHT_LIMIT} pieces. ` +
+        'Afterwards answer in a sentence or two; do not repeat the code or the notes.',
+      {
+        title: z
+          .string()
+          .min(1)
+          .describe('What the highlights show, e.g. "Where testAddAll adds to the collection"'),
+        className: z.string().min(1).describe('The class, e.g. "OrderLine"'),
+        classSide: z.boolean().optional().describe('True for a class-side method'),
+        selector: z.string().min(1).describe('The selector, e.g. "total" or "at:put:"'),
+        dictionary: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Its symbol dictionary, when the class name may be defined in more than one'),
+        highlights: z
+          .array(
+            z.object({
+              code: z
+                .string()
+                .min(1)
+                .describe(
+                  "Code copied exactly from the method's source: a statement or a few lines",
+                ),
+              note: z.string().optional().describe('Why this code matters, under 60 characters'),
+              problem: z
+                .boolean()
+                .optional()
+                .describe('True when this code is wrong, rather than just worth seeing'),
+            }),
+          )
+          .min(1)
+          .max(HIGHLIGHT_LIMIT),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const [method] = trailMethods(
+            (code) => executeString(session, code),
+            [{ ...args, note: '' }],
+          );
+          const name = `${args.className}${args.classSide ? ' class' : ''}>>${args.selector}`;
+          if (!method) return `There is no method ${name}, so nothing was highlighted.`;
+          const source = queries.getMethodSource(
+            session,
+            method.className,
+            method.isMeta,
+            method.selector,
+            method.environmentId,
+          );
+          const { found, missing } = locateHighlights(source, args.highlights);
+          const notFound = missing.length
+            ? ` Not in its source, so not highlighted: ${missing.map((h) => JSON.stringify(h.code)).join(', ')}.`
+            : '';
+          if (found.length === 0) return `Nothing was highlighted.${notFound}`;
+          return (await ui.showCodeHighlights(args.title, method, source, found)) + notFound;
         })(),
     );
 

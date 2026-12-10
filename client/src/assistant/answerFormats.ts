@@ -5,6 +5,7 @@ import type { FoundStep } from './queries/trail';
 import { ClassChain, hierarchyTree } from './queries/hierarchy';
 import { Profile, ProfileNode, profileNodeName } from './queries/profileFromCode';
 import { CallGraph, callTree } from './queries/callGraph';
+import { LocatedHighlight, linesLabel } from './highlightPlaces';
 import {
   Proposal,
   changeAction,
@@ -32,6 +33,14 @@ export type AnswerData =
       chains?: readonly ClassChain[];
     }
   | { kind: 'trail'; title: string; steps: readonly FoundStep[] }
+  | {
+      kind: 'highlights';
+      title: string;
+      method: MethodSearchResult;
+      /** The source the highlights were found in, for Text in Chat. */
+      source: string;
+      highlights: readonly LocatedHighlight[];
+    }
   | ({ kind: 'callGraph'; title: string; subtitle?: string } & CallGraph)
   // The session the proposal was read from, which Show Answer As applies it to.
   | ({ kind: 'changes'; sessionId: number } & Proposal)
@@ -82,6 +91,7 @@ export type AnswerFormat =
   | 'timeline'
   | 'callGraph'
   | 'changes'
+  | 'highlights'
   | 'historyPanel'
   | 'configPanel'
   | 'text';
@@ -98,6 +108,7 @@ export const FORMAT_LABELS: Record<AnswerFormat, string> = {
   timeline: 'Timeline',
   callGraph: 'Call Graph',
   changes: 'Proposed Changes',
+  highlights: 'Highlights',
   historyPanel: 'Method History',
   configPanel: 'Configuration',
   text: 'Text in Chat',
@@ -117,6 +128,7 @@ export const FORMAT_USES: Record<AnswerFormat, string> = {
   timeline: 'What happened when: events and how long each took, side by side.',
   callGraph: 'Which methods call which: follow a chain of sends.',
   changes: 'Proposed code changes as diffs, to review and apply.',
+  highlights: 'Code in a method marked where it matters, with a note on each.',
   historyPanel: "A method's earlier versions, to compare or put one back.",
   configPanel: "The stone's and gem's configuration parameters and their values.",
   text: 'The answer written out here in the chat.',
@@ -163,6 +175,7 @@ export type AnswerKind =
   | 'profile'
   | 'callGraph'
   | 'changes'
+  | 'highlights'
   | 'methodHistory'
   | 'configuration';
 
@@ -193,6 +206,7 @@ export const SUGGESTED_FORMATS: Record<AnswerKind, AnswerFormat[]> = {
   profile: ['flameGraph', 'table', 'barChart', 'text'],
   callGraph: ['callGraph', 'trail', 'table', 'text'],
   changes: ['changes', 'table', 'text'],
+  highlights: ['highlights', 'text', 'table'],
   methodHistory: ['historyPanel', 'text', 'table'],
   configuration: ['configPanel', 'table', 'text'],
 };
@@ -235,6 +249,7 @@ export function needsAssistant(data: AnswerData, format: AnswerFormat): boolean 
   if (format === 'flameGraph') return data.kind !== 'profile';
   if (format === 'callGraph') return data.kind !== 'callGraph';
   if (format === 'changes') return data.kind !== 'changes';
+  if (format === 'highlights') return data.kind !== 'highlights';
   const wantsMethods = format === 'trail' || format === 'byClass';
   if (data.kind === 'table') {
     if (format === 'table' || format === 'text') return false;
@@ -267,6 +282,9 @@ const HOW_TO_SHOW: Partial<Record<AnswerFormat, string>> = {
   changes:
     'as proposed changes with propose_changes_in_jasper: the changes to these that the question ' +
     'it came from calls for, for the user to review and apply',
+  highlights:
+    'as highlights with highlight_code_in_jasper: the code in one of these methods that answers ' +
+    'the question it came from, each piece with a note',
   callGraph:
     'as a call graph with show_call_graph_in_jasper: the calls between these methods, or the ' +
     'methods that call them or that they call, that help answer the question it came from',
@@ -338,6 +356,7 @@ export function answerMethods(data: AnswerData): {
     }
     return { methods: data.methods.map((g) => g.method), notes };
   }
+  if (data.kind === 'highlights') return { methods: [data.method] };
   if (data.kind === 'trail') {
     const notes = new Map<string, MethodNote>();
     for (const s of data.steps) {
@@ -405,6 +424,15 @@ export function answerTable(data: AnswerData): { columns: string[]; rows: TableR
           c.found ? 'Yes' : 'Not found',
         ],
         opens: { kind: 'method', method: data.methods[c.from].method },
+      })),
+    };
+  }
+  if (data.kind === 'highlights') {
+    return {
+      columns: ['Lines', 'Code', 'Note', 'Problem'],
+      rows: data.highlights.map((h) => ({
+        cells: [h.lines.map(linesLabel).join(', '), h.code, h.note ?? '', h.problem ? 'Yes' : ''],
+        opens: { kind: 'method', method: data.method },
       })),
     };
   }
@@ -951,6 +979,15 @@ export function answerText(data: AnswerData): string {
         ? `${methodName(g.method)} (see above)${unfound}`
         : withNote(methodName(g.method), g.note) + unfound;
       lines.push(`${'   '.repeat(t.depth)}- ${text}`);
+    }
+  } else if (data.kind === 'highlights') {
+    lines.push(`In ${methodName(data.method)}:`, '');
+    const sourceLines = data.source.split('\n');
+    for (const h of data.highlights) {
+      const what = h.problem ? 'Problem' : 'Highlight';
+      lines.push(`**${what}, ${h.lines.map(linesLabel).join(', ')}:** ${h.note ?? ''}`.trimEnd());
+      const [first, last] = h.lines[0];
+      lines.push('```smalltalk', ...sourceLines.slice(first - 1, last), '```', '');
     }
   } else if (data.kind === 'trail') {
     data.steps.forEach((s, i) => {

@@ -144,6 +144,19 @@ describe('the banner under a result shown in Jasper', () => {
     expect(pressed!.textContent).toBe('Timeline');
   });
 
+  it('offers Show Answer As for highlighted code, with Highlights pressed', () => {
+    mount();
+    post({
+      command: 'answerFormats',
+      menu: { highlights: { suggested: [{ id: 'highlights', label: 'Highlights' }], more: [] } },
+    });
+
+    showResult('highlight_code_in_jasper', { title: 'Where addAll: adds' });
+
+    const pressed = document.querySelector('.show-as button[aria-pressed="true"]');
+    expect(pressed!.textContent).toBe('Highlights');
+  });
+
   it('says on hover what each button does and what its format is good for', () => {
     mount();
     post({

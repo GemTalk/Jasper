@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 vi.mock('../browserQueries', () => ({
   executeFetchString: vi.fn(() => ''),
+  getMethodSource: vi.fn(() => ''),
   BrowserQueryError: class BrowserQueryError extends Error {},
 }));
 
@@ -41,6 +42,7 @@ function fakeUi(): McpUiHooks {
     showTable: vi.fn(async () => 'table shown.'),
     showProfile: vi.fn(async () => 'profile shown.'),
     showCallGraph: vi.fn(async () => 'graph shown.'),
+    showCodeHighlights: vi.fn(async () => 'highlights shown.'),
     showProposal: vi.fn(async () => 'proposal shown.'),
     showClass: vi.fn(async () => 'class shown'),
     showMethodHistory: vi.fn(async () => 'history shown'),
@@ -66,6 +68,7 @@ const TRAIL = /found doWithIndex:/;
 const method = (cls: string, sel: string) => `UserGlobals\t${cls}\t0\t${sel}\taccessing\t0`;
 
 const UI_TOOLS = [
+  'highlight_code_in_jasper',
   'profile_in_jasper',
   'propose_changes_in_jasper',
   'show_bar_chart_in_jasper',
@@ -176,6 +179,62 @@ describe("the assistant's tools that show answers in Jasper", () => {
     expect(found.map((s) => s.note)).toEqual(['checks the book is in']);
     expect(result.content[0].text).toContain(
       'Left out, since no such method exists: Library>>ghost',
+    );
+  });
+
+  it("highlight the code quoted from a method's source, each with its lines, and name the quotes not in it", async () => {
+    const source = 'addAll: items\n\titems do: [:each | self add: each].\n\t^items';
+    stoneAnswers([[TRAIL, `${method('Bag', 'addAll:')}\t1`]]);
+    vi.mocked(queries.getMethodSource).mockReturnValue(source);
+
+    const result = await tools.get('highlight_code_in_jasper')!({
+      title: 'Where addAll: adds',
+      className: 'Bag',
+      selector: 'addAll:',
+      highlights: [
+        { code: 'self add: each', note: 'adds one at a time' },
+        { code: 'coll removeAll', note: 'is not there' },
+      ],
+    });
+
+    const [title, shownMethod, shownSource, found] = vi.mocked(ui.showCodeHighlights).mock.calls[0];
+    expect([title, shownMethod.selector, shownSource]).toEqual([
+      'Where addAll: adds',
+      'addAll:',
+      source,
+    ]);
+    expect(found).toEqual([
+      { code: 'self add: each', note: 'adds one at a time', lines: [[2, 2]] },
+    ]);
+    expect(result.content[0].text).toBe(
+      'highlights shown. Not in its source, so not highlighted: "coll removeAll".',
+    );
+  });
+
+  it('highlight nothing in a method that does not exist, or when none of the quotes is in it', async () => {
+    stoneAnswers([]);
+    vi.mocked(queries.getMethodSource).mockReturnValue('addAll: items\n\t^items');
+
+    const missingMethod = await tools.get('highlight_code_in_jasper')!({
+      title: 'T',
+      className: 'Bag',
+      selector: 'ghost',
+      highlights: [{ code: '^items' }],
+    });
+    stoneAnswers([[TRAIL, `${method('Bag', 'addAll:')}\t1`]]);
+    const missingCode = await tools.get('highlight_code_in_jasper')!({
+      title: 'T',
+      className: 'Bag',
+      selector: 'addAll:',
+      highlights: [{ code: 'self remove: x' }],
+    });
+
+    expect(ui.showCodeHighlights).not.toHaveBeenCalled();
+    expect(missingMethod.content[0].text).toBe(
+      'There is no method Bag>>ghost, so nothing was highlighted.',
+    );
+    expect(missingCode.content[0].text).toBe(
+      'Nothing was highlighted. Not in its source, so not highlighted: "self remove: x".',
     );
   });
 

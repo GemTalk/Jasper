@@ -64,9 +64,9 @@ describe('the formats an answer is offered in', () => {
     const counts = Object.values(ordinary).map((m) => m.suggested.length + m.more.length);
     const menu = formatMenu();
 
-    expect(new Set(counts)).toEqual(new Set([12]));
+    expect(new Set(counts)).toEqual(new Set([13]));
     expect([methodHistory, configuration].map((m) => m.suggested.length + m.more.length)).toEqual([
-      13, 13,
+      14, 14,
     ]);
     expect(menu.methods.more.map((f) => f.label)).toEqual([
       'Steps',
@@ -77,6 +77,7 @@ describe('the formats an answer is offered in', () => {
       'Timeline',
       'Call Graph',
       'Proposed Changes',
+      'Highlights',
     ]);
   });
 });
@@ -895,5 +896,56 @@ describe('proposed changes', () => {
       '**delete:** `Order class>>old`',
       '',
     ]);
+  });
+});
+
+describe('code highlighted in a method', () => {
+  const source =
+    'total: items\n\t| sum |\n\tsum := 0.\n\titems do: [:each | sum := sum + each].\n\t^sum';
+  const highlights: AnswerData = {
+    kind: 'highlights',
+    title: 'Where total: adds up',
+    method: method('Order', 'total:'),
+    source,
+    highlights: [
+      { code: 'sum := sum + each', note: 'adds each item', lines: [[4, 4]] },
+      { code: '^sum', note: 'never rounded', problem: true, lines: [[5, 5]] },
+    ],
+  };
+
+  it('shows first as highlights, then offers Text in Chat and Table', () => {
+    const offered = formatMenu().highlights.suggested.map((f) => f.label);
+
+    expect(defaultFormat(highlights)).toBe('highlights');
+    expect(offered).toEqual(['Highlights', 'Text in Chat', 'Table']);
+  });
+
+  it('needs the assistant to show anything else as highlights', () => {
+    expect(needsAssistant(highlights, 'highlights')).toBe(false);
+    expect(needsAssistant(methods, 'highlights')).toBe(true);
+  });
+
+  it('is a table of the lines, code, note and whether each is a problem, each row opening the method', () => {
+    const { columns, rows } = answerTable(highlights);
+
+    expect(columns).toEqual(['Lines', 'Code', 'Note', 'Problem']);
+    expect(rows.map((r) => r.cells)).toEqual([
+      ['line 4', 'sum := sum + each', 'adds each item', ''],
+      ['line 5', '^sum', 'never rounded', 'Yes'],
+    ]);
+    expect(rows.every((r) => r.opens?.kind === 'method')).toBe(true);
+  });
+
+  it('is written in the chat as the method, then each highlight with its lines, note and code', () => {
+    const text = answerText(highlights);
+
+    expect(text).toContain('In `Order>>total:`:');
+    expect(text).toContain('**Highlight, line 4:** adds each item');
+    expect(text).toContain('**Problem, line 5:** never rounded');
+    expect(text).toContain('```smalltalk\n\titems do: [:each | sum := sum + each].\n```');
+  });
+
+  it('is about its one method', () => {
+    expect(answerMethods(highlights).methods).toEqual([method('Order', 'total:')]);
   });
 });

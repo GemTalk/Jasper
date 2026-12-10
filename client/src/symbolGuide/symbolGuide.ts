@@ -47,7 +47,8 @@ export type SampleClass =
   | 'outlined'
   | 'square'
   | 'step'
-  | 'busy-field';
+  | 'busy-field'
+  | 'assistant-highlight';
 
 export interface SymbolArea {
   /** Anchor on the page; also the argument of the `?` buttons. */
@@ -466,6 +467,27 @@ export const SYMBOLS = {
     meaning:
       'The match that opened it from GemStone Search, or each use of the variable the Explorer is filtered by.',
     sample: { text: 'balance', className: 'find-match' },
+  },
+  assistantHighlight: {
+    where: 'in a method',
+    color: 'jasper.assistantHighlight.background',
+    meaning:
+      'Code the Jasper Assistant pointed out, outlined on a tinted line with a bar at its left. Hover it for why; Next and Previous, above the method and in the title bar, step through them. Editing the method takes them away.',
+    sample: { text: 'items add: each', className: 'assistant-highlight' },
+  },
+  assistantHighlightedTab: {
+    where: 'on an editor tab',
+    glyph: '✦',
+    color: 'jasper.assistantHighlight.border',
+    meaning:
+      'The method has code the Jasper Assistant highlighted. The line above the method says what the highlights show.',
+  },
+  assistantNote: {
+    where: 'at the end of a line',
+    color: 'editorCodeLens.foreground',
+    meaning:
+      "The Jasper Assistant's note on the code highlighted in that line; hover the code for all of it.",
+    sample: { text: 'adds straight to the collection', className: 'italic' },
   },
   slashInTabTitle: {
     where: 'in a tab title',
@@ -917,6 +939,9 @@ export const SYMBOL_AREAS: readonly SymbolArea[] = [
     'flattenedLineBreak',
     'displayItInserted',
     'matchHighlight',
+    'assistantHighlight',
+    'assistantHighlightedTab',
+    'assistantNote',
     'slashInTabTitle',
     'dictionaryInHover',
   ]),

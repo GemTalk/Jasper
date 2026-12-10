@@ -54,9 +54,11 @@ const STYLE_WORDS: Record<SampleClass, string> = {
   square: 'small coloured square',
   step: 'yellow block',
   'busy-field': 'search box with a light band across it',
+  'assistant-highlight': 'yellow highlight on a tinted line',
 };
 
 export const COLOR_WORDS: Record<string, string> = {
+  'jasper.assistantHighlight.border': 'gold',
   'charts.blue': 'blue',
   'charts.green': 'green',
   'charts.red': 'red',
@@ -108,6 +110,7 @@ export const SAMPLE_CSS = `
   .outlined { outline: 1px solid var(--vscode-focusBorder); padding: 0 4px; }
   .square::before { content: ''; display: inline-block; width: 8px; height: 8px; background: var(--vscode-charts-blue); }
   .step { background: ${STEP_LINES_BACKGROUND}; padding: 0 4px; }
+  .assistant-highlight { background: var(--vscode-jasper-assistantHighlight-background); border: 1px solid var(--vscode-jasper-assistantHighlight-border); border-left-width: 3px; border-radius: 2px; padding: 0 4px; }
   .busy-field { display: inline-block; width: 9em; height: 1.4em; border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); background: ${SEARCH_BUSY_BACKGROUND}; }
 `;
 

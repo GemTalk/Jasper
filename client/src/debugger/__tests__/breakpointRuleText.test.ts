@@ -3,7 +3,6 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
 import { MarkdownString } from '../../__mocks__/vscode';
-import type * as vscode from 'vscode';
 import {
   appendRuleMarkdown,
   editorLabel,
@@ -18,7 +17,7 @@ const SIZE = { uri: 'gemstone://1/Globals/Array/instance/accessing/size', stepPo
 /** The Markdown `appendRuleMarkdown` writes for `rule`. */
 function markdownFor(rule: Parameters<typeof appendRuleMarkdown>[1]): string {
   const md = new MarkdownString();
-  appendRuleMarkdown(md as unknown as vscode.MarkdownString, rule);
+  appendRuleMarkdown(md, rule);
   return md.value;
 }
 

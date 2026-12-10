@@ -862,6 +862,38 @@
         ]
       }
     ],
+    "colors": [
+      {
+        "id": "jasper.assistantHighlight.background",
+        "description": "Background of code the Jasper Assistant highlighted in a method.",
+        "defaults": {
+          "dark": "#e5c07b4d",
+          "light": "#ffe94d99",
+          "highContrast": "#e5c07b4d",
+          "highContrastLight": "#ffe94d99"
+        }
+      },
+      {
+        "id": "jasper.assistantHighlight.border",
+        "description": "Outline of code the Jasper Assistant highlighted, the bar beside its lines, its marks in the scroll bar, and the tab of its method.",
+        "defaults": {
+          "dark": "#e5c07b",
+          "light": "#a68a00",
+          "highContrast": "#e5c07b",
+          "highContrastLight": "#a68a00"
+        }
+      },
+      {
+        "id": "jasper.assistantHighlight.lineBackground",
+        "description": "Background of the lines holding code the Jasper Assistant highlighted.",
+        "defaults": {
+          "dark": "#e5c07b14",
+          "light": "#fff5b333",
+          "highContrast": null,
+          "highContrastLight": null
+        }
+      }
+    ],
     "commands": [
       {
         "command": "gemstone.showSymbolGuide",
@@ -1677,6 +1709,24 @@
         "command": "gemstone.explorer.openSelectedMethodToSide",
         "title": "Keep Method Open (Pin)",
         "category": "GemStone"
+      },
+      {
+        "command": "gemstone.assistantHighlights.previous",
+        "title": "Previous Assistant Highlight",
+        "category": "GemStone",
+        "icon": "$(arrow-up)"
+      },
+      {
+        "command": "gemstone.assistantHighlights.next",
+        "title": "Next Assistant Highlight",
+        "category": "GemStone",
+        "icon": "$(arrow-down)"
+      },
+      {
+        "command": "gemstone.assistantHighlights.clear",
+        "title": "Clear Assistant Highlights",
+        "category": "GemStone",
+        "icon": "$(clear-all)"
       },
       {
         "command": "gemstone.explorer.openMethodToSide",
@@ -2507,6 +2557,18 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "gemstone.assistantHighlights.previous",
+          "when": "jasper.assistantHighlightsInEditor"
+        },
+        {
+          "command": "gemstone.assistantHighlights.next",
+          "when": "jasper.assistantHighlightsInEditor"
+        },
+        {
+          "command": "gemstone.assistantHighlights.clear",
+          "when": "jasper.assistantHighlightsInEditor"
+        },
         {
           "command": "gemstone.showSymbolGuide.explorer",
           "when": "false"
@@ -3914,6 +3976,21 @@
         }
       ],
       "editor/title": [
+        {
+          "command": "gemstone.assistantHighlights.previous",
+          "when": "jasper.assistantHighlightsInEditor",
+          "group": "navigation@1"
+        },
+        {
+          "command": "gemstone.assistantHighlights.next",
+          "when": "jasper.assistantHighlightsInEditor",
+          "group": "navigation@2"
+        },
+        {
+          "command": "gemstone.assistantHighlights.clear",
+          "when": "jasper.assistantHighlightsInEditor",
+          "group": "navigation@3"
+        },
         {
           "command": "jasper.applyProposedChange",
           "when": "resourceScheme == jasper-proposal && resourcePath =~ /\\/proposed\\//",

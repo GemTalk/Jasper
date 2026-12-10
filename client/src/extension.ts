@@ -210,6 +210,8 @@ import { methodHistoryLines, readMethodHistory } from './methodHistory/readMetho
 import { gemConfiguration, stoneConfiguration } from './configuration/queries/configurationReport';
 import { ChartPanels } from './assistant/chartPanel';
 import { ProposalPanels, proposalSessionGone } from './assistant/proposalPanel';
+import { CodeHighlights } from './assistant/codeHighlights';
+import { linesLabel } from './assistant/highlightPlaces';
 import { proposalApplyDeps, rereadWhenFree } from './assistant/proposalApply';
 import { rereadProposal } from './assistant/queries/proposalSources';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
@@ -3961,6 +3963,41 @@ export function activate(context: vscode.ExtensionContext) {
       openRow: (row) => omniSearch.openAnswerRow(row),
     });
     proposals.register(context);
+    const codeHighlights = new CodeHighlights();
+    const stepHighlights = (forward: boolean) => () => {
+      const editor = vscode.window.activeTextEditor;
+      if (editor) codeHighlights.step(editor, forward);
+    };
+    context.subscriptions.push(
+      codeHighlights,
+      vscode.languages.registerCodeLensProvider({ scheme: 'gemstone' }, codeHighlights),
+      vscode.window.registerFileDecorationProvider(codeHighlights),
+      vscode.commands.registerCommand('gemstone.assistantHighlights.next', stepHighlights(true)),
+      vscode.commands.registerCommand(
+        'gemstone.assistantHighlights.previous',
+        stepHighlights(false),
+      ),
+      vscode.commands.registerCommand('gemstone.assistantHighlights.clear', () => {
+        const editor = vscode.window.activeTextEditor;
+        if (editor) codeHighlights.clear(editor);
+      }),
+    );
+    const showHighlights = async (data: Extract<AnswerData, { kind: 'highlights' }>) => {
+      const session = sessionManager.getSelectedSession();
+      if (!session) throw new Error('Log in to GemStone to see the highlighted method.');
+      const { method } = data;
+      codeHighlights.show(
+        {
+          sessionId: session.id,
+          className: method.className,
+          isMeta: method.isMeta,
+          selector: method.selector,
+        },
+        data.title,
+        data.highlights,
+      );
+      await omniSearch.openAnswerRow({ cells: [], opens: { kind: 'method', method } });
+    };
     proposalPanels = proposals;
     const openMethodHistoryPanel = async (
       className: string,
@@ -4026,6 +4063,9 @@ export function activate(context: vscode.ExtensionContext) {
         }
         if (format === 'configPanel' && panel?.kind === 'configuration') {
           return await openConfigurationPanel(panel.filter);
+        }
+        if (format === 'highlights' && data.kind === 'highlights') {
+          return await showHighlights(data);
         }
         if (format === 'changes' && data.kind === 'changes') {
           return proposals.show(
@@ -4156,6 +4196,23 @@ export function activate(context: vscode.ExtensionContext) {
           proposals.show(proposal, sessionId);
           return `Showing ${what} ${inTab}. Nothing has been compiled.`;
         }, `Will show ${what} ${inTab}, ${whenAnswered}. Nothing has been compiled.`);
+      },
+      showCodeHighlights: async (title, method, source, highlights) => {
+        const data: AnswerData = { kind: 'highlights', title, method, source, highlights };
+        answers.remember(data, heldDisplay.question);
+        const places = highlights.reduce((n, h) => n + h.lines.length, 0);
+        const name = `${method.className}${method.isMeta ? ' class' : ''}>>${method.selector}`;
+        const what = `${places} ${places === 1 ? 'place' : 'places'} in ${name}, in its editor`;
+        const listed = highlights
+          .map((h) => {
+            const kind = h.problem ? ' (problem)' : '';
+            return `- ${h.lines.map(linesLabel).join(', ')}${kind}${h.note ? `: ${h.note}` : ''}`;
+          })
+          .join('\n');
+        return await heldDisplay.show(async () => {
+          await showHighlights(data);
+          return `Highlighting ${what}:\n${listed}`;
+        }, `Will highlight ${what}, ${whenAnswered}:\n${listed}`);
       },
       showCallGraph: async (title, subtitle, graph) => {
         const data: AnswerData = { kind: 'callGraph', title, subtitle, ...graph };
