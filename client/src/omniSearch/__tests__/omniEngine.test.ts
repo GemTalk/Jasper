@@ -1373,7 +1373,7 @@ describe('refreshing while GemStone Search shows its Settings tab', () => {
   /** A stone-backed class list that counts its reloads and answers what its pool holds now, beside a
    *  Settings list that never touches the stone. */
   function setup() {
-    const counts = { reloads: 0, regexProbes: 0, classIndexDrops: 0 };
+    const counts = { reloads: 0, regexProbes: 0 };
     let pool = [classResult('Foo')];
     let reprime: () => void | Promise<void> = () => void counts.reloads++;
     const classes: OmniProvider = {
@@ -1401,7 +1401,6 @@ describe('refreshing while GemStone Search shows its Settings tab', () => {
       regexAvailable: () => true,
       regexSearch: vi.fn(() => ({ outcome: new Promise<never>(() => {}), cancel: vi.fn() })),
       refreshRegexAvailable: () => void counts.regexProbes++,
-      dropClassIndex: () => void counts.classIndexDrops++,
     });
     const reprimeWith = (f: () => void | Promise<void>) => (reprime = f);
     const poolBecomes = (next: OmniResult[]) => (pool = next);
@@ -1416,7 +1415,7 @@ describe('refreshing while GemStone Search shows its Settings tab', () => {
     return t;
   }
 
-  it('loads no stone list and drops no class index on ⟳, and still redraws the settings', async () => {
+  it('loads no stone list on ⟳, and still redraws the settings', async () => {
     const { engine, counts, onError } = setup();
     await engine.prime();
     await engine.setScope('settings');
@@ -1424,7 +1423,6 @@ describe('refreshing while GemStone Search shows its Settings tab', () => {
     const refreshed = await engine.refresh(onError);
 
     expect(counts.reloads).toBe(0);
-    expect(counts.classIndexDrops).toBe(0);
     expect(refreshed!.rows.map((r) => r.label)).toEqual(['gemstone.omniSearch.ui']);
   });
 
@@ -1451,7 +1449,7 @@ describe('refreshing while GemStone Search shows its Settings tab', () => {
     expect(counts.regexProbes).toBe(probesBefore + 2);
   });
 
-  it('loads the stone lists, and drops the class index, once, when the user moves to a tab that searches them', async () => {
+  it('loads the stone lists once when the user moves to a tab that searches them', async () => {
     const { engine, counts } = await onSettingsAfterRefresh();
     await engine.search('gem');
 
@@ -1459,7 +1457,6 @@ describe('refreshing while GemStone Search shows its Settings tab', () => {
     await engine.search('Fo');
 
     expect(counts.reloads).toBe(1);
-    expect(counts.classIndexDrops).toBe(1);
   });
 
   it('says a load is owed while it waits, so a host can show it is busy', async () => {
@@ -1479,7 +1476,6 @@ describe('refreshing while GemStone Search shows its Settings tab', () => {
     await engine.refresh(onError);
 
     expect(counts.reloads).toBe(1);
-    expect(counts.classIndexDrops).toBe(1);
   });
 
   it('loads nothing when the engine is built already on the Settings tab, until another tab needs it', async () => {

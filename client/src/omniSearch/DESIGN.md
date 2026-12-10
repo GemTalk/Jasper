@@ -78,7 +78,7 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
      | A class removed (Explorer → Remove Class) | `notifyClassRemoved` → `applyChange`, fired **once per class** because the delete takes the subtree | re-fetch per name; the lookup comes back empty and the entry drops |
      | Dictionary add / remove / rename | `onSymbolListChanged` → `notifySessionSynced` | full `resync` |
      | Commit / abort / file-in | `notifySessionSynced` | full `resync`, deferred while hidden or on the Settings tab |
-     | The user presses ⟳ / runs `gemstone.search.refresh` | `refresh` | the session's cached `ClassOrganizer` is dropped first, then a full reload + the references list; deferred while the docked panel is collapsed, and on the Settings tab. An open, visible host's engine drops the organizer; the command drops it only when no host took the refresh on |
+     | The user presses ⟳ / runs `gemstone.search.refresh` | `refresh` | the session's cached `ClassOrganizer` is dropped first, then a full reload + the references list; the reload (not the drop) is deferred while the docked panel is collapsed, and on the Settings tab |
 
      Everything else — a global created by evaluating code, a class or method compiled by a workspace
      doit, a class removed by another session — announces nothing this panel can listen for, so short of
@@ -94,8 +94,9 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
      but running the command while the docked panel is COLLAPSED is: its view is disposed, so the reload
      would pay three image-wide executes to post results to nobody. That request is remembered
      (`refreshPending`) and paid on the next reveal, so the panel you come back to is the fresh one you
-     asked for. On the **Settings** tab, `prime`, `refresh` and `resync` load no corpus and drop no
-     `ClassOrganizer`; they only note the load as owed. Settings reads nothing from the stone but regex
+     asked for. On the **Settings** tab, `prime`, `refresh` and `resync` load no corpus; they only
+     note the load as owed. ⟳ still drops the `ClassOrganizer` at once, since Senders, Class Hierarchy
+     and the refactorings read it too. Settings reads nothing from the stone but regex
      support (still re-checked, so `.*` is right), so nobody should wait for those image-wide executes
      while looking at it. The next search on another tab pays the owed load first, with the panel
      showing busy, and a search typed meanwhile waits for it

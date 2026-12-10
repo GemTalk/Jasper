@@ -229,22 +229,20 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
    *  It clears any pending hidden sync, since a full reload is strictly more than that sync owed. And it
    *  calls the engine's `refresh` rather than its `resync`, which is what makes it re-fetch an open
    *  references list instead of leaving it stale (see the engine). */
-  async refresh(): Promise<boolean> {
-    // Answers whether this panel took the refresh on, so the command need not drop the class index.
+  async refresh(): Promise<void> {
     // Never instantiated: there is nothing on screen to refresh, and building an engine here would pay
     // three image-wide GCI executes for a panel the user has not opened (the `gemstone.search.refresh`
     // command reaches both hosts, so this fires even when the Spotter is the chosen UI).
-    if (!this.view) return false;
+    if (!this.view) return;
     // Collapsed: the view is disposed, so the reload would pay those same three executes to post its
     // results to a webview nobody is looking at — the cost every other catch-up path in this file gates
     // on `visible` to avoid. The request is not dropped, though: note it and pay on the next reveal, so
     // the panel the user comes back to is the fresh one they asked for.
     if (!this.view.visible) {
       this.refreshPending = true;
-      return false;
+      return;
     }
     await this.reload();
-    return true;
   }
 
   /** The reload itself, with no visibility gate. Reached from `refresh()` once the panel is known to be
@@ -252,6 +250,7 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
    *  which is proof enough on its own that someone is looking. */
   private async reload(): Promise<void> {
     if (!(await this.ensureEngine())) return;
+    this.deps?.dropClassIndex?.();
     this.syncPending = false;
     this.refreshPending = false;
     this.post({ command: 'busy', on: true });
