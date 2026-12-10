@@ -47,6 +47,7 @@ import { dictionaryNameLookup } from '../refactoring/dictionaryLabel';
 import { showUndoPlanPanel } from './undoPlanPanel';
 import { GroupUndoEntry, RefactoringUndoEntry, UndoEntry } from './undoTypes';
 import { commitStateNote } from '../autoCommit/autoCommitState';
+import { runWithAutoCommitDeferred } from '../autoCommit/autoCommitRunner';
 import { reverseMethodEdit } from './reverseMethodEdit';
 import { reverseClassEdit } from './reverseClassEdit';
 import { reverseClassComment } from './reverseClassComment';
@@ -181,11 +182,34 @@ async function reverseRecorded(
  * back only partly has said so too, so the group does not then claim the whole was undone.
  */
 async function reverseGroup(session: ActiveSession, group: GroupUndoEntry): Promise<boolean> {
+  // Committed once, at the end, as Apply was: part by part, a reshaped class could be committed
+  // with its methods taken back while the class itself was not.
+  const done = await runWithAutoCommitDeferred(session, 'undo', () =>
+    reverseGroupParts(session, group),
+  );
+  // Said after the commit, which it reports on.
+  if (done === 'whole') {
+    void vscode.window.showInformationMessage(
+      `Undid ${group.label}. ` +
+        commitStateNote(session.id, 'Compiled but NOT committed — commit when ready.'),
+    );
+  }
+  return done !== false;
+}
+
+/** Whether the parts were all taken back: wholly, partly (that part said so), or not at all. */
+async function reverseGroupParts(
+  session: ActiveSession,
+  group: GroupUndoEntry,
+): Promise<'whole' | 'partial' | false> {
   let partial = false;
   while (group.entries.length > 0) {
     const part = group.entries[group.entries.length - 1];
     if (part.kind === 'group' || part.kind === 'refactoring') {
       logInfo(`[undo] #${group.id} holds a ${part.kind}, which a group cannot reverse`);
+      void vscode.window.showWarningMessage(
+        `${group.label} cannot be undone: it holds a ${part.kind === 'group' ? 'group of changes' : 'refactoring'}, which Undo cannot take back as part of it.`,
+      );
       return false;
     }
     const spent = await reverseRecorded(session, part, true);
@@ -193,12 +217,7 @@ async function reverseGroup(session: ActiveSession, group: GroupUndoEntry): Prom
     if (spent === 'partial') partial = true;
     spendLastPart(group);
   }
-  if (partial) return true;
-  void vscode.window.showInformationMessage(
-    `Undid ${group.label}. ` +
-      commitStateNote(session.id, 'Compiled but NOT committed — commit when ready.'),
-  );
-  return true;
+  return partial ? 'partial' : 'whole';
 }
 
 /**

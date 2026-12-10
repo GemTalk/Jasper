@@ -8,6 +8,10 @@ import {
   peekUndoEntry,
   popUndoEntry,
   pushUndoEntry,
+  claimSave,
+  collectClaimedSave,
+  collectInto,
+  isCollecting,
   recordAsOne,
   resetUndoStacks,
   undoStackDepth,
@@ -55,10 +59,12 @@ describe('the undo stack', () => {
   it('makes what one action recorded one entry, leaving what came before it alone', async () => {
     pushUndoEntry(methodEdit(1, 'before'));
 
-    const { entry } = await recordAsOne(1, 'Apply "Add tax"', async () => {
-      pushUndoEntry(methodEdit(1, 'first save'));
-      pushUndoEntry(methodEdit(1, 'second save'));
-    });
+    const { entry } = await recordAsOne(1, 'Apply "Add tax"', async (c) =>
+      collectInto(c, () => {
+        pushUndoEntry(methodEdit(1, 'first save'));
+        pushUndoEntry(methodEdit(1, 'second save'));
+      }),
+    );
 
     expect(undoStackDepth(1)).toBe(2);
     expect(peekUndoEntry(1)).toBe(entry);
@@ -68,19 +74,105 @@ describe('the undo stack', () => {
     ]);
   });
 
-  it('leaves one recorded entry as it is, and makes nothing of none', async () => {
-    const one = await recordAsOne(1, 'Apply', async () => {
-      pushUndoEntry(methodEdit(1, 'only save'));
+  it("keeps an edit the user makes while the action runs out of the action's entry", async () => {
+    const { entry } = await recordAsOne(1, 'Apply', async (c) => {
+      collectInto(c, () => pushUndoEntry(methodEdit(1, "Apply's save")));
+      await Promise.resolve();
+      pushUndoEntry(methodEdit(1, "the user's save"));
+      collectInto(c, () => pushUndoEntry(methodEdit(1, "Apply's next save")));
     });
+
+    expect(entry?.kind === 'group' && entry.entries.map((e) => e.label)).toEqual([
+      "Apply's save",
+      "Apply's next save",
+    ]);
+    expect(popUndoEntry(1)).toBe(entry);
+    expect(peekUndoEntry(1)?.label).toBe("the user's save");
+  });
+
+  it('forgets what a running action recorded before an abort, and keeps what it records after', async () => {
+    const released: Array<[string[], UndoReleaseReason]> = [];
+    onUndoEntriesReleased((_id, gone, reason) => released.push([gone.map((e) => e.label), reason]));
+
+    const { entry } = await recordAsOne(1, 'Apply', async (c) => {
+      collectInto(c, () => {
+        pushUndoEntry(methodEdit(1, 'before the abort'));
+        pushUndoEntry(methodEdit(1, 'also before'));
+      });
+      clearUndoStack(1);
+      collectInto(c, () => pushUndoEntry(methodEdit(1, 'after the abort')));
+    });
+
+    expect(entry?.label).toBe('after the abort');
+    expect(undoStackDepth(1)).toBe(1);
+    expect(released).toContainEqual([['before the abort', 'also before'], 'cleared']);
+  });
+
+  it('keeps what an action did undoable when it throws part-way', async () => {
+    const run = recordAsOne(1, 'Apply', async (c) => {
+      collectInto(c, () => {
+        pushUndoEntry(methodEdit(1, 'first save'));
+        pushUndoEntry(methodEdit(1, 'second save'));
+      });
+      throw new Error('session logged out');
+    });
+
+    await expect(run).rejects.toThrow('session logged out');
+    const left = peekUndoEntry(1);
+    expect(left?.kind === 'group' && left.entries.length).toBe(2);
+  });
+
+  it('refuses a step that does not finish before it returns, and collects nothing after it', async () => {
+    const collector = { sessionId: 1, entries: [] };
+
+    const run = () => collectInto(collector, async () => {});
+    pushUndoEntry(methodEdit(1, 'later save'));
+
+    expect(run).toThrow('collectInto takes a synchronous step');
+    expect([collector.entries.length, isCollecting(), peekUndoEntry(1)?.label]).toEqual([
+      0,
+      false,
+      'later save',
+    ]);
+  });
+
+  it('collects a claimed save only once, and not after the claim is let go', () => {
+    const collector = { sessionId: 1, entries: [] as UndoEntry[] };
+    const save = (label: string) => () => pushUndoEntry(methodEdit(1, label));
+    claimSave('doc', 'text', collector);
+    const release = claimSave('other', 'text', collector);
+
+    collectClaimedSave('doc', 'text', save('claimed'));
+    collectClaimedSave('doc', 'text', save('same text again'));
+    release();
+    collectClaimedSave('other', 'text', save('after release'));
+
+    expect(collector.entries.map((e) => e.label)).toEqual(['claimed']);
+    expect(undoStackDepth(1)).toBe(2);
+  });
+
+  it('says a step is being collected only while it runs', () => {
+    const during = collectInto({ sessionId: 1, entries: [] }, () => isCollecting());
+    expect([during, isCollecting()]).toEqual([true, false]);
+  });
+
+  it('leaves one recorded entry as it is, and makes nothing of none', async () => {
+    const one = await recordAsOne(1, 'Apply', async (c) =>
+      collectInto(c, () => {
+        pushUndoEntry(methodEdit(1, 'only save'));
+      }),
+    );
     const none = await recordAsOne(1, 'Apply', async () => {});
 
     expect([one.entry?.label, none.entry, undoStackDepth(1)]).toEqual(['only save', undefined, 1]);
   });
 
   it('keeps every entry of an action that records more than the stack holds', async () => {
-    const { entry } = await recordAsOne(1, 'Apply', async () => {
-      for (let i = 0; i < MAX_UNDO_DEPTH + 5; i += 1) pushUndoEntry(methodEdit(1, `save ${i}`));
-    });
+    const { entry } = await recordAsOne(1, 'Apply', async (c) =>
+      collectInto(c, () => {
+        for (let i = 0; i < MAX_UNDO_DEPTH + 5; i += 1) pushUndoEntry(methodEdit(1, `save ${i}`));
+      }),
+    );
 
     expect(entry?.kind === 'group' && entry.entries.length).toBe(MAX_UNDO_DEPTH + 5);
     expect(undoStackDepth(1)).toBe(1);

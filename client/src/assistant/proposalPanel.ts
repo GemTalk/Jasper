@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as crypto from 'crypto';
 import { readPreviewPanelScript } from '../webviewAssets';
 import type { TableRow } from './answerFormats';
-import { notifyUndoable, notifyUndoableFailure, withUndoNoticesHeld } from '../undo/undoableToast';
+import { notifyUndoable, notifyUndoableFailure } from '../undo/undoableToast';
 import type { UndoEntry } from '../undo/undoTypes';
 import { renderPreviewCard, renderPreviewPage } from '../refactoring/renameInstVarPanelHtml';
 import {
@@ -24,22 +24,42 @@ const panelJs = readPreviewPanelScript('renameInstVarPanelView.js', 'refactoring
 /** The scheme of a proposed change's two sides in the diff editor. */
 export const PROPOSAL_SCHEME = 'jasper-proposal';
 
+/** Why a proposal cannot be applied once the session it was read from has logged out. */
+export function proposalSessionGone(sessionId: number): string {
+  return (
+    `Session ${sessionId}, which these changes were read from, has logged out. ` +
+    'Ask the assistant to propose them again.'
+  );
+}
+
 /** Applies a change from its diff editor's title bar. */
 export const APPLY_PROPOSED_CHANGE_COMMAND = 'jasper.applyProposedChange';
 
 export interface ProposalPanelDeps {
-  /** How to read and apply changes on the selected session; throws when none is logged in. */
-  applyDeps(p: Proposal): ApplyDeps;
-  /** The proposal again, each change against the stone's source now. */
-  reread(p: Proposal): Promise<Proposal>;
+  /** Runs `apply` in session `sessionId` with the deps to read and apply `p`'s changes there,
+   *  and makes the undo entries its changes record one, labelled `label`. Throws when that
+   *  session has logged out. */
+  applyAsOne<T>(
+    sessionId: number,
+    p: Proposal,
+    label: string,
+    apply: (deps: ApplyDeps) => Promise<T>,
+  ): Promise<{ result: T; undo?: UndoEntry }>;
+  /** The proposal again, each change against session `sessionId`'s source now. */
+  reread(sessionId: number, p: Proposal): Promise<Proposal>;
+  /** Session `sessionId` as the user knows it; undefined once it has logged out. */
+  sessionName(sessionId: number): string | undefined;
   /** Opens a method or class as the answer's tables do. */
   openRow(row: TableRow): Promise<void>;
-  /** Runs `apply` and makes the undo entries it records one, labelled `label`: answers it. */
-  recordAsOne<T>(label: string, apply: () => Promise<T>): Promise<{ result: T; undo?: UndoEntry }>;
 }
 
 interface OpenProposal {
   proposal: Proposal;
+  /** The session the proposal was read from: Apply and every reread go to it, never to
+   *  whichever session is selected by then. */
+  sessionId: number;
+  /** Set while Apply runs, from the tab or a diff editor, so a second one waits its turn. */
+  applying?: boolean;
   panel?: vscode.WebviewPanel;
   /** What each applied change did, by index, so its tab can still show it. */
   applied: Map<number, AppliedChange>;
@@ -74,22 +94,26 @@ export class ProposalPanels implements vscode.FileSystemProvider {
     );
   }
 
-  /** Show `proposal` in its tab, a tab already open under its title showing it instead. Shown
-   *  again after some of it was applied, the tab still shows what those changes did. */
-  show(proposal: Proposal): void {
+  /** Show `proposal`, read from session `sessionId`, in its tab, a tab already open under its
+   *  title showing it instead. Shown again after some of it was applied, the tab still shows
+   *  what those changes did. */
+  show(proposal: Proposal, sessionId: number): void {
     const entry: OpenProposal = this.open.get(proposal.title) ?? {
       proposal,
+      sessionId,
       applied: new Map(),
       unticked: new Set(),
     };
     // The tab's message handler holds this entry, so a different proposal under the same title
     // replaces its contents rather than the entry.
-    const revised = proposalKey(entry.proposal) !== proposalKey(proposal);
+    const revised =
+      proposalKey(entry.proposal) !== proposalKey(proposal) || entry.sessionId !== sessionId;
     if (revised) {
       entry.applied = new Map();
       entry.unticked = new Set();
     }
     entry.proposal = proposal;
+    entry.sessionId = sessionId;
     if (revised) this.redrawDiffs(proposal);
     entry.applied = stillApplied(proposal, entry.applied);
     this.open.set(proposal.title, entry);
@@ -114,13 +138,22 @@ export class ProposalPanels implements vscode.FileSystemProvider {
 
   private draw(entry: OpenProposal): void {
     if (entry.panel)
-      entry.panel.webview.html = proposalHtml(entry.proposal, entry.applied, entry.unticked);
+      entry.panel.webview.html = proposalHtml(
+        entry.proposal,
+        entry.applied,
+        entry.unticked,
+        this.deps.sessionName(entry.sessionId),
+      );
   }
 
-  /** Read every open tab's changes again from the stone, as after an abort, and redraw it. */
-  async refresh(): Promise<void> {
+  /** Read the open tabs' changes again from their sessions, as after an abort or an undo, and
+   *  redraw them: only those read from `sessionId` when given. A tab whose session has logged
+   *  out is left as it is; its Apply says why it cannot run. */
+  async refresh(sessionId?: number): Promise<void> {
     for (const entry of this.open.values()) {
       if (!entry.panel) continue;
+      if (sessionId !== undefined && entry.sessionId !== sessionId) continue;
+      if (this.deps.sessionName(entry.sessionId) === undefined) continue;
       if (await this.reread(entry)) this.draw(entry);
     }
   }
@@ -128,7 +161,7 @@ export class ProposalPanels implements vscode.FileSystemProvider {
   /** Read `entry`'s changes again; false, having said why, when the stone could not answer. */
   private async reread(entry: OpenProposal): Promise<boolean> {
     try {
-      entry.proposal = await this.deps.reread(entry.proposal);
+      entry.proposal = await this.deps.reread(entry.sessionId, entry.proposal);
       entry.applied = stillApplied(entry.proposal, entry.applied);
       return true;
     } catch (e: unknown) {
@@ -196,32 +229,46 @@ export class ProposalPanels implements vscode.FileSystemProvider {
    *  saves' own notices held back. VS Code shows three notices at a time, so one per save
    *  would bury the summary under the bell. */
   private async applyAll(entry: OpenProposal, ids: number[]): Promise<void> {
+    if (entry.applying) {
+      void vscode.window.showInformationMessage(
+        `"${entry.proposal.title}" is still being applied. Try again once it has finished.`,
+      );
+      return;
+    }
     // The proposal as Apply found it: an abort or an undo while it runs rereads the tab's.
-    const proposal = entry.proposal;
+    const { proposal, sessionId } = entry;
+    if (this.deps.sessionName(sessionId) === undefined) {
+      this.draw(entry);
+      throw new Error(proposalSessionGone(sessionId));
+    }
     const texts = this.edited(entry);
+    entry.applying = true;
     let run;
     try {
-      run = await this.deps.recordAsOne(`Apply "${proposal.title}"`, () =>
-        withUndoNoticesHeld(() =>
-          applyChanges(proposal, ids, this.deps.applyDeps(proposal), texts),
-        ),
+      run = await this.deps.applyAsOne(sessionId, proposal, `Apply "${proposal.title}"`, (deps) =>
+        applyChanges(proposal, ids, deps, texts),
       );
     } catch (e: unknown) {
       // The page disabled Apply on the click; drawn again, it can be pressed once the cause
-      // (no session, say) is put right.
+      // (its session logged out, say) is put right.
       this.draw(entry);
       throw e;
+    } finally {
+      entry.applying = false;
     }
-    await this.after(entry, proposal, run.result, texts, run.undo);
+    await this.after(entry, proposal, sessionId, run.result, texts, run.undo);
   }
 
-  /** The proposed side of each change the user edited in its diff editor, unsaved edits too. */
+  /** The proposed side of each change the user edited in its diff editor: unsaved edits in an
+   *  open one, and saved edits in one since closed, which its diff still shows. */
   private edited(entry: OpenProposal): Map<number, string> {
     const texts = new Map<number, string>();
     entry.proposal.changes.forEach((c, i) => {
-      const uri = this.uriOf(entry.proposal, i, 'proposed');
-      const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
-      if (open && open.getText() !== changeNewSource(c)) texts.set(i, open.getText());
+      const uri = this.uriOf(entry.proposal, i, 'proposed').toString();
+      const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri);
+      const saved = this.docs.get(uri);
+      const text = open ? open.getText() : saved && new TextDecoder().decode(saved);
+      if (text !== undefined && text !== changeNewSource(c)) texts.set(i, text);
     });
     return texts;
   }
@@ -231,6 +278,7 @@ export class ProposalPanels implements vscode.FileSystemProvider {
   private async after(
     entry: OpenProposal,
     proposal: Proposal,
+    sessionId: number,
     outcome: ApplyOutcome,
     texts: ReadonlyMap<number, string>,
     undo: UndoEntry | undefined,
@@ -238,7 +286,11 @@ export class ProposalPanels implements vscode.FileSystemProvider {
     const text = outcomeText(outcome);
     if (outcome.failed) notifyUndoableFailure(text, undo);
     else notifyUndoable(text, undo);
-    for (const c of outcome.applied) {
+    // `applied` is by index into the proposal Apply started with: one revised under the same
+    // title while it ran has other changes at those indexes.
+    const same =
+      entry.sessionId === sessionId && proposalKey(entry.proposal) === proposalKey(proposal);
+    for (const c of same ? outcome.applied : []) {
       const i = proposal.changes.indexOf(c);
       entry.applied.set(i, { before: c.oldSource, after: texts.get(i) ?? changeNewSource(c) });
     }
@@ -278,7 +330,16 @@ export class ProposalPanels implements vscode.FileSystemProvider {
       void vscode.window.showErrorMessage('This is not a change the Jasper Assistant proposed.');
       return;
     }
-    await this.applyAll(found.entry, [found.at]);
+    const { entry, at } = found;
+    const c = entry.proposal.changes[at];
+    // The tab offers no Apply for a change the stone has as it would be; this diff must not either.
+    if ((this.edited(entry).get(at) ?? changeNewSource(c)) === c.oldSource) {
+      void vscode.window.showInformationMessage(
+        `${changeName(c)} is already in the stone as shown.`,
+      );
+      return;
+    }
+    await this.applyAll(entry, [at]);
   }
 
   private uriOf(p: Proposal, at: number, side: 'current' | 'proposed'): vscode.Uri {
@@ -337,6 +398,7 @@ export function proposalHtml(
   p: Proposal,
   applied: ReadonlyMap<number, AppliedChange> = new Map(),
   unticked: ReadonlySet<number> = new Set(),
+  sessionName?: string,
 ): string {
   const cards = proposalCards(p, applied).map((c) =>
     unticked.has(Number(c.id)) ? { ...c, unticked: true } : c,
@@ -344,7 +406,9 @@ export function proposalHtml(
   return renderPreviewPage({
     pageTitle: p.title,
     headingHtml:
-      escapeHtml(p.title) + (p.reason ? `<div class="reason">${escapeHtml(p.reason)}</div>` : ''),
+      escapeHtml(p.title) +
+      (p.reason ? `<div class="reason">${escapeHtml(p.reason)}</div>` : '') +
+      `<div class="reason">${sessionName ? `From ${escapeHtml(sessionName)}` : 'Its session has logged out'}</div>`,
     cardsHtml: cards.map(renderPreviewCard).join('\n'),
     count: cards.filter((c) => !c.done).length,
     tickAll: cards.filter((c) => !c.done && !c.required).length > 1,

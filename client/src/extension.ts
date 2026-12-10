@@ -207,8 +207,8 @@ import {
 import { methodHistoryLines, readMethodHistory } from './methodHistory/readMethodHistory';
 import { gemConfiguration, stoneConfiguration } from './configuration/queries/configurationReport';
 import { ChartPanels } from './assistant/chartPanel';
-import { ProposalPanels } from './assistant/proposalPanel';
-import { proposalApplyDeps } from './assistant/proposalApply';
+import { ProposalPanels, proposalSessionGone } from './assistant/proposalPanel';
+import { proposalApplyDeps, rereadWhenFree } from './assistant/proposalApply';
 import { rereadProposal } from './assistant/queries/proposalSources';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
 import { openScratchNotebook } from './scratchNotebook';
@@ -2199,7 +2199,7 @@ export function activate(context: vscode.ExtensionContext) {
     dropCachedClassOrganizer(session);
     omniSearch?.notifySessionSynced(session.id);
     explorer.onSessionAborted(session.id);
-    void proposalPanels?.refresh();
+    void proposalPanels?.refresh(session.id);
     // The view moved underneath every recorded undo, so each entry now describes a
     // "before" state that never existed in the transaction the session is now in.
     // Offering them would put back source this view never had.
@@ -3915,25 +3915,30 @@ export function activate(context: vscode.ExtensionContext) {
         ),
       editPrompt: (prompt) => AssistantPanel.draft(assistantDeps(), prompt),
     });
-    const selectedSession = () => {
-      const session = sessionManager.getSelectedSession();
-      if (!session) throw new Error('Log in to GemStone to apply the changes.');
+    // A proposal's changes were read from one session, and are applied to that one alone.
+    const proposalSession = (sessionId: number) => {
+      const session = sessionManager.getSession(sessionId);
+      if (!session) throw new Error(proposalSessionGone(sessionId));
       return session;
     };
     const proposals = new ProposalPanels({
-      applyDeps: (p) => proposalApplyDeps(selectedSession(), p),
-      reread: async (p) => rereadProposal(queries.defaultQueryExecutorUsing(selectedSession()), p),
-      openRow: (row) => omniSearch.openAnswerRow(row),
       // One undo entry, and one auto-commit at the end: committed save by save, a reshaped
       // class would be committed before the methods copied onto its new version.
-      recordAsOne: async (label, apply) => {
-        const session = sessionManager.getSelectedSession();
-        if (!session) return { result: await apply() };
-        const { result, entry } = await recordAsOne(session.id, label, () =>
-          runWithAutoCommitDeferred(session, 'apply', apply),
+      applyAsOne: async (sessionId, p, label, apply) => {
+        const session = proposalSession(sessionId);
+        const { result, entry } = await recordAsOne(session.id, label, (collector) =>
+          runWithAutoCommitDeferred(session, 'apply', () =>
+            apply(proposalApplyDeps(session, collector, p)),
+          ),
         );
         return { result, undo: entry };
       },
+      reread: async (sessionId, p) => await rereadWhenFree(proposalSession(sessionId), p),
+      sessionName: (sessionId) => {
+        const session = sessionManager.getSession(sessionId);
+        return session && describeSession(session);
+      },
+      openRow: (row) => omniSearch.openAnswerRow(row),
     });
     proposals.register(context);
     proposalPanels = proposals;
@@ -4004,7 +4009,11 @@ export function activate(context: vscode.ExtensionContext) {
         }
         if (format === 'changes' && data.kind === 'changes') {
           return proposals.show(
-            rereadProposal(queries.defaultQueryExecutorUsing(selectedSession()), data),
+            rereadProposal(
+              queries.defaultQueryExecutorUsing(proposalSession(data.sessionId)),
+              data,
+            ),
+            data.sessionId,
           );
         }
         const chart = answerChart(data, format);
@@ -4117,14 +4126,14 @@ export function activate(context: vscode.ExtensionContext) {
           return `Showing ${what} ${inTab}.`;
         }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
       },
-      showProposal: async (proposal) => {
-        const data: AnswerData = { kind: 'changes', ...proposal };
+      showProposal: async (proposal, sessionId) => {
+        const data: AnswerData = { kind: 'changes', sessionId, ...proposal };
         answers.remember(data, heldDisplay.question);
         const n = proposal.changes.length;
         const what = `${n} proposed ${n === 1 ? 'change' : 'changes'}`;
         const inTab = `in an editor tab titled "${proposal.title}", for the user to review and apply`;
         return await heldDisplay.show(async () => {
-          proposals.show(proposal);
+          proposals.show(proposal, sessionId);
           return `Showing ${what} ${inTab}. Nothing has been compiled.`;
         }, `Will show ${what} ${inTab}, ${whenAnswered}. Nothing has been compiled.`);
       },

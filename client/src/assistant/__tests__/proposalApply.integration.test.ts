@@ -12,12 +12,11 @@ import { testActiveSession } from '../../__tests__/testActiveSession';
 import { GciLibrary } from '../../gciLibrary';
 import * as q from '../../browserQueries';
 import type { ActiveSession, SessionManager } from '../../sessionManager';
-import { GemStoneFileSystemProvider } from '../../gemstoneFileSystemProvider';
+import { GemStoneFileSystemProvider, buildNewMethodUri } from '../../gemstoneFileSystemProvider';
 import { proposalApplyDeps } from '../proposalApply';
 import { applyChanges, outcomeText } from '../proposedChanges';
 import { readProposal, type ChangeSpec } from '../queries/proposalSources';
-import { recordAsOne, clearUndoStack } from '../../undo/undoStack';
-import { withUndoNoticesHeld } from '../../undo/undoableToast';
+import { recordAsOne, clearUndoStack, peekUndoEntry } from '../../undo/undoStack';
 import { undoLastCommand } from '../../undo/undoLastCommand';
 
 const CLS = 'JfpApplyOrder';
@@ -43,8 +42,10 @@ describe('applying proposed changes that reshape a class (integration)', () => {
   const compile = (name: string, source: string, meta = false) =>
     q.compileMethod(session, name, meta, 'accessing', source, 0, DICT);
 
+  let provider: GemStoneFileSystemProvider;
+
   beforeEach(() => {
-    const provider = new GemStoneFileSystemProvider({
+    provider = new GemStoneFileSystemProvider({
       getSession: () => session,
       getSessions: () => [session],
       getSelectedSession: () => session,
@@ -85,8 +86,8 @@ describe('applying proposed changes that reshape a class (integration)', () => {
   const apply = async (specs: ChangeSpec[], only?: number[]) => {
     const proposal = propose(specs);
     const all = only ?? proposal.changes.map((_, i) => i);
-    const { result, entry } = await recordAsOne(session.id, 'Apply', () =>
-      withUndoNoticesHeld(() => applyChanges(proposal, all, proposalApplyDeps(session, proposal))),
+    const { result, entry } = await recordAsOne(session.id, 'Apply', (c) =>
+      applyChanges(proposal, all, proposalApplyDeps(session, c, proposal)),
     );
     return { text: outcomeText(result), entry };
   };
@@ -208,6 +209,39 @@ describe('applying proposed changes that reshape a class (integration)', () => {
       expect(values(SUB, 's')).toBe('anArray( 0, 1, 2, 3, 4, 5, 6, 7, 8, 9)');
       expect(ask(`${CLS} includesSelector: #n0`)).toBe('false');
       expect(ask(`${SUB} includesSelector: #t0`)).toBe('false');
+    });
+
+    it("keeps a save the user makes between its steps out of its Undo, with that save's own notice", async () => {
+      clearUndoStack(session.id);
+      defineOrder();
+      q.compileClassDefinition(session, definition('').replace(`'${CLS}'`, "'JfpApplyOther'"));
+      const userSave = buildNewMethodUri(session.id, DICT, 'JfpApplyOther', false, 'accessing', 0);
+      let saves = 0;
+      (vscode.workspace as unknown as { fs: unknown }).fs = {
+        writeFile: (uri: vscode.Uri, bytes: Uint8Array) => {
+          if (++saves === 5) {
+            const text = new TextEncoder().encode('userMade\n\t^42');
+            provider.writeFile(userSave, text, { create: true, overwrite: true });
+          }
+          provider.writeFile(uri, bytes, { create: true, overwrite: true });
+        },
+      };
+      vi.mocked(vscode.window.showInformationMessage).mockClear();
+
+      const { entry } = await apply(manyChanges());
+      await undoLastCommand({ getSelectedSession: () => session } as unknown as SessionManager);
+
+      const notices = vi
+        .mocked(vscode.window.showInformationMessage)
+        .mock.calls.map(([m]) => String(m))
+        .filter((m) => m.startsWith('Compiled method'));
+      expect(notices).toEqual(['Compiled method JfpApplyOther>>#userMade']);
+      expect(
+        entry?.kind === 'group' && entry.entries.some((e) => e.label.includes('userMade')),
+      ).toBe(false);
+      expect(ask(`${CLS} new m0`)).toBe('0');
+      expect(ask('JfpApplyOther new userMade')).toBe('42');
+      expect(peekUndoEntry(session.id)?.label).toContain('userMade');
     });
   });
 });

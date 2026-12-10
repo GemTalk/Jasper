@@ -9,7 +9,7 @@ import {
   REVERT_AVAILABLE_CONTEXT_KEY,
   UNDO_AVAILABLE_CONTEXT_KEY,
 } from '../undoUi';
-import { pushUndoEntry, resetUndoStacks } from '../undoStack';
+import { collectInto, pushUndoEntry, recordAsOne, resetUndoStacks } from '../undoStack';
 import type { NewUndoEntry } from '../undoTypes';
 import type { ActiveSession } from '../../sessionManager';
 
@@ -121,6 +121,23 @@ describe('the verb an entry is reversed under', () => {
     // Binding an earlier class version is not a rollback: anything written on the newer
     // version goes with it.
     expect(undoVerb(pushUndoEntry(classEdit))).toBe('Revert');
+  });
+
+  it('calls a group a REVERT when it holds a class edit, and an UNDO when it does not', async () => {
+    const { entry: withClass } = await recordAsOne(1, 'Apply', async (c) =>
+      collectInto(c, () => {
+        pushUndoEntry(classEdit);
+        pushUndoEntry(methodEdit);
+      }),
+    );
+    const { entry: methodsOnly } = await recordAsOne(1, 'Apply', async (c) =>
+      collectInto(c, () => {
+        pushUndoEntry(methodEdit);
+        pushUndoEntry(methodEdit);
+      }),
+    );
+
+    expect([undoVerb(withClass!), undoVerb(methodsOnly!)]).toEqual(['Revert', 'Undo']);
   });
 
   it.each<[string, NewUndoEntry]>([

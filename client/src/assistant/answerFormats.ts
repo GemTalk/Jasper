@@ -33,7 +33,8 @@ export type AnswerData =
     }
   | { kind: 'trail'; title: string; steps: readonly FoundStep[] }
   | ({ kind: 'callGraph'; title: string; subtitle?: string } & CallGraph)
-  | ({ kind: 'changes' } & Proposal)
+  // The session the proposal was read from, which Show Answer As applies it to.
+  | ({ kind: 'changes'; sessionId: number } & Proposal)
   | ({ kind: 'profile'; title: string; subtitle?: string; code?: string } & Profile)
   | {
       kind: 'table';

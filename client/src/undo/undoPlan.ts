@@ -358,7 +358,7 @@ export function planGroup(entry: GroupUndoEntry, plans: (UndoPlan | undefined)[]
   const parts = plans.map((plan, i) => ({ plan, i })).reverse();
   const notes = parts.flatMap(({ plan }) => (plan?.note ? [plan.note] : []));
   return {
-    verb: 'Undo',
+    verb: undoVerb(entry),
     label: entry.label,
     ...(notes.length ? { note: notes.join(' ') } : {}),
     rows: parts.flatMap(({ plan, i }) =>

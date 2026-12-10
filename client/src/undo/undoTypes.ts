@@ -398,7 +398,8 @@ export function methodCategorySlotLabel(slot: MethodCategorySlot): string {
 }
 
 /**
- * What to call reversing this entry: `Revert` for a class edit, `Undo` for everything else.
+ * What to call reversing this entry: `Revert` for a class edit, and for a group holding one,
+ * `Undo` for everything else.
  *
  * A class edit binds an earlier class version rather than rolling anything back -- anything
  * written on the newer version since goes with it -- so calling it an undo would
@@ -409,5 +410,7 @@ export function methodCategorySlotLabel(slot: MethodCategorySlot): string {
  * PURE parts (the plan, and its tests) can reach it without pulling the editor in.
  */
 export function undoVerb(entry: UndoEntry): 'Undo' | 'Revert' {
+  if (entry.kind === 'group')
+    return entry.entries.some((e) => undoVerb(e) === 'Revert') ? 'Revert' : 'Undo';
   return entry.kind === 'classEdit' ? 'Revert' : 'Undo';
 }

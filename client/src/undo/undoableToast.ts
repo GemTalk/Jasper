@@ -29,7 +29,7 @@
 import * as vscode from 'vscode';
 import { UNDO_COMMAND, undoVerb } from './undoUi';
 import { UndoEntry } from './undoTypes';
-import { peekUndoEntry } from './undoStack';
+import { isCollecting, peekUndoEntry } from './undoStack';
 
 /**
  * Announce a completed action, offering Undo when one was recorded for it.
@@ -53,24 +53,6 @@ export function notifyUndoable(message: string, entry: UndoEntry | undefined): v
  */
 export function notifyUndoableFailure(message: string, entry: UndoEntry | undefined): void {
   offerUndo(vscode.window.showErrorMessage, message, entry);
-}
-
-/** How many runs are holding these notices back (see `withUndoNoticesHeld`). */
-let held = 0;
-
-/**
- * Run `action` with these notices held back, for an action made of many saves that reports
- * once, with its own Undo: the Jasper Assistant's Apply. VS Code shows three notices at a time,
- * so one per save buries the summary, and the Undo that matters, under the bell. The entries
- * are still recorded; only the notices go.
- */
-export async function withUndoNoticesHeld<T>(action: () => Promise<T>): Promise<T> {
-  held++;
-  try {
-    return await action();
-  } finally {
-    held--;
-  }
 }
 
 /** A second button on a notice. Pressing it runs `run`, then the notice comes back, so the
@@ -98,7 +80,9 @@ function offerUndo(
   entry: UndoEntry | undefined,
   extra?: NoticeAction,
 ): void {
-  if (held > 0) return;
+  // An action recording as one reports once, with its own Undo: VS Code shows three notices at
+  // a time, so one per step would bury that report under the bell.
+  if (isCollecting()) return;
   // The button says what pressing it does: "Revert" for a class edit, which binds an
   // earlier version rather than rolling anything back, and "Undo" for everything else.
   const action = entry ? undoVerb(entry) : undefined;

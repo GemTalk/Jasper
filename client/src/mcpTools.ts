@@ -82,9 +82,9 @@ export interface McpUiHooks {
   showHierarchy(title: string, classes: ClassNameEntry[], chains: ClassChain[]): Promise<string>;
   /** The methods to read, in order, to see how something works, each with its note. */
   showTrail(title: string, steps: FoundStep[]): Promise<string>;
-  /** Changes to the user's code, for the user to review as diffs and apply; nothing compiles
-   *  until they do. */
-  showProposal(proposal: Proposal): Promise<string>;
+  /** Changes to the user's code, read from session `sessionId`, for the user to review as diffs
+   *  and apply there; nothing compiles until they do. */
+  showProposal(proposal: Proposal, sessionId: number): Promise<string>;
   /** Methods and the calls between them as a graph, in a tab of its own. */
   showCallGraph(title: string, subtitle: string | undefined, graph: CallGraph): Promise<string>;
   /** Rows under `columns`, sortable by each; with `chart`, a stacked bar chart, a line chart or a
@@ -1571,7 +1571,7 @@ export function registerMcpTools(
           problems.push(...read.problems);
           const leftOut = problems.length ? ` Left out: ${problems.join('; ')}.` : '';
           if (read.proposal.changes.length === 0) return `Nothing was proposed.${leftOut}`;
-          return (await ui.showProposal(read.proposal)) + leftOut;
+          return (await ui.showProposal(read.proposal, session.id)) + leftOut;
         })(),
     );
 

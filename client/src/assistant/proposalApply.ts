@@ -7,11 +7,16 @@ import {
   buildNewMethodUri,
 } from '../gemstoneFileSystemProvider';
 import { beginMethodDeletion } from '../undo/recordMethodEdit';
-import { notifyUndoable } from '../undo/undoableToast';
+import { UndoCollector, claimSave, collectInto } from '../undo/undoStack';
 import { SESSION_BUSY_MESSAGE } from '../gciLibraryError';
 import { RETRY_AFTER_FREE_MS } from '../retryWhenFree';
 import { ApplyDeps, Proposal, changeName } from './proposedChanges';
-import { classOop, currentSourceOf, leftOnEarlierVersion } from './queries/proposalSources';
+import {
+  classOop,
+  currentSourceOf,
+  leftOnEarlierVersion,
+  rereadProposal,
+} from './queries/proposalSources';
 
 /** A class definition's document without the class name its tab shows after it. VS Code's
  *  writeFile makes sure the parent folder exists first, and with the name the parent is
@@ -76,14 +81,25 @@ async function whileFree<T>(session: ActiveSession, step: () => PromiseLike<T> |
   }
 }
 
+/** `p` read again from `session` once it is free. Apply, an undo and an abort each set the
+ *  Explorer reading what they changed, so a read sent at once is often turned away. */
+export function rereadWhenFree(session: ActiveSession, p: Proposal): Promise<Proposal> {
+  const execute = queries.defaultQueryExecutorUsing(session);
+  return whileFree(session, () => rereadProposal(execute, p));
+}
+
 /**
  * Apply a proposed change the way the user's own edit would land: a method or class definition
  * is saved through its `gemstone:` document, so it compiles exactly as a save in Jasper does
- * (errors marked on the line, the Undo toast, auto-commit as for any save), and a method is
- * deleted with the Explorer's undo recording. Works on any stone, with or without the server
- * plugin.
+ * (errors marked on the line, an undo entry, auto-commit as for any save), and a method is
+ * deleted with the Explorer's undo recording. The entries go to `collector`, for the Apply's
+ * one Undo. Works on any stone, with or without the server plugin.
  */
-export function proposalApplyDeps(session: ActiveSession, proposal?: Proposal): ApplyDeps {
+export function proposalApplyDeps(
+  session: ActiveSession,
+  collector: UndoCollector,
+  proposal?: Proposal,
+): ApplyDeps {
   const execute = queries.defaultQueryExecutorUsing(session);
   // Methods a reshaped class could not take to its new version: they use what the new shape
   // dropped. The proposal's own fixes for them are read against the version they stayed on.
@@ -91,8 +107,16 @@ export function proposalApplyDeps(session: ActiveSession, proposal?: Proposal): 
   const replaced = new Set(
     (proposal?.changes ?? []).filter((c) => c.kind !== 'classDefinition').map(changeName),
   );
-  const save = (uri: vscode.Uri, text: string) =>
-    vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(text));
+  // Each save is claimed, so its undo entry joins the Apply's and its notice waits for the
+  // Apply's: a save the user makes meanwhile keeps its own.
+  const save = async (uri: vscode.Uri, text: string) => {
+    const release = claimSave(uri.toString(), text, collector);
+    try {
+      await vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(text));
+    } finally {
+      release();
+    }
+  };
   // Each GemStone step waits and retries on its own: retrying a definition after its save landed
   // would read the new version as the earlier one, and find nothing left behind.
   const free = <T>(step: () => PromiseLike<T> | T) => whileFree(session, step);
@@ -114,25 +138,27 @@ export function proposalApplyDeps(session: ActiveSession, proposal?: Proposal): 
         return;
       }
       if (c.kind === 'deleteMethod') {
-        const result = await free(() => {
-          const recording = beginMethodDeletion(session, {
-            dict: c.dictName,
-            className: c.className,
-            isMeta: c.isMeta,
-            selector: c.selector,
-            environmentId: 0,
-          });
-          const answer = queries.deleteMethod(
-            session,
-            c.className,
-            c.isMeta,
-            c.selector,
-            c.dictName,
-          );
-          return { answer, recording };
-        });
-        if (!result.answer.startsWith('Deleted:')) throw new Error(result.answer);
-        notifyUndoable(`Removed ${changeName(c)}`, result.recording?.commit());
+        const answer = await free(() =>
+          collectInto(collector, () => {
+            const recording = beginMethodDeletion(session, {
+              dict: c.dictName,
+              className: c.className,
+              isMeta: c.isMeta,
+              selector: c.selector,
+              environmentId: 0,
+            });
+            const deleted = queries.deleteMethod(
+              session,
+              c.className,
+              c.isMeta,
+              c.selector,
+              c.dictName,
+            );
+            if (deleted.startsWith('Deleted:')) recording?.commit();
+            return deleted;
+          }),
+        );
+        if (!answer.startsWith('Deleted:')) throw new Error(answer);
         return;
       }
       const before = c.oldSource
@@ -148,7 +174,8 @@ export function proposalApplyDeps(session: ActiveSession, proposal?: Proposal): 
       );
       if (!before) return;
       // The save copies the methods to a reshaped class's new version, and gives its subclasses
-      // new versions; its own notice of what it could not do is held back while Apply runs.
+      // new versions. Apply reports what it could not do, in place of the save's own notice and
+      // details page.
       const left = await free(() => leftOnEarlierVersion(execute, c.className, c.dictName, before));
       left.methods.forEach((name) => leftBehind.add(name));
       const stranded = left.methods.filter((name) => !replaced.has(name));

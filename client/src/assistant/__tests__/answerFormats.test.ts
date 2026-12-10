@@ -833,6 +833,7 @@ describe('a call graph', () => {
 describe('proposed changes', () => {
   const changes: AnswerData = {
     kind: 'changes',
+    sessionId: 1,
     title: 'Fix rounding',
     reason: 'Totals were cut, not rounded.',
     changes: [

@@ -5,7 +5,7 @@ import * as vscode from 'vscode';
 import { notifyUndoable, notifyUndoableFailure, notifyUndoableWarning } from '../undoableToast';
 import { UNDO_COMMAND } from '../undoUi';
 import { NewUndoEntry, UndoEntry } from '../undoTypes';
-import { popUndoEntry, pushUndoEntry, resetUndoStacks } from '../undoStack';
+import { collectInto, popUndoEntry, pushUndoEntry, resetUndoStacks } from '../undoStack';
 
 /**
  * The notice that follows an undoable action (#434).
@@ -126,6 +126,19 @@ describe('a warning notice after a change that went through with something left 
 });
 
 describe('notifyUndoable', () => {
+  it("holds back the notice of a step an action collects, and only that step's", async () => {
+    collectInto({ sessionId: 1, entries: [] }, () =>
+      notifyUndoable('Compiled method A>>#a', undefined),
+    );
+
+    notifyUndoable('Compiled method B>>#b', undefined);
+
+    await vi.waitFor(() => expect(vscode.window.showInformationMessage).toHaveBeenCalled());
+    expect(vi.mocked(vscode.window.showInformationMessage).mock.calls).toEqual([
+      ['Compiled method B>>#b'],
+    ]);
+  });
+
   it('offers Undo when the action recorded one', async () => {
     notifyUndoable('Compiled method Account>>#balance', entry);
     await settle();

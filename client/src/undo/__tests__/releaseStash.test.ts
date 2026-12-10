@@ -11,6 +11,7 @@ import {
   MAX_UNDO_DEPTH,
   popUndoEntry,
   pushUndoEntry,
+  collectInto,
   recordAsOne,
   spendLastPart,
   resetUndoStacks,
@@ -89,10 +90,12 @@ describe('releasing the stash as entries leave the stack', () => {
   });
 
   it('lets go of what the parts of a spent group were holding, and not while they are grouped', async () => {
-    await recordAsOne(1, 'Apply', async () => {
-      pushUndoEntry(classEdit(['JasperUndoStash_1']));
-      pushUndoEntry(methodEdit('Save Account>>#balance'));
-    });
+    await recordAsOne(1, 'Apply', async (c) =>
+      collectInto(c, () => {
+        pushUndoEntry(classEdit(['JasperUndoStash_1']));
+        pushUndoEntry(methodEdit('Save Account>>#balance'));
+      }),
+    );
     const whileGrouped = releasedKeys().length;
 
     popUndoEntry(1);
@@ -101,10 +104,12 @@ describe('releasing the stash as entries leave the stack', () => {
   });
 
   it('lets go of a group part as soon as it is undone, so a group undone part by part leaks nothing', async () => {
-    const { entry } = await recordAsOne(1, 'Apply', async () => {
-      pushUndoEntry(classEdit(['JasperUndoStash_1']));
-      pushUndoEntry(methodEdit('Save Account>>#balance'));
-    });
+    const { entry } = await recordAsOne(1, 'Apply', async (c) =>
+      collectInto(c, () => {
+        pushUndoEntry(classEdit(['JasperUndoStash_1']));
+        pushUndoEntry(methodEdit('Save Account>>#balance'));
+      }),
+    );
     const group = entry as Extract<UndoEntry, { kind: 'group' }>;
 
     spendLastPart(group);

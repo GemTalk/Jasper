@@ -217,7 +217,7 @@ describe("the assistant's tools that show answers in Jasper", () => {
     );
   });
 
-  it('propose changes against what the stone has, naming the ones it cannot make', async () => {
+  it('propose changes against what the stone has, for the session it read them from, naming the ones it cannot make', async () => {
     const F = '\u0001';
     const R = '\u0002';
     stoneAnswers([
@@ -241,7 +241,8 @@ describe("the assistant's tools that show answers in Jasper", () => {
       ],
     });
 
-    const [proposal] = vi.mocked(ui.showProposal).mock.calls[0];
+    const [proposal, sessionId] = vi.mocked(ui.showProposal).mock.calls[0];
+    expect(sessionId).toBe(1);
     expect(proposal.changes).toEqual([
       {
         kind: 'method',
