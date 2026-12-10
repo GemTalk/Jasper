@@ -217,7 +217,8 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
   }
 
   /** The user asked for a refresh (the panel's ⟳ button / `gemstone.search.refresh`): reload every
-   *  cached corpus from the stone and re-run the current search.
+   *  cached corpus from the stone and re-run the current search. On the Settings tab the engine
+   *  defers the reload until a search on another tab needs it (see the engine's `refresh`).
    *
    *  This is the only way to pick up work done by EXECUTING code — a class created or removed from a
    *  workspace, a method compiled by evaluating `compileMethod:`, a new global. Those changes announce
@@ -289,7 +290,8 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
    *  `getAllGlobalNames`), i.e. a UI-thread stall on a big image. Commit and abort are run constantly,
    *  and this panel is the default UI that stays alive once shown — so when it is HIDDEN we only mark
    *  the corpora stale and let the next visible use rebuild them, mirroring the `visible` gate in
-   *  `onConfigChanged`. A VISIBLE panel still refreshes live.
+   *  `onConfigChanged`. A VISIBLE panel still refreshes live, except on the Settings tab, where the
+   *  engine waits until another tab needs the corpora.
    *
    *  Also called once a session that refused a load, because a run held it, frees up. */
   async onSessionSynced(sessionId: number): Promise<void> {
@@ -453,6 +455,11 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
     this.postView(view);
   }
 
+  /** A setting's value changed: the pane re-reads the details of a setting it is showing. */
+  onSettingValueChanged(): void {
+    this.post({ command: 'settingsChanged' });
+  }
+
   private post(msg: Record<string, unknown>): void {
     this.view?.webview.postMessage(msg);
   }
@@ -571,12 +578,17 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
       await this.flushPendingSync();
       const engine = this.engine!;
 
+      // Leaving the Settings tab can load every corpus first; show that it is working meanwhile.
+      const mayReload = engine.reloadOwed();
+      if (mayReload) this.post({ command: 'busy', on: true });
       const engineOp = dispatchEngineMessage(engine, m);
       if (engineOp) {
         const view = await engineOp;
         if (view) this.postView(view);
+        else if (mayReload) this.post({ command: 'busy', on: false });
         return;
       }
+      if (mayReload) this.post({ command: 'busy', on: false });
       switch (m.command) {
         case 'activate': {
           // Open in the editor area above the panel; the docked view stays put (no beside/close).

@@ -11,6 +11,7 @@ vi.mock('../../wslBridge', async () => ({
 
 import * as vscode from 'vscode';
 import {
+  wslExistsOrThrow,
   wslExistsSync,
   wslImportFileSync,
   wslCopyFileSync,
@@ -24,6 +25,7 @@ import {
 import { appendSysadmin } from '../../sysadminChannel';
 import { inBothPathForms } from '../../wslBridge';
 import { DatabaseManager } from '../databaseManager';
+import { STARTER_KEY_CHECK_TIMEOUT_MS } from '../../startFailureMessage';
 import { GemStoneDatabase } from '../../sysadminTypes';
 import { SysadminStorage } from '../../sysadminStorage';
 import { ProcessManager } from '../processManager';
@@ -264,6 +266,7 @@ describe('DatabaseManager.createDatabaseDirect', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(wslExistsSync).mockReturnValue(true);
+    vi.mocked(wslExistsOrThrow).mockReturnValue(true);
   });
 
   it("copies the product tree's system.conf into the database as default.conf", async () => {
@@ -329,9 +332,7 @@ describe('DatabaseManager.createDatabaseDirect', () => {
   });
 
   it('says the stone cannot start yet when there is no free key file to copy', async () => {
-    vi.mocked(wslExistsSync).mockImplementation(
-      (p: string) => p !== path.join('/gs', 'sys', 'community.starter.key'),
-    );
+    vi.mocked(wslExistsOrThrow).mockReturnValue(false);
 
     const db = await makeCreateManager().createDatabaseDirect(
       '3.7.4',
@@ -350,10 +351,41 @@ describe('DatabaseManager.createDatabaseDirect', () => {
     expect(db.keyMissing).toBe(true);
   });
 
-  it('writes both paths in the warning as the user should see them', async () => {
-    vi.mocked(wslExistsSync).mockImplementation(
-      (p: string) => p !== path.join('/gs', 'sys', 'community.starter.key'),
+  it('says it could not check, never that there is no key file, when WSL fails to answer', async () => {
+    vi.mocked(wslExistsOrThrow).mockImplementation(() => {
+      throw new Error('WSL gave no answer about /gs/sys/community.starter.key: ETIMEDOUT');
+    });
+
+    const db = await makeCreateManager().createDatabaseDirect(
+      '3.7.4',
+      'extent0',
+      'gs64stone',
+      'gs64ldi',
     );
+
+    const warning = String(vi.mocked(vscode.window.showWarningMessage).mock.calls[0]?.[0]);
+    expect(warning).toMatch(/couldn't check for the free key file at .*gs64stone can't start yet/);
+    expect(warning).not.toContain('no free key file');
+    expect(warning).toContain(path.join('/root', 'db-1', 'conf', 'gemstone.key'));
+    expect(appendSysadmin).toHaveBeenCalledWith(expect.stringContaining('ETIMEDOUT'));
+    expect(wslCopyFileSync).not.toHaveBeenCalledWith(
+      path.join('/gs', 'sys', 'community.starter.key'),
+      expect.anything(),
+    );
+    expect(db.keyMissing).toBe(true);
+  });
+
+  it('gives WSL the same time limit for the key file as starting a stone does', async () => {
+    await makeCreateManager().createDatabaseDirect('3.7.4', 'extent0', 'gs64stone', 'gs64ldi');
+
+    expect(wslExistsOrThrow).toHaveBeenCalledWith(
+      path.join('/gs', 'sys', 'community.starter.key'),
+      STARTER_KEY_CHECK_TIMEOUT_MS,
+    );
+  });
+
+  it('writes both paths in the warning as the user should see them', async () => {
+    vi.mocked(wslExistsOrThrow).mockReturnValue(false);
     vi.mocked(inBothPathForms).mockImplementation((p) => `<${p}>`);
 
     await makeCreateManager()

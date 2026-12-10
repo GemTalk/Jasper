@@ -96,7 +96,6 @@ const showErrorMessage = window.showErrorMessage as ReturnType<typeof vi.fn>;
 beforeEach(() => {
   vi.clearAllMocks();
   __resetConfig();
-  window.tabGroups.all = [];
   // clearAllMocks resets call history but not implementations; restore the query
   // defaults so a failure-path test's override can't leak into a shuffled neighbour.
   canClassBeWritten.mockReturnValue(true);
