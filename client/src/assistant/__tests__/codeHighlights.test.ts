@@ -203,6 +203,20 @@ describe('highlighting code in a method', () => {
     expect(note.renderOptions.after.contentText.endsWith('...')).toBe(true);
   });
 
+  it("takes a problem out of the Problems panel when the method's highlights are cleared", () => {
+    const d = doc(SOURCE);
+    const editor = editorOn(d);
+    vscode.window.visibleTextEditors = [editor];
+    const highlights = new CodeHighlights();
+    const problems = vi.mocked(vscode.languages.createDiagnosticCollection).mock.results[0]
+      .value as { get(uri: vscode.Uri): vscode.Diagnostic[] | undefined };
+    highlights.show(METHOD, 'Where addAll: adds', [{ code: 'self add: nil', problem: true }]);
+
+    highlights.clear(editor);
+
+    expect(problems.get(d.uri)).toBeUndefined();
+  });
+
   it('lists a problem in the Problems panel, and nothing for code only worth seeing', () => {
     const d = doc(SOURCE);
     vscode.window.visibleTextEditors = [editorOn(d)];
@@ -236,6 +250,105 @@ describe('highlighting code in a method', () => {
       .mock.calls.filter(([cmd, key]) => cmd === 'setContext' && key === HIGHLIGHTS_CONTEXT)
       .map(([, , on]) => on);
     expect(contexts).toEqual([true, false]);
+  });
+
+  it('shows the title-bar buttons as the user moves between a tab with highlights and one without', () => {
+    const editor = editorOn(doc(SOURCE));
+    const other = editorOn(doc(SOURCE, URI.replace('addAll:', 'add:')));
+    vscode.window.visibleTextEditors = [editor];
+    vscode.window.activeTextEditor = editor;
+    const highlights = new CodeHighlights();
+    highlights.show(METHOD, 'Where addAll: adds', [{ code: '^items' }]);
+    const switched = listener<vscode.TextEditor | undefined>(
+      vscode.window.onDidChangeActiveTextEditor,
+    );
+
+    vscode.window.activeTextEditor = other;
+    switched(other);
+    vscode.window.activeTextEditor = editor;
+    switched(editor);
+
+    const contexts = vi
+      .mocked(vscode.commands.executeCommand)
+      .mock.calls.filter(([cmd, key]) => cmd === 'setContext' && key === HIGHLIGHTS_CONTEXT)
+      .map(([, , on]) => on);
+    expect(contexts).toEqual([true, false, true]);
+  });
+});
+
+describe('showing an answer', () => {
+  it("puts the highlights on the method in the session's editors before opening it", async () => {
+    const highlights = new CodeHighlights();
+    const method = {
+      dictName: 'UserGlobals',
+      className: 'Bag',
+      isMeta: false,
+      selector: 'addAll:',
+      category: 'adding',
+      environmentId: 0,
+    };
+    const d = doc(SOURCE);
+    const editor = editorOn(d);
+    const open = vi.fn(async () => {
+      listener<vscode.TextEditor[]>(vscode.window.onDidChangeVisibleTextEditors)([editor]);
+    });
+
+    await highlights.showAnswer(
+      1,
+      { title: 'Where addAll: adds', method, highlights: [{ code: '^items' }] },
+      open,
+    );
+
+    expect(open).toHaveBeenCalledWith(method);
+    expect(lastSet(editor, 'highlights').map((o) => text(d, o.range))).toEqual(['^items']);
+    expect(highlights.provideFileDecoration(vscode.Uri.parse(URI.replace('//1/', '//2/')))).toBe(
+      undefined,
+    );
+  });
+
+  it('tells the line above the method and the tab to redraw when highlights come and go', () => {
+    const editor = editorOn(doc(SOURCE));
+    vscode.window.visibleTextEditors = [editor];
+    const highlights = new CodeHighlights();
+    const lenses = vi.fn();
+    const tabs = vi.fn();
+    highlights.onDidChangeCodeLenses(lenses);
+    highlights.onDidChangeFileDecorations(tabs);
+
+    highlights.show(METHOD, 'Where addAll: adds', [{ code: '^items' }]);
+    highlights.clear(editor);
+
+    expect(lenses).toHaveBeenCalledTimes(2);
+    expect(tabs).toHaveBeenCalledTimes(2);
+  });
+
+  it('joins two notes on one line at its end', () => {
+    const editor = editorOn(doc(SOURCE));
+    vscode.window.visibleTextEditors = [editor];
+
+    new CodeHighlights().show(METHOD, 'Where addAll: adds', [
+      { code: 'self add: nil', note: 'adds nil' },
+      { code: 'nil', note: 'a literal' },
+    ]);
+
+    const notes = lastSet(editor, 'notes') as {
+      renderOptions: { after: { contentText: string } };
+    }[];
+    expect(notes.map((n) => n.renderOptions.after.contentText)).toEqual(['adds nil; a literal']);
+  });
+
+  it('moves only the first editor of the method to the first highlight, leaving later ones where they are', () => {
+    const highlights = new CodeHighlights();
+    highlights.show(METHOD, 'Where addAll: adds', [{ code: '^items' }]);
+    const first = editorOn(doc(SOURCE));
+    const later = editorOn(doc(SOURCE));
+    const shown = listener<vscode.TextEditor[]>(vscode.window.onDidChangeVisibleTextEditors);
+
+    shown([first]);
+    shown([first, later]);
+
+    expect(first.selection.start.line).toBe(4);
+    expect(later.selection.start.line).toBe(0);
   });
 });
 
@@ -310,8 +423,10 @@ describe('when the highlights go', () => {
 
     expect(lastSet(editor, 'highlights')).toEqual([]);
     expect(lastSet(editor, 'lines')).toEqual([]);
+    expect(lastSet(editor, 'notes')).toEqual([]);
     expect(highlights.step(editor, true)).toBe(false);
     expect(highlights.provideFileDecoration(d.uri)).toBeUndefined();
+    expect(highlights.provideCodeLenses(d)).toEqual([]);
   });
 
   it('stays when Jasper reloads the method from the stone, which leaves it unedited', () => {

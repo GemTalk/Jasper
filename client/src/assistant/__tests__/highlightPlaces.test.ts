@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { findPlaces, linesLabel, locateHighlights, placeLines } from '../highlightPlaces';
+import {
+  findPlaces,
+  highlightsReply,
+  linesLabel,
+  locateHighlights,
+  placeLines,
+} from '../highlightPlaces';
 
 const SOURCE =
   'addAll: items\n\titems do: [:each |\n\t\tself add: each].\n\tself add: nil.\n\t^items';
@@ -61,5 +67,35 @@ describe('locating several highlights', () => {
       },
     ]);
     expect(missing).toEqual([{ code: 'coll removeAll' }]);
+  });
+});
+
+describe('what the assistant is told it highlighted', () => {
+  it('counts every place, and lists each highlight with its lines, whether a problem, and its note', () => {
+    const reply = highlightsReply('Bag>>addAll:', [
+      {
+        code: 'self add:',
+        note: 'adds directly',
+        lines: [
+          [3, 3],
+          [4, 4],
+        ],
+      },
+      { code: '^items', problem: true, note: 'answers the argument', lines: [[5, 5]] },
+      { code: 'items do:', lines: [[2, 3]] },
+    ]);
+
+    expect(reply.what).toBe('4 places in Bag>>addAll:, in its editor');
+    expect(reply.listed.split('\n')).toEqual([
+      '- line 3, line 4: adds directly',
+      '- line 5 (problem): answers the argument',
+      '- lines 2-3',
+    ]);
+  });
+
+  it('says one place in the singular', () => {
+    expect(highlightsReply('Bag>>addAll:', [{ code: '^items', lines: [[5, 5]] }]).what).toBe(
+      '1 place in Bag>>addAll:, in its editor',
+    );
   });
 });

@@ -45,6 +45,23 @@ export function linesLabel([first, last]: readonly [number, number]): string {
   return first === last ? `line ${first}` : `lines ${first}-${last}`;
 }
 
+/** What the assistant is told it highlighted in `methodName`: how many places, and each
+ *  highlight's lines, whether it is a problem, and its note, so it can answer from them. */
+export function highlightsReply(
+  methodName: string,
+  highlights: readonly LocatedHighlight[],
+): { what: string; listed: string } {
+  const places = highlights.reduce((n, h) => n + h.lines.length, 0);
+  const what = `${places} ${places === 1 ? 'place' : 'places'} in ${methodName}, in its editor`;
+  const listed = highlights
+    .map((h) => {
+      const kind = h.problem ? ' (problem)' : '';
+      return `- ${h.lines.map(linesLabel).join(', ')}${kind}${h.note ? `: ${h.note}` : ''}`;
+    })
+    .join('\n');
+  return { what, listed };
+}
+
 /** The highlights found in `source`, each with its lines, and those whose code is not in it. */
 export function locateHighlights(
   source: string,

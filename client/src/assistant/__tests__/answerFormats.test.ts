@@ -945,6 +945,28 @@ describe('code highlighted in a method', () => {
     expect(text).toContain('```smalltalk\n\titems do: [:each | sum := sum + each].\n```');
   });
 
+  it('quotes each place a highlight is, under its lines, when there are several', () => {
+    const twice: AnswerData = {
+      ...highlights,
+      highlights: [
+        {
+          code: 'sum',
+          note: 'the running total',
+          lines: [
+            [2, 2],
+            [5, 5],
+          ],
+        },
+      ],
+    };
+
+    const text = answerText(twice);
+
+    expect(text).toContain('**Highlight, line 2, line 5:** the running total');
+    expect(text).toContain('Line 2:\n```smalltalk\n\t| sum |\n```');
+    expect(text).toContain('Line 5:\n```smalltalk\n\t^sum\n```');
+  });
+
   it('is about its one method', () => {
     expect(answerMethods(highlights).methods).toEqual([method('Order', 'total:')]);
   });

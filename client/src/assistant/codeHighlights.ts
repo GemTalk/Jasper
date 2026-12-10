@@ -15,6 +15,7 @@
 import * as vscode from 'vscode';
 import { parseUri } from '../gemstoneFileSystemProvider';
 import { SYMBOLS } from '../symbolGuide/symbolGuide';
+import type { MethodSearchResult } from '../queries/methodSearch';
 import { CodeHighlight, Place, findPlaces } from './highlightPlaces';
 
 /** Which method: highlights from one session's stone stay off another session's editors. */
@@ -74,6 +75,7 @@ export const HIGHLIGHTS_CONTEXT = 'jasper.assistantHighlightsInEditor';
 
 /** The colours package.json contributes, so a theme can change them. */
 const BORDER = SYMBOLS.assistantHighlightedTab.color;
+export const LINE_BACKGROUND = 'jasper.assistantHighlight.lineBackground';
 
 export class CodeHighlights
   implements vscode.Disposable, vscode.CodeLensProvider, vscode.FileDecorationProvider
@@ -89,7 +91,7 @@ export class CodeHighlights
   });
   private readonly line = vscode.window.createTextEditorDecorationType({
     isWholeLine: true,
-    backgroundColor: new vscode.ThemeColor('jasper.assistantHighlight.lineBackground'),
+    backgroundColor: new vscode.ThemeColor(LINE_BACKGROUND),
     borderStyle: 'solid',
     borderWidth: '0 0 0 3px',
     borderColor: new vscode.ThemeColor(BORDER),
@@ -140,6 +142,22 @@ export class CodeHighlights
     });
     for (const ed of vscode.window.visibleTextEditors) this.apply(ed);
     this.changed();
+  }
+
+  /** Show an answer's highlights in session `sessionId`'s editors of its method, then open the
+   *  method with `open`; they are in place first, so the editor it opens gets them. */
+  async showAnswer(
+    sessionId: number,
+    answer: { title: string; method: MethodSearchResult; highlights: readonly CodeHighlight[] },
+    open: (method: MethodSearchResult) => Promise<void>,
+  ): Promise<void> {
+    const { method } = answer;
+    this.show(
+      { sessionId, className: method.className, isMeta: method.isMeta, selector: method.selector },
+      answer.title,
+      answer.highlights,
+    );
+    await open(method);
   }
 
   /** Above the method's first line: what the highlights show, and Next, Previous and Clear. */

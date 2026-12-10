@@ -7,6 +7,7 @@ vi.mock('../browserQueries', () => ({
   BrowserQueryError: class BrowserQueryError extends Error {},
 }));
 
+import { z } from 'zod';
 import * as queries from '../browserQueries';
 import { McpUiHooks, registerMcpTools, timesItself } from '../mcpTools';
 import { fakeActiveSession } from './fakeActiveSession';
@@ -209,6 +210,65 @@ describe("the assistant's tools that show answers in Jasper", () => {
     expect(result.content[0].text).toBe(
       'highlights shown. Not in its source, so not highlighted: "coll removeAll".',
     );
+  });
+
+  it('look the method up on the class side, in the dictionary named, when asked', async () => {
+    stoneAnswers([[TRAIL, `${method('Bag', 'new')}\t1`]]);
+    vi.mocked(queries.getMethodSource).mockReturnValue('new\n\t^super new init');
+
+    await tools.get('highlight_code_in_jasper')!({
+      title: 'T',
+      className: 'Bag',
+      classSide: true,
+      dictionary: 'Shapes',
+      selector: 'new',
+      highlights: [{ code: 'super new' }],
+    });
+
+    const lookup = vi
+      .mocked(queries.executeFetchString)
+      .mock.calls.map(([, code]) => code)
+      .find((code) => TRAIL.test(code))!;
+    expect(lookup).toContain('ifNotNil: [:c | c class]');
+    expect(lookup).toContain('Shapes');
+  });
+
+  it('highlight an inherited method where it is defined, reading the source from there', async () => {
+    stoneAnswers([[TRAIL, `${method('Collection', 'addAll:')}\t1`]]);
+    vi.mocked(queries.getMethodSource).mockReturnValue('addAll: c\n\tc do: [:e | self add: e]');
+
+    await tools.get('highlight_code_in_jasper')!({
+      title: 'T',
+      className: 'Bag',
+      selector: 'addAll:',
+      highlights: [{ code: 'self add: e' }],
+    });
+
+    const [, shownMethod] = vi.mocked(ui.showCodeHighlights).mock.calls[0];
+    expect(shownMethod.className).toBe('Collection');
+    expect(vi.mocked(queries.getMethodSource).mock.calls[0][1]).toBe('Collection');
+  });
+
+  it('take at most a hundred pieces of code in one call', () => {
+    const schemas = new Map<string, z.ZodRawShape>();
+    registerMcpTools(
+      {
+        tool: (name: string, _d: string, schema: z.ZodRawShape) => schemas.set(name, schema),
+      } as unknown as Parameters<typeof registerMcpTools>[0],
+      () => undefined,
+      () => {},
+      ui,
+    );
+    const args = (n: number) => ({
+      title: 'T',
+      className: 'Bag',
+      selector: 'addAll:',
+      highlights: Array.from({ length: n }, (_, i) => ({ code: `x${i}` })),
+    });
+    const schema = z.object(schemas.get('highlight_code_in_jasper'));
+
+    expect(schema.safeParse(args(100)).success).toBe(true);
+    expect(schema.safeParse(args(101)).success).toBe(false);
   });
 
   it('highlight nothing in a method that does not exist, or when none of the quotes is in it', async () => {

@@ -986,8 +986,12 @@ export function answerText(data: AnswerData): string {
     for (const h of data.highlights) {
       const what = h.problem ? 'Problem' : 'Highlight';
       lines.push(`**${what}, ${h.lines.map(linesLabel).join(', ')}:** ${h.note ?? ''}`.trimEnd());
-      const [first, last] = h.lines[0];
-      lines.push('```smalltalk', ...sourceLines.slice(first - 1, last), '```', '');
+      for (const place of h.lines) {
+        const label = linesLabel(place);
+        if (h.lines.length > 1) lines.push(`${label[0].toUpperCase()}${label.slice(1)}:`);
+        lines.push('```smalltalk', ...sourceLines.slice(place[0] - 1, place[1]), '```');
+      }
+      lines.push('');
     }
   } else if (data.kind === 'trail') {
     data.steps.forEach((s, i) => {

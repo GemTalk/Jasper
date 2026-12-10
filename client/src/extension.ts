@@ -211,7 +211,7 @@ import { gemConfiguration, stoneConfiguration } from './configuration/queries/co
 import { ChartPanels } from './assistant/chartPanel';
 import { ProposalPanels, proposalSessionGone } from './assistant/proposalPanel';
 import { CodeHighlights } from './assistant/codeHighlights';
-import { linesLabel } from './assistant/highlightPlaces';
+import { highlightsReply } from './assistant/highlightPlaces';
 import { proposalApplyDeps, rereadWhenFree } from './assistant/proposalApply';
 import { rereadProposal } from './assistant/queries/proposalSources';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
@@ -3985,18 +3985,9 @@ export function activate(context: vscode.ExtensionContext) {
     const showHighlights = async (data: Extract<AnswerData, { kind: 'highlights' }>) => {
       const session = sessionManager.getSelectedSession();
       if (!session) throw new Error('Log in to GemStone to see the highlighted method.');
-      const { method } = data;
-      codeHighlights.show(
-        {
-          sessionId: session.id,
-          className: method.className,
-          isMeta: method.isMeta,
-          selector: method.selector,
-        },
-        data.title,
-        data.highlights,
+      await codeHighlights.showAnswer(session.id, data, (method) =>
+        omniSearch.openAnswerRow({ cells: [], opens: { kind: 'method', method } }),
       );
-      await omniSearch.openAnswerRow({ cells: [], opens: { kind: 'method', method } });
     };
     proposalPanels = proposals;
     const openMethodHistoryPanel = async (
@@ -4200,15 +4191,8 @@ export function activate(context: vscode.ExtensionContext) {
       showCodeHighlights: async (title, method, source, highlights) => {
         const data: AnswerData = { kind: 'highlights', title, method, source, highlights };
         answers.remember(data, heldDisplay.question);
-        const places = highlights.reduce((n, h) => n + h.lines.length, 0);
         const name = `${method.className}${method.isMeta ? ' class' : ''}>>${method.selector}`;
-        const what = `${places} ${places === 1 ? 'place' : 'places'} in ${name}, in its editor`;
-        const listed = highlights
-          .map((h) => {
-            const kind = h.problem ? ' (problem)' : '';
-            return `- ${h.lines.map(linesLabel).join(', ')}${kind}${h.note ? `: ${h.note}` : ''}`;
-          })
-          .join('\n');
+        const { what, listed } = highlightsReply(name, highlights);
         return await heldDisplay.show(async () => {
           await showHighlights(data);
           return `Highlighting ${what}:\n${listed}`;
