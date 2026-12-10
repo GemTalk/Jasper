@@ -12,6 +12,7 @@
  * read at runtime and injected under a nonce (Jasper's webview convention).
  */
 import { selectorParts, isKeywordSelector } from './renameMethodPreview';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 function escapeHtml(s: string): string {
   return s
@@ -46,8 +47,8 @@ function renderRow(
   // unary, binary, or single-keyword selector has nothing to reorder.
   const reorder = reorderable
     ? `<span class="reorder">
-      <button class="up" title="Move up" tabindex="-1">&#9650;</button>
-      <button class="down" title="Move down" tabindex="-1">&#9660;</button>
+      <button class="up" title="Move up" tabindex="-1">${SYMBOLS.moveUp.glyph}</button>
+      <button class="down" title="Move down" tabindex="-1">${SYMBOLS.moveDown.glyph}</button>
     </span>`
     : '';
   return `<li class="kwrow"${orig}>
@@ -173,7 +174,7 @@ export function renderMethodEditorHtml(opts: MethodEditorHtmlOptions): string {
   <div class="body">
     <p class="hint">${
       keyword
-        ? 'Edit each keyword part in place. Use ▲/▼ to reorder — the argument moves with its keyword, so reordering rows reorders the arguments at every call site.'
+        ? `Edit each keyword part in place. Use ${SYMBOLS.moveUp.glyph}/${SYMBOLS.moveDown.glyph} to reorder — the argument moves with its keyword, so reordering rows reorders the arguments at every call site.`
         : 'Edit the selector name.'
     }</p>
     <ul class="rows">

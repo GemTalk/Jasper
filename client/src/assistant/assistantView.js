@@ -434,7 +434,9 @@
         const count = /(\d+) (classes|methods|steps|rows|samples|versions?|parameters?)/.exec(text);
         banner.classList.add('answer-card');
         banner.innerHTML =
-          '<span>🔎</span><span class="headline">' +
+          '<span>' +
+          JasperSymbols.assistantResult +
+          '</span><span class="headline">' +
           escapeHtml(title) +
           '</span>' +
           (count ? '<span class="count">' + escapeHtml(count[0]) + '</span>' : '');
@@ -444,7 +446,9 @@
         const reveal = REVEAL_BUTTON[card.dataset.tool];
         // A result can go on to list what it opened (a method's versions); the card names it.
         banner.innerHTML =
-          '<span>🔎</span><span class="headline">' +
+          '<span>' +
+          JasperSymbols.assistantResult +
+          '</span><span class="headline">' +
           escapeHtml(text.split('\n')[0]) +
           '</span>' +
           (reveal ? '<button type="button">' + reveal.label + '</button>' : '') +

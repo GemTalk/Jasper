@@ -12,6 +12,8 @@ import { CATEGORY_BY_ID, OmniCategoryId, OmniConfig, OmniResult } from './omniTy
 import { MatchMode } from './omniMatch';
 import { OmniEngine, OmniViewData } from './omniEngine';
 import type { OmniPanelDeps } from './omniSearchPanel';
+import { renderSymbolLegendHtml } from '../symbolGuide/symbolLegendHtml';
+import { SEARCH_BUSY_BACKGROUND, STEP_LINES_BACKGROUND, SYMBOLS } from '../symbolGuide/symbolGuide';
 
 // The Alt+Enter (references) gesture, rendered per platform. On macOS the Alt key is Option, shown
 // as ⌥, with Return as ↩ — the same glyphs VS Code uses in its own keybinding UI; everywhere else
@@ -20,11 +22,11 @@ import type { OmniPanelDeps } from './omniSearchPanel';
 const IS_MAC = process.platform === 'darwin';
 
 /** Plain-text hint for placeholders and tooltips, e.g. `Alt+Enter` or `⌥↩`. */
-export const REFERENCES_KEY_HINT = IS_MAC ? '⌥↩' : 'Alt+Enter';
+export const REFERENCES_KEY_HINT = IS_MAC ? `⌥${SYMBOLS.enterKey.glyph}` : 'Alt+Enter';
 
 /** `<kbd>`-wrapped hint for the webview footer bar. */
 export const REFERENCES_KEY_HINT_HTML = IS_MAC
-  ? '<kbd>⌥</kbd><kbd>↩</kbd>'
+  ? `<kbd>⌥</kbd><kbd>${SYMBOLS.enterKey.glyph}</kbd>`
   : '<kbd>Alt</kbd>+<kbd>Enter</kbd>';
 
 /**
@@ -279,7 +281,7 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
   const nonce = crypto.randomBytes(16).toString('hex');
   const script = readWebviewScript('omniSearchView.js', 'omniSearch');
   const pinButton = opts.showPin
-    ? '<button id="pin" title="Keep GemStone Search open (pin to a tab)" aria-pressed="false">📌</button>'
+    ? `<button id="pin" title="Keep GemStone Search open (pin to a tab)" aria-pressed="false">${SYMBOLS.keepOpen.glyph}</button>`
     : '';
   return `<!DOCTYPE html>
 <html lang="en">
@@ -332,7 +334,7 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
     /* Heavy/slow scopes (Source/Literals/Categories) each run a full-image scan, so they carry a
        distinct hourglass marker rather than the plain magnifier the whole field otherwise reads as.
        A cheap one (Settings) does not. No backticks in this comment -- the stylesheet is a template literal. */
-    .tab.explicit::before { content: '\\231B\\00A0'; font-style: normal; font-size: 0.9em; }
+    .tab.explicit::before { content: '${SYMBOLS.slowScope.glyph}\\00A0'; font-style: normal; font-size: 0.9em; }
     .tab.explicit.cheap::before { content: none; }
     .tabsep {
       align-self: center;
@@ -600,7 +602,7 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
     .coach-close { background: none; border: none; color: inherit; cursor: pointer; font-size: 1.1em; padding: 0 2px; }
     .coach-text { margin: 4px 0 8px; white-space: normal; }
     .coach-focus { margin: 0 0 8px; padding: 4px 6px; font-family: var(--vscode-editor-font-family); font-size: var(--vscode-editor-font-size); white-space: pre-wrap; background: var(--vscode-textCodeBlock-background); border-radius: 3px; }
-    .focus-lines { background: var(--vscode-editor-findRangeHighlightBackground, rgba(255, 210, 0, 0.18)); outline: 1px solid var(--vscode-editor-findRangeHighlightBorder, transparent); }
+    .focus-lines { background: ${STEP_LINES_BACKGROUND}; outline: 1px solid var(--vscode-editor-findRangeHighlightBorder, transparent); }
     .coach-buttons { display: flex; gap: 6px; justify-content: flex-end; }
     .coach-buttons button {
       background: var(--vscode-button-background); color: var(--vscode-button-foreground);
@@ -694,9 +696,7 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
       font-size: inherit;
     }
     #footer button:hover { background: var(--vscode-list-hoverBackground); }
-    body.busy #query { background:
-      linear-gradient(90deg, var(--vscode-input-background) 0%, var(--vscode-list-hoverBackground) 50%, var(--vscode-input-background) 100%);
-    }
+    body.busy #query { background: ${SEARCH_BUSY_BACKGROUND}; }
     /* Two controls over what a search COSTS: the preview-pane toggle and the All-scope filter.
        Kept in their own block (and shaped to match the case chip rather than editing its rule) so
        this stays an additive hunk. No backticks anywhere in here - this is a template literal. */
@@ -805,9 +805,9 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
              what MODE you are in rather than what the next search will do, and at the end of that row
              it read as a sixth toggle nobody noticed arriving. In the field it takes its space from
              the typing area, which is the point — the field visibly shrinks when references are up,
-             and the button lands near the ↗ that was just clicked on a row. -->
-        <button id="refindicator" title="Showing references — click to exit" aria-pressed="false" style="display:none">↗ References</button>
-        <button id="clear" title="Clear search" aria-label="Clear search" style="display:none">×</button>
+             and the button lands near the ${SYMBOLS.findReferences.glyph} that was just clicked on a row. -->
+        <button id="refindicator" title="Showing references — click to exit" aria-pressed="false" style="display:none">${SYMBOLS.findReferences.glyph} References</button>
+        <button id="clear" title="Clear search" aria-label="Clear search" style="display:none">${SYMBOLS.close.glyph}</button>
       </div>${
         opts.resultsOnly
           ? '\n      <button id="askAbout" title="Ask the Jasper Assistant about the selected rows. Ctrl+click (Cmd+click on a Mac) or Shift+click selects several." style="display:none">Ask about this</button>'
@@ -819,10 +819,10 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
            doit leaves the search stale is by being told here — otherwise the
            search looks simply wrong. Two lines, split on &#10;, because the first
            is what the button does and the second is when to reach for it. -->
-      <button id="refresh" title="Rebuild the search lists from the stone&#10;&#10;A class, global or method created by executing code in a workspace announces nothing, so it will not turn up in a search until this is pressed. Changes committed by another session are picked up on your next commit or abort." aria-label="Rebuild the search from the stone">&#10227;</button>
-      <button id="case" title="Case sensitivity" aria-pressed="false">Aa</button>
+      <button id="refresh" title="Rebuild the search lists from the stone&#10;&#10;A class, global or method created by executing code in a workspace announces nothing, so it will not turn up in a search until this is pressed. Changes committed by another session are picked up on your next commit or abort." aria-label="Rebuild the search from the stone">${SYMBOLS.rebuildLists.glyph}</button>
+      <button id="case" title="Case sensitivity" aria-pressed="false">${SYMBOLS.matchCase.glyph}</button>
       <button id="regex" title="Regular expression search" aria-label="Regular expression search" aria-pressed="false" disabled>.*</button>
-      <button id="previewToggle" title="Show the source preview" aria-label="Show the source preview" aria-pressed="true">&#9707;</button>
+      <button id="previewToggle" title="Show the source preview" aria-label="Show the source preview" aria-pressed="true">${SYMBOLS.sourcePreview.glyph}</button>
       <span id="scopeFilterWrap">
         <button id="scopeFilter" title="Choose which scopes the All search runs" aria-label="Choose which scopes the All search runs" aria-haspopup="true" aria-expanded="false">Scopes</button>
         <div id="scopeFilterMenu" role="menu" hidden></div>
@@ -845,6 +845,7 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
       <span id="capnote" role="status" style="visibility:hidden"></span>
       <button id="loadMore" title="Load more results" style="display:none">Load more</button>
       <button id="loadAll" title="Load all results (up to the server limit)" style="display:none">Load all</button>
+      ${renderSymbolLegendHtml('search', 'up')}
     </div>
   </div>
   <script nonce="${nonce}">${script}</script>

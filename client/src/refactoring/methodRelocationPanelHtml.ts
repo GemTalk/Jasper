@@ -14,6 +14,7 @@ import {
   RelocationOutOfScope,
   RelocationSkippedMethod,
 } from './methodRelocationPreview';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 /** HTML-escape for text interpolated into the panel. */
 export function escapeHtml(s: string): string {
@@ -43,7 +44,7 @@ export function renderPlainChangeDiff(change: BaseMethodChange): string {
 
 function renderBanner(oos: RelocationOutOfScope): string {
   if (!oos.decline) return '';
-  return `<div class="oos">⛔ ${escapeHtml(oos.decline)}</div>`;
+  return `<div class="oos">${SYMBOLS.blocked.glyph} ${escapeHtml(oos.decline)}</div>`;
 }
 
 function renderSkipped(skipped: RelocationSkippedMethod[]): string {

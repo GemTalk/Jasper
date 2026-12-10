@@ -24,6 +24,7 @@ import {
   stepPointAtOffset,
   rangesForStepPoint,
 } from './stepPointModel';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 /** A breakpoint as it now stands in the gem, for one method. */
 export interface AppliedBreakpoint {
@@ -116,7 +117,7 @@ function methodKey(uri: string): string {
 const enabledDecoration = vscode.window.createTextEditorDecorationType({
   borderWidth: '1px',
   borderStyle: 'solid',
-  borderColor: new vscode.ThemeColor('debugIcon.breakpointForeground'),
+  borderColor: new vscode.ThemeColor(SYMBOLS.enabledBreakpoint.color),
   borderRadius: '2px',
   overviewRulerColor: new vscode.ThemeColor('debugIcon.breakpointForeground'),
   overviewRulerLane: vscode.OverviewRulerLane.Left,
@@ -125,7 +126,7 @@ const enabledDecoration = vscode.window.createTextEditorDecorationType({
 const disabledDecoration = vscode.window.createTextEditorDecorationType({
   borderWidth: '1px',
   borderStyle: 'dashed',
-  borderColor: new vscode.ThemeColor('debugIcon.breakpointDisabledForeground'),
+  borderColor: new vscode.ThemeColor(SYMBOLS.disabledBreakpoint.color),
   borderRadius: '2px',
   // Survives a theme where the grey border is nearly invisible.
   opacity: '0.75',

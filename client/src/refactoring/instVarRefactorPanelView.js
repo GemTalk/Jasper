@@ -42,7 +42,7 @@
       const btn = li.querySelector('.toggle');
       if (pre) pre.classList.toggle('hidden', !expanded);
       if (btn) {
-        btn.textContent = expanded ? '▾' : '▸';
+        btn.textContent = expanded ? JasperSymbols.expanded : JasperSymbols.collapsed;
         btn.setAttribute('aria-expanded', String(expanded));
       }
     };
@@ -177,7 +177,7 @@
       setApplying(true);
     };
     const showAborted = function () {
-      if (failHead) failHead.textContent = '✔ Transaction aborted';
+      if (failHead) failHead.textContent = JasperSymbols.rolledBack + ' Transaction aborted';
       if (failMsg)
         failMsg.textContent = 'Transaction aborted; nothing from this refactoring remains.';
       if (abortBtn) abortBtn.classList.add('hidden');

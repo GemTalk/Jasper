@@ -23,6 +23,7 @@ import {
 } from './renameClassPreview';
 import { ambiguousClassNames, classNameSpan } from './qualifiedClassName';
 import { lineDiff, DiffLine } from '../lineDiff';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 function escapeHtml(s: string): string {
   return s
@@ -79,7 +80,7 @@ function renderCard(change: ClassRenameChange, ambiguous: ReadonlySet<string>): 
     ${cb}
     <span class="label">${headerLabel(change, ambiguous)}</span>
     ${kindBadge(change)}
-    <button class="toggle" title="Show/hide diff" aria-expanded="false">▸</button>
+    <button class="toggle" title="Show/hide diff" aria-expanded="false">${SYMBOLS.collapsed.glyph}</button>
   </div>
   <pre class="diff hidden">${diff}</pre>
 </li>`;
@@ -104,7 +105,7 @@ function renderOutOfScope(
   const lines: string[] = [];
   if (oos.collision) {
     lines.push(
-      `⚠ ${escapeHtml(oos.collision)} — applying will fail unless you choose another name.`,
+      `${SYMBOLS.needsAttention.glyph} ${escapeHtml(oos.collision)} — applying will fail unless you choose another name.`,
     );
   }
   if (oos.references > 0) {
@@ -119,7 +120,7 @@ function renderOutOfScope(
     lines.push(
       recompileSubclasses
         ? `${n} subclass${plural} will be re-parented onto the new version.`
-        : `⚠ ${n} subclass${plural} will NOT be re-parented (recompile subclasses is off) ` +
+        : `${SYMBOLS.needsAttention.glyph} ${n} subclass${plural} will NOT be re-parented (recompile subclasses is off) ` +
             `and will be orphaned on the old version.`,
     );
   }
@@ -136,7 +137,7 @@ function renderOutOfScope(
   if (removeOldFromHistory) commitReasons.push('“Remove old versions from class history”');
   lines.push(
     commitReasons.length > 0
-      ? `⚠ This rename will <strong>commit the transaction</strong> — ${commitReasons.join(' and ')} ` +
+      ? `${SYMBOLS.needsAttention.glyph} This rename will <strong>commit the transaction</strong> — ${commitReasons.join(' and ')} ` +
           `${commitReasons.length === 1 ? 'requires a commit' : 'each require a commit'}. ` +
           'Without those options the rename applies without committing.'
       : 'This rename applies without committing (no instance migration or history removal chosen).',

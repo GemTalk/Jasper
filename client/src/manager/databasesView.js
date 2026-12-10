@@ -138,9 +138,8 @@
     folderOpen: 'folder-opened',
     trash: 'trash',
     play: 'play',
-    // Begin Transaction. Deliberately NOT `play`: that is the glyph marking the
-    // current session on the very same row, and two identical triangles side by
-    // side read as one control repeated. A filled circle is also what the status
+    // Begin Transaction. Deliberately NOT `play`, the Start button's glyph: two
+    // identical triangles read as one control repeated. A filled circle is also what the status
     // bar shows for a session that is in a transaction, so the button wears the
     // state it produces.
     record: 'record',
@@ -640,13 +639,13 @@
    * How a session row shows auto-commit (issue #254) — the words beside the session id, and
    * the button that flips it.
    *
-   * The state-reading `toggle`, whose icon this picks at render time, or `recover` on a failed
-   * row. The wording and the glyphs match the tree's deliberately: the two must not describe
-   * the same state differently.
+   * The `toggle`, whose icon shows what a click does, or `recover` on a failed row. The wording
+   * and the glyphs match the tree's deliberately: the two must not describe the same state
+   * differently.
    */
   const AUTO_COMMIT_FACE = {
     on: {
-      icon: 'sync',
+      icon: JasperIcons.turnAutoCommitOff,
       word: 'auto-commit ON',
       tone: 'warn',
       title:
@@ -663,7 +662,7 @@
         'discard your changes, show what conflicted, or turn auto-commit off.',
     },
     off: {
-      icon: 'syncIgnored',
+      icon: JasperIcons.turnAutoCommitOn,
       word: 'auto-commit off',
       tone: '',
       title:
@@ -771,12 +770,13 @@
   }
 
   // The session the rest of Jasper works in is where Display It and friends run,
-  // so it is called out three ways: a green arrow, bold, and a tooltip saying
+  // so it is called out three ways: the selected-session arrow (not the Start button's
+  // triangle), bold, and a tooltip saying
   // what "current" buys you. Colour alone would say it to some readers and not
   // others.
   function sessionRow(db, login, session) {
     const mark = session.current
-      ? `<span class="session-mark session-current-mark">${ICONS.play}</span>`
+      ? `<span class="session-mark session-current-mark">${icon(JasperIcons.selectedSession)}</span>`
       : `<span class="session-mark"></span>`;
     const tip =
       `Jasper session ${session.id}: ` +
@@ -921,7 +921,7 @@
 
     return `<div class="db-line${stale ? ' row-warn' : ''}">
       <span class="db-line-name">
-        ${mark(stale ? 'warning' : running ? 'circle-filled' : 'circle-outline', stale ? 'warn' : running ? 'ok' : 'off', label)}
+        ${mark(stale ? JasperIcons.needsAttention : running ? JasperIcons.serverRunning : JasperIcons.serverStopped, stale ? 'warn' : running ? 'ok' : 'off', label)}
         <span class="proc-name mono">${esc(name)}</span>
         ${badge(label)}
       </span>
@@ -953,9 +953,11 @@
     const flags =
       (row.jasperSessionId !== undefined ? badge(`Jasper session ${row.jasperSessionId}`) : '') +
       (row.systemGem ? badge(`system: ${row.systemGem}`) : '') +
-      (row.stuck ? `<span class="svc-state">\u26a0 still running a stopped run</span>` : '') +
+      (row.stuck
+        ? `<span class="svc-state">${JasperSymbols.needsAttention} still running a stopped run</span>`
+        : '') +
       (row.heldBackCommitRecords !== undefined
-        ? `<span class="svc-state">\u29d7 ${esc(
+        ? `<span class="svc-state">${JasperSymbols.holdsBackCommits} ${esc(
             row.backlogHolders > 1
               ? `one of ${row.backlogHolders} sessions holding back ${commitRecords(row.heldBackCommitRecords)}`
               : `holds back ${commitRecords(row.heldBackCommitRecords)}`,

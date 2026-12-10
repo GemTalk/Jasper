@@ -14,6 +14,7 @@ import { wslExistsSync } from './wslFs';
 import { backupFolderInServer } from './queries/extentBackup';
 import { GEMSTONE_BACKUP_EXTENSION } from './queries/backup';
 import path from 'path';
+import { SYMBOLS } from './symbolGuide/symbolGuide';
 
 export interface LogicalBackupDeps {
   // Fast, synchronous executor for the pre-flight queries.
@@ -29,8 +30,8 @@ export interface LogicalBackupDeps {
 // How long the green success message lingers in the status bar (ms).
 const STATUS_SUCCESS_MS = 6000;
 // Theme-color ids for the status-bar item (adapt to the active color theme).
-const WORKING_COLOR = 'charts.blue';
-const SUCCESS_COLOR = 'charts.green';
+const WORKING_COLOR = SYMBOLS.statusWorking.color;
+const SUCCESS_COLOR = SYMBOLS.statusDone.color;
 
 function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -157,7 +158,7 @@ export async function runLogicalBackup(deps: LogicalBackupDeps): Promise<boolean
   // the progress toast, so this guarantees a visible, unmissable signal — and the
   // color makes "working" vs "done" readable at a glance.
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 0);
-  status.text = `$(sync~spin) Full logical backup of "${deps.stoneName}"…`;
+  status.text = `$(${SYMBOLS.statusWorking.icon}) Full logical backup of "${deps.stoneName}"…`;
   status.color = new vscode.ThemeColor(WORKING_COLOR);
   status.show();
 

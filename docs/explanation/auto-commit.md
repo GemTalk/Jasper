@@ -128,8 +128,9 @@ will reach for Abort and find nothing to abort. Hence:
   `DataCurator on gs64stone_375 (localhost)` fills the row on its own at any ordinary width. The
   row's icon is never coloured — it says which session is selected, and a tinted triangle read as
   noise;
-- **a button on the row** whose icon is the state — `$(sync-ignored)` off, `$(sync)` on, `$(error)`
-  failed — whose click is the switch, or on a failed row opens the ways to resolve it;
+- **a button on the row** whose icon is what a click does, as on the Methods pane's toggles —
+  `$(sync)` to turn it on, `$(sync-ignored)` to turn it off — or `$(error)` on a failed row, which
+  opens the ways to resolve it;
 - **the same words and button on the session row in the Databases panel**, the words coloured amber
   on and red failed, which mirrors the
   tree's session actions on purpose: a session is a session, and someone who found this in one place

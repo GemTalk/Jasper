@@ -841,6 +841,17 @@
             ]
           },
           {
+            "id": "symbols",
+            "title": "Learn what the symbols mean",
+            "description": "Most GemStone views and panels have a ? in their title bar that opens the Symbol Guide.\n[Open the Symbol Guide](command:gemstone.showSymbolGuide)",
+            "media": {
+              "markdown": "resources/walkthrough/symbols.md"
+            },
+            "completionEvents": [
+              "onCommand:gemstone.showSymbolGuide"
+            ]
+          },
+          {
             "id": "reopen",
             "title": "Reopen this walkthrough later",
             "description": "Closed this? Reopen it anytime from Help → Welcome, or the Command Palette.\n[Open Walkthrough...](command:welcome.showAllWalkthroughs)",
@@ -852,6 +863,84 @@
       }
     ],
     "commands": [
+      {
+        "command": "gemstone.showSymbolGuide",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.explorer",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.logins-sessions",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.databases",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.breakpoints",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.search",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.debugger",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.inspector",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.enhanced-inspector",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.history",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.refactoring",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.configuration",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
+      {
+        "command": "gemstone.showSymbolGuide.assistant",
+        "title": "Symbol Guide",
+        "category": "GemStone",
+        "icon": "$(question)"
+      },
       {
         "command": "gemstone.enableEnhancedInspectorPerfTracking",
         "title": "Enable Enhanced Inspector Perf Tracking",
@@ -993,13 +1082,13 @@
         "command": "gemstone.autoCommit.turnOn",
         "title": "Turn Auto-Commit On for This Session",
         "category": "GemStone",
-        "icon": "$(sync-ignored)"
+        "icon": "$(sync)"
       },
       {
         "command": "gemstone.autoCommit.turnOff",
         "title": "Turn Auto-Commit Off for This Session",
         "category": "GemStone",
-        "icon": "$(sync)"
+        "icon": "$(sync-ignored)"
       },
       {
         "command": "gemstone.autoCommit.recover",
@@ -2413,6 +2502,54 @@
       ],
       "commandPalette": [
         {
+          "command": "gemstone.showSymbolGuide.explorer",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.logins-sessions",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.databases",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.breakpoints",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.search",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.debugger",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.inspector",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.enhanced-inspector",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.history",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.refactoring",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.configuration",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.assistant",
+          "when": "false"
+        },
+        {
           "command": "gemstone.switchInspector",
           "when": "false"
         },
@@ -2906,6 +3043,31 @@
         }
       ],
       "view/title": [
+        {
+          "command": "gemstone.showSymbolGuide.explorer",
+          "when": "view == gemstoneExplorerDicts || view == gemstoneExplorerCategories || view == gemstoneExplorerClasses || view == gemstoneExplorerClassHierarchy || view == gemstoneExplorerMethods",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.logins-sessions",
+          "when": "view == gemstoneLogins",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.databases",
+          "when": "view == gemstoneDatabases",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.breakpoints",
+          "when": "view == gemstoneBreakpoints",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.search",
+          "when": "view == gemstoneOmniSearchView",
+          "group": "navigation@99"
+        },
         {
           "command": "gemstone.search.refresh",
           "when": "view == gemstoneOmniSearchView",
@@ -3743,6 +3905,51 @@
       ],
       "editor/title": [
         {
+          "command": "gemstone.showSymbolGuide.debugger",
+          "when": "activeWebviewPanelId == 'gemstoneEnhancedDebugger'",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.inspector",
+          "when": "activeWebviewPanelId == 'gemstoneBasicInspector'",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.enhanced-inspector",
+          "when": "activeWebviewPanelId == 'gemstoneEnhancedInspector'",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.history",
+          "when": "activeWebviewPanelId == 'gemstoneMethodHistory' || activeWebviewPanelId == 'gemstoneClassHistory'",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.refactoring",
+          "when": "activeWebviewPanelId == 'gemstoneRenameClass' || activeWebviewPanelId == 'gemstoneRenameClassEditor' || activeWebviewPanelId == 'gemstoneRenameMethod' || activeWebviewPanelId == 'gemstoneRenameMethodEditor' || activeWebviewPanelId == 'gemstoneRenameInstVar' || activeWebviewPanelId == 'gemstoneRenameClassVar' || activeWebviewPanelId == 'gemstoneRenameTemporary' || activeWebviewPanelId == 'gemstoneChangeSignature' || activeWebviewPanelId == 'gemstoneChangeSignatureEditor' || activeWebviewPanelId == 'gemstoneExtractMethod' || activeWebviewPanelId == 'gemstoneExtractSuperclass' || activeWebviewPanelId == 'gemstoneExtractTemporary' || activeWebviewPanelId == 'gemstoneInlineMethod' || activeWebviewPanelId == 'gemstoneInlineTemporary' || activeWebviewPanelId == 'gemstoneInstVarRefactor' || activeWebviewPanelId == 'gemstoneInstVarStructure' || activeWebviewPanelId == 'gemstoneSplitClass' || activeWebviewPanelId == 'gemstoneMoveMethod' || activeWebviewPanelId == 'gemstonePushMethod' || activeWebviewPanelId == 'gemstoneClassRedefinition' || activeWebviewPanelId == 'gemstoneUndoRefactoring' || activeWebviewPanelId == 'gemstoneUndoPlan'",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.search",
+          "when": "activeWebviewPanelId == 'gemstoneOmniSearch'",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.databases",
+          "when": "activeWebviewPanelId == 'gemstoneDatabasesPanel'",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.configuration",
+          "when": "activeWebviewPanelId == 'gemstoneConfiguration'",
+          "group": "navigation@99"
+        },
+        {
+          "command": "gemstone.showSymbolGuide.assistant",
+          "when": "activeWebviewPanelId == 'jasperAssistant'",
+          "group": "navigation@99"
+        },
+        {
           "command": "jasper.copyAssistantLog",
           "when": "activeWebviewPanelId == 'jasperAssistant'",
           "group": "navigation@0"
@@ -4023,6 +4230,8 @@
     "watch": "tsc -b -w client/tsconfig.json server/tsconfig.json",
     "//generate:gci-optional-functions": "Regenerates client/src/gciLibrary/optionalFunctions.generated.ts from vendor/gci-headers/ and Prettier-formats it. Run after vendoring a header revision; CI's Lint & Format job reruns it and fails on any diff.",
     "generate:gci-optional-functions": "tsx scripts/generate-gci-optional-functions.mjs && prettier --write client/src/gciLibrary/optionalFunctions.generated.ts",
+    "//generate:symbol-guide": "Regenerates docs/reference/symbols.md, the Symbol Guide's list for reading on GitHub, from client/src/symbolGuide/symbolGuide.ts. A unit test fails while the two differ.",
+    "generate:symbol-guide": "tsx scripts/generate-symbol-guide.mjs",
     "//dev:fresh": "Launch a fresh, isolated dev editor window: isolates gemstone.rootPath to an empty dir so it opens in a clean brand-new-user state (no downloaded servers or stones). Leaves HOME untouched, so the jasper MCP integration keeps working.",
     "dev:fresh": "bash scripts/dev-fresh.sh",
     "//dev:fresh:keep-installs": "Like dev:fresh but reuses your real ~/Documents/GemStone so you can connect to servers/stones you've already downloaded.",

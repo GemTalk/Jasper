@@ -237,7 +237,7 @@ describe('references affordance — rendered HTML/CSS', () => {
     const chip = document.getElementById('refindicator')!;
 
     expect(chip.parentElement?.id).toBe('field');
-    // Before the clear button, so the ✕ stays hard against the field's right edge where it has
+    // Before the clear button, so the × stays hard against the field's right edge where it has
     // always been.
     expect(chip.nextElementSibling?.id).toBe('clear');
   });

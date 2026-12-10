@@ -365,7 +365,7 @@
       var close = doc.createElement('button');
       close.type = 'button';
       close.className = 'coach-close';
-      close.textContent = '×';
+      close.textContent = JasperSymbols.close;
       close.title = 'Hide the guide. Click a step to show it again.';
       close.setAttribute('aria-label', close.title);
       close.addEventListener('click', function (ev) {
@@ -463,7 +463,7 @@
         var close = doc.createElement('button');
         close.type = 'button';
         close.className = 'close';
-        close.textContent = '×';
+        close.textContent = JasperSymbols.close;
         close.title = 'Close ' + t.label;
         close.setAttribute('aria-label', close.title);
         close.addEventListener('click', function (ev) {
@@ -631,7 +631,7 @@
       twisty.className = 'twisty';
       group.li.insertBefore(twisty, group.li.firstChild);
       function apply(collapsed) {
-        twisty.textContent = collapsed ? '▸' : '▾';
+        twisty.textContent = collapsed ? JasperSymbols.collapsed : JasperSymbols.expanded;
         twisty.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
         twisty.title = collapsed ? 'Show its methods' : 'Hide its methods';
         // Inline: `.row` sets display, which beats the hidden attribute.
@@ -834,7 +834,13 @@
         var on = !!sort && sort.col === i;
         var b = doc.createElement('button');
         b.className = tableNumeric[i] ? 'cell num' : 'cell';
-        b.textContent = name + (on ? (sort.desc ? ' \u25BC' : ' \u25B2') : '');
+        b.textContent =
+          name +
+          (on
+            ? sort.desc
+              ? ' ' + JasperSymbols.sortDescending
+              : ' ' + JasperSymbols.sortAscending
+            : '');
         b.title = 'Sort by ' + name;
         b.setAttribute('aria-sort', on ? (sort.desc ? 'descending' : 'ascending') : 'none');
         b.addEventListener('click', function () {
@@ -886,7 +892,7 @@
       if (row.referenceable) {
         var ref = doc.createElement('button');
         ref.className = 'refbtn';
-        ref.textContent = '↗';
+        ref.textContent = JasperSymbols.findReferences;
         var refLabel = (row.referenceTitle || 'Find references') + ' (' + referencesKeyHint + ')';
         ref.title = refLabel;
         ref.setAttribute('aria-label', refLabel);
@@ -1012,7 +1018,11 @@
       var parts = capped.map(function (t) {
         return (t.categoryLabel || t.categoryId) + ' scan capped at ' + (t.ceiling || t.scanned);
       });
-      capNoteEl.textContent = '⚠ ' + parts.join(' · ') + ' — narrow the search for the rest';
+      capNoteEl.textContent =
+        JasperSymbols.needsAttention +
+        ' ' +
+        parts.join(' · ') +
+        ' — narrow the search for the rest';
       // Why the cap exists, why loading more can't help, and the setting that changes it.
       capNoteEl.title =
         'This search walks every selector of every class in your symbol list, so it stops once it has ' +
@@ -1105,7 +1115,7 @@
 
       var box = doc.createElement('span');
       box.className = 'box';
-      box.textContent = included ? '✓' : ' ';
+      box.textContent = included ? JasperSymbols.done : ' ';
       b.appendChild(box);
 
       var label = doc.createElement('span');
@@ -1830,7 +1840,7 @@
 
       var twisty = doc.createElement('span');
       twisty.className = 'twisty';
-      twisty.textContent = '▶'; // ▶ collapsed
+      twisty.textContent = JasperSymbols.collapsed;
       header.appendChild(twisty);
 
       var label = doc.createElement('span');
@@ -1881,14 +1891,14 @@
       var twisty = header.querySelector('.twisty');
       if (src.style.display === 'none') {
         src.style.display = '';
-        if (twisty) twisty.textContent = '▼'; // ▼ expanded
+        if (twisty) twisty.textContent = JasperSymbols.expanded;
         if (!src.getAttribute('data-loaded')) {
           src.textContent = '…';
           post('previewReference', { refId: refId });
         }
       } else {
         src.style.display = 'none';
-        if (twisty) twisty.textContent = '▶';
+        if (twisty) twisty.textContent = JasperSymbols.collapsed;
       }
     }
 

@@ -1,5 +1,6 @@
 import { QueryExecutor } from '../types';
 import { escapeString } from '../util';
+import { SYMBOLS } from '../../symbolGuide/symbolGuide';
 
 // Where a difference lives, from the user's "my image vs disk" viewpoint.
 // Rowan's patch is computed base=disk → target=image, so an addition is
@@ -74,9 +75,9 @@ function cleanTarget(printString: string): string {
 }
 
 const LABEL: Record<RowanDiffLocation, string> = {
-  image: '+ only in image',
-  disk: '− only on disk',
-  changed: '~ changed',
+  image: `${SYMBOLS.methodAdded.glyph} only in image`,
+  disk: `${SYMBOLS.methodRemoved.glyph} only on disk`,
+  changed: `${SYMBOLS.methodModified.glyph} changed`,
 };
 
 // Render a diff as a readable plain-text report, grouped by package.

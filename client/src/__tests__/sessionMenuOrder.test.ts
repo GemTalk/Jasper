@@ -160,7 +160,7 @@ describe('session row inline button order', () => {
       (command) =>
         pkg.contributes.commands.find((c: { command: string }) => c.command === command)?.icon,
     );
-    expect(icons).toEqual(['$(sync-ignored)', '$(sync)', '$(error)']);
+    expect(icons).toEqual(['$(sync)', '$(sync-ignored)', '$(error)']);
   });
 
   it('offers the mode switch from the session row’s context menu, not its inline strip', () => {

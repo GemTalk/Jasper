@@ -298,7 +298,7 @@ describe('BreakpointTreeProvider', () => {
     it('labels a breakpoint by selector and step point', () => {
       const item = provider.getTreeItem({ kind: 'breakpoint', bp: bp() });
       expect(item.label).toBe('balance');
-      expect(item.description).toBe('@ 3');
+      expect(item.description).toBe('@3');
     });
 
     it('checks the box for an enabled breakpoint', () => {
@@ -325,13 +325,13 @@ describe('BreakpointTreeProvider', () => {
         condition: 'amount > 100',
       });
       const item = provider.getTreeItem({ kind: 'breakpoint', bp: bp() });
-      expect(item.description).toBe('@ 3 · if amount > 100');
+      expect(item.description).toBe('@3 · if amount > 100');
       expect(item.iconPath).toMatchObject({ id: 'debug-breakpoint-conditional' });
     });
 
     it('leaves a plain breakpoint without the conditional icon', () => {
       const item = provider.getTreeItem({ kind: 'breakpoint', bp: bp() });
-      expect(item.description).toBe('@ 3');
+      expect(item.description).toBe('@3');
       expect(item.iconPath).toBeUndefined();
     });
 
@@ -376,7 +376,7 @@ describe('BreakpointTreeProvider', () => {
         triggerProblem: 'disabled',
       });
       const item = provider.getTreeItem({ kind: 'breakpoint', bp: bp() });
-      expect(item.description).toBe('@ 3 · after Account>>deposit: @2 (disabled)');
+      expect(item.description).toBe('@3 · after Account>>deposit: @2 (disabled)');
       expect(String((item.tooltip as { value: string }).value)).toContain('which is disabled');
     });
 

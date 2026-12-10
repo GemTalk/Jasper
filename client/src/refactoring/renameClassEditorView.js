@@ -71,7 +71,8 @@
       if (!warn) return;
       warn.textContent =
         checked('optRemoveOldFromHistory') && !checked('optMigrateInstances')
-          ? '⚠ Removing old versions without migrating will orphan existing instances.'
+          ? JasperSymbols.needsAttention +
+            ' Removing old versions without migrating will orphan existing instances.'
           : '';
     };
     ['optMigrateInstances', 'optRemoveOldFromHistory'].forEach(function (id) {

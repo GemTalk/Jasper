@@ -116,13 +116,13 @@ describe("Methods pane: VS Code's find box", () => {
 
   it('tells the user the chip clears rather than edits, there being no editor to open', () => {
     expect(new FilterChipItem(METHODS, 'reads:count').tooltip).toBe(
-      'Active filter: reads:count — click to search within it, ✕ to clear',
+      'Active filter: reads:count — click to search within it, × to clear',
     );
   });
 
   it('keeps offering the editor on a pane that still has one', () => {
     expect(new FilterChipItem(DICTS, 'Glo').tooltip).toBe(
-      'Active filter: Glo — click to edit, ✕ to clear',
+      'Active filter: Glo — click to edit, × to clear',
     );
   });
 });

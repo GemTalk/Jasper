@@ -115,7 +115,7 @@
         if (v.revertible && v.edit) {
           const rev = document.createElement('span');
           rev.className = 'var-revert';
-          rev.textContent = '↺';
+          rev.textContent = JasperSymbols.revert;
           rev.title = 'Revert to original value';
           rev.addEventListener('click', function (e) {
             e.stopPropagation();
@@ -659,7 +659,7 @@
     // (the host does the actual clipboard write / file save), then restore the SVG.
     function flashIcon(btn) {
       const prev = btn.innerHTML;
-      btn.textContent = '✓';
+      btn.textContent = JasperSymbols.done;
       setTimeout(() => {
         btn.innerHTML = prev;
       }, 1200);
@@ -709,7 +709,7 @@
           clearTimeout(saveNoticeTimer);
           saveNoticeTimer = null;
         }
-        copyPathBtn.textContent = '✓';
+        copyPathBtn.textContent = JasperSymbols.done;
         setTimeout(() => {
           copyPathBtn.textContent = COPY_GLYPH;
           hideSaveNotice();
@@ -790,7 +790,7 @@
       evalInput.addEventListener('keydown', evalPane.keydown);
       // A chord left half-typed when focus leaves is not still waiting for its second key.
       evalInput.addEventListener('blur', evalPane.disarm);
-      // The ✕ shows only when there's something to clear.
+      // The × shows only when there's something to clear.
       evalInput.addEventListener('input', showClearWhenTyped);
     }
 

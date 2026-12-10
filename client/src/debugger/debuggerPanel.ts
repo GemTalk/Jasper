@@ -43,6 +43,8 @@ import {
   setSourceRatioInLayout,
   sourceRatioFromLayout,
 } from './debuggerLayout';
+import { renderSymbolLegendHtml } from '../symbolGuide/symbolLegendHtml';
+import { DEBUGGER_ACCENT_RGB, DEBUGGER_WASH_STRENGTH, SYMBOLS } from '../symbolGuide/symbolGuide';
 
 // The webview's DOM behavior lives in a standalone file (like listFilter.js /
 // methodListView.js) so it gets IDE support and can be jsdom-tested in isolation
@@ -737,8 +739,9 @@ export function stackDumpFileName(topLabel: string, d: Date): string {
  * a different purple. The border and title still use the theme colour, where
  * being a shade off costs nothing.
  */
-const ACCENT_RGB = '163, 113, 247';
-const WASH_STRENGTH = 0.12;
+const ACCENT_RGB = DEBUGGER_ACCENT_RGB;
+const WASH_STRENGTH = DEBUGGER_WASH_STRENGTH;
+const RESUME = `Resume (${SYMBOLS.resumeButton.glyph})`;
 
 /** Virtual-document scheme for read-only frame source (doits + non-symbol-list methods). */
 const READONLY_SOURCE_SCHEME = 'gemstone-debug';
@@ -2151,7 +2154,7 @@ export class DebuggerPanel {
       // otherwise this reply strands a spinner until the user saves.
       this.errorMessage =
         `Editing new method #${dnu.selector} below — fill in the body, then save it ` +
-        '(Ctrl+S / Cmd+S) to create the method. Then press Resume (▶) to run it.';
+        `(Ctrl+S / Cmd+S) to create the method. Then press ${RESUME} to run it.`;
       this.panel.webview.postMessage({ command: 'banner', text: this.errorMessage });
     } catch (e: unknown) {
       logError(this.sessionId, e instanceof Error ? e.message : String(e));
@@ -2540,7 +2543,7 @@ export class DebuggerPanel {
         this.dnuInfo = this.detectDnu();
         this.subclassRespInfo = this.detectSubclassResp();
         this.errorMessage =
-          `Saved ${sel}${inTarget} — re-entered the caller. Press Resume (▶) to ` +
+          `Saved ${sel}${inTarget} — re-entered the caller. Press ${RESUME} to ` +
           `re-send ${sel} into the new method, or step into it.${shadowNote}`;
         this.postInit();
       });
@@ -2552,7 +2555,7 @@ export class DebuggerPanel {
     this.dnuInfo = this.detectDnu();
     this.subclassRespInfo = this.detectSubclassResp();
     this.errorMessage =
-      `Saved ${sel}${inTarget} — used on the next ${sel} send. Resume (▶) to continue ` +
+      `Saved ${sel}${inTarget} — used on the next ${sel} send. ${RESUME} to continue ` +
       '(the call now on the stack finishes with the previously-found version), or re-run the ' +
       `expression.${shadowNote}`;
     this.postInit();
@@ -2627,7 +2630,7 @@ export class DebuggerPanel {
     if (!sender || sender.isExecutedCode || sender.serverLevel <= 1) {
       // Workspace/"Executed Code" (or top) sender — can't be re-entered in place
       // (the kernel trim sends compiledMethodAt: to its nil class), so don't trim.
-      this.errorMessage = `Created ${sel} — press Resume (▶) to re-run the send into the new method.`;
+      this.errorMessage = `Created ${sel} — press ${RESUME} to re-run the send into the new method.`;
       this.postInit();
       return;
     }
@@ -2643,7 +2646,7 @@ export class DebuggerPanel {
       this.dnuInfo = this.detectDnu();
       this.errorMessage =
         `Created ${sel} — re-entered the frame where it was sent. ` +
-        'Press Resume (▶) to run the new method, or step into it.';
+        `Press ${RESUME} to run the new method, or step into it.`;
       this.postInit(); // re-selects the re-entered sender frame + shows the banner
     });
   }
@@ -3518,7 +3521,7 @@ export class DebuggerPanel {
   // message — and steers the user to the only thing that works: Terminate.
   private static readonly UNCONTINUABLE_MSG =
     "Execution can't be continued — this stepped into an unhandled halt or error and GemStone " +
-    'marked the process uncontinuable (error 6011). Terminate (■) and re-run; Resume and Step ' +
+    `marked the process uncontinuable (error 6011). Terminate (${SYMBOLS.terminateButton.glyph}) and re-run; Resume and Step ` +
     'cannot recover it. (To pass a halt next time, use Resume instead of Step.)';
 
   /**
@@ -4918,7 +4921,7 @@ export class DebuggerPanel {
        tooltip + handler), not the title-less SVG — otherwise no tooltip appears. */
     .copy-btn svg { width: 16px; height: 16px; display: block; pointer-events: none; }
     .copy-btn:hover { background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground)); }
-    /* "Dumped to <path>  ⧉" — its OWN row under the titlebar (not in the button
+    /* "Dumped to <path>" and the copy glyph — its OWN row under the titlebar (not in the button
        flex row), so showing/hiding it never reflows the buttons. Right-aligned to
        sit under the buttons; auto-hides after 5s. */
     .save-notice { display: flex; align-items: center; justify-content: flex-end; gap: 0.3rem; min-width: 0; margin: 0 0 0.25rem; }
@@ -4929,7 +4932,7 @@ export class DebuggerPanel {
       user-select: text; -webkit-user-select: text; cursor: pointer;
     }
     .save-path:hover { text-decoration: underline; }
-    /* Small copy glyph, styled like the Variables pane's revert (↺) icon. */
+    /* Small copy glyph, styled like the Variables pane's revert icon. */
     .copy-path-icon {
       flex: 0 0 auto; cursor: pointer; user-select: none; font-size: 0.95em;
       color: var(--vscode-descriptionForeground); opacity: 0.8;
@@ -5096,8 +5099,8 @@ export class DebuggerPanel {
       font-weight: 600; font-size: 0.82rem; cursor: pointer; user-select: none;
       color: var(--vscode-foreground); padding: 0.15rem 0.2rem;
     }
-    .var-group-title::before { content: '\\25BE\\00a0'; color: var(--vscode-descriptionForeground); }
-    .var-group.collapsed .var-group-title::before { content: '\\25B8\\00a0'; }
+    .var-group-title::before { content: '${SYMBOLS.expanded.glyph}\\00a0'; color: var(--vscode-descriptionForeground); }
+    .var-group.collapsed .var-group-title::before { content: '${SYMBOLS.collapsed.glyph}\\00a0'; }
     .var-group.collapsed .var-group-body { display: none; }
     .vars .var {
       padding: 0.15rem 0.2rem; display: flex; gap: 0.5rem; align-items: baseline;
@@ -5135,7 +5138,7 @@ export class DebuggerPanel {
     /* The value hugs its content (shrink-and-ellipsize, not grow) so the revert
        icon can sit right after it; min-width:0 lets the ellipsis kick in. */
     .vars .var-value { color: var(--vscode-descriptionForeground); white-space: pre; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
-    /* Revert (↺) icon on an edited row — immediately to the right of the value.
+    /* Revert icon on an edited row — immediately to the right of the value.
        A long printString ellipsizes (the value shrinks), so the icon stays glued
        to the value and never scrolls off; the dim OOP stays pinned far right. */
     .vars .var-revert {
@@ -5238,6 +5241,7 @@ export class DebuggerPanel {
     <h1>GemStone Debugger</h1>
     <span class="subtitle" id="subtitle">${subtitle}</span>
     <span class="titlebar-actions">
+      ${renderSymbolLegendHtml('debugger')}
       <button id="copyBtn" class="copy-btn" title="Copy Stack — copy the full stack (with each frame's variable values) to the clipboard" aria-label="Copy Stack">${TOOLBAR_ICONS.copyStack}</button>
       <button id="dumpBtn" class="copy-btn" title="Dump Stack — write the full stack to a file in ~/.jasper/stacks" aria-label="Dump Stack">${TOOLBAR_ICONS.dumpStack}</button>
       <button id="maximizeBtn" class="copy-btn" title="Maximize / restore this editor group — give the debugger the whole editor area when the column is too small to work in" aria-label="Maximize or restore the editor group">${TOOLBAR_ICONS.maximize}</button>
@@ -5247,7 +5251,7 @@ export class DebuggerPanel {
        right-aligned to sit under them. The path opens the file on click. -->
   <div id="saveNotice" class="save-notice" style="display:none;">
     <span id="savePath" class="save-path" role="button" title="Click to open this file in an editor"></span>
-    <span id="copyPathBtn" class="copy-path-icon" role="button" title="Copy the file path to the clipboard">⧉</span>
+    <span id="copyPathBtn" class="copy-path-icon" role="button" title="Copy the file path to the clipboard">${SYMBOLS.copyPath.glyph}</span>
   </div>
   <div class="toolbar" id="toolbar">
     <button data-cmd="resume" title="Resume execution" aria-label="Resume execution">${TOOLBAR_ICONS.resume}</button>
@@ -5285,9 +5289,9 @@ export class DebuggerPanel {
   </div>
   <!-- Progress/busy overlay (#9): hidden until a slow server op crosses the delay.
        The Cancel button shows only when the running op is cancellable. -->
-  <div id="busyOverlay" class="busy-overlay" style="display:none;" aria-hidden="true">
+  <div id="busyOverlay" class="busy-overlay" style="display:none;">
     <div class="busy-box">
-      <div class="busy-spinner"></div>
+      <div class="busy-spinner" role="img" aria-label="Working"></div>
       <button id="busyCancel" class="busy-cancel" type="button" style="display:none;">Cancel</button>
     </div>
   </div>

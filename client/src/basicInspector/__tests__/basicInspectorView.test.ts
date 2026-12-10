@@ -2947,7 +2947,7 @@ describe('filtering a tab', () => {
     expect(shownLabels(col)).toEqual(['[1]', '[3]', '[4]']);
   });
 
-  it('clears the filter from its ✕, and tells the host so the box starts empty next time', () => {
+  it('clears the filter from its ×, and tells the host so the box starts empty next time', () => {
     const col = openRoot(ITEMS);
     sendRows(0, 'items', people);
     setFilter('smith');

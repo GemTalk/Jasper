@@ -6,6 +6,7 @@ import * as queries from './browserQueries';
 import { onDidChangeMethods } from './methodsChanged';
 import { RetryWhenFree } from './retryWhenFree';
 import { SMALLTALK_LANGUAGE } from './languageIds';
+import { SYMBOLS } from './symbolGuide/symbolGuide';
 
 /**
  * The documents this provider is registered for: editors that hold GemStone
@@ -341,7 +342,7 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
     // re-resolves this lens — now a cache hit — and the number replaces the spin.
     this.scheduleCount(data, session, maxEnv, cacheKey);
     const noun = data.kind === 'senders' ? 'senders' : 'implementors';
-    codeLens.command = { title: `$(loading~spin) ${noun}…`, command: '' };
+    codeLens.command = { title: `$(${SYMBOLS.statusWorking.icon}) ${noun}…`, command: '' };
     return codeLens;
   }
 

@@ -2508,7 +2508,7 @@ describe('filtering a tab', () => {
     expect(lastBox().current()).toBe('smith');
   });
 
-  it('knows the filter in force, so Escape can tell its own edit from a ✕ in the tab', () => {
+  it('knows the filter in force, so Escape can tell its own edit from a × in the tab', () => {
     send(OPEN);
     lastBox().apply('smith');
     expect(lastBox().current()).toBe('smith');

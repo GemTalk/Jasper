@@ -79,7 +79,7 @@ function render() {
 
   [0, 1, 2, 3].forEach((i) => {
     document.getElementById('arr' + i).innerHTML =
-      i === sortCol ? (sortAsc ? '&#9650;' : '&#9660;') : '';
+      i === sortCol ? (sortAsc ? JasperSymbols.sortAscending : JasperSymbols.sortDescending) : '';
   });
 }
 

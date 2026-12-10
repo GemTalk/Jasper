@@ -1080,11 +1080,11 @@ describe('session actions', () => {
   // tree's on/off pair (a webview chooses its own icon at render time), and on a failed row the
   // button that resolves the failure, so the button never turns auto-commit off unasked.
   it.each([
-    ['off', 'auto-commit off', 'codicon-sync-ignored', null, 'toggle'],
-    ['on', 'auto-commit ON', 'codicon-sync', 'ac-warn', 'toggle'],
+    ['off', 'auto-commit off', 'codicon-sync', null, 'toggle'],
+    ['on', 'auto-commit ON', 'codicon-sync-ignored', 'ac-warn', 'toggle'],
     ['failed', 'auto-commit FAILED', 'codicon-error', 'ac-err', 'recover'],
   ] as const)(
-    'says the auto-commit state and wears its glyph: %s',
+    'says the auto-commit state, and its button shows what a click does: %s',
     (status, word, glyph, tone, cmd) => {
       mountSession(false, { autoCommit: status });
       const row = root.querySelector('.db-session')!;
