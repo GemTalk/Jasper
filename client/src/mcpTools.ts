@@ -46,6 +46,12 @@ import { checkExample } from './assistant/queries/checkExample';
 import { classMethodsCode } from './assistant/queries/classMethodsCode';
 import { FoundStep, matchTrail, trailMethods } from './assistant/queries/trail';
 import { HIGHLIGHT_LIMIT, LocatedHighlight, locateHighlights } from './assistant/highlightPlaces';
+import {
+  InspectedObject,
+  inspectObject,
+  inspectedReply,
+  objectFromCode,
+} from './assistant/queries/objectFromCode';
 import { PROPOSAL_LIMIT, Proposal } from './assistant/proposedChanges';
 import { ChangeSpec, readProposal } from './assistant/queries/proposalSources';
 import {
@@ -93,6 +99,8 @@ export interface McpUiHooks {
     source: string,
     highlights: LocatedHighlight[],
   ): Promise<string>;
+  /** An object open in the inspector the user chose, read from session `sessionId`. */
+  showObject(title: string, object: InspectedObject, sessionId: number): Promise<string>;
   /** Methods and the calls between them as a graph, in a tab of its own. */
   showCallGraph(title: string, subtitle: string | undefined, graph: CallGraph): Promise<string>;
   /** Rows under `columns`, sortable by each; with `chart`, a stacked bar chart, a line chart or a
@@ -1568,6 +1576,33 @@ export function registerMcpTools(
             : '';
           if (found.length === 0) return `Nothing was highlighted.${notFound}`;
           return (await ui.showCodeHighlights(args.title, method, source, found)) + notFound;
+        })(),
+    );
+
+    server.tool(
+      'inspect_in_jasper',
+      "Open one object in Jasper's Inspector, the one the user chose in their settings, where " +
+        'they see its instance variables, elements or entries, and can click into each. Use it ' +
+        'when the user asks about one object: what is in it, what its slots hold, what a global ' +
+        'or a variable refers to ("what is in UserGlobals at: #Config?", "show me the first ' +
+        'order"), rather than listing its slots in chat. `code` is Smalltalk run on the stone as ' +
+        'the body of a block: it may declare temporaries, must not use ^, and its last expression ' +
+        'is the object. The answer tells you its class, how it prints, its instance variables ' +
+        'and its first elements or entries; answer from those in a sentence or two.',
+      {
+        title: z
+          .string()
+          .min(1)
+          .describe('What the object is, e.g. "The Config global" or "The first order"'),
+        code: z.string().min(1).describe('Smalltalk whose last expression is the object'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const execute = (code: string) => executeString(session, code);
+          const object = inspectObject(execute, objectFromCode(execute, args.code));
+          return `${await ui.showObject(args.title, object, session.id)}\n${inspectedReply(object)}`;
         })(),
     );
 

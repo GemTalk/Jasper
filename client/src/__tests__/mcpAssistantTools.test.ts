@@ -44,6 +44,7 @@ function fakeUi(): McpUiHooks {
     showProfile: vi.fn(async () => 'profile shown.'),
     showCallGraph: vi.fn(async () => 'graph shown.'),
     showCodeHighlights: vi.fn(async () => 'highlights shown.'),
+    showObject: vi.fn(async () => 'object shown.'),
     showProposal: vi.fn(async () => 'proposal shown.'),
     showClass: vi.fn(async () => 'class shown'),
     showMethodHistory: vi.fn(async () => 'history shown'),
@@ -70,6 +71,7 @@ const method = (cls: string, sel: string) => `UserGlobals\t${cls}\t0\t${sel}\tac
 
 const UI_TOOLS = [
   'highlight_code_in_jasper',
+  'inspect_in_jasper',
   'profile_in_jasper',
   'propose_changes_in_jasper',
   'show_bar_chart_in_jasper',

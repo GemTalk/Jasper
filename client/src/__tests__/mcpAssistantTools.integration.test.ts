@@ -36,6 +36,7 @@ describe("the assistant's display tools on the stone (integration)", () => {
       showProfile: vi.fn(async () => 'shown'),
       showCallGraph: vi.fn(async () => 'shown'),
       showCodeHighlights: vi.fn(async () => 'shown'),
+      showObject: vi.fn(async () => 'shown'),
       showProposal: vi.fn(async () => 'shown'),
       showClass: vi.fn(async () => 'shown'),
       showMethodHistory: vi.fn(async () => 'shown'),
@@ -150,6 +151,39 @@ rows`;
       'UserGlobals',
     ]);
     expect(found.map((h) => h.lines)).toEqual([[[4, 4]], [[3, 3]]]);
+  });
+
+  it('inspects what the code answers, holding it for the session, and tells the model what it holds', async () => {
+    const reply = await tools.get('inspect_in_jasper')!({
+      title: 'A small dictionary',
+      code: "| d | d := Dictionary new. d at: 'port' put: 8080. d",
+    });
+
+    expect(reply.isError).toBeUndefined();
+    const [title, object, sessionId] = vi.mocked(ui.showObject).mock.calls[0];
+    expect([title, object.className, object.itemKind, object.itemCount, sessionId]).toEqual([
+      'A small dictionary',
+      'Dictionary',
+      'entries',
+      1,
+      testActiveSession(gci, handle).id,
+    ]);
+    expect(object.items.map((r) => [r.label, r.value])).toEqual([["'port'", '8080']]);
+    expect(reply.content[0].text).toContain("- 'port': 8080 (SmallInteger)");
+    const held = executeFetchString(
+      testActiveSession(gci, handle),
+      `((SessionTemps current at: #JasperAssistantInspected) includes: (Object _objectForOop: ${object.oop})) printString`,
+    );
+    expect(held).toBe('true');
+  });
+
+  it("inspects an object's instance variables, and nil", async () => {
+    await tools.get('inspect_in_jasper')!({ title: 'An association', code: '#a -> 1' });
+    await tools.get('inspect_in_jasper')!({ title: 'Nothing', code: 'nil' });
+
+    const [[, assoc], [, nothing]] = vi.mocked(ui.showObject).mock.calls;
+    expect(assoc.slots.map((r) => r.label)).toEqual(['key', 'value']);
+    expect([nothing.className, nothing.printString]).toEqual(['UndefinedObject', 'nil']);
   });
 
   it('reports code that does not compile as an error the model can read, showing nothing', async () => {

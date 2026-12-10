@@ -132,7 +132,7 @@ import { ActiveEditorDecorationProvider } from './activeEditorDecoration';
 import { findMethodInClass } from './commands/findMethodInClass';
 import { pickClass } from './commands/classPicker';
 import { showClassHierarchy } from './commands/classHierarchy';
-import { revealInspect } from './inspectRouter';
+import { revealInspect, routeInspect } from './inspectRouter';
 import {
   maybeOfferServerSupport,
   getAutoInstallMode,
@@ -3990,6 +3990,13 @@ export function activate(context: vscode.ExtensionContext) {
       );
     };
     proposalPanels = proposals;
+    // The object is held in the session it came from (objectFromCode.ts), so its OOP is still
+    // that object there, and means nothing in any other.
+    const openInspected = (data: Extract<AnswerData, { kind: 'object' }>) => {
+      const session = sessionManager.getSession(data.sessionId);
+      if (!session) throw new Error('The session that object came from has logged out.');
+      routeInspect(session, BigInt(data.oop), data.title);
+    };
     const openMethodHistoryPanel = async (
       className: string,
       selector: string,
@@ -4055,6 +4062,7 @@ export function activate(context: vscode.ExtensionContext) {
         if (format === 'configPanel' && panel?.kind === 'configuration') {
           return await openConfigurationPanel(panel.filter);
         }
+        if (format === 'inspector' && data.kind === 'object') return openInspected(data);
         if (format === 'highlights' && data.kind === 'highlights') {
           return await showHighlights(data);
         }
@@ -4197,6 +4205,15 @@ export function activate(context: vscode.ExtensionContext) {
           await showHighlights(data);
           return `Highlighting ${what}:\n${listed}`;
         }, `Will highlight ${what}, ${whenAnswered}:\n${listed}`);
+      },
+      showObject: async (title, object, sessionId) => {
+        const data: AnswerData = { kind: 'object', title, sessionId, ...object };
+        answers.remember(data, heldDisplay.question);
+        const what = `the ${object.className} "${title}" in the Inspector`;
+        return await heldDisplay.show(async () => {
+          openInspected(data);
+          return `Opened ${what}.`;
+        }, `Will open ${what}, ${whenAnswered}.`);
       },
       showCallGraph: async (title, subtitle, graph) => {
         const data: AnswerData = { kind: 'callGraph', title, subtitle, ...graph };

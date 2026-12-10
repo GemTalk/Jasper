@@ -19,6 +19,7 @@
     'show_call_graph_in_jasper',
     'propose_changes_in_jasper',
     'highlight_code_in_jasper',
+    'inspect_in_jasper',
     'show_class_in_explorer',
     'show_method_history_in_jasper',
     'show_configuration_in_jasper',
@@ -40,6 +41,7 @@
     show_call_graph_in_jasper: () => 'callGraph',
     propose_changes_in_jasper: () => 'changes',
     highlight_code_in_jasper: () => 'highlights',
+    inspect_in_jasper: () => 'object',
     show_method_history_in_jasper: () => 'methodHistory',
     show_configuration_in_jasper: () => 'configuration',
   };
@@ -77,7 +79,7 @@
     '- Every list and chart remembers the prompt that made it. Its **Prompt** button shows it in full, with **Copy**, and **Edit in Assistant**, which puts it back in this box to change and send again. A Workspace the assistant opens starts with the prompt as a comment.',
     '- A regular-expression search opens in GemStone Search instead.',
     '- A blue card under the answer names each list and its size.',
-    '- On that card, **Show Answer As** shows the list another way: **List**, **By Class**, **By Hierarchy** (each class under its superclass), **Steps**, **Table**, **Bar Chart**, **Line Chart**, **Flame Graph**, **Timeline**, **Highlights**, or **Text in Chat** to write it out here. The pressed button is the way its tab shows it now; click it to bring that tab up. **More…** offers the ways that fit it less well. When Jasper does not have what one needs (steps from a list of classes alone), it asks the assistant to do its best.',
+    '- On that card, **Show Answer As** shows the list another way: **List**, **By Class**, **By Hierarchy** (each class under its superclass), **Steps**, **Table**, **Bar Chart**, **Line Chart**, **Flame Graph**, **Timeline**, **Highlights**, **Inspector**, or **Text in Chat** to write it out here. The pressed button is the way its tab shows it now; click it to bring that tab up. **More…** offers the ways that fit it less well. When Jasper does not have what one needs (steps from a list of classes alone), it asks the assistant to do its best.',
     '- Lists, charts, the Explorer and example Workspaces change when the answer is finished, all at once. A regular-expression search shows straight away.',
     '- A class the assistant creates, or one you ask to see, opens in the GemStone Explorer with its definition; the methods it created follow in Assistant Results.',
     '- When it creates several classes at once, they are listed in Assistant Results instead, each with its methods under it, and the Explorer opens on the one you would use first.',
@@ -92,6 +94,7 @@
     '- Ask where in a method something happens ("show me the code in testAddAll that adds to the collection") and the method opens with that code outlined, its note at the end of the line and on hover. Its tab is marked ' +
       JasperSymbols.assistantHighlightedTab +
       ", and a line above the method says what the highlights show. **Next**, **Previous** and **Clear** there, or the buttons in the editor's title bar, step through them and clear them; editing the method clears them too. Something wrong that the assistant has no fix for also gets a squiggle and a row in the **Problems** panel.",
+    '- Ask about one object ("what is in UserGlobals at: #Config?", "show me the first order") and it opens in the Inspector you chose in Jasper\'s settings, where you can click into its slots and elements. **Text in Chat** and **Table** on its card list what it holds.',
     '- A method written like `Class>>selector` in an answer is a link: click it to open the method. After creating a class, the assistant lists where to start reading it.',
     '- After creating classes, the assistant also opens a new Workspace with a short example of using them. Put the cursor on an expression and Display It or Inspect It to see what it answers. Jasper compiles the example first, without running it, so it will not hold a typo or a message nothing implements. It cannot tell what an expression does when run, so read each one before running it.',
     '- Ask how a method changed or who changed it ("how has OrderLine>>total changed?") and it opens in the **Method History** panel: each version recorded in this stone, when and by whom, a diff against the current one, and Restore.',

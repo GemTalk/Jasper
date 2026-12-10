@@ -6,6 +6,7 @@ import { ClassChain, hierarchyTree } from './queries/hierarchy';
 import { Profile, ProfileNode, profileNodeName } from './queries/profileFromCode';
 import { CallGraph, callTree } from './queries/callGraph';
 import { LocatedHighlight, linesLabel } from './highlightPlaces';
+import { aClass, type InspectedObject } from './queries/objectFromCode';
 import {
   Proposal,
   changeAction,
@@ -41,6 +42,8 @@ export type AnswerData =
       source: string;
       highlights: readonly LocatedHighlight[];
     }
+  // The session the object was read from and is held in, which Show Answer As opens it in again.
+  | ({ kind: 'object'; title: string; sessionId: number } & InspectedObject)
   | ({ kind: 'callGraph'; title: string; subtitle?: string } & CallGraph)
   // The session the proposal was read from, which Show Answer As applies it to.
   | ({ kind: 'changes'; sessionId: number } & Proposal)
@@ -92,6 +95,7 @@ export type AnswerFormat =
   | 'callGraph'
   | 'changes'
   | 'highlights'
+  | 'inspector'
   | 'historyPanel'
   | 'configPanel'
   | 'text';
@@ -109,6 +113,7 @@ export const FORMAT_LABELS: Record<AnswerFormat, string> = {
   callGraph: 'Call Graph',
   changes: 'Proposed Changes',
   highlights: 'Highlights',
+  inspector: 'Inspector',
   historyPanel: 'Method History',
   configPanel: 'Configuration',
   text: 'Text in Chat',
@@ -129,6 +134,7 @@ export const FORMAT_USES: Record<AnswerFormat, string> = {
   callGraph: 'Which methods call which: follow a chain of sends.',
   changes: 'Proposed code changes as diffs, to review and apply.',
   highlights: 'Code in a method marked where it matters, with a note on each.',
+  inspector: "One object in Jasper's Inspector: click into its slots and elements.",
   historyPanel: "A method's earlier versions, to compare or put one back.",
   configPanel: "The stone's and gem's configuration parameters and their values.",
   text: 'The answer written out here in the chat.',
@@ -176,6 +182,7 @@ export type AnswerKind =
   | 'callGraph'
   | 'changes'
   | 'highlights'
+  | 'object'
   | 'methodHistory'
   | 'configuration';
 
@@ -207,6 +214,7 @@ export const SUGGESTED_FORMATS: Record<AnswerKind, AnswerFormat[]> = {
   callGraph: ['callGraph', 'trail', 'table', 'text'],
   changes: ['changes', 'table', 'text'],
   highlights: ['highlights', 'text', 'table'],
+  object: ['inspector', 'text', 'table'],
   methodHistory: ['historyPanel', 'text', 'table'],
   configuration: ['configPanel', 'table', 'text'],
 };
@@ -250,6 +258,7 @@ export function needsAssistant(data: AnswerData, format: AnswerFormat): boolean 
   if (format === 'callGraph') return data.kind !== 'callGraph';
   if (format === 'changes') return data.kind !== 'changes';
   if (format === 'highlights') return data.kind !== 'highlights';
+  if (format === 'inspector') return data.kind !== 'object';
   const wantsMethods = format === 'trail' || format === 'byClass';
   if (data.kind === 'table') {
     if (format === 'table' || format === 'text') return false;
@@ -282,6 +291,9 @@ const HOW_TO_SHOW: Partial<Record<AnswerFormat, string>> = {
   changes:
     'as proposed changes with propose_changes_in_jasper: the changes to these that the question ' +
     'it came from calls for, for the user to review and apply',
+  inspector:
+    'in the Inspector with inspect_in_jasper: the one object these are about that answers the ' +
+    'question it came from',
   highlights:
     'as highlights with highlight_code_in_jasper: the code in one of these methods that answers ' +
     'the question it came from, each piece with a note',
@@ -357,6 +369,7 @@ export function answerMethods(data: AnswerData): {
     return { methods: data.methods.map((g) => g.method), notes };
   }
   if (data.kind === 'highlights') return { methods: [data.method] };
+  if (data.kind === 'object') return { methods: [] };
   if (data.kind === 'trail') {
     const notes = new Map<string, MethodNote>();
     for (const s of data.steps) {
@@ -425,6 +438,16 @@ export function answerTable(data: AnswerData): { columns: string[]; rows: TableR
         ],
         opens: { kind: 'method', method: data.methods[c.from].method },
       })),
+    };
+  }
+  if (data.kind === 'object') {
+    const section = data.itemKind === 'entries' ? 'Entry' : 'Element';
+    return {
+      columns: ['Part', 'Name', 'Value', 'Class'],
+      rows: [
+        ...data.slots.map((r) => ({ cells: ['Instance variable', r.label, r.value, r.className] })),
+        ...data.items.map((r) => ({ cells: [section, r.label, r.value, r.className] })),
+      ],
     };
   }
   if (data.kind === 'highlights') {
@@ -979,6 +1002,16 @@ export function answerText(data: AnswerData): string {
         ? `${methodName(g.method)} (see above)${unfound}`
         : withNote(methodName(g.method), g.note) + unfound;
       lines.push(`${'   '.repeat(t.depth)}- ${text}`);
+    }
+  } else if (data.kind === 'object') {
+    const row = (r: { label: string; value: string; className: string }) =>
+      `- **${r.label}:** ${r.value} (${r.className})`;
+    lines.push(`${aClass(data.className)}, which prints as:`, '```', data.printString, '```');
+    if (data.slots.length > 0) lines.push('', 'Instance variables:', ...data.slots.map(row));
+    if (data.items.length > 0) {
+      const of = data.items.length < data.itemCount ? `the first ${data.items.length} of ` : '';
+      const what = data.itemKind === 'entries' ? 'Entries' : 'Elements';
+      lines.push('', `${what}, ${of}${data.itemCount}:`, ...data.items.map(row));
     }
   } else if (data.kind === 'highlights') {
     lines.push(`In ${methodName(data.method)}:`, '');

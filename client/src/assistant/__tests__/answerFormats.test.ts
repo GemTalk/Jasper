@@ -64,9 +64,9 @@ describe('the formats an answer is offered in', () => {
     const counts = Object.values(ordinary).map((m) => m.suggested.length + m.more.length);
     const menu = formatMenu();
 
-    expect(new Set(counts)).toEqual(new Set([13]));
+    expect(new Set(counts)).toEqual(new Set([14]));
     expect([methodHistory, configuration].map((m) => m.suggested.length + m.more.length)).toEqual([
-      14, 14,
+      15, 15,
     ]);
     expect(menu.methods.more.map((f) => f.label)).toEqual([
       'Steps',
@@ -78,6 +78,7 @@ describe('the formats an answer is offered in', () => {
       'Call Graph',
       'Proposed Changes',
       'Highlights',
+      'Inspector',
     ]);
   });
 });
@@ -969,5 +970,52 @@ describe('code highlighted in a method', () => {
 
   it('is about its one method', () => {
     expect(answerMethods(highlights).methods).toEqual([method('Order', 'total:')]);
+  });
+});
+
+describe('an object the assistant inspected', () => {
+  const object: AnswerData = {
+    kind: 'object',
+    title: 'The Config global',
+    sessionId: 1,
+    oop: '123',
+    className: 'Dictionary',
+    printString: 'a Dictionary( #port->8080)',
+    slots: [{ label: 'tally', value: '1', className: 'SmallInteger', oop: '1', index: 1 }],
+    items: [{ label: '#port', value: '8080', className: 'SmallInteger', oop: '2', index: 0 }],
+    itemKind: 'entries',
+    itemCount: 1,
+  };
+
+  it('shows first in the Inspector, then offers Text in Chat and Table', () => {
+    expect(defaultFormat(object)).toBe('inspector');
+    expect(formatMenu().object.suggested.map((f) => f.label)).toEqual([
+      'Inspector',
+      'Text in Chat',
+      'Table',
+    ]);
+  });
+
+  it('needs the assistant to open anything else in the Inspector', () => {
+    expect(needsAssistant(object, 'inspector')).toBe(false);
+    expect(needsAssistant(methods, 'inspector')).toBe(true);
+  });
+
+  it('is a table of its instance variables, then its elements or entries', () => {
+    const { columns, rows } = answerTable(object);
+
+    expect(columns).toEqual(['Part', 'Name', 'Value', 'Class']);
+    expect(rows.map((r) => r.cells)).toEqual([
+      ['Instance variable', 'tally', '1', 'SmallInteger'],
+      ['Entry', '#port', '8080', 'SmallInteger'],
+    ]);
+  });
+
+  it('is written in the chat as its class, how it prints, and what it holds', () => {
+    const text = answerText(object);
+
+    expect(text).toContain('A Dictionary, which prints as:\n```\na Dictionary( #port->8080)\n```');
+    expect(text).toContain('Instance variables:\n- **tally:** 1 (SmallInteger)');
+    expect(text).toContain('Entries, 1:\n- **#port:** 8080 (SmallInteger)');
   });
 });

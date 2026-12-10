@@ -157,6 +157,19 @@ describe('the banner under a result shown in Jasper', () => {
     expect(pressed!.textContent).toBe('Highlights');
   });
 
+  it('offers Show Answer As for an inspected object, with Inspector pressed', () => {
+    mount();
+    post({
+      command: 'answerFormats',
+      menu: { object: { suggested: [{ id: 'inspector', label: 'Inspector' }], more: [] } },
+    });
+
+    showResult('inspect_in_jasper', { title: 'The Config global' });
+
+    const pressed = document.querySelector('.show-as button[aria-pressed="true"]');
+    expect(pressed!.textContent).toBe('Inspector');
+  });
+
   it('says on hover what each button does and what its format is good for', () => {
     mount();
     post({
