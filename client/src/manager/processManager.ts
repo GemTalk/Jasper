@@ -23,6 +23,8 @@ import {
   procOpenFilesScript,
   extentsAmongOpenFiles,
   parseHolderDetails,
+  holderDetailsCommand,
+  HOLDER_DETAILS_ENV,
   explainExtentLocked,
 } from '../extentHolders';
 import { existsInWslOrThrow, wslReaddirSync } from '../wslFs';
@@ -1083,11 +1085,7 @@ export class ProcessManager {
     let detailed: ExtentHolder[] = [];
     try {
       detailed = parseHolderDetails(
-        await wslExec(
-          `ps -o pid=,user=,lstart=,args= -p ${pids.join(',')} 2>/dev/null || true`,
-          undefined,
-          { timeout: PS_TIMEOUT_MS },
-        ),
+        await wslExec(holderDetailsCommand(pids), HOLDER_DETAILS_ENV, { timeout: PS_TIMEOUT_MS }),
       );
     } catch {
       // The shell itself failed; fall through to the bare PIDs below.

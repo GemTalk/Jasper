@@ -2761,6 +2761,52 @@ describe('ProcessManager', () => {
         expect(wslBridge.wslExec).not.toHaveBeenCalled();
       });
 
+      /** `ps` as a Canadian user's Mac runs it. The C library takes each
+       *  setting from LC_ALL, then its own variable, then LANG; in the C
+       *  character set, macOS `ps` shows each non-ASCII byte as `?`. */
+      function psUnderEnCa(stoneName: string) {
+        lsofAnswers(null, '333\n');
+        vi.mocked(wslBridge.wslExec).mockImplementation(async (_cmd, env) => {
+          const seen: Record<string, string | undefined> = { LANG: 'en_CA.UTF-8', ...env };
+          const locale = (own: string) => seen.LC_ALL || seen[own] || seen.LANG;
+          const date =
+            locale('LC_TIME') === 'C' ? 'Fri Dec 11 12:18:58 2026' : 'Fri 11 Dec 12:18:58 2026';
+          const command =
+            locale('LC_CTYPE') === 'C'
+              ? `/gs/sys/stoned ${Buffer.from(stoneName)
+                  .toString('latin1')
+                  .replace(/[\u0080-\u00ff]/g, '?')}`
+              : `/gs/sys/stoned ${stoneName}`;
+          return `333 jmason ${date} ${command}\n`;
+        });
+      }
+
+      it('names each holder’s command even when the user’s date format puts the day first', async () => {
+        // Without the command, Stop cannot tell the stone's own processes from a
+        // session and warns about them on every stop of a healthy database.
+        psUnderEnCa('gs64stone');
+
+        const holders = await new ProcessManager(makeStorage()).findExtentHolders(db());
+
+        expect(holders).toEqual([
+          {
+            pid: 333,
+            user: 'jmason',
+            startedAt: 'Fri Dec 11 12:18:58 2026',
+            command: '/gs/sys/stoned gs64stone',
+          },
+        ]);
+      });
+
+      it('keeps a non-ASCII stone name intact in its holders’ commands', async () => {
+        // The stone's own processes are recognised by its name in the command.
+        psUnderEnCa('pâtisserie');
+
+        const holders = await new ProcessManager(makeStorage()).findExtentHolders(db());
+
+        expect(holders?.[0].command).toBe('/gs/sys/stoned pâtisserie');
+      });
+
       it('keeps the PIDs lsof printed before exiting 1', async () => {
         // lsof exits 1 when any one of several named files is not open, even
         // though it listed the holders of the others.

@@ -239,12 +239,26 @@ export function extentsAmongOpenFiles(files: string[]): string[] {
   return [...new Set(extents)];
 }
 
+/** The `ps` call whose output `parseHolderDetails` reads. */
+export function holderDetailsCommand(pids: number[]): string {
+  return `ps -o pid=,user=,lstart=,args= -p ${pids.join(',')} 2>/dev/null || true`;
+}
+
 /**
- * `ps -o pid=,user=,lstart=,args= -p <pids>` into holders.
+ * The environment `holderDetailsCommand` must run in. macOS `ps` prints `lstart`
+ * in the user's date format (`Tue 1 Sep …` under en_CA), which
+ * `parseHolderDetails` cannot split. Only the date is pinned: `LC_ALL=C` would
+ * also turn a non-ASCII command into `??`, and the stone's own processes are
+ * recognised by its name in that command. An empty `LC_ALL` counts as unset.
+ */
+export const HOLDER_DETAILS_ENV = { LC_ALL: '', LC_TIME: 'C' };
+
+/**
+ * `holderDetailsCommand`'s output into holders.
  *
- * `lstart` is always five whitespace-separated fields (`Tue Sep  1 17:26:25
- * 2026`) — that fixed width is what makes the line splittable at all, since
- * both the user name and the command can contain almost anything.
+ * `lstart` is five whitespace-separated fields (`Tue Sep  1 17:26:25 2026`) in
+ * `HOLDER_DETAILS_ENV` — that fixed width is what makes the line splittable at
+ * all, since both the user name and the command can contain almost anything.
  */
 export function parseHolderDetails(psOutput: string): ExtentHolder[] {
   const holders: ExtentHolder[] = [];
