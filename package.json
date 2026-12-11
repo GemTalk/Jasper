@@ -492,7 +492,7 @@
           "gemstone.autoCompletion.enabled": {
             "type": "boolean",
             "default": true,
-            "markdownDescription": "Offer autocomplete suggestions (class, global and method names) in GemStone editors. Turn off to stop them, and the stone queries behind them. VS Code's `#editor.quickSuggestions#` hides every extension's suggestions, and doesn't stop those queries."
+            "markdownDescription": "Offer autocomplete suggestions (class, global and method names) in GemStone editors. Turn off to stop them, and the stone queries behind them. Turning it off also turns off VS Code's own word suggestions (marked `abc`) in GemStone files, by setting `#editor.wordBasedSuggestions#` for those languages in your user settings; turning it on removes that again, unless you have changed it since. VS Code's `#editor.quickSuggestions#` hides every extension's suggestions, and doesn't stop those queries."
           },
           "gemstone.serverSupport.autoInstall": {
             "type": "string",

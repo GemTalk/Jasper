@@ -189,12 +189,18 @@ import {
 } from './gemstoneFileSystemProvider';
 import {
   GCI_PROVIDER_SELECTORS,
+  COMPLETION_SELECTORS,
   METHOD_LANGUAGE,
   SMALLTALK_LANGUAGE,
   withGemstoneLanguage,
 } from './languageIds';
 import { provideDocumentFormattingEdits } from './formattingMiddleware';
-import { provideCompletionItem } from './completionSetting';
+import { sessionForDocument } from './selectorProviders';
+import {
+  completionMiddleware,
+  syncWordSuggestionRecordAcrossMachines,
+  syncWordSuggestions,
+} from './completionSetting';
 import { promptComment, openCodeWorkspace, openExampleWorkspace, openWorkspace } from './workspace';
 import { HeldDisplay } from './assistant/heldDisplay';
 import {
@@ -1191,7 +1197,15 @@ export function activate(context: vscode.ExtensionContext) {
     ],
     // Class definitions are the one document in this selector the formatter declines,
     // and an LSP server cannot say so per URI. See formattingMiddleware.ts.
-    middleware: { provideDocumentFormattingEdits, provideCompletionItem },
+    middleware: {
+      provideDocumentFormattingEdits,
+      // Read at request time: the session manager is made after the client.
+      provideCompletionItem: completionMiddleware(
+        (document) =>
+          sessionManager !== undefined &&
+          sessionForDocument(sessionManager, document) !== undefined,
+      ),
+    },
     synchronize: {
       configurationSection: 'gemstoneSmalltalk',
     },
@@ -1503,6 +1517,16 @@ export function activate(context: vscode.ExtensionContext) {
   const definitionProvider = new GemStoneDefinitionProvider(sessionManager, selectorResolver);
   const hoverProvider = new GemStoneHoverProvider(sessionManager, selectorResolver);
   const completionProvider = new GemStoneCompletionProvider(sessionManager);
+  const completionLanguages = [...new Set(COMPLETION_SELECTORS.map((f) => f.language!))];
+  syncWordSuggestionRecordAcrossMachines(context.globalState);
+  void syncWordSuggestions(context.globalState, completionLanguages);
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('gemstone.autoCompletion.enabled')) {
+        void syncWordSuggestions(context.globalState, completionLanguages);
+      }
+    }),
+  );
   const codeLensProvider = new GemStoneCodeLensProvider(sessionManager);
   const workspaceSessionLens = new WorkspaceSessionLensProvider(sessionManager);
   context.subscriptions.push(
@@ -1513,7 +1537,7 @@ export function activate(context: vscode.ExtensionContext) {
     ),
     vscode.languages.registerHoverProvider(GCI_PROVIDER_SELECTORS, hoverProvider),
     hoverProvider, // dispose() stops it listening for method changes
-    vscode.languages.registerCompletionItemProvider(GCI_PROVIDER_SELECTORS, completionProvider),
+    vscode.languages.registerCompletionItemProvider(COMPLETION_SELECTORS, completionProvider),
     completionProvider, // dispose() cancels a prime still waiting out its debounce
     vscode.languages.registerCodeLensProvider(CODE_LENS_SELECTORS, codeLensProvider),
     codeLensProvider, // dispose() cancels pending count lookups, stops listening for method changes
@@ -1671,13 +1695,14 @@ export function activate(context: vscode.ExtensionContext) {
     sunitTestController.onDidChangeResults(() => sunitResultsChanged.fire()),
   );
 
-  // Completion caches a class's selectors and instance variables, and the image-wide
-  // class list, none of which the stone announces a change to. A compile is the
-  // commonest way they go stale — a new method is exactly a selector completion did
-  // not know about — so it is dropped here, per class rather than wholesale: throwing
-  // away the class list on every method save would refetch much the most expensive of
-  // the three. A class-definition compile can also introduce a name the list has
-  // never seen, so that drops the list too.
+  // Completion caches a class's selectors and instance variables, method names by
+  // prefix, and the image-wide list of class and global names, none of which the stone
+  // announces a change to. A compile is the commonest way they go stale — a new method
+  // is exactly a selector completion did not know about — so it is dropped here, per
+  // class rather than wholesale: throwing away the name list on every method save would
+  // refetch much the most expensive of them. A class-definition compile can also
+  // introduce a name the list has never seen, so that drops the list too. Commit and
+  // anything that replaces the view drops it as well (commitSession, refreshAfterViewReplaced).
   context.subscriptions.push(
     gemstoneFs.onMethodCompiled((e) => completionProvider.invalidateForCompiledUri(e.uri)),
     gemstoneFs.onClassDefinitionCompiled((e) =>
@@ -1972,6 +1997,7 @@ export function activate(context: vscode.ExtensionContext) {
   setAutoCommitCommittedHandler((session) => {
     dropCachedClassOrganizer(session);
     omniSearch?.notifySessionSynced(session.id);
+    completionProvider.invalidateNames();
   });
   context.subscriptions.push(
     new vscode.Disposable(() => {
@@ -2163,6 +2189,7 @@ export function activate(context: vscode.ExtensionContext) {
         // against.
         dropCachedClassOrganizer(session);
         omniSearch?.notifySessionSynced(session.id);
+        completionProvider.invalidateNames();
         return true;
       } else {
         // Only a refusal has a conflict set, so an errored commit costs no extra
@@ -2218,6 +2245,7 @@ export function activate(context: vscode.ExtensionContext) {
     // the cached ClassOrganizer whose class list they would be searched against.
     dropCachedClassOrganizer(session);
     omniSearch?.notifySessionSynced(session.id);
+    completionProvider.invalidateNames();
     explorer.onSessionAborted(session.id);
     void proposalPanels?.refresh(session.id);
     // The view moved underneath every recorded undo, so each entry now describes a

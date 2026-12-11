@@ -8,6 +8,7 @@
  */
 
 import { MatchMode } from './omniMatch';
+import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 export type OmniCategoryId =
   | 'classes'
@@ -40,10 +41,10 @@ export interface OmniCategory {
 
 /** Categories in display order. The order also drives the grouped result layout. */
 export const OMNI_CATEGORIES: readonly OmniCategory[] = [
-  { id: 'classes', label: 'Classes', icon: 'symbol-class' },
-  { id: 'methods', label: 'Methods', icon: 'symbol-method' },
-  { id: 'dictionaries', label: 'Dictionaries', icon: 'symbol-namespace' },
-  { id: 'globals', label: 'Globals', icon: 'symbol-variable' },
+  { id: 'classes', label: 'Classes', icon: SYMBOLS.objectClass.icon },
+  { id: 'methods', label: 'Methods', icon: SYMBOLS.objectMethod.icon },
+  { id: 'dictionaries', label: 'Dictionaries', icon: SYMBOLS.objectDictionary.icon },
+  { id: 'globals', label: 'Globals', icon: SYMBOLS.objectGlobal.icon },
   {
     id: 'source',
     label: 'Source',
