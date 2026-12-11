@@ -616,3 +616,123 @@ describe('a request to allow changes', () => {
     expect(cards[0].querySelector('button')).toBeNull();
   });
 });
+
+describe('a chat that cannot find Claude Code', () => {
+  it('says how to fix it, with a button for each way', () => {
+    const vscode = mount();
+
+    post({ command: 'claudeStatus', found: null, setting: '' });
+    const card = document.querySelector('.msg.claude-missing')!;
+    card.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.click());
+
+    expect(card.textContent).toContain('jasper.assistant.claudePath');
+    expect(vscode.postMessage.mock.calls.map((c) => c[0])).toEqual([
+      { command: 'claudeAction', action: 'install' },
+      { command: 'claudeAction', action: 'choose' },
+      { command: 'claudeAction', action: 'openSetting' },
+      { command: 'claudeAction', action: 'retry' },
+    ]);
+  });
+
+  it('names every folder Jasper looked in', () => {
+    mount();
+
+    post({
+      command: 'claudeStatus',
+      found: null,
+      setting: '',
+      folders: ['~/.local/bin', '/usr/local/bin'],
+    });
+
+    const text = document.querySelector('.msg.claude-missing')!.textContent;
+    expect(text).toContain('~/.local/bin, /usr/local/bin');
+  });
+
+  it('names the setting that points at no program', () => {
+    mount();
+
+    post({ command: 'claudeStatus', found: null, setting: '/gone/claude' });
+
+    expect(document.querySelector('.msg.claude-missing')!.textContent).toContain(
+      'names /gone/claude',
+    );
+  });
+
+  it('shows one card however often it is told', () => {
+    mount();
+
+    post({ command: 'claudeStatus', found: null, setting: '' });
+    post({ command: 'claudeStatus', found: null, setting: '' });
+
+    expect(document.querySelectorAll('.msg.claude-missing')).toHaveLength(1);
+  });
+
+  it('takes the card away once Claude Code is found', () => {
+    mount();
+    post({ command: 'claudeStatus', found: null, setting: '' });
+
+    post({ command: 'claudeStatus', found: 'Using Claude Code at /x/claude (from the PATH).' });
+
+    expect(document.querySelector('.msg.claude-missing')).toBeNull();
+  });
+
+  it('says it asked the shell only when it did', () => {
+    mount();
+
+    post({ command: 'claudeStatus', found: null, setting: '', folders: [], askedShell: true });
+    const asked = document.querySelector('.msg.claude-missing')!.textContent;
+    post({ command: 'claudeStatus', found: null, setting: '', folders: [], askedShell: false });
+    const notAsked = document.querySelector('.msg.claude-missing')!.textContent;
+
+    expect(asked).toContain('then asked the shell your terminal runs where claude is');
+    expect(notAsked).not.toContain('shell');
+  });
+
+  it('shows what the panel sends in the card as text, never as markup', () => {
+    mount();
+
+    post({
+      command: 'claudeStatus',
+      found: null,
+      setting: '',
+      folders: ['<i>folder</i>'],
+      askedShell: true,
+      shellTimeoutSeconds: '<img src=x>',
+    });
+
+    const card = document.querySelector('.msg.claude-missing')!;
+    expect(card.querySelector('i, img')).toBeNull();
+    expect(card.textContent).toContain('<img src=x>');
+  });
+
+  it('stops looking busy when it says Claude Code is missing', () => {
+    mount();
+    (document.getElementById('input') as HTMLTextAreaElement).value = 'a question';
+    document.getElementById('composer')!.dispatchEvent(new Event('submit'));
+    const busy = !document.getElementById('stop')!.hidden;
+
+    post({ command: 'claudeStatus', found: null, setting: '' });
+
+    expect(busy).toBe(true);
+    expect(document.getElementById('stop')!.hidden).toBe(true);
+  });
+
+  it('shows nothing when Claude Code is found and nothing was wrong', () => {
+    mount();
+
+    post({ command: 'claudeStatus', found: 'Using Claude Code at /x/claude (from the PATH).' });
+
+    expect(document.getElementById('log')!.textContent).toBe('');
+  });
+});
+
+describe('which Claude Code the chat runs', () => {
+  it('is said in a quiet line of its own', () => {
+    mount();
+
+    post({ command: 'claudeUsed', text: 'Using Claude Code at /x/claude (from the PATH).' });
+
+    const line = document.querySelector('.msg.meta')!;
+    expect(line.textContent).toBe('Using Claude Code at /x/claude (from the PATH).');
+  });
+});

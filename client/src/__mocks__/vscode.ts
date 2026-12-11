@@ -592,6 +592,7 @@ export const env = {
   machineId: 'fake-machine-id',
   appName: 'Visual Studio Code',
   uriScheme: 'vscode',
+  openExternal: vi.fn(async (_uri: Uri) => true),
   clipboard: {
     writeText: vi.fn(async (_text: string) => {}),
     readText: vi.fn(async () => ''),
