@@ -5,6 +5,8 @@ import * as os from 'os';
 import * as path from 'path';
 
 import {
+  holderDetailsEnv,
+  holderDetailsCommand,
   lsofHolderPids,
   parseHolderDetails,
   parseProcHolders,
@@ -75,8 +77,19 @@ const NO_NAMESPACES = LAUNCHER === undefined;
 /** root opens a file whatever its mode, so it can't make one it cannot read. */
 const IS_ROOT = process.getuid?.() === 0;
 
-/** The production probe, run for real: the `/proc` scan, or `lsof` on macOS. */
-async function findHolders(extent: string) {
+/** A Canadian user's locale, which on macOS prints `lstart` day first. Linux
+ *  `ps` prints month first whatever the locale, so there it only supplies a
+ *  UTF-8 character set (en_CA may not be installed on a CI runner). */
+const USER_LOCALE = ON_MAC ? 'en_CA.UTF-8' : 'C.UTF-8';
+
+/** The environment without any locale setting, for a test to add the user's. */
+const NO_LOCALE = Object.fromEntries(
+  Object.entries(process.env).filter(([key]) => key !== 'LANG' && !key.startsWith('LC_')),
+);
+
+/** The production probe, run for real: the `/proc` scan, or `lsof` on macOS.
+ *  `userLocale` is the locale VS Code was started with. */
+async function findHolders(extent: string, userLocale: Record<string, string> = {}) {
   const pids = ON_MAC
     ? await lsofHolderPids([extent], PROBE_TIMEOUT_MS)
     : parseProcHolders(
@@ -88,11 +101,11 @@ async function findHolders(extent: string) {
   if (pids === undefined) throw new Error(`the scan could not identify ${extent}`);
   if (pids.length === 0) return [];
   return parseHolderDetails(
-    execFileSync(
-      'sh',
-      ['-c', `ps -o pid=,user=,lstart=,args= -p ${pids.join(',')} 2>/dev/null || true`],
-      { encoding: 'utf-8', timeout: PROBE_TIMEOUT_MS },
-    ),
+    execFileSync('sh', ['-c', holderDetailsCommand(pids)], {
+      encoding: 'utf-8',
+      timeout: PROBE_TIMEOUT_MS,
+      env: { ...NO_LOCALE, ...userLocale, ...holderDetailsEnv(userLocale) },
+    }),
   );
 }
 
@@ -434,6 +447,51 @@ describe('finding what holds an extent open, against real processes', () => {
     expect(attached.map((h) => h.pid)).toContain(session.pid);
     expect(attached.map((h) => h.pid)).not.toContain(housekeeping.pid);
   });
+
+  it.skipIf(NO_PROBE)(
+    'tells the stone’s own processes apart when the user’s date format puts the day first',
+    async () => {
+      const stoneName = 'gs64stone_probe_e2e';
+      const housekeeping = startHolder(stoneName);
+
+      const found = await waitFor(
+        'the holder never appeared with its command',
+        () => findHolders(extent, { LANG: USER_LOCALE, LC_ALL: USER_LOCALE }),
+        (holders) => holders.some((h) => h.pid === housekeeping.pid && h.command !== ''),
+      );
+
+      expect(sessionHolders(found, stoneName).map((h) => h.pid)).not.toContain(housekeeping.pid);
+    },
+  );
+
+  it.skipIf(NO_PROBE)('keeps a non-ASCII stone name intact in its holders’ commands', async () => {
+    const stoneName = 'pâtisserie_probe_e2e';
+    const housekeeping = startHolder(stoneName);
+
+    const found = await waitFor(
+      'the holder never appeared',
+      () => findHolders(extent, { LANG: USER_LOCALE }),
+      (holders) => holders.some((h) => h.pid === housekeeping.pid),
+    );
+
+    expect(found.find((h) => h.pid === housekeeping.pid)?.command).toContain(stoneName);
+  });
+
+  it.skipIf(NO_PROBE)(
+    'keeps a non-ASCII stone name intact when the user sets only LC_ALL',
+    async () => {
+      const stoneName = 'pâtisserie_probe_e2e';
+      const housekeeping = startHolder(stoneName);
+
+      const found = await waitFor(
+        'the holder never appeared',
+        () => findHolders(extent, { LC_ALL: USER_LOCALE }),
+        (holders) => holders.some((h) => h.pid === housekeeping.pid),
+      );
+
+      expect(found.find((h) => h.pid === housekeeping.pid)?.command).toContain(stoneName);
+    },
+  );
 
   it.skipIf(NO_PROBE)('reads every one of several holders, not just the first', async () => {
     const holders = [startHolder(), startHolder(), startHolder()];
