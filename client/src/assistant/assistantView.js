@@ -396,6 +396,53 @@
       scrollToEnd();
     }
 
+    /** How to fix a missing Claude Code, in place of an earlier card; gone once it is found. */
+    function showClaudeStatus(msg) {
+      const card = log.querySelector('.msg.claude-missing');
+      if (msg.found) {
+        // The panel says which one it found, in a line of its own that the log keeps.
+        if (card) card.remove();
+        return;
+      }
+      started = false;
+      dropLive();
+      setBusy(false);
+      const fresh = card || doc.createElement('div');
+      fresh.className = 'msg claude-missing';
+      fresh.innerHTML =
+        '<div class="claude-title">Jasper can\u2019t find Claude Code.</div>' +
+        (msg.setting
+          ? '<p>The <code>jasper.assistant.claudePath</code> setting names ' +
+            escapeHtml(msg.setting) +
+            ', which isn\u2019t a program Jasper can run. Change the setting, or clear it to let Jasper look for Claude Code.</p>'
+          : '<p>The assistant runs Claude Code. Jasper looked on the PATH VS Code was started with, then in ' +
+            (msg.folders || []).map((f) => '<code>' + escapeHtml(f) + '</code>').join(', ') +
+            (msg.askedShell
+              ? ', then asked the shell your terminal runs where <code>claude</code> is'
+              : '') +
+            ', then in the Claude Code VS Code extension. Install Claude Code, or set <code>jasper.assistant.claudePath</code> to the <code>claude</code> program you have.</p>') +
+        (msg.shellTimeoutSeconds
+          ? '<p>The shell didn\u2019t answer: its start-up files (such as <code>~/.zshrc</code> or <code>~/.bash_profile</code>) ran for more than ' +
+            escapeHtml(String(msg.shellTimeoutSeconds)) +
+            ' seconds, so Jasper stopped waiting. Speed them up and press Try Again, or set <code>jasper.assistant.claudePath</code>.</p>'
+          : '') +
+        '<div class="claude-buttons">' +
+        '<button data-action="install">Install Claude Code</button>' +
+        '<button data-action="choose" class="secondary">Choose the Program\u2026</button>' +
+        '<button data-action="openSetting" class="secondary">Open Setting</button>' +
+        '<button data-action="retry" class="secondary">Try Again</button>' +
+        '</div>';
+      fresh
+        .querySelectorAll('button')
+        .forEach((button) =>
+          button.addEventListener('click', () =>
+            vscode.postMessage({ command: 'claudeAction', action: button.dataset.action }),
+          ),
+        );
+      if (!card) log.appendChild(fresh);
+      scrollToEnd();
+    }
+
     /** What the user allowed, in place of the request's card (or alone, replaying the log). */
     function showApprovalAnswer(msg) {
       let card = Array.from(log.querySelectorAll('.msg.approval')).find(
@@ -794,6 +841,12 @@
           dropLive();
           setBusy(false);
           append('error', escapeHtml(msg.text));
+          return;
+        case 'claudeStatus':
+          showClaudeStatus(msg);
+          return;
+        case 'claudeUsed':
+          append('meta', escapeHtml(msg.text));
           return;
         case 'stopped':
           started = false;

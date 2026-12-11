@@ -115,6 +115,12 @@ describe('reading settings from the manifest', () => {
     );
   });
 
+  it('keeps every character inside code as it is written', () => {
+    expect(plainText('In `~/.nvm/versions/node/*/bin` (`*` is every version), or `**/x_y_`.')).toBe(
+      'In ~/.nvm/versions/node/*/bin (* is every version), or **/x_y_.',
+    );
+  });
+
   it('skips a malformed manifest rather than failing', () => {
     expect(settingsFromManifest(undefined)).toEqual([]);
     expect(settingsFromManifest({ contributes: {} })).toEqual([]);
