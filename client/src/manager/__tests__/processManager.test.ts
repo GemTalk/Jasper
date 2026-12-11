@@ -2465,7 +2465,10 @@ describe('ProcessManager', () => {
       fs.writeFileSync(nodePath.join(dbDir, 'data', 'extent0.dbf'), '');
     });
 
-    afterEach(() => fs.rmSync(dbDir, { recursive: true, force: true }));
+    afterEach(() => {
+      fs.rmSync(dbDir, { recursive: true, force: true });
+      vi.unstubAllEnvs();
+    });
 
     const db = () => makeDatabase({ path: dbDir });
 
@@ -2647,6 +2650,22 @@ describe('ProcessManager', () => {
       expect(scanCommands()[0]).not.toContain('wsl$');
     });
 
+    it('passes no Windows locale into WSL when asking ps about the holders', async () => {
+      // Windows' environment says nothing about the locale inside WSL.
+      setPlatform('win32');
+      vi.mocked(wslBridge.needsWsl).mockReturnValue(true);
+      vi.mocked(wslBridge.wslExecSync).mockReturnValue('extent0.dbf\n');
+      vi.stubEnv('LC_ALL', 'en_CA.UTF-8');
+      probe((cmd) => (cmd.includes('/proc/') ? scanFinding(111) : ''));
+
+      await new ProcessManager(makeStorage()).findExtentHolders(
+        makeDatabase({ path: '\\\\wsl$\\Ubuntu\\home\\me\\db-1' }),
+      );
+
+      const psCall = vi.mocked(wslBridge.wslExec).mock.calls.find(([cmd]) => cmd.startsWith('ps '));
+      expect(psCall?.[1]).toEqual({ LC_ALL: '', LC_TIME: 'C' });
+    });
+
     it('says it could not check when the scan could open no extent', async () => {
       // The script prints nothing at all then; "nobody" would let Stop go ahead.
       probe(() => '');
@@ -2761,14 +2780,21 @@ describe('ProcessManager', () => {
         expect(wslBridge.wslExec).not.toHaveBeenCalled();
       });
 
-      /** `ps` as a Canadian user's Mac runs it. The C library takes each
-       *  setting from LC_ALL, then its own variable, then LANG; in the C
-       *  character set, macOS `ps` shows each non-ASCII byte as `?`. */
-      function psUnderEnCa(stoneName: string) {
+      /** `ps` as a Canadian user's Mac runs it, VS Code having been started with
+       *  `userLocale`. The C library takes each setting from LC_ALL, then its own
+       *  variable, then LANG, else C; in the C character set, macOS `ps` shows
+       *  each non-ASCII byte as `?`. */
+      function psUnderEnCa(
+        stoneName: string,
+        userLocale: Record<string, string> = { LANG: 'en_CA.UTF-8' },
+      ) {
+        for (const key of ['LANG', 'LC_ALL', 'LC_CTYPE', 'LC_TIME']) {
+          vi.stubEnv(key, userLocale[key]);
+        }
         lsofAnswers(null, '333\n');
         vi.mocked(wslBridge.wslExec).mockImplementation(async (_cmd, env) => {
-          const seen: Record<string, string | undefined> = { LANG: 'en_CA.UTF-8', ...env };
-          const locale = (own: string) => seen.LC_ALL || seen[own] || seen.LANG;
+          const seen: Record<string, string | undefined> = { ...userLocale, ...env };
+          const locale = (own: string) => seen.LC_ALL || seen[own] || seen.LANG || 'C';
           const date =
             locale('LC_TIME') === 'C' ? 'Fri Dec 11 12:18:58 2026' : 'Fri 11 Dec 12:18:58 2026';
           const command =
@@ -2801,6 +2827,14 @@ describe('ProcessManager', () => {
       it('keeps a non-ASCII stone name intact in its holders’ commands', async () => {
         // The stone's own processes are recognised by its name in the command.
         psUnderEnCa('pâtisserie');
+
+        const holders = await new ProcessManager(makeStorage()).findExtentHolders(db());
+
+        expect(holders?.[0].command).toBe('/gs/sys/stoned pâtisserie');
+      });
+
+      it('keeps a non-ASCII stone name intact when the user sets only LC_ALL', async () => {
+        psUnderEnCa('pâtisserie', { LC_ALL: 'en_CA.UTF-8' });
 
         const holders = await new ProcessManager(makeStorage()).findExtentHolders(db());
 

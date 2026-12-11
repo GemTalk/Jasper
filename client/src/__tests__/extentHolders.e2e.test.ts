@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import {
-  HOLDER_DETAILS_ENV,
+  holderDetailsEnv,
   holderDetailsCommand,
   lsofHolderPids,
   parseHolderDetails,
@@ -82,9 +82,14 @@ const IS_ROOT = process.getuid?.() === 0;
  *  UTF-8 character set (en_CA may not be installed on a CI runner). */
 const USER_LOCALE = ON_MAC ? 'en_CA.UTF-8' : 'C.UTF-8';
 
+/** The environment without any locale setting, for a test to add the user's. */
+const NO_LOCALE = Object.fromEntries(
+  Object.entries(process.env).filter(([key]) => key !== 'LANG' && !key.startsWith('LC_')),
+);
+
 /** The production probe, run for real: the `/proc` scan, or `lsof` on macOS.
- *  `userEnv` is the environment VS Code was started with. */
-async function findHolders(extent: string, userEnv: Record<string, string> = {}) {
+ *  `userLocale` is the locale VS Code was started with. */
+async function findHolders(extent: string, userLocale: Record<string, string> = {}) {
   const pids = ON_MAC
     ? await lsofHolderPids([extent], PROBE_TIMEOUT_MS)
     : parseProcHolders(
@@ -99,7 +104,7 @@ async function findHolders(extent: string, userEnv: Record<string, string> = {})
     execFileSync('sh', ['-c', holderDetailsCommand(pids)], {
       encoding: 'utf-8',
       timeout: PROBE_TIMEOUT_MS,
-      env: { ...process.env, ...userEnv, ...HOLDER_DETAILS_ENV },
+      env: { ...NO_LOCALE, ...userLocale, ...holderDetailsEnv(userLocale) },
     }),
   );
 }
@@ -471,6 +476,22 @@ describe('finding what holds an extent open, against real processes', () => {
 
     expect(found.find((h) => h.pid === housekeeping.pid)?.command).toContain(stoneName);
   });
+
+  it.skipIf(NO_PROBE)(
+    'keeps a non-ASCII stone name intact when the user sets only LC_ALL',
+    async () => {
+      const stoneName = 'pâtisserie_probe_e2e';
+      const housekeeping = startHolder(stoneName);
+
+      const found = await waitFor(
+        'the holder never appeared',
+        () => findHolders(extent, { LC_ALL: USER_LOCALE }),
+        (holders) => holders.some((h) => h.pid === housekeeping.pid),
+      );
+
+      expect(found.find((h) => h.pid === housekeeping.pid)?.command).toContain(stoneName);
+    },
+  );
 
   it.skipIf(NO_PROBE)('reads every one of several holders, not just the first', async () => {
     const holders = [startHolder(), startHolder(), startHolder()];

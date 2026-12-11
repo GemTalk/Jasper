@@ -245,19 +245,24 @@ export function holderDetailsCommand(pids: number[]): string {
 }
 
 /**
- * The environment `holderDetailsCommand` must run in. macOS `ps` prints `lstart`
- * in the user's date format (`Tue 1 Sep …` under en_CA), which
- * `parseHolderDetails` cannot split. Only the date is pinned: `LC_ALL=C` would
- * also turn a non-ASCII command into `??`, and the stone's own processes are
- * recognised by its name in that command. An empty `LC_ALL` counts as unset.
+ * The locale `holderDetailsCommand` must run in, given the user's environment.
+ * macOS `ps` prints `lstart` in the user's date format (`Tue 1 Sep …` under
+ * en_CA), which `parseHolderDetails` cannot split. Only the date is pinned:
+ * `LC_ALL=C` would also turn a non-ASCII command into `??`, and the stone's own
+ * processes are recognised by its name in that command. Clearing `LC_ALL` (empty
+ * counts as unset) would do the same to a user who sets nothing else, so their
+ * character set is carried into `LC_CTYPE`.
  */
-export const HOLDER_DETAILS_ENV = { LC_ALL: '', LC_TIME: 'C' };
+export function holderDetailsEnv(userEnv: NodeJS.ProcessEnv): Record<string, string> {
+  const charset = userEnv.LC_ALL || userEnv.LC_CTYPE || userEnv.LANG;
+  return { LC_ALL: '', LC_TIME: 'C', ...(charset ? { LC_CTYPE: charset } : {}) };
+}
 
 /**
  * `holderDetailsCommand`'s output into holders.
  *
  * `lstart` is five whitespace-separated fields (`Tue Sep  1 17:26:25 2026`) in
- * `HOLDER_DETAILS_ENV` — that fixed width is what makes the line splittable at
+ * `holderDetailsEnv` — that fixed width is what makes the line splittable at
  * all, since both the user name and the command can contain almost anything.
  */
 export function parseHolderDetails(psOutput: string): ExtentHolder[] {

@@ -24,7 +24,7 @@ import {
   extentsAmongOpenFiles,
   parseHolderDetails,
   holderDetailsCommand,
-  HOLDER_DETAILS_ENV,
+  holderDetailsEnv,
   explainExtentLocked,
 } from '../extentHolders';
 import { existsInWslOrThrow, wslReaddirSync } from '../wslFs';
@@ -1085,7 +1085,12 @@ export class ProcessManager {
     let detailed: ExtentHolder[] = [];
     try {
       detailed = parseHolderDetails(
-        await wslExec(holderDetailsCommand(pids), HOLDER_DETAILS_ENV, { timeout: PS_TIMEOUT_MS }),
+        await wslExec(
+          holderDetailsCommand(pids),
+          // Windows' environment says nothing about the locale inside WSL.
+          holderDetailsEnv(needsWsl() ? {} : process.env),
+          { timeout: PS_TIMEOUT_MS },
+        ),
       );
     } catch {
       // The shell itself failed; fall through to the bare PIDs below.
