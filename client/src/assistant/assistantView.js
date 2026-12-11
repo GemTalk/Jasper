@@ -423,7 +423,7 @@
             ', then in the Claude Code VS Code extension. Install Claude Code, or set <code>jasper.assistant.claudePath</code> to the <code>claude</code> program you have.</p>') +
         (msg.shellTimeoutSeconds
           ? '<p>The shell didn\u2019t answer: its start-up files (such as <code>~/.zshrc</code> or <code>~/.bash_profile</code>) ran for more than ' +
-            msg.shellTimeoutSeconds +
+            escapeHtml(String(msg.shellTimeoutSeconds)) +
             ' seconds, so Jasper stopped waiting. Speed them up and press Try Again, or set <code>jasper.assistant.claudePath</code>.</p>'
           : '') +
         '<div class="claude-buttons">' +

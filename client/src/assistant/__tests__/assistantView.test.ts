@@ -688,6 +688,23 @@ describe('a chat that cannot find Claude Code', () => {
     expect(notAsked).not.toContain('shell');
   });
 
+  it('shows what the panel sends in the card as text, never as markup', () => {
+    mount();
+
+    post({
+      command: 'claudeStatus',
+      found: null,
+      setting: '',
+      folders: ['<i>folder</i>'],
+      askedShell: true,
+      shellTimeoutSeconds: '<img src=x>',
+    });
+
+    const card = document.querySelector('.msg.claude-missing')!;
+    expect(card.querySelector('i, img')).toBeNull();
+    expect(card.textContent).toContain('<img src=x>');
+  });
+
   it('stops looking busy when it says Claude Code is missing', () => {
     mount();
     (document.getElementById('input') as HTMLTextAreaElement).value = 'a question';
