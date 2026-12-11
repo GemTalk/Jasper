@@ -676,7 +676,7 @@ describe('a chat that cannot find Claude Code', () => {
     expect(document.querySelector('.msg.claude-missing')).toBeNull();
   });
 
-  it('says it asked the login shell only when it did', () => {
+  it('says it asked the shell only when it did', () => {
     mount();
 
     post({ command: 'claudeStatus', found: null, setting: '', folders: [], askedShell: true });
@@ -684,8 +684,8 @@ describe('a chat that cannot find Claude Code', () => {
     post({ command: 'claudeStatus', found: null, setting: '', folders: [], askedShell: false });
     const notAsked = document.querySelector('.msg.claude-missing')!.textContent;
 
-    expect(asked).toContain('then asked your login shell');
-    expect(notAsked).not.toContain('login shell');
+    expect(asked).toContain('then asked the shell your terminal runs where claude is');
+    expect(notAsked).not.toContain('shell');
   });
 
   it('stops looking busy when it says Claude Code is missing', () => {

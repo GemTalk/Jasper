@@ -417,8 +417,15 @@
             ', which isn\u2019t a program Jasper can run. Change the setting, or clear it to let Jasper look for Claude Code.</p>'
           : '<p>The assistant runs Claude Code. Jasper looked on the PATH VS Code was started with, then in ' +
             (msg.folders || []).map((f) => '<code>' + escapeHtml(f) + '</code>').join(', ') +
-            (msg.askedShell ? ', then asked your login shell' : '') +
+            (msg.askedShell
+              ? ', then asked the shell your terminal runs where <code>claude</code> is'
+              : '') +
             ', then in the Claude Code VS Code extension. Install Claude Code, or set <code>jasper.assistant.claudePath</code> to the <code>claude</code> program you have.</p>') +
+        (msg.shellTimeoutSeconds
+          ? '<p>The shell didn\u2019t answer: its start-up files (such as <code>~/.zshrc</code> or <code>~/.bash_profile</code>) ran for more than ' +
+            msg.shellTimeoutSeconds +
+            ' seconds, so Jasper stopped waiting. Speed them up and press Try Again, or set <code>jasper.assistant.claudePath</code>.</p>'
+          : '') +
         '<div class="claude-buttons">' +
         '<button data-action="install">Install Claude Code</button>' +
         '<button data-action="choose" class="secondary">Choose the Program\u2026</button>' +

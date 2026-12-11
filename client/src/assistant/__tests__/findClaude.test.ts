@@ -98,6 +98,51 @@ describe('finding the Claude Code the assistant runs', () => {
     expect(findClaude(mac(disk))).toMatchObject({ path: `${nvm}v20.1.0/bin/claude` });
   });
 
+  it('finds an npm install under asdf, in the newest Node version that has one', () => {
+    const asdf = '/Users/ann/.asdf/installs/nodejs/';
+    const disk = {
+      programs: [`${asdf}18.0.0/bin/claude`, `${asdf}22.3.0/bin/claude`],
+      dirs: { [asdf]: ['18.0.0', '22.3.0'] },
+    };
+
+    expect(findClaude(mac(disk, { pathEnv: '' }))).toMatchObject({
+      path: `${asdf}22.3.0/bin/claude`,
+      from: 'installFolder',
+    });
+  });
+
+  it('finds an npm install under asdf in the folder ASDF_DATA_DIR names', () => {
+    const disk = {
+      programs: ['/opt/asdf/installs/nodejs/22.3.0/bin/claude'],
+      dirs: { '/opt/asdf/installs/nodejs/': ['22.3.0'] },
+    };
+
+    expect(findClaude(mac(disk, { pathEnv: '', asdfDataDir: '/opt/asdf' }))).toMatchObject({
+      path: '/opt/asdf/installs/nodejs/22.3.0/bin/claude',
+    });
+  });
+
+  it("passes over an asdf shim from the login shell, which can't run without asdf on the PATH", () => {
+    const shim = '/Users/ann/.asdf/shims/claude';
+    const disk = { programs: [shim, `${EXTENSION}/resources/native-binary/claude`] };
+
+    expect(findClaude(mac(disk, { pathEnv: '', shellPath: shim }))).toMatchObject({
+      from: 'extension',
+    });
+  });
+
+  it("starts a version manager's shim by its own name, which tells the shim what to run", () => {
+    const shim = '/Users/ann/.volta/bin/claude';
+    const disk = { programs: [shim], links: { [shim]: '/Users/ann/.volta/bin/volta-shim' } };
+
+    expect(findClaude(mac(disk, { pathEnv: '' }))).toMatchObject({
+      path: shim,
+      command: shim,
+      prefix: [],
+      viaNode: false,
+    });
+  });
+
   it('falls back to the copy inside the Claude Code VS Code extension', () => {
     const found = findClaude(mac({ programs: [`${EXTENSION}/resources/native-binary/claude`] }));
 
@@ -176,7 +221,13 @@ describe('finding the Claude Code the assistant runs', () => {
   });
 
   it('looks in every folder it names to the user, on a Mac', () => {
-    const disk = { programs: [], dirs: { '/Users/ann/.nvm/versions/node/': ['v22.3.0'] } };
+    const disk = {
+      programs: [],
+      dirs: {
+        '/Users/ann/.nvm/versions/node/': ['v22.3.0'],
+        '/Users/ann/.asdf/installs/nodejs/': ['v22.3.0'],
+      },
+    };
 
     const looked = looksAt(mac(disk, { pathEnv: '', extensionPath: undefined }));
 
@@ -331,7 +382,10 @@ describe("asking the user's login shell where Claude Code is", () => {
   });
 
   it('answers nothing when the shell cannot run, rather than failing', async () => {
-    expect(await askLoginShell(path.join(__dirname, 'no-such-shell'))).toBeUndefined();
+    expect(await askLoginShell(path.join(__dirname, 'no-such-shell'))).toEqual({
+      path: undefined,
+      timedOut: false,
+    });
   });
 
   it('reads what a real shell prints, past its start-up chatter', async (ctx) => {
@@ -343,7 +397,7 @@ describe("asking the user's login shell where Claude Code is", () => {
 
     const answer = await askLoginShell(shell);
 
-    expect(answer).toBe('/opt/My Tools/claude');
+    expect(answer).toEqual({ path: '/opt/My Tools/claude', timedOut: false });
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -356,7 +410,25 @@ describe("asking the user's login shell where Claude Code is", () => {
 
     const answer = await askLoginShell(shell, 200);
 
-    expect(answer).toBeUndefined();
+    expect(answer).toEqual({ path: undefined, timedOut: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('stops waiting on time for an interactive shell, which ignores a polite request to stop', async (ctx) => {
+    if (process.platform === 'win32') ctx.skip('Windows asks no login shell');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jasper-shell-'));
+    const shell = path.join(dir, 'interactive-shell');
+    fs.writeFileSync(
+      shell,
+      "#!/bin/sh\nexec /bin/bash --norc --noprofile -i -c 'sleep 3; echo /usr/bin/claude'\n",
+    );
+    fs.chmodSync(shell, 0o755);
+    const start = Date.now();
+
+    const answer = await askLoginShell(shell, 300);
+
+    expect(answer).toEqual({ path: undefined, timedOut: true });
+    expect(Date.now() - start).toBeLessThan(1500);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -369,7 +441,7 @@ describe("asking the user's login shell where Claude Code is", () => {
 
     const answer = await askLoginShell(shell, 5_000);
 
-    expect(answer).toBe('/usr/bin/claude');
+    expect(answer).toEqual({ path: '/usr/bin/claude', timedOut: false });
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });

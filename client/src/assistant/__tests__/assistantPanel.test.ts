@@ -23,12 +23,12 @@ vi.mock('../findClaude', async (original) => ({
     readText: () => undefined,
     realpath: (file: string) => disk.realpath(file),
   },
-  askLoginShell: vi.fn(async () => undefined),
+  askLoginShell: vi.fn(async () => ({ path: undefined, timedOut: false })),
 }));
 
 import { spawn } from 'child_process';
 import * as path from 'path';
-import { askLoginShell, installFolders } from '../findClaude';
+import { LoginShellAnswer, askLoginShell, installFolders } from '../findClaude';
 
 import * as vscode from 'vscode';
 import { __configUpdates, __resetConfig } from '../../__mocks__/vscode';
@@ -45,7 +45,7 @@ beforeEach(() => {
   __resetConfig();
   disk.isProgram.mockImplementation(() => true);
   disk.realpath.mockImplementation((file) => file);
-  vi.mocked(askLoginShell).mockResolvedValue(undefined);
+  vi.mocked(askLoginShell).mockResolvedValue({ path: undefined, timedOut: false });
 });
 
 const methods: AnswerData = {
@@ -527,6 +527,7 @@ describe('finding Claude Code for the chat', () => {
           setting: '',
           folders: installFolders(process.platform),
           askedShell: process.platform !== 'win32',
+          shellTimeoutSeconds: null,
         },
       ]),
     );
@@ -629,7 +630,10 @@ describe('finding Claude Code for the chat', () => {
   it('starts the Claude Code the login shell knows when no other place has one, and sends the question', async (ctx) => {
     if (process.platform === 'win32') ctx.skip('Windows asks no login shell');
     disk.isProgram.mockImplementation((file) => file === '/Users/ann/tools/claude');
-    vi.mocked(askLoginShell).mockResolvedValue('/Users/ann/tools/claude');
+    vi.mocked(askLoginShell).mockResolvedValue({
+      path: '/Users/ann/tools/claude',
+      timedOut: false,
+    });
     const child = fakeClaude().child;
     vi.mocked(spawn).mockImplementation(() => child as unknown as ReturnType<typeof spawn>);
     const written: string[] = [];
@@ -664,13 +668,13 @@ describe('finding Claude Code for the chat', () => {
     async ([, interruption], ctx) => {
       if (process.platform === 'win32') ctx.skip('Windows asks no login shell');
       disk.isProgram.mockImplementation((file) => file === '/Users/ann/tools/claude');
-      let answer: (shellPath: string) => void = () => {};
+      let answer: (shell: LoginShellAnswer) => void = () => {};
       vi.mocked(askLoginShell).mockReturnValue(new Promise((resolve) => (answer = resolve)));
       opened = open();
       await opened.send({ command: 'send', text: 'a question' });
 
       await opened.send(interruption);
-      answer('/Users/ann/tools/claude');
+      answer({ path: '/Users/ann/tools/claude', timedOut: false });
       await new Promise((resolve) => setTimeout(resolve, 0));
 
       expect(spawn).not.toHaveBeenCalled();
@@ -680,13 +684,13 @@ describe('finding Claude Code for the chat', () => {
   it('drops a question when the chat closes while the login shell is still answering', async (ctx) => {
     if (process.platform === 'win32') ctx.skip('Windows asks no login shell');
     disk.isProgram.mockImplementation((file) => file === '/Users/ann/tools/claude');
-    let answer: (shellPath: string) => void = () => {};
+    let answer: (shell: LoginShellAnswer) => void = () => {};
     vi.mocked(askLoginShell).mockReturnValue(new Promise((resolve) => (answer = resolve)));
     const closing = open();
     await closing.send({ command: 'send', text: 'a question' });
 
     closing.panel.dispose();
-    answer('/Users/ann/tools/claude');
+    answer({ path: '/Users/ann/tools/claude', timedOut: false });
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(spawn).not.toHaveBeenCalled();

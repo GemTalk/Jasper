@@ -41,6 +41,8 @@ import {
   FoundClaude,
   describeClaude,
   askLoginShell,
+  LOGIN_SHELL_TIMEOUT_MS,
+  LoginShellAnswer,
   findClaude,
   installFolders,
   realFiles,
@@ -172,7 +174,9 @@ export class AssistantPanel {
   private readonly approvals = new Map<string, PendingApproval>();
   // Where the login shell says `claude` is: asked once while the chat is open, as a slow shell
   // takes seconds.
-  private shellAnswer: Promise<string | undefined> | undefined;
+  private shellAnswer: Promise<LoginShellAnswer> | undefined;
+  // The last search waited out the login shell's time limit, so the card can say why.
+  private shellTimedOut = false;
   // Counts Stop, Clear, a restart and closing the chat, for a start still waiting on the search.
   private stops = 0;
   private claudeMissingShown = false;
@@ -412,6 +416,7 @@ export class AssistantPanel {
       platform: process.platform,
       appData: process.env.APPDATA,
       localAppData: process.env.LOCALAPPDATA,
+      asdfDataDir: process.env.ASDF_DATA_DIR,
       shellPath,
       extensionPath: extension
         ? vscode.extensions.getExtension(CLAUDE_CODE_EXTENSION_ID)?.extensionPath
@@ -425,14 +430,16 @@ export class AssistantPanel {
    *  find nothing, the login shell (asked once while the chat is open) and the Claude Code
    *  extension. `fresh` asks the shell again. */
   private async locateClaude(fresh = false): Promise<FoundClaude | undefined> {
+    this.shellTimedOut = false;
     const quick = this.searchForClaude(undefined, false);
     if (quick || this.claudeSetting().trim()) return quick;
-    let shellPath: string | undefined;
+    let shell: LoginShellAnswer | undefined;
     if (process.platform !== 'win32') {
       if (fresh || !this.shellAnswer) this.shellAnswer = askLoginShell();
-      shellPath = await this.shellAnswer;
+      shell = await this.shellAnswer;
+      this.shellTimedOut = shell.timedOut;
     }
-    return this.searchForClaude(shellPath, true);
+    return this.searchForClaude(shell?.path, true);
   }
 
   /** Tell the page whether Claude Code can be found: it shows how to fix it when not, and, once it
@@ -454,6 +461,7 @@ export class AssistantPanel {
       setting: this.claudeSetting(),
       folders: installFolders(process.platform),
       askedShell: process.platform !== 'win32',
+      shellTimeoutSeconds: this.shellTimedOut ? LOGIN_SHELL_TIMEOUT_MS / 1000 : null,
     });
   }
 

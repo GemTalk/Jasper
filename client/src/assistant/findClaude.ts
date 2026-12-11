@@ -44,6 +44,8 @@ export interface ClaudeSearch {
   /** `%APPDATA%` and `%LOCALAPPDATA%`, on Windows. */
   appData?: string;
   localAppData?: string;
+  /** `$ASDF_DATA_DIR`, when it moves asdf's folder from `~/.asdf`. */
+  asdfDataDir?: string;
   /** What the user's login shell runs as `claude`, when it was asked. */
   shellPath?: string;
   /** The Claude Code VS Code extension's folder, when it is installed and looked in. */
@@ -67,7 +69,7 @@ export function installFolders(platform: NodeJS.Platform): string[] {
         '~/.nvm/versions/node/*/bin',
         '~/.volta/bin',
         '~/.npm-global/bin',
-        '~/.asdf/shims',
+        '~/.asdf/installs/nodejs/*/bin',
         '~/.bun/bin',
       ];
 }
@@ -125,7 +127,9 @@ function byVersionDescending(a: string, b: string): number {
 /** How to start `file`, or undefined when it can't be started. npm installs Claude Code as a
  *  native program today, but older versions are a Node script; on Windows npm adds a `claude.cmd`
  *  that names either, and Node starts no `.cmd` without a shell, whose quoting would mangle the
- *  arguments (a JSON config and a long prompt), so the program it names is started instead. */
+ *  arguments (a JSON config and a long prompt), so the program it names is started instead.
+ *  A link is followed only to spot a script: a program is started by its own name, because
+ *  Volta's shims are all links to one program that reads its name to know what to run. */
 function howToRun(
   file: string,
   search: ClaudeSearch,
@@ -140,9 +144,8 @@ function howToRun(
     if (!named.length) return undefined;
     target = path.win32.join(path.win32.dirname(file), named[named.length - 1]);
   }
-  return /\.js$/i.test(target)
-    ? { command: search.nodePath, prefix: [target], viaNode: true }
-    : { command: target, prefix: [], viaNode: false };
+  if (/\.js$/i.test(target)) return { command: search.nodePath, prefix: [target], viaNode: true };
+  return { command: /\.cmd$/i.test(file) ? target : file, prefix: [], viaNode: false };
 }
 
 /** The Claude Code to run: the setting's, else the first `claude` on the PATH, in the folders it
@@ -153,8 +156,10 @@ export function findClaude(search: ClaudeSearch): FoundClaude | undefined {
   const windows = search.platform === 'win32';
   const p = windows ? path.win32 : path.posix;
   const programs = windows ? ['claude.exe', 'claude.cmd'] : ['claude'];
+  const asdf = search.asdfDataDir || p.join(search.home, '.asdf');
   const expand = (s: string) =>
     s
+      .replace(/^~\/\.asdf(?=\/)/, asdf)
       .replace(/^~(?=$|[/\\])/, search.home)
       .replace('%USERPROFILE%', search.home)
       .replace('%APPDATA%', search.appData ?? p.join(search.home, 'AppData', 'Roaming'))
@@ -191,7 +196,12 @@ export function findClaude(search: ClaudeSearch): FoundClaude | undefined {
     ),
     ...inEach(folders, 'installFolder'),
   ];
-  if (search.shellPath) candidates.push([expand(search.shellPath), 'loginShell']);
+  // An asdf shim runs `asdf`, which a Mac app started from the Dock can't find; the install
+  // folders above already hold what it would run.
+  const shellPath = search.shellPath && expand(search.shellPath);
+  if (shellPath && p.dirname(shellPath) !== p.join(asdf, 'shims')) {
+    candidates.push([shellPath, 'loginShell']);
+  }
   // Its folder name carries the extension's version, so it is looked up each time.
   if (search.extensionPath) {
     candidates.push([
@@ -216,18 +226,31 @@ export function claudeFromShellOutput(output: string): string | undefined {
   return /^[/~]/.test(answer) ? answer : undefined;
 }
 
+export const LOGIN_SHELL_TIMEOUT_MS = 10_000;
+
+export interface LoginShellAnswer {
+  path: string | undefined;
+  /** Its start-up files were still running when the time ran out. */
+  timedOut: boolean;
+}
+
 /** Ask the user's login shell, which reads their start-up files, where `claude` is. Not used on
  *  Windows, where programs don't come from a shell's start-up files. */
 export function askLoginShell(
   shell = process.env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/sh'),
-  timeoutMs = 10_000,
-): Promise<string | undefined> {
+  timeoutMs = LOGIN_SHELL_TIMEOUT_MS,
+): Promise<LoginShellAnswer> {
   return new Promise((resolve) => {
     const child = execFile(
       shell,
       ['-ilc', 'command -v claude'],
-      { timeout: timeoutMs },
-      (err, stdout) => resolve(err ? undefined : claudeFromShellOutput(String(stdout))),
+      // An interactive shell ignores SIGTERM, so the default signal would wait out a hung start-up.
+      { timeout: timeoutMs, killSignal: 'SIGKILL' },
+      (err, stdout) =>
+        resolve({
+          path: err ? undefined : claudeFromShellOutput(String(stdout)),
+          timedOut: !!err?.killed,
+        }),
     );
     // A start-up file that asks something (oh-my-zsh's update prompt) reads no answer, rather
     // than holding the search until the time-out.

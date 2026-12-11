@@ -19,13 +19,14 @@ vi.mock('../findClaude', async (original) => ({
     readText: () => undefined,
     realpath: (file: string) => file,
   },
-  askLoginShell: vi.fn(async () => undefined),
+  askLoginShell: vi.fn(async () => ({ path: undefined, timedOut: false })),
 }));
 
 import { spawn } from 'child_process';
 import * as vscode from 'vscode';
 import { __resetConfig } from '../../__mocks__/vscode';
 import { AssistantPanel, AssistantPanelDeps } from '../assistantPanel';
+import { askLoginShell } from '../findClaude';
 import { AnswerStore } from '../answerFormats';
 import { HeldDisplay } from '../heldDisplay';
 
@@ -97,6 +98,7 @@ describe('the chat, panel and page together', () => {
     vi.clearAllMocks();
     __resetConfig();
     disk.isProgram.mockReturnValue(false);
+    vi.mocked(askLoginShell).mockResolvedValue({ path: undefined, timedOut: false });
     vi.mocked(spawn).mockImplementation(() => fakeClaude() as unknown as ReturnType<typeof spawn>);
   });
 
@@ -116,6 +118,26 @@ describe('the chat, panel and page together', () => {
 
     const said = page.getElementById('log')!.textContent.match(/Using Claude Code at/g) ?? [];
     expect(said).toHaveLength(1);
+    close();
+  });
+
+  it("tells the user their shell's start-up files took too long, when nothing is found", async (ctx) => {
+    if (process.platform === 'win32') ctx.skip('Windows asks no login shell');
+    vi.mocked(askLoginShell).mockResolvedValue({ path: undefined, timedOut: true });
+
+    const { page, close } = await openChat();
+
+    await vi.waitFor(() => expect(page.querySelector('.msg.claude-missing')).not.toBeNull());
+    const card = page.querySelector('.msg.claude-missing')!.textContent;
+    expect(card).toMatch(/start-up files .* ran for more than 10 seconds/);
+    close();
+  });
+
+  it("doesn't blame the shell when it answered in time", async () => {
+    const { page, close } = await openChat();
+
+    await vi.waitFor(() => expect(page.querySelector('.msg.claude-missing')).not.toBeNull());
+    expect(page.querySelector('.msg.claude-missing')!.textContent).not.toMatch(/ran for more than/);
     close();
   });
 });
