@@ -195,7 +195,12 @@ import {
   withGemstoneLanguage,
 } from './languageIds';
 import { provideDocumentFormattingEdits } from './formattingMiddleware';
-import { provideCompletionItem, syncWordSuggestions } from './completionSetting';
+import { sessionForDocument } from './selectorProviders';
+import {
+  completionMiddleware,
+  syncWordSuggestionRecordAcrossMachines,
+  syncWordSuggestions,
+} from './completionSetting';
 import { promptComment, openCodeWorkspace, openExampleWorkspace, openWorkspace } from './workspace';
 import { HeldDisplay } from './assistant/heldDisplay';
 import {
@@ -1192,7 +1197,15 @@ export function activate(context: vscode.ExtensionContext) {
     ],
     // Class definitions are the one document in this selector the formatter declines,
     // and an LSP server cannot say so per URI. See formattingMiddleware.ts.
-    middleware: { provideDocumentFormattingEdits, provideCompletionItem },
+    middleware: {
+      provideDocumentFormattingEdits,
+      // Read at request time: the session manager is made after the client.
+      provideCompletionItem: completionMiddleware(
+        (document) =>
+          sessionManager !== undefined &&
+          sessionForDocument(sessionManager, document) !== undefined,
+      ),
+    },
     synchronize: {
       configurationSection: 'gemstoneSmalltalk',
     },
@@ -1505,6 +1518,7 @@ export function activate(context: vscode.ExtensionContext) {
   const hoverProvider = new GemStoneHoverProvider(sessionManager, selectorResolver);
   const completionProvider = new GemStoneCompletionProvider(sessionManager);
   const completionLanguages = [...new Set(COMPLETION_SELECTORS.map((f) => f.language!))];
+  syncWordSuggestionRecordAcrossMachines(context.globalState);
   void syncWordSuggestions(context.globalState, completionLanguages);
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {

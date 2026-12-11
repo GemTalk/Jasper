@@ -9,17 +9,35 @@ export function completionEnabled(): boolean {
 /**
  * `Middleware.provideCompletionItem`: the language server offers completions of its
  * own, beside the live-stone ones from `GemStoneCompletionProvider`, so the setting
- * has to stop both.
+ * has to stop both. While a session answers for the document, the stone's method names
+ * replace the server's fixed list of common ones, which would repeat them and offer
+ * methods the receiver doesn't have. The server's variables, pseudo-variables and
+ * constants stay, and with no session its whole list is all there is.
  */
-export function provideCompletionItem(
-  document: vscode.TextDocument,
-  position: vscode.Position,
-  context: vscode.CompletionContext,
-  token: vscode.CancellationToken,
-  next: ProvideCompletionItemsSignature,
-): vscode.ProviderResult<vscode.CompletionItem[] | vscode.CompletionList> {
-  if (!completionEnabled()) return [];
-  return next(document, position, context, token);
+export function completionMiddleware(hasSession: (document: vscode.TextDocument) => boolean) {
+  return (
+    document: vscode.TextDocument,
+    position: vscode.Position,
+    context: vscode.CompletionContext,
+    token: vscode.CancellationToken,
+    next: ProvideCompletionItemsSignature,
+  ): vscode.ProviderResult<vscode.CompletionItem[] | vscode.CompletionList> => {
+    if (!completionEnabled()) return [];
+    const result = next(document, position, context, token);
+    if (!hasSession(document)) return result;
+    return Promise.resolve(result).then(withoutMethodNames);
+  };
+}
+
+function withoutMethodNames(
+  result: vscode.CompletionItem[] | vscode.CompletionList | null | undefined,
+): vscode.CompletionItem[] | vscode.CompletionList | null | undefined {
+  if (!result) return result;
+  const others = (items: vscode.CompletionItem[]) =>
+    items.filter((i) => i.kind !== vscode.CompletionItemKind.Method);
+  return Array.isArray(result)
+    ? others(result)
+    : new vscode.CompletionList(others(result.items), result.isIncomplete);
 }
 
 /** Languages whose `editor.wordBasedSuggestions` Jasper turned off, so only those are turned back on. */
@@ -48,6 +66,15 @@ export const userSettings: WordSuggestionSettings = {
     if (left && Object.keys(left).length === 0) await root.update(block, undefined, target);
   },
 };
+
+/** Settings Sync copies the `off` Jasper writes to the user's other machines, so the record
+ *  of writing it goes too: without it, turning autocomplete on over there would take that
+ *  `off` for the user's own and leave it. */
+export function syncWordSuggestionRecordAcrossMachines(globalState: {
+  setKeysForSync(keys: readonly string[]): void;
+}): void {
+  globalState.setKeysForSync([TURNED_OFF_KEY]);
+}
 
 /**
  * VS Code's own word suggestions follow the autocomplete setting in `languages`: an

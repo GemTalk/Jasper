@@ -3,6 +3,7 @@ import { SessionManager, ActiveSession } from './sessionManager';
 import * as queries from './browserQueries';
 import { sessionForDocument } from './selectorProviders';
 import { completionEnabled } from './completionSetting';
+import { logInfo } from './gciLog';
 
 /** How long a class selection settles before its completions are fetched. Clicking
  *  through classes is a navigation gesture, so a prime must not fire once per row
@@ -148,7 +149,9 @@ export class GemStoneCompletionProvider implements vscode.CompletionItemProvider
    * The case of the word being typed decides what is offered: a capital starts a class,
    * dictionary or global name, a lowercase letter a method name. A method name after a
    * class name is one of that class's class-side methods; anywhere else it can be any
-   * method in the image, looked up by the letters typed so far.
+   * method in the image, looked up by the letters typed so far. With nothing typed, the
+   * start of an expression offers names, and a position after a word offers a method
+   * editor's own instance variables and methods.
    */
   provideCompletionItems(
     document: vscode.TextDocument,
@@ -177,21 +180,32 @@ export class GemStoneCompletionProvider implements vscode.CompletionItemProvider
       return startingWithWord(this.getSelectorItems(session, `${receiver} class`));
     }
 
-    if (word.length === 0) return startingWithWord(this.getNameItems(session));
+    if (/^[0-9]/.test(word)) return new vscode.CompletionList([]);
+
+    // With nothing typed, a word in front means a message goes here, not a name. Only the
+    // method's own class has a short enough list of methods to offer without a prefix.
+    const className = this.extractClassName(document.uri);
+    if (word.length === 0) {
+      if (!receiver) return startingWithWord(this.getNameItems(session));
+      return startingWithWord(className ? this.getOwnItems(session, className) : []);
+    }
 
     const lookup = this.getPrefixItems(session, word);
-    const className = this.extractClassName(document.uri);
     if (!className) return startingWithWord(lookup.items);
 
-    const own = [
-      ...this.getInstVarItems(session, className),
-      ...this.getSelectorItems(session, className),
-    ];
+    const own = this.getOwnItems(session, className);
     const ownLabels = new Set(own.map((i) => i.label as string));
     return startingWithWord([
       ...own.map((i) => withSortText(i, '0')),
       ...lookup.items.filter((i) => !ownLabels.has(i.label as string)),
     ]);
+  }
+
+  private getOwnItems(session: ActiveSession, className: string): vscode.CompletionItem[] {
+    return [
+      ...this.getInstVarItems(session, className),
+      ...this.getSelectorItems(session, className),
+    ];
   }
 
   private extractClassName(uri: vscode.Uri): string | null {
@@ -237,7 +251,8 @@ export class GemStoneCompletionProvider implements vscode.CompletionItemProvider
         classes: new Set(classes.map((e) => e.className)),
       });
       return items;
-    } catch {
+    } catch (e) {
+      logLookupFailed(session, 'class, dictionary or global names', e);
       return [];
     }
   }
@@ -272,7 +287,8 @@ export class GemStoneCompletionProvider implements vscode.CompletionItemProvider
       if (this.prefixCache.size >= MAX_PREFIX_ENTRIES) this.prefixCache.clear();
       this.prefixCache.set(`${session.id}:${prefix}`, lookup);
       return lookup;
-    } catch {
+    } catch (e) {
+      logLookupFailed(session, `method names starting with "${prefix}"`, e);
       return { items: [], complete: false };
     }
   }
@@ -291,7 +307,8 @@ export class GemStoneCompletionProvider implements vscode.CompletionItemProvider
       });
       this.instVarCache.set(key, items);
       return items;
-    } catch {
+    } catch (e) {
+      logLookupFailed(session, `instance variables of ${className}`, e);
       return [];
     }
   }
@@ -308,15 +325,24 @@ export class GemStoneCompletionProvider implements vscode.CompletionItemProvider
       );
       this.selectorCache.set(key, items);
       return items;
-    } catch {
+    } catch (e) {
+      logLookupFailed(session, `methods of ${className}`, e);
       return [];
     }
   }
 }
 
-/** Groups `item` ahead of, or behind, items with a later or earlier `group`, keeping
- *  alphabetical order within it. */
+/** Autocomplete asks quietly, so a failed lookup shows nothing on screen. This line in the
+ *  GemStone GCI output, beside the query's own error, says what the empty list was for. */
+function logLookupFailed(session: ActiveSession, what: string, e: unknown): void {
+  const why = e instanceof Error ? e.message : String(e);
+  logInfo(`[Session ${session.id}] Autocomplete could not read the ${what}: ${why}`);
+}
+
+/** A copy of `item` grouped ahead of, or behind, items with a later or earlier `group`,
+ *  keeping alphabetical order within it. A copy, so a cached item keeps no group. */
 function withSortText(item: vscode.CompletionItem, group: string): vscode.CompletionItem {
-  item.sortText = `${group}${item.label as string}`;
-  return item;
+  return Object.assign(new vscode.CompletionItem(item.label, item.kind), item, {
+    sortText: `${group}${item.label as string}`,
+  });
 }

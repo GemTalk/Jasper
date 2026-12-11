@@ -60,6 +60,12 @@ describe('names for autocomplete on a live stone (integration)', () => {
     expect(total).toBeGreaterThan(5);
   });
 
+  it('keeps the alphabetically first names when it cuts the list off', () => {
+    const all = getSelectorsStartingWith(exec, 'a', 100000).selectors;
+
+    expect(getSelectorsStartingWith(exec, 'a', 5).selectors).toEqual(all.slice(0, 5));
+  });
+
   it('lists the symbol-list dictionaries and a global that is not a class', () => {
     expect(getDictionaryNames(exec)).toContain('UserGlobals');
     expect(getAllGlobalNames(exec).map((g) => g.name)).toContain('JasperProbeGlobal');

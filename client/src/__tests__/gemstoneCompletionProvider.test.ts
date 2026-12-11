@@ -3,6 +3,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 
 const quiet = vi.hoisted(() => ({ on: false }));
+vi.mock('../gciLog', async (original) => ({
+  ...(await original<typeof import('../gciLog')>()),
+  logInfo: vi.fn(),
+}));
 vi.mock('../browserQueries', () => ({
   quietly: <T>(query: () => T): T => {
     quiet.on = true;
@@ -42,6 +46,7 @@ import {
   getSelectorsStartingWith,
 } from '../browserQueries';
 import { fakeActiveSession } from './fakeActiveSession';
+import { logInfo } from '../gciLog';
 
 const mockGetAllClassNames = vi.mocked(getAllClassNames);
 const mockGetInstVarNames = vi.mocked(getInstVarNames);
@@ -385,6 +390,51 @@ describe('GemStoneCompletionProvider', () => {
   });
 
   describe('error handling', () => {
+    it('says in the GemStone GCI output why a lookup offered nothing', () => {
+      vi.mocked(logInfo).mockClear();
+      mockGetAllClassNames.mockReturnValue([]);
+      mockGetSelectorsStartingWith.mockImplementation(() => {
+        throw new Error('The session is busy');
+      });
+      const provider = new GemStoneCompletionProvider(makeSessionManager(true));
+
+      expect(complete(provider, FILE, 'al')).toEqual([]);
+      expect(logInfo).toHaveBeenCalledWith(
+        '[Session 1] Autocomplete could not read the method names starting with "al": The session is busy',
+      );
+    });
+
+    it('says in the GemStone GCI output when the class and global names could not be read', () => {
+      vi.mocked(logInfo).mockClear();
+      mockGetAllClassNames.mockImplementation(() => {
+        throw new Error('GCI error');
+      });
+      const provider = new GemStoneCompletionProvider(makeSessionManager(true));
+
+      expect(complete(provider, FILE, 'A')).toEqual([]);
+      expect(logInfo).toHaveBeenCalledWith(
+        '[Session 1] Autocomplete could not read the class, dictionary or global names: GCI error',
+      );
+    });
+
+    it('names the class whose methods or instance variables could not be read', () => {
+      vi.mocked(logInfo).mockClear();
+      mockGetAllClassNames.mockReturnValue([]);
+      const fail = () => {
+        throw new Error('GCI error');
+      };
+      mockGetInstVarNames.mockImplementation(fail);
+      mockGetAllSelectors.mockImplementation(fail);
+      mockGetSelectorsStartingWith.mockReturnValue({ selectors: [], total: 0 });
+      const provider = new GemStoneCompletionProvider(makeSessionManager(true));
+
+      complete(provider, METHOD, 's');
+
+      const lines = vi.mocked(logInfo).mock.calls.map(([line]) => line);
+      expect(lines).toContainEqual(expect.stringContaining('instance variables of'));
+      expect(lines).toContainEqual(expect.stringContaining('methods of'));
+    });
+
     it('returns empty when getAllClassNames throws', () => {
       mockGetAllClassNames.mockImplementation(() => {
         throw new Error('GCI error');
@@ -883,6 +933,41 @@ describe('what a word offers, by its first letter', () => {
 
     expect(labels(list.items)).toContain('UserGlobals');
     expect(list.isIncomplete).toBe(true);
+  });
+
+  it('offers nothing for a number, and asks the stone nothing', () => {
+    expect(complete(withNames(), WORKSPACE, '3')).toEqual([]);
+    expect(mockGetSelectorsStartingWith).not.toHaveBeenCalled();
+  });
+
+  describe('with nothing typed after a word', () => {
+    it("offers a method editor's own instance variables and methods, and no names", () => {
+      mockGetInstVarNames.mockReturnValue(['size']);
+      mockGetAllSelectors.mockReturnValue(['sort']);
+
+      const items = complete(withNames(), METHOD, 'self ');
+
+      expect(labels(items)).toEqual(['size', 'sort']);
+      expect(mockGetSelectorsStartingWith).not.toHaveBeenCalled();
+    });
+
+    it('offers nothing in a Workspace, where there is no class of its own', () => {
+      expect(complete(withNames(), WORKSPACE, 'anArray ')).toEqual([]);
+      expect(mockGetSelectorsStartingWith).not.toHaveBeenCalled();
+    });
+
+    it('still offers names at the start of an argument', () => {
+      expect(labels(complete(withNames(), WORKSPACE, 'x at: '))).toContain('UserGlobals');
+    });
+  });
+
+  it("leaves the cached methods of a method's own class as they were built", () => {
+    mockGetAllSelectors.mockReturnValue(['sort']);
+    const provider = withNames();
+    mockGetSelectorsStartingWith.mockReturnValue({ selectors: [], total: 0 });
+    complete(provider, METHOD, 's');
+
+    expect(complete(provider, METHOD, 'self ')[0].sortText).toBeUndefined();
   });
 
   it("lists a method's own class first in a method editor, and each name once", () => {

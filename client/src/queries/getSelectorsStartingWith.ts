@@ -3,7 +3,7 @@ import { QueryExecutor } from './types';
 import { escapeString, splitLines } from './util';
 
 export interface SelectorsStartingWith {
-  /** At most `limit` selectors, sorted. */
+  /** At most `limit` selectors, sorted; a cut-off list is the alphabetical head. */
   selectors: string[];
   /** How many distinct selectors start with the prefix; more than `selectors.length` when cut off. */
   total: number;
@@ -39,7 +39,7 @@ sl := System myUserProfile symbolList.
 ws := WriteStream on: String new.
 ws nextPutAll: found size printString; lf.
 count := 0.
-found do: [:sel |
+found asSortedCollection do: [:sel |
   count < ${Math.max(1, Math.trunc(limit))} ifTrue: [ws nextPutAll: sel; lf].
   count := count + 1].
 ws contents`;

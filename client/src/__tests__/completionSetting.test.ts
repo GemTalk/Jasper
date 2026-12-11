@@ -6,7 +6,8 @@ import * as vscode from 'vscode';
 import { __setConfig, __resetConfig, __configUpdates } from '../__mocks__/vscode';
 import {
   completionEnabled,
-  provideCompletionItem,
+  completionMiddleware,
+  syncWordSuggestionRecordAcrossMachines,
   syncWordSuggestions,
   userSettings,
   type WordSuggestionSettings,
@@ -17,6 +18,8 @@ const position = {} as vscode.Position;
 const context = {} as vscode.CompletionContext;
 const token = {} as vscode.CancellationToken;
 const serverItems = [{ label: 'ifTrue:' }] as vscode.CompletionItem[];
+const withNoSession = completionMiddleware(() => false);
+const withSession = completionMiddleware(() => true);
 
 describe('the autocomplete setting', () => {
   afterEach(() => {
@@ -30,7 +33,7 @@ describe('the autocomplete setting', () => {
   it('passes completion requests through to the language server while on', () => {
     const next = vi.fn(() => serverItems);
 
-    expect(provideCompletionItem(document, position, context, token, next)).toBe(serverItems);
+    expect(withNoSession(document, position, context, token, next)).toBe(serverItems);
     expect(next).toHaveBeenCalledWith(document, position, context, token);
   });
 
@@ -38,8 +41,59 @@ describe('the autocomplete setting', () => {
     __setConfig('gemstone', 'autoCompletion.enabled', false);
     const next = vi.fn(() => serverItems);
 
-    expect(provideCompletionItem(document, position, context, token, next)).toEqual([]);
+    expect(withSession(document, position, context, token, next)).toEqual([]);
+    expect(withNoSession(document, position, context, token, next)).toEqual([]);
     expect(next).not.toHaveBeenCalled();
+  });
+});
+
+describe("the language server's own suggestions", () => {
+  const { Method, Variable, Keyword, Constant } = vscode.CompletionItemKind;
+  const fromServer = () =>
+    [
+      { label: 'aTemp', kind: Variable },
+      { label: 'self', kind: Keyword },
+      { label: 'nil', kind: Constant },
+      { label: '=', kind: Method },
+      { label: 'printString', kind: Method },
+    ] as vscode.CompletionItem[];
+  const labels = (r: unknown) =>
+    (Array.isArray(r) ? r : (r as vscode.CompletionList).items).map(
+      (i: vscode.CompletionItem) => i.label,
+    );
+
+  it("leave out the server's fixed method names while a session offers the real ones", async () => {
+    const result = await withSession(document, position, context, token, () => fromServer());
+
+    expect(labels(result)).toEqual(['aTemp', 'self', 'nil']);
+  });
+
+  it('keep every suggestion when no session can offer method names', async () => {
+    const result = await withNoSession(document, position, context, token, () => fromServer());
+
+    expect(labels(result)).toEqual(['aTemp', 'self', 'nil', '=', 'printString']);
+  });
+
+  it('are filtered the same when the server answers later, as a list', async () => {
+    const list = new vscode.CompletionList(fromServer(), true);
+    const result = (await withSession(document, position, context, token, () =>
+      Promise.resolve(list),
+    )) as vscode.CompletionList;
+
+    expect(labels(result)).toEqual(['aTemp', 'self', 'nil']);
+    expect(result.isIncomplete).toBe(true);
+  });
+
+  it('pass an empty answer from the server through', async () => {
+    expect(await withSession(document, position, context, token, () => null)).toBeNull();
+  });
+
+  it('ask about the session of the document being completed', async () => {
+    const hasSession = vi.fn(() => true);
+
+    await completionMiddleware(hasSession)(document, position, context, token, () => []);
+
+    expect(hasSession).toHaveBeenCalledWith(document);
   });
 });
 
@@ -136,6 +190,18 @@ describe("VS Code's word suggestions in GemStone files", () => {
     await syncWordSuggestions(memento, LANGUAGES, settings);
     expect(values['gemstone-smalltalk']).toBe('off');
     expect(values['gemstone-topaz']).toBeUndefined();
+  });
+
+  it("travel with Settings Sync together with Jasper's record of turning them off", async () => {
+    const { memento, settings } = fakes();
+    const globalState = { setKeysForSync: vi.fn() };
+    turnOff();
+
+    syncWordSuggestionRecordAcrossMachines(globalState);
+    await syncWordSuggestions(memento, LANGUAGES, settings);
+
+    const [recordKey] = vi.mocked(memento.update).mock.calls[0];
+    expect(globalState.setKeysForSync).toHaveBeenCalledWith([recordKey]);
   });
 });
 
