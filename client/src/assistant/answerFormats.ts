@@ -7,6 +7,7 @@ import { Profile, ProfileNode, profileNodeName } from './queries/profileFromCode
 import { CallGraph, callTree } from './queries/callGraph';
 import { LocatedHighlight, linesLabel } from './highlightPlaces';
 import { aClass, type InspectedObject } from './queries/objectFromCode';
+import { slotPhrase, type ReferenceRow, type ReferrerGroup } from './queries/referrers';
 import {
   Proposal,
   changeAction,
@@ -44,6 +45,8 @@ export type AnswerData =
     }
   // The session the object was read from and is held in, which Show Answer As opens it in again.
   | ({ kind: 'object'; title: string; sessionId: number } & InspectedObject)
+  | ({ kind: 'references'; title: string } & FoundReferences)
+  | ({ kind: 'rootPath'; title: string } & FoundRootPath)
   | ({ kind: 'callGraph'; title: string; subtitle?: string } & CallGraph)
   // The session the proposal was read from, which Show Answer As applies it to.
   | ({ kind: 'changes'; sessionId: number } & Proposal)
@@ -76,6 +79,37 @@ export type AnswerPanel =
     }
   | { kind: 'configuration'; filter?: string };
 
+/** What points at one object: the object, and each class of referrer with its count. */
+export interface FoundReferences {
+  /** The session the scan ran in, where its objects are held and are inspected. */
+  sessionId: number;
+  target: { oop: string; className: string; printString: string };
+  groups: readonly ReferrerGroup[];
+  scanMillis: number;
+}
+
+/** Why one object is alive: a chain of objects from one of the repository's roots to it. */
+export interface FoundRootPath {
+  /** The session the scan ran in, where the steps are held and are inspected. */
+  sessionId: number;
+  /** The root first, the object asked about last, each with where it holds the next. */
+  steps: readonly ReferenceRow[];
+}
+
+/** A path to a root this long or longer is drawn with its middle folded into one box, which a
+ *  click unfolds; a shorter one would fold too little to be worth the click. */
+export const ROOT_PATH_FOLD_AT = 6;
+
+/** How many steps a folded path to a root keeps at each end. */
+export const ROOT_PATH_ENDS = 2;
+
+/** What a reference graph's box inspects: one object, or the objects of one class (by its OOP)
+ *  that point at the target. */
+export type InspectWhat = { oop: string } | { classOop: string; targetOop: string };
+
+/** The most referring classes a reference graph draws; Table and Text in Chat list them all. */
+export const REFERENCE_GRAPH_LIMIT = 40;
+
 /** A row of a table, and the class or method it opens, when it stands for one. */
 export interface TableRow {
   cells: readonly string[];
@@ -93,6 +127,8 @@ export type AnswerFormat =
   | 'flameGraph'
   | 'timeline'
   | 'callGraph'
+  | 'referenceGraph'
+  | 'rootPath'
   | 'changes'
   | 'highlights'
   | 'inspector'
@@ -111,6 +147,8 @@ export const FORMAT_LABELS: Record<AnswerFormat, string> = {
   flameGraph: 'Flame Graph',
   timeline: 'Timeline',
   callGraph: 'Call Graph',
+  referenceGraph: 'Reference Graph',
+  rootPath: 'Path to Root',
   changes: 'Proposed Changes',
   highlights: 'Highlights',
   inspector: 'Inspector',
@@ -132,6 +170,8 @@ export const FORMAT_USES: Record<AnswerFormat, string> = {
     'Where a run spends its time: the wider a box, the longer it took; each sits next to its caller.',
   timeline: 'What happened when: events and how long each took, side by side.',
   callGraph: 'Which methods call which: follow a chain of sends.',
+  referenceGraph: 'What points at an object: each class of referrer, with how many.',
+  rootPath: 'Why an object is alive: the chain of objects from a root that holds it.',
   changes: 'Proposed code changes as diffs, to review and apply.',
   highlights: 'Code in a method marked where it matters, with a note on each.',
   inspector: "One object in Jasper's Inspector: click into its slots and elements.",
@@ -158,6 +198,8 @@ export const CHART_FORMATS: readonly AnswerFormat[] = [
   'flameGraph',
   'timeline',
   'callGraph',
+  'referenceGraph',
+  'rootPath',
 ];
 
 /** The formats that reopen a panel, offered only for an answer read from that panel. */
@@ -180,6 +222,8 @@ export type AnswerKind =
   | 'timeline'
   | 'profile'
   | 'callGraph'
+  | 'references'
+  | 'rootPath'
   | 'changes'
   | 'highlights'
   | 'object'
@@ -212,6 +256,8 @@ export const SUGGESTED_FORMATS: Record<AnswerKind, AnswerFormat[]> = {
   timeline: ['timeline', 'table', 'text'],
   profile: ['flameGraph', 'table', 'barChart', 'text'],
   callGraph: ['callGraph', 'trail', 'table', 'text'],
+  references: ['referenceGraph', 'table', 'barChart', 'text'],
+  rootPath: ['rootPath', 'table', 'text'],
   changes: ['changes', 'table', 'text'],
   highlights: ['highlights', 'text', 'table'],
   object: ['inspector', 'text', 'table'],
@@ -256,6 +302,8 @@ export function needsAssistant(data: AnswerData, format: AnswerFormat): boolean 
   if (format === 'timeline') return answerTimeline(data) === undefined;
   if (format === 'flameGraph') return data.kind !== 'profile';
   if (format === 'callGraph') return data.kind !== 'callGraph';
+  if (format === 'referenceGraph') return data.kind !== 'references';
+  if (format === 'rootPath') return data.kind !== 'rootPath';
   if (format === 'changes') return data.kind !== 'changes';
   if (format === 'highlights') return data.kind !== 'highlights';
   if (format === 'inspector') return data.kind !== 'object';
@@ -297,6 +345,12 @@ const HOW_TO_SHOW: Partial<Record<AnswerFormat, string>> = {
   highlights:
     'as highlights with highlight_code_in_jasper: the code in one of these methods that answers ' +
     'the question it came from, each piece with a note',
+  referenceGraph:
+    'as a reference graph with show_references_in_jasper: what points at the one object these ' +
+    'are about that the question it came from asks about',
+  rootPath:
+    'as a path to a root with show_path_to_root_in_jasper: why the one object these are about, ' +
+    'which the question it came from asks about, is kept alive',
   callGraph:
     'as a call graph with show_call_graph_in_jasper: the calls between these methods, or the ' +
     'methods that call them or that they call, that help answer the question it came from',
@@ -369,7 +423,9 @@ export function answerMethods(data: AnswerData): {
     return { methods: data.methods.map((g) => g.method), notes };
   }
   if (data.kind === 'highlights') return { methods: [data.method] };
-  if (data.kind === 'object') return { methods: [] };
+  if (data.kind === 'object' || data.kind === 'references' || data.kind === 'rootPath') {
+    return { methods: [] };
+  }
   if (data.kind === 'trail') {
     const notes = new Map<string, MethodNote>();
     for (const s of data.steps) {
@@ -389,6 +445,13 @@ export function answerClasses(data: AnswerData): ClassNameEntry[] {
     const key = `${c.dictName}\t${c.className}`;
     if (!seen.has(key)) seen.set(key, c);
   };
+  if (data.kind === 'references') {
+    for (const g of data.groups) {
+      const entry = referrerEntry(g);
+      if (entry) add(entry);
+    }
+    return [...seen.values()];
+  }
   if (data.kind === 'table') {
     for (const r of data.rows) {
       if (r.opens?.kind === 'class') add(r.opens.entry);
@@ -399,6 +462,22 @@ export function answerClasses(data: AnswerData): ClassNameEntry[] {
   }
   for (const m of answerMethods(data).methods) add(classOf(m));
   return [...seen.values()];
+}
+
+/** The class a referrer group opens: the class itself for a class-side reference, and none when
+ *  no dictionary of the user's holds it. */
+function referrerEntry(g: ReferrerGroup): ClassNameEntry | undefined {
+  if (!g.dictName) return undefined;
+  return { dictIndex: 0, dictName: g.dictName, className: g.referrerClass.replace(/ class$/, '') };
+}
+
+function referrerOpens(g: ReferrerGroup): TableRow['opens'] {
+  const entry = referrerEntry(g);
+  return entry ? { kind: 'class', entry } : undefined;
+}
+
+function objects(n: number): string {
+  return `${n} ${n === 1 ? 'object' : 'objects'}`;
 }
 
 function classOf(m: MethodSearchResult): ClassNameEntry {
@@ -437,6 +516,23 @@ export function answerTable(data: AnswerData): { columns: string[]; rows: TableR
           c.found ? 'Yes' : 'Not found',
         ],
         opens: { kind: 'method', method: data.methods[c.from].method },
+      })),
+    };
+  }
+  if (data.kind === 'references') {
+    return {
+      columns: ['Class', 'Objects', 'Dictionary', 'The one object'],
+      rows: data.groups.map((g) => ({
+        cells: [g.referrerClass, String(g.count), g.dictName, g.solePrintString ?? ''],
+        ...(referrerOpens(g) ? { opens: referrerOpens(g) } : {}),
+      })),
+    };
+  }
+  if (data.kind === 'rootPath') {
+    return {
+      columns: ['Step', 'Class', 'Holds the next', 'Prints as'],
+      rows: data.steps.map((s, i) => ({
+        cells: [String(i + 1), s.className, s.via, s.printString],
       })),
     };
   }
@@ -609,9 +705,30 @@ export interface CallGraphChart {
   type: 'callGraph';
   title: string;
   subtitle?: string;
-  nodes: { name: string; note?: string; method: MethodSearchResult }[];
+  nodes: {
+    name: string;
+    note?: string;
+    method?: MethodSearchResult;
+    /** What the box opens, when it is not a method. */
+    opens?: TableRow['opens'];
+    /** The box's two lines, small then bold, when its name is not `Class>>selector`. */
+    lines?: [string, string];
+    /** What a click on the box inspects, in session `sessionId`, in place of opening it. */
+    inspects?: InspectWhat;
+    /** What a folded box lists this one as (see `foldable`). */
+    foldName?: string;
+  }[];
   /** `found` is false where the caller's code does not send the callee's selector: drawn dashed. */
   calls: { from: number; to: number; note?: string; found: boolean }[];
+  /** What an arrow means, in the key and the tooltips: "calls" when not given. */
+  edgeWord?: string;
+  /** What the graph holds, under its title, in place of its count of methods and calls. */
+  counts?: string;
+  /** The session its boxes' objects are in. */
+  sessionId?: number;
+  /** A chain whose boxes, all but its first and last, fold on a right-click; folded boxes next
+   *  to each other draw as one box, which a click unfolds. `folded` are those folded at first. */
+  foldable?: { folded: number[] };
 }
 
 export type Chart = BarChart | LineChart | FlameChart | TimelineChart | CallGraphChart;
@@ -824,6 +941,19 @@ function isTotalColumn(
  *  each side. Undefined when there is nothing to count. */
 export function answerBars(data: AnswerData): BarChart | undefined {
   if (data.kind === 'table') return tableBars(data);
+  if (data.kind === 'references') {
+    return {
+      title: data.title,
+      subtitle: 'Objects of each class that point at it',
+      labelColumn: 'Class',
+      series: ['Objects'],
+      rows: data.groups.map((g) => ({
+        label: g.referrerClass,
+        values: [g.count],
+        opens: referrerOpens(g),
+      })),
+    };
+  }
   if (data.kind === 'profile') {
     const { columns, rows } = answerTable(data);
     return tableBars({
@@ -920,6 +1050,10 @@ export function answerChart(data: AnswerData, format: AnswerFormat): Chart | und
       calls: data.calls.map((c) => ({ ...c })),
     };
   }
+  if (format === 'referenceGraph' && data.kind === 'references') {
+    return referenceGraph(data);
+  }
+  if (format === 'rootPath' && data.kind === 'rootPath') return rootPathGraph(data);
   if (format === 'flameGraph' && data.kind === 'profile') {
     return {
       type: 'flame',
@@ -940,6 +1074,77 @@ export function answerChart(data: AnswerData, format: AnswerFormat): Chart | und
     };
   }
   return undefined;
+}
+
+/** A box for each class of referrer, the biggest first, each with an arrow to a box for the
+ *  object. A class with one referring object shows that object. */
+function referenceGraph(data: Extract<AnswerData, { kind: 'references' }>): CallGraphChart {
+  const shown = data.groups.slice(0, REFERENCE_GRAPH_LIMIT);
+  const { target } = data;
+  const nodes: CallGraphChart['nodes'] = shown.map((g) => ({
+    name: g.soleOop ? `${g.referrerClass}: ${g.solePrintString ?? ''}` : g.referrerClass,
+    note: `${objects(g.count)} of this class ${g.count === 1 ? 'points' : 'point'} at it`,
+    lines: g.soleOop
+      ? [g.referrerClass, g.solePrintString ?? '']
+      : [objects(g.count), g.referrerClass],
+    ...(referrerOpens(g) ? { opens: referrerOpens(g) } : {}),
+    inspects: g.soleOop
+      ? { oop: g.soleOop }
+      : { classOop: g.referrerClassOop, targetOop: target.oop },
+  }));
+  nodes.push({
+    name: `${target.className}: ${target.printString}`,
+    note: 'The object asked about',
+    lines: [target.className, target.printString],
+    inspects: { oop: target.oop },
+  });
+  const more = data.groups.length - shown.length;
+  const classes = `${data.groups.length} ${data.groups.length === 1 ? 'class points' : 'classes point'} at it`;
+  return {
+    type: 'callGraph',
+    title: data.title,
+    counts: more > 0 ? `${classes}; the ${shown.length} with the most objects shown` : classes,
+    nodes,
+    calls: shown.map((_, i) => ({ from: i, to: shown.length, found: true })),
+    edgeWord: 'points at',
+    sessionId: data.sessionId,
+  };
+}
+
+/** A box for each step of the path, the root first, each with an arrow to the step it holds.
+ *  A long path's middle is folded (ROOT_PATH_FOLD_AT). */
+function rootPathGraph(data: Extract<AnswerData, { kind: 'rootPath' }>): CallGraphChart {
+  const { steps } = data;
+  const n = steps.length;
+  const nodes: CallGraphChart['nodes'] = steps.map((s, i) => {
+    const slot = slotPhrase(s.via);
+    return {
+      name: `${s.className}: ${s.printString}`,
+      note:
+        i === n - 1
+          ? 'The object asked about'
+          : `${i === 0 ? 'The root. ' : ''}Holds the next step${slot ? ` ${slot}` : ''}`,
+      lines: [slot ? `${s.className} ${slot}` : s.className, s.printString],
+      inspects: { oop: s.oop },
+      foldName: s.className,
+    };
+  });
+  const fold = n >= ROOT_PATH_FOLD_AT;
+  const middle = fold
+    ? steps.slice(ROOT_PATH_ENDS, n - ROOT_PATH_ENDS).map((_, i) => i + ROOT_PATH_ENDS)
+    : [];
+  return {
+    type: 'callGraph',
+    title: data.title,
+    counts:
+      `${n} ${n === 1 ? 'step' : 'steps'} from a root` +
+      (fold ? '; click the folded box to show the middle' : ''),
+    nodes,
+    calls: steps.slice(1).map((_, i) => ({ from: i, to: i + 1, found: true })),
+    edgeWord: 'holds',
+    sessionId: data.sessionId,
+    foldable: { folded: middle },
+  };
 }
 
 /** The most rows of a table written into the chat: a longer one is for its tab. */
@@ -1003,6 +1208,22 @@ export function answerText(data: AnswerData): string {
         : withNote(methodName(g.method), g.note) + unfound;
       lines.push(`${'   '.repeat(t.depth)}- ${text}`);
     }
+  } else if (data.kind === 'references') {
+    lines.push(
+      `What points at ${aClass(data.target.className).replace(/^A/, 'a')}, ${data.target.printString}:`,
+      '',
+    );
+    for (const g of data.groups) {
+      const what = g.soleOop ? `the one object, ${g.solePrintString ?? ''}` : objects(g.count);
+      lines.push(`- **${g.referrerClass}:** ${what}`);
+    }
+  } else if (data.kind === 'rootPath') {
+    lines.push('Why it is alive, from a root down to it:', '');
+    data.steps.forEach((s, i) => {
+      const slot = slotPhrase(s.via);
+      const holds = i < data.steps.length - 1 && slot ? `, which holds the next ${slot}` : '';
+      lines.push(`${i + 1}. **${s.className}:** ${s.printString}${holds}`);
+    });
   } else if (data.kind === 'object') {
     const row = (r: { label: string; value: string; className: string }) =>
       `- **${r.label}:** ${r.value} (${r.className})`;

@@ -1007,6 +1007,182 @@ describe('a call graph in its own tab', () => {
     expect(tip().textContent).toContain('did not find this send');
   });
 
+  it('draws a reference graph with the lines given for each box, and says "points at"', () => {
+    mount({
+      type: 'callGraph',
+      title: 'What points at Config',
+      nodes: [
+        { name: 'Order', note: '12 objects point at it', lines: ['12 objects', 'Order'] },
+        { name: 'Dictionary: a Dictionary', lines: ['Dictionary', 'a Dictionary'] },
+      ],
+      calls: [{ from: 0, to: 1, found: true }],
+      edgeWord: 'points at',
+      counts: '1 class points at it',
+    });
+    const boxes = [...document.querySelectorAll('#plot [data-node]')];
+
+    document
+      .querySelector('#plot [data-node="0"]')!
+      .dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    const onBox = tip().textContent;
+    document
+      .querySelector('#plot [data-call="0"]')!
+      .dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+
+    expect(boxes.map((b) => [...b.querySelectorAll('text')].map((t) => t.textContent))).toEqual([
+      ['12 objects', 'Order'],
+      ['Dictionary', 'a Dictionary'],
+    ]);
+    expect(document.querySelector('#plot svg')!.textContent).toContain('1 class points at it');
+    expect(document.querySelector('#plot .graph-key')!.textContent).toContain('points at');
+    expect(onBox).toContain('12 objects point at it');
+    expect(onBox).not.toContain('Called by');
+    expect(tip().textContent).toContain('Order points at');
+  });
+
+  it('says a box inspects on a click, and offers Open class on a right-click when it stands for a class', () => {
+    mount({
+      type: 'callGraph',
+      title: 'What points at Config',
+      nodes: [
+        {
+          name: 'Order',
+          lines: ['12 objects', 'Order'],
+          opens: {
+            kind: 'class',
+            entry: { dictIndex: 0, dictName: 'UserGlobals', className: 'Order' },
+          },
+          inspects: { classOop: '5', targetOop: '77' },
+        },
+        {
+          name: 'Dictionary: a Dictionary',
+          lines: ['Dictionary', 'a Dictionary'],
+          inspects: { oop: '77' },
+        },
+      ],
+      calls: [{ from: 0, to: 1, found: true }],
+      edgeWord: 'points at',
+      sessionId: 3,
+    });
+    const menuFor = (i: number) => {
+      document
+        .querySelector(`#plot [data-node="${i}"] rect`)!
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      return [...document.querySelectorAll('#menu button')].map((b) => b.textContent);
+    };
+
+    document
+      .querySelector('#plot [data-node="0"]')!
+      .dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+
+    expect(tip().textContent).toContain('Click to inspect');
+    expect(menuFor(0)).toEqual(['Copy name', 'Ask about this', 'Open class']);
+    expect(menuFor(1)).toEqual(['Copy name', 'Ask about this']);
+  });
+
+  describe('a path whose steps fold', () => {
+    const path = (folded: number[]): Chart => ({
+      type: 'callGraph',
+      title: 'Why it is alive',
+      nodes: ['A', 'B', 'C', 'D', 'E', 'F'].map((name) => ({
+        name: `${name}: x`,
+        lines: [name, 'x'] as [string, string],
+        foldName: name,
+        inspects: { oop: name },
+      })),
+      calls: [0, 1, 2, 3, 4].map((from) => ({ from, to: from + 1, found: true })),
+      edgeWord: 'holds',
+      foldable: { folded },
+    });
+    const drawn = () =>
+      [...document.querySelectorAll('#plot g.method')].map(
+        (g) => g.getAttribute('data-node') ?? g.querySelectorAll('text')[1].textContent,
+      );
+    const fold = () => document.querySelector('#plot g.fold')!;
+    const menuFor = (i: number) => {
+      document
+        .querySelector(`#plot [data-node="${i}"] rect`)!
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      return [...document.querySelectorAll<HTMLButtonElement>('#menu button')];
+    };
+    const foldStep = (i: number) =>
+      menuFor(i)
+        .find((b) => b.textContent === 'Fold this step')!
+        .click();
+
+    it('draws folded steps as one box naming them, which a click unfolds', () => {
+      mount(path([2, 3]));
+
+      const before = drawn();
+      const arrowsBefore = document.querySelectorAll('#plot [data-call]').length;
+      fold().dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+      const tipText = tip().textContent;
+      fold().dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+      expect(before).toEqual(['0', '1', '2 more steps', '4', '5']);
+      expect(arrowsBefore).toBe(4);
+      expect(tipText).toContain('C, D');
+      expect(tipText).toContain('Click to show them');
+      expect(drawn()).toEqual(['0', '1', '2', '3', '4', '5']);
+      expect(posted.filter((m) => m.command === 'open')).toEqual([]);
+    });
+
+    it('keeps the layout it chose, left to right or top down, when steps fold or unfold', () => {
+      mount(path([2, 3]));
+      const direction = () =>
+        document
+          .querySelector('[data-graphdir][aria-pressed="true"]')!
+          .getAttribute('data-graphdir');
+
+      const before = direction();
+      fold().dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      const afterUnfold = direction();
+      foldStep(1);
+
+      expect([afterUnfold, direction()]).toEqual([before, before]);
+    });
+
+    it('folds a step back on a right-click, joining the folded steps beside it', () => {
+      mount(path([]));
+
+      foldStep(3);
+      const one = drawn();
+      foldStep(2);
+
+      expect(one).toEqual(['0', '1', '2', '1 more step', '4', '5']);
+      expect(drawn()).toEqual(['0', '1', '2 more steps', '4', '5']);
+    });
+
+    it('never folds the first or last step', () => {
+      mount(path([]));
+
+      const labels = (i: number) => menuFor(i).map((b) => b.textContent);
+
+      expect(labels(0)).not.toContain('Fold this step');
+      expect(labels(5)).not.toContain('Fold this step');
+      expect(labels(1)).toContain('Fold this step');
+    });
+
+    it('opens the step a box stands for after folded steps, not the box drawn in its place', () => {
+      mount(path([2, 3]));
+
+      document
+        .querySelector('#plot [data-node="5"]')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+      expect(posted.filter((m) => m.command === 'open')).toEqual([{ command: 'open', index: 5 }]);
+    });
+
+    it('draws a new chart folded as it asks, whatever was folded or unfolded before', () => {
+      mount(path([2, 3]));
+      fold().dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+      api.onMessage({ data: { command: 'chart', chart: path([2, 3]), source: 's', when: 'w' } });
+
+      expect(drawn()).toEqual(['0', '1', '2 more steps', '4', '5']);
+    });
+  });
+
   it('keeps a call back and a call to itself inside the picture when laid out left to right', () => {
     mount({
       ...graph,

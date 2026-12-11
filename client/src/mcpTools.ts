@@ -47,11 +47,20 @@ import { classMethodsCode } from './assistant/queries/classMethodsCode';
 import { FoundStep, matchTrail, trailMethods } from './assistant/queries/trail';
 import { HIGHLIGHT_LIMIT, LocatedHighlight, locateHighlights } from './assistant/highlightPlaces';
 import {
+  INSPECTED_PRINT_LIMIT,
   InspectedObject,
   inspectObject,
   inspectedReply,
   objectFromCode,
 } from './assistant/queries/objectFromCode';
+import {
+  pathToRoot,
+  referencesReply,
+  referrers,
+  rootPathReply,
+} from './assistant/queries/referrers';
+import { fetchObjectHeader } from './basicInspector/queries/basicInspectorQueries';
+import type { FoundReferences, FoundRootPath } from './assistant/answerFormats';
 import { PROPOSAL_LIMIT, Proposal } from './assistant/proposedChanges';
 import { ChangeSpec, readProposal } from './assistant/queries/proposalSources';
 import {
@@ -99,6 +108,10 @@ export interface McpUiHooks {
     source: string,
     highlights: LocatedHighlight[],
   ): Promise<string>;
+  /** What points at one object, as a graph in a tab of its own. */
+  showReferences(title: string, found: FoundReferences): Promise<string>;
+  /** Why one object is alive: the chain from a root to it, as a graph in a tab of its own. */
+  showRootPath(title: string, found: FoundRootPath): Promise<string>;
   /** An object open in the inspector the user chose, read from session `sessionId`. */
   showObject(title: string, object: InspectedObject, sessionId: number): Promise<string>;
   /** Methods and the calls between them as a graph, in a tab of its own. */
@@ -1576,6 +1589,114 @@ export function registerMcpTools(
             : '';
           if (found.length === 0) return `Nothing was highlighted.${notFound}`;
           return (await ui.showCodeHighlights(args.title, method, source, found)) + notFound;
+        })(),
+    );
+
+    server.tool(
+      'show_references_in_jasper',
+      'Find what points at one object, across the whole repository, and show it in Jasper as a ' +
+        'graph in an editor tab: a box for each class whose instances hold a reference to the ' +
+        'object, with how many, and an arrow to the object. Use it when the user asks what ' +
+        'refers to or holds on to an object; for why it is alive, use show_path_to_root_in_jasper. ' +
+        '`code` is Smalltalk run on the stone as the body of a block: it may declare temporaries, ' +
+        'must not use ^, and its last expression is the object. The scan sees only committed ' +
+        'objects, and runs only when the session has no uncommitted changes, since it aborts the ' +
+        'session; otherwise it says so and shows nothing. The answer lists each class and count; ' +
+        'answer from those in a sentence or two.',
+      {
+        title: z
+          .string()
+          .min(1)
+          .describe('What the graph shows, e.g. "What points at the Config global"'),
+        code: z.string().min(1).describe('Smalltalk whose last expression is the object'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const execute = (code: string) => executeString(session, code);
+          const oop = objectFromCode(execute, args.code);
+          const header = fetchObjectHeader(execute, oop);
+          const result = referrers(execute, oop);
+          if (result.kind === 'needsCommit') {
+            return (
+              'Nothing was shown: the session has uncommitted changes, and GemStone scans for ' +
+              'references only on a session with none, since the scan aborts it. Ask the user ' +
+              'whether to commit or abort first.'
+            );
+          }
+          if (result.kind === 'unavailable') {
+            return `Nothing was shown: GemStone could not scan for references to it: ${result.reason}`;
+          }
+          if (result.groups.length === 0) {
+            return 'Nothing in the repository points at it, so nothing was shown.';
+          }
+          const print = header?.printString ?? '';
+          const found: FoundReferences = {
+            sessionId: session.id,
+            target: {
+              oop: oop.toString(),
+              className: header?.className ?? '',
+              printString:
+                print.length > INSPECTED_PRINT_LIMIT
+                  ? `${print.slice(0, INSPECTED_PRINT_LIMIT)}...`
+                  : print,
+            },
+            groups: result.groups,
+            scanMillis: result.scanMillis,
+          };
+          return `${await ui.showReferences(args.title, found)}\n${referencesReply(result.groups)}`;
+        })(),
+    );
+
+    server.tool(
+      'show_path_to_root_in_jasper',
+      'Find why one object is alive: one chain of objects from a root of the repository (such ' +
+        'as Globals or a user profile) down to it, each holding the next, and show it in Jasper ' +
+        'as a graph in an editor tab. Use it when the user asks why an object is not garbage ' +
+        'collected, what keeps it alive, or how it is reached. It finds one path, not every ' +
+        'path; for everything that points at the object directly, use ' +
+        'show_references_in_jasper. `code` is Smalltalk run on the stone as the body of a ' +
+        'block: it may declare temporaries, must not use ^, and its last expression is the ' +
+        'object. The scan sees only committed objects, and runs only when the session has no ' +
+        'uncommitted changes, since it aborts the session; otherwise it says so and shows ' +
+        'nothing. The answer lists each step; answer from those in a sentence or two.',
+      {
+        title: z
+          .string()
+          .min(1)
+          .describe('What the path shows, e.g. "Why the Config global is alive"'),
+        code: z.string().min(1).describe('Smalltalk whose last expression is the object'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const execute = (code: string) => executeString(session, code);
+          const result = pathToRoot(execute, objectFromCode(execute, args.code));
+          switch (result.kind) {
+            case 'needsCommit':
+              return (
+                'Nothing was shown: the session has uncommitted changes, and GemStone finds a ' +
+                'path to a root only on a session with none, since the scan aborts it. Ask the ' +
+                'user whether to commit or abort first.'
+              );
+            case 'unavailable':
+              return `Nothing was shown: GemStone could not find a path to it: ${result.reason}`;
+            case 'isRoot':
+              return 'Nothing was shown: the object is itself one of the roots everything else is reached from.';
+            case 'unreachable':
+              return (
+                'Nothing was shown: no root reaches the object, so it is garbage and will be ' +
+                'collected (or it is new and not yet committed).'
+              );
+          }
+          const reply = rootPathReply(result.steps);
+          const shown = await ui.showRootPath(args.title, {
+            sessionId: session.id,
+            steps: result.steps,
+          });
+          return `${shown}\n${reply}`;
         })(),
     );
 

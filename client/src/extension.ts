@@ -211,6 +211,7 @@ import { gemConfiguration, stoneConfiguration } from './configuration/queries/co
 import { ChartPanels } from './assistant/chartPanel';
 import { ProposalPanels, proposalSessionGone } from './assistant/proposalPanel';
 import { CodeHighlights } from './assistant/codeHighlights';
+import { REFERRER_COLLECTION_LIMIT, referrerCollection } from './assistant/queries/referrers';
 import { highlightsReply } from './assistant/highlightPlaces';
 import { proposalApplyDeps, rereadWhenFree } from './assistant/proposalApply';
 import { rereadProposal } from './assistant/queries/proposalSources';
@@ -3936,6 +3937,30 @@ export function activate(context: vscode.ExtensionContext) {
           `"Profiled by the Jasper Assistant: ${name}"\n${promptComment(prompt)}\n${code.trim()}\n`,
         ),
       editPrompt: (prompt) => AssistantPanel.draft(assistantDeps(), prompt),
+      inspect: async (sessionId, what, label) => {
+        const session = sessionManager.getSession(sessionId);
+        if (!session) throw new Error('The session that graph came from has logged out.');
+        if ('oop' in what) {
+          routeInspect(session, BigInt(what.oop), label);
+          return;
+        }
+        const found = referrerCollection(
+          queries.defaultQueryExecutorUsing(session),
+          BigInt(what.targetOop),
+          BigInt(what.classOop),
+        );
+        if (found.kind === 'needsCommit') {
+          void vscode.window.showWarningMessage(
+            'Commit or abort first: finding these objects scans the repository, which aborts ' +
+              'the session, so GemStone will not do it while there are uncommitted changes.',
+          );
+          return;
+        }
+        if (found.kind === 'unavailable') throw new Error(found.reason);
+        const shown = Math.min(found.total, REFERRER_COLLECTION_LIMIT);
+        const of = shown < found.total ? `the first ${shown} of ${found.total}` : `${found.total}`;
+        routeInspect(session, BigInt(found.oop), `${label}: ${of} that point at it`);
+      },
     });
     // A proposal's changes were read from one session, and are applied to that one alone.
     const proposalSession = (sessionId: number) => {
@@ -4205,6 +4230,30 @@ export function activate(context: vscode.ExtensionContext) {
           await showHighlights(data);
           return `Highlighting ${what}:\n${listed}`;
         }, `Will highlight ${what}, ${whenAnswered}:\n${listed}`);
+      },
+      showReferences: async (title, found) => {
+        const data: AnswerData = { kind: 'references', title, ...found };
+        answers.remember(data, heldDisplay.question);
+        const n = found.groups.length;
+        const what = `a reference graph of the ${n} ${n === 1 ? 'class' : 'classes'} that point at it`;
+        const inTab = `in an editor tab titled "${title}"`;
+        return await heldDisplay.show(async () => {
+          const chart = answerChart(data, 'referenceGraph');
+          if (chart) charts.show(chart, chartSource(), heldDisplay.question);
+          return `Showing ${what} ${inTab}.`;
+        }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
+      },
+      showRootPath: async (title, found) => {
+        const data: AnswerData = { kind: 'rootPath', title, ...found };
+        answers.remember(data, heldDisplay.question);
+        const n = found.steps.length;
+        const what = `a path of ${n} ${n === 1 ? 'step' : 'steps'} from a root to it`;
+        const inTab = `in an editor tab titled "${title}"`;
+        return await heldDisplay.show(async () => {
+          const chart = answerChart(data, 'rootPath');
+          if (chart) charts.show(chart, chartSource(), heldDisplay.question);
+          return `Showing ${what} ${inTab}.`;
+        }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
       },
       showObject: async (title, object, sessionId) => {
         const data: AnswerData = { kind: 'object', title, sessionId, ...object };

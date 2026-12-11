@@ -45,6 +45,8 @@ function fakeUi(): McpUiHooks {
     showCallGraph: vi.fn(async () => 'graph shown.'),
     showCodeHighlights: vi.fn(async () => 'highlights shown.'),
     showObject: vi.fn(async () => 'object shown.'),
+    showReferences: vi.fn(async () => 'references shown.'),
+    showRootPath: vi.fn(async () => 'path shown.'),
     showProposal: vi.fn(async () => 'proposal shown.'),
     showClass: vi.fn(async () => 'class shown'),
     showMethodHistory: vi.fn(async () => 'history shown'),
@@ -72,6 +74,8 @@ const method = (cls: string, sel: string) => `UserGlobals\t${cls}\t0\t${sel}\tac
 const UI_TOOLS = [
   'highlight_code_in_jasper',
   'inspect_in_jasper',
+  'show_references_in_jasper',
+  'show_path_to_root_in_jasper',
   'profile_in_jasper',
   'propose_changes_in_jasper',
   'show_bar_chart_in_jasper',
@@ -249,6 +253,91 @@ describe("the assistant's tools that show answers in Jasper", () => {
     const [, shownMethod] = vi.mocked(ui.showCodeHighlights).mock.calls[0];
     expect(shownMethod.className).toBe('Collection');
     expect(vi.mocked(queries.getMethodSource).mock.calls[0][1]).toBe('Collection');
+  });
+
+  it('show nothing, and say why, when the session has uncommitted changes or the stone cannot scan', async () => {
+    const run = async (scan: string) => {
+      stoneAnswers([
+        [/answer asOop printString/, '123'],
+        [/allReferencesByParentClass/, scan],
+      ]);
+      return (await tools.get('show_references_in_jasper')!({ title: 'T', code: 'x' })).content[0]
+        .text;
+    };
+
+    const dirty = await run('needsCommit');
+    const refused = await run('unavailable\nnot a Pom oop');
+    const none = await run('ok\t5\nend\t0\n');
+
+    expect(ui.showReferences).not.toHaveBeenCalled();
+    expect(dirty).toContain('uncommitted changes');
+    expect(dirty).toContain('commit or abort first');
+    expect(refused).toContain('not a Pom oop');
+    expect(none).toBe('Nothing in the repository points at it, so nothing was shown.');
+  });
+
+  it('show what points at the object, and tell the model each class and count', async () => {
+    stoneAnswers([
+      [/answer asOop printString/, '123'],
+      [/allReferencesByParentClass/, 'ok\t5\nOrder\t202\tUserGlobals\t12\t0\t\nend\t1\n'],
+    ]);
+
+    const reply = await tools.get('show_references_in_jasper')!({ title: 'Refs', code: 'x' });
+
+    const [title, found] = vi.mocked(ui.showReferences).mock.calls[0];
+    expect([title, found.groups.map((g) => [g.referrerClass, g.count])]).toEqual([
+      'Refs',
+      [['Order', 12]],
+    ]);
+    expect(reply.content[0].text).toBe(
+      'references shown.\n1 class points at it, the most objects first:\n- Order: 12 objects',
+    );
+  });
+
+  it('show no path to a root, and say why, when the session is dirty, the object is a root or garbage, or the stone cannot scan', async () => {
+    const run = async (scan: string) => {
+      stoneAnswers([
+        [/answer asOop printString/, '123'],
+        [/GsSingleRefPathFinder/, scan],
+      ]);
+      return (await tools.get('show_path_to_root_in_jasper')!({ title: 'T', code: 'x' })).content[0]
+        .text;
+    };
+
+    const dirty = await run('needsCommit');
+    const root = await run('isRoot');
+    const garbage = await run('unreachable');
+    const refused = await run('unavailable\nno repository');
+
+    expect(ui.showRootPath).not.toHaveBeenCalled();
+    expect(dirty).toContain('commit or abort first');
+    expect(root).toContain('itself one of the roots');
+    expect(garbage).toContain('garbage');
+    expect(refused).toContain('no repository');
+  });
+
+  it('show the path to a root, and tell the model each step', async () => {
+    stoneAnswers([
+      [/answer asOop printString/, '123'],
+      [
+        /GsSingleRefPathFinder/,
+        'ok\t\n5\tSet\t(element)\ta Set\n123\tOrder\t-\tan Order\nend\t2\n',
+      ],
+    ]);
+
+    const reply = await tools.get('show_path_to_root_in_jasper')!({ title: 'Why', code: 'x' });
+
+    const [title, found] = vi.mocked(ui.showRootPath).mock.calls[0];
+    expect([title, found.steps.map((s) => [s.className, s.via])]).toEqual([
+      'Why',
+      [
+        ['Set', '(element)'],
+        ['Order', ''],
+      ],
+    ]);
+    expect(reply.content[0].text).toBe(
+      'path shown.\n1. Set: a Set, holding the next as an element\n2. Order: an Order',
+    );
   });
 
   it('take at most a hundred pieces of code in one call', () => {

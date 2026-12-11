@@ -37,6 +37,8 @@ describe("the assistant's display tools on the stone (integration)", () => {
       showCallGraph: vi.fn(async () => 'shown'),
       showCodeHighlights: vi.fn(async () => 'shown'),
       showObject: vi.fn(async () => 'shown'),
+      showReferences: vi.fn(async () => 'shown'),
+      showRootPath: vi.fn(async () => 'shown'),
       showProposal: vi.fn(async () => 'shown'),
       showClass: vi.fn(async () => 'shown'),
       showMethodHistory: vi.fn(async () => 'shown'),
@@ -184,6 +186,31 @@ rows`;
     const [[, assoc], [, nothing]] = vi.mocked(ui.showObject).mock.calls;
     expect(assoc.slots.map((r) => r.label)).toEqual(['key', 'value']);
     expect([nothing.className, nothing.printString]).toEqual(['UndefinedObject', 'nil']);
+  });
+
+  it('shows what points at an object, with the object as the stone prints it', async () => {
+    const reply = await tools.get('show_references_in_jasper')!({
+      title: 'What points at Array',
+      code: 'Globals at: #Array',
+    });
+
+    expect(reply.isError).toBeUndefined();
+    const [, found] = vi.mocked(ui.showReferences).mock.calls[0];
+    expect([found.target.className, found.target.printString]).toEqual(['Array class', 'Array']);
+    expect(found.groups.length).toBeGreaterThan(0);
+    expect(reply.content[0].text).toMatch(/\d+ class(es)? points? at it/);
+  });
+
+  it('shows the path from a root to an object, ending at the object', async () => {
+    const reply = await tools.get('show_path_to_root_in_jasper')!({
+      title: 'Why Array is alive',
+      code: 'Globals at: #Array',
+    });
+
+    expect(reply.isError).toBeUndefined();
+    const [, found] = vi.mocked(ui.showRootPath).mock.calls[0];
+    expect(found.steps.at(-1)?.className).toBe('Array class');
+    expect(found.steps.length).toBeGreaterThan(1);
   });
 
   it('reports code that does not compile as an error the model can read, showing nothing', async () => {

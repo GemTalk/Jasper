@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import type { Chart, TableRow } from './answerFormats';
+import type { Chart, InspectWhat, TableRow } from './answerFormats';
 import type { AskAbout } from './assistantPanel';
 import { chartHtml } from './chartPage';
 import { ASK_ABOUT_COMMAND } from '../omniSearch/assistantResultsView';
@@ -11,6 +11,8 @@ export interface ChartPanelDeps {
   openWorkspace(name: string, code: string, prompt?: string): Promise<void>;
   /** Put `prompt` in the Jasper Assistant's message box, unsent, to change and send again. */
   editPrompt(prompt: string): void;
+  /** Inspect what a reference graph's box stands for, in session `sessionId`, as `label`. */
+  inspect?(sessionId: number, what: InspectWhat, label: string): Promise<void>;
 }
 
 type Inbound =
@@ -22,7 +24,7 @@ type Inbound =
   | { command: 'copyCode' }
   | { command: 'copyPrompt' }
   | { command: 'editPrompt' }
-  | { command: 'markMenu'; action: 'copy' | 'ask'; kind: MarkKind; index: number };
+  | { command: 'markMenu'; action: 'copy' | 'ask' | 'openClass'; kind: MarkKind; index: number };
 
 /** What a right-click landed on: a bar or point's row, a flame graph's frame or a call graph's
  *  method, a timeline's event, or a timeline's lane. */
@@ -94,6 +96,12 @@ export class ChartPanels {
         case 'ready':
           return this.post(entry);
         case 'open': {
+          const { chart } = entry;
+          const node = chart.type === 'callGraph' ? chart.nodes[m.index] : undefined;
+          if (node?.inspects && chart.type === 'callGraph' && chart.sessionId !== undefined) {
+            await this.deps.inspect?.(chart.sessionId, node.inspects, node.name);
+            return;
+          }
           const opens = whatOpens(entry.chart, m.index);
           if (opens) await this.deps.openRow({ cells: [], opens });
           return;
@@ -121,6 +129,12 @@ export class ChartPanels {
           if (entry.prompt) this.deps.editPrompt(entry.prompt);
           return;
         case 'markMenu': {
+          if (m.action === 'openClass') {
+            const { chart } = entry;
+            const opens = chart.type === 'callGraph' ? chart.nodes[m.index]?.opens : undefined;
+            if (opens) await this.deps.openRow({ cells: [], opens });
+            return;
+          }
           const name = markName(entry.chart, m.kind, m.index);
           if (name === undefined) return;
           if (m.action === 'copy') {
@@ -162,8 +176,8 @@ function whatOpens(chart: Chart, index: number): TableRow['opens'] {
   if (chart.type === 'line') return undefined;
   if (chart.type === 'timeline') return chart.events[index]?.opens;
   if (chart.type === 'callGraph') {
-    const method = chart.nodes[index]?.method;
-    return method ? { kind: 'method', method } : undefined;
+    const node = chart.nodes[index];
+    return node?.method ? { kind: 'method', method: node.method } : node?.opens;
   }
   if (chart.type === 'flame') {
     const method = chart.nodes[index]?.method;
@@ -222,9 +236,13 @@ function askAboutMark(entry: OpenChart, kind: MarkKind, index: number, name: str
     const names = (ends: number[]) => ends.map((i) => chart.nodes[i].name).join(', ');
     const callers = chart.calls.filter((c) => c.to === index && c.from !== index);
     const callees = chart.calls.filter((c) => c.from === index && c.to !== index);
+    const word = chart.edgeWord;
     if (n.note) facts.push(`the note "${n.note}"`);
-    if (callers.length) facts.push(`it is called by ${names(callers.map((c) => c.from))}`);
-    if (callees.length) facts.push(`it calls ${names(callees.map((c) => c.to))}`);
+    if (callers.length) {
+      const from = names(callers.map((c) => c.from));
+      facts.push(word ? `${from} ${word} it` : `it is called by ${from}`);
+    }
+    if (callees.length) facts.push(`it ${word ?? 'calls'} ${names(callees.map((c) => c.to))}`);
   } else if (kind === 'event' && chart.type === 'timeline') {
     const e = chart.events[index];
     facts.push(`${chart.laneColumn}: ${chart.lanes[e.lane]}`, `Event: ${e.label}`);

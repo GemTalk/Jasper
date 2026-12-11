@@ -170,6 +170,21 @@ describe('the banner under a result shown in Jasper', () => {
     expect(pressed!.textContent).toBe('Inspector');
   });
 
+  it('offers Show Answer As for what points at an object, with Reference Graph pressed', () => {
+    mount();
+    post({
+      command: 'answerFormats',
+      menu: {
+        references: { suggested: [{ id: 'referenceGraph', label: 'Reference Graph' }], more: [] },
+      },
+    });
+
+    showResult('show_references_in_jasper', { title: 'What points at Config' });
+
+    const pressed = document.querySelector('.show-as button[aria-pressed="true"]');
+    expect(pressed!.textContent).toBe('Reference Graph');
+  });
+
   it('says on hover what each button does and what its format is good for', () => {
     mount();
     post({

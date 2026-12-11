@@ -688,6 +688,8 @@ export function answerResults(
     case 'flameGraph':
     case 'timeline':
     case 'callGraph':
+    case 'referenceGraph':
+    case 'rootPath':
     case 'changes':
     case 'highlights':
     case 'inspector':

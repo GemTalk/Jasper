@@ -17,6 +17,9 @@ import {
   formatMenu,
   needsAssistant,
   TEXT_TABLE_ROWS,
+  REFERENCE_GRAPH_LIMIT,
+  ROOT_PATH_FOLD_AT,
+  type Chart,
 } from '../answerFormats';
 import type { MethodSearchResult } from '../../queries/methodSearch';
 
@@ -64,9 +67,9 @@ describe('the formats an answer is offered in', () => {
     const counts = Object.values(ordinary).map((m) => m.suggested.length + m.more.length);
     const menu = formatMenu();
 
-    expect(new Set(counts)).toEqual(new Set([14]));
+    expect(new Set(counts)).toEqual(new Set([16]));
     expect([methodHistory, configuration].map((m) => m.suggested.length + m.more.length)).toEqual([
-      15, 15,
+      17, 17,
     ]);
     expect(menu.methods.more.map((f) => f.label)).toEqual([
       'Steps',
@@ -76,6 +79,8 @@ describe('the formats an answer is offered in', () => {
       'Flame Graph',
       'Timeline',
       'Call Graph',
+      'Reference Graph',
+      'Path to Root',
       'Proposed Changes',
       'Highlights',
       'Inspector',
@@ -1017,5 +1022,218 @@ describe('an object the assistant inspected', () => {
     expect(text).toContain('A Dictionary, which prints as:\n```\na Dictionary( #port->8080)\n```');
     expect(text).toContain('Instance variables:\n- **tally:** 1 (SmallInteger)');
     expect(text).toContain('Entries, 1:\n- **#port:** 8080 (SmallInteger)');
+  });
+});
+
+describe('what points at an object', () => {
+  const group = (referrerClass: string, count: number, dictName = 'UserGlobals') => ({
+    referrerClass,
+    referrerClassOop: '1',
+    dictName,
+    count,
+  });
+  const references: AnswerData = {
+    kind: 'references',
+    title: 'What points at Config',
+    sessionId: 3,
+    target: { oop: '77', className: 'Dictionary', printString: 'a Dictionary' },
+    groups: [
+      group('Order', 12),
+      {
+        ...group('Association', 1, 'Globals'),
+        soleOop: '9',
+        solePrintString: '#Config->a Dictionary',
+      },
+      group('Config class', 2),
+      group('Hidden', 3, ''),
+    ],
+    scanMillis: 20,
+  };
+  const graph = () =>
+    answerChart(references, 'referenceGraph') as Extract<Chart, { type: 'callGraph' }>;
+
+  it('shows first as a reference graph, then offers Table, Bar Chart and Text in Chat', () => {
+    expect(defaultFormat(references)).toBe('referenceGraph');
+    expect(formatMenu().references.suggested.map((f) => f.label)).toEqual([
+      'Reference Graph',
+      'Table',
+      'Bar Chart',
+      'Text in Chat',
+    ]);
+    expect(needsAssistant(references, 'referenceGraph')).toBe(false);
+    expect(needsAssistant(methods, 'referenceGraph')).toBe(true);
+  });
+
+  it('draws a box per class of referrer and one for the object, each class pointing at it', () => {
+    const chart = graph();
+
+    expect(chart.nodes.map((n) => n.lines)).toEqual([
+      ['12 objects', 'Order'],
+      ['Association', '#Config->a Dictionary'],
+      ['2 objects', 'Config class'],
+      ['3 objects', 'Hidden'],
+      ['Dictionary', 'a Dictionary'],
+    ]);
+    expect(chart.calls).toEqual([0, 1, 2, 3].map((from) => ({ from, to: 4, found: true })));
+    expect([chart.edgeWord, chart.counts]).toEqual(['points at', '4 classes point at it']);
+  });
+
+  it("opens a referring class from its box, the class itself for a class-side reference, and nothing where the user's dictionaries do not hold it", () => {
+    const opens = graph().nodes.map((n) => n.opens);
+
+    expect(opens[0]).toEqual({
+      kind: 'class',
+      entry: { dictIndex: 0, dictName: 'UserGlobals', className: 'Order' },
+    });
+    expect(opens[2]).toEqual({
+      kind: 'class',
+      entry: { dictIndex: 0, dictName: 'UserGlobals', className: 'Config' },
+    });
+    expect([opens[3], opens[4]]).toEqual([undefined, undefined]);
+  });
+
+  it("inspects a box's one object, a class's referring objects, or the object itself, in the scan's session", () => {
+    const chart = graph();
+
+    expect(chart.nodes.map((n) => n.inspects)).toEqual([
+      { classOop: '1', targetOop: '77' },
+      { oop: '9' },
+      { classOop: '1', targetOop: '77' },
+      { classOop: '1', targetOop: '77' },
+      { oop: '77' },
+    ]);
+    expect(chart.sessionId).toBe(3);
+  });
+
+  it('draws only the classes with the most objects when there are too many, and says so', () => {
+    const many: AnswerData = {
+      ...references,
+      groups: Array.from({ length: REFERENCE_GRAPH_LIMIT + 5 }, (_, i) => group(`C${i}`, 100 - i)),
+    };
+
+    const chart = answerChart(many, 'referenceGraph') as Extract<Chart, { type: 'callGraph' }>;
+
+    expect(chart.nodes).toHaveLength(REFERENCE_GRAPH_LIMIT + 1);
+    expect(chart.counts).toBe(
+      `${REFERENCE_GRAPH_LIMIT + 5} classes point at it; the ${REFERENCE_GRAPH_LIMIT} with the most objects shown`,
+    );
+  });
+
+  it('is a table and a bar chart of every class and its count', () => {
+    const { columns, rows } = answerTable(references);
+
+    expect(columns).toEqual(['Class', 'Objects', 'Dictionary', 'The one object']);
+    expect(rows[1].cells).toEqual(['Association', '1', 'Globals', '#Config->a Dictionary']);
+    expect(answerBars(references)?.rows.map((r) => [r.label, r.values[0]])).toEqual([
+      ['Order', 12],
+      ['Association', 1],
+      ['Config class', 2],
+      ['Hidden', 3],
+    ]);
+  });
+
+  it('is written in the chat as the object, then each class with its count or its one object', () => {
+    const text = answerText(references);
+
+    expect(text).toContain('What points at a Dictionary, a Dictionary:');
+    expect(text).toContain('- **Order:** 12 objects');
+    expect(text).toContain('- **Association:** the one object, #Config->a Dictionary');
+  });
+
+  it("lists the referring classes the user's dictionaries hold, for a list or a hierarchy", () => {
+    expect(answerClasses(references).map((c) => c.className)).toEqual([
+      'Order',
+      'Association',
+      'Config',
+    ]);
+  });
+});
+
+describe('why an object is alive', () => {
+  const step = (className: string, via: string, oop: string) => ({
+    oop,
+    className,
+    via,
+    printString: `a ${className}`,
+  });
+  const path = (steps: ReturnType<typeof step>[]): AnswerData => ({
+    kind: 'rootPath',
+    title: 'Why Config is alive',
+    sessionId: 3,
+    steps,
+  });
+  const short = path([
+    step('SymbolDictionary', 'value', '1'),
+    step('Association', '[2]', '2'),
+    step('Set', '(element)', '3'),
+    step('Order', '', '4'),
+  ]);
+  const long = path(
+    ['Root', 'B', 'C', 'D', 'E', 'F', 'Target'].map((c, i) => step(c, i < 6 ? 'x' : '', `${i}`)),
+  );
+  const graph = (data: AnswerData) =>
+    answerChart(data, 'rootPath') as Extract<Chart, { type: 'callGraph' }>;
+
+  it('shows first as a path to a root, then offers Table and Text in Chat', () => {
+    expect(defaultFormat(short)).toBe('rootPath');
+    expect(formatMenu().rootPath.suggested.map((f) => f.label)).toEqual([
+      'Path to Root',
+      'Table',
+      'Text in Chat',
+    ]);
+    expect(needsAssistant(short, 'rootPath')).toBe(false);
+    expect(needsAssistant(methods, 'rootPath')).toBe(true);
+  });
+
+  it('draws a box per step, root first, naming where each holds the next, with an arrow to it', () => {
+    const chart = graph(short);
+
+    expect(chart.nodes.map((n) => n.lines)).toEqual([
+      ['SymbolDictionary in value', 'a SymbolDictionary'],
+      ['Association at [2]', 'a Association'],
+      ['Set as an element', 'a Set'],
+      ['Order', 'a Order'],
+    ]);
+    expect(chart.calls).toEqual([0, 1, 2].map((from) => ({ from, to: from + 1, found: true })));
+    expect([chart.edgeWord, chart.counts]).toEqual(['holds', '4 steps from a root']);
+  });
+
+  it("inspects each step's object in the scan's session", () => {
+    const chart = graph(short);
+
+    expect(chart.nodes.map((n) => n.inspects)).toEqual(
+      ['1', '2', '3', '4'].map((oop) => ({ oop })),
+    );
+    expect(chart.sessionId).toBe(3);
+  });
+
+  it('folds the middle of a long path at first, keeping two steps at each end, each named by its class', () => {
+    const chart = graph(long);
+
+    expect(chart.foldable).toEqual({ folded: [2, 3, 4] });
+    expect(chart.nodes.map((n) => n.foldName)).toEqual(['Root', 'B', 'C', 'D', 'E', 'F', 'Target']);
+    expect(chart.counts).toBe('7 steps from a root; click the folded box to show the middle');
+  });
+
+  it('folds nothing at first in a path one step shorter than the fold point', () => {
+    const steps = Array.from({ length: ROOT_PATH_FOLD_AT - 1 }, (_, i) =>
+      step(`C${i}`, 'x', `${i}`),
+    );
+
+    expect(graph(path(steps)).foldable).toEqual({ folded: [] });
+    expect(graph(path([...steps, step('T', '', '9')])).foldable?.folded).toHaveLength(2);
+  });
+
+  it('is a table and a numbered list of every step, folded or not', () => {
+    const { columns, rows } = answerTable(long);
+    const text = answerText(short);
+
+    expect(columns).toEqual(['Step', 'Class', 'Holds the next', 'Prints as']);
+    expect(rows).toHaveLength(7);
+    expect(text).toContain(
+      '1. **SymbolDictionary:** a SymbolDictionary, which holds the next in value',
+    );
+    expect(text).toContain('3. **Set:** a Set, which holds the next as an element');
+    expect(text).toContain('4. **Order:** a Order');
   });
 });
