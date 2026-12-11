@@ -358,7 +358,7 @@ export class DictItem extends vscode.TreeItem {
     super(dictName, vscode.TreeItemCollapsibleState.None);
     // Stable id so TreeView.reveal (used by Find Class) can locate this row.
     this.id = `d:${dictIndex}:${dictName}`;
-    this.iconPath = new vscode.ThemeIcon('symbol-namespace');
+    this.iconPath = new vscode.ThemeIcon(SYMBOLS.objectDictionary.icon);
     // Hosts the row's context menu (e.g. Remove Dictionary).
     this.contextValue = 'explorerDict';
     // Fires on every click, including one on the row already highlighted, which
@@ -458,7 +458,7 @@ export class ClassItem extends vscode.TreeItem {
     // adding a second suffix silently took the button off a commented class with no
     // variables.
     this.contextValue = `explorerClass${hasVars ? '' : '.novars'}${hasComment ? '.commented' : ''}`;
-    this.iconPath = new vscode.ThemeIcon('symbol-class');
+    this.iconPath = new vscode.ThemeIcon(SYMBOLS.objectClass.icon);
     // Fires on every click (selection still drives navigation separately); the
     // controller uses the timing to detect a double-click → open definition.
     this.command = {
@@ -484,7 +484,7 @@ class IvarItem extends vscode.TreeItem {
     super(ivarName, vscode.TreeItemCollapsibleState.None);
     this.id = `k:${className}/iv:${ivarName}`;
     this.contextValue = hasSubclasses ? 'explorerIvar' : 'explorerIvarNoSubs';
-    this.iconPath = new vscode.ThemeIcon('symbol-field');
+    this.iconPath = new vscode.ThemeIcon(SYMBOLS.objectInstVar.icon);
     this.tooltip = `Instance variable defined in ${className}`;
   }
 }
@@ -500,7 +500,7 @@ class ClassVarItem extends vscode.TreeItem {
     super(classVarName, vscode.TreeItemCollapsibleState.None);
     this.id = `k:${className}/cv:${classVarName}`;
     this.contextValue = 'explorerClassVar';
-    this.iconPath = new vscode.ThemeIcon('symbol-constant');
+    this.iconPath = new vscode.ThemeIcon(SYMBOLS.objectClassVar.icon);
     this.tooltip = `Class variable defined in ${className}`;
   }
 }
@@ -530,7 +530,7 @@ export class VarSideItem extends vscode.TreeItem {
     // instance side; the class side keeps the base token. Empty and populated
     // sides share the token: the "+" is what the row is there for when it is empty.
     this.contextValue = isMeta ? 'explorerVarSide.class' : 'explorerVarSide.instance';
-    this.iconPath = new vscode.ThemeIcon('symbol-class');
+    this.iconPath = new vscode.ThemeIcon(SYMBOLS.objectClass.icon);
     if (isEmpty) this.description = '(none)';
     const kind = isMeta ? 'Class variables' : 'Instance variables';
     this.tooltip = isEmpty
@@ -649,7 +649,7 @@ export class MethodItem extends vscode.TreeItem {
         new vscode.ThemeColor(SYMBOLS.sessionMethodIcon.color),
       );
     } else {
-      this.iconPath = new vscode.ThemeIcon('symbol-method');
+      this.iconPath = new vscode.ThemeIcon(SYMBOLS.objectMethod.icon);
     }
 
     // Fires on every click (a re-click of the already-selected row too, which

@@ -6,7 +6,7 @@ Jasper marks things with small symbols, colours and text styles. These are the o
 
 Not listed: symbols whose hover already says what they mean, such as the buttons in a title bar or on a row. Hover one to find out.
 
-[Assistant](#assistant) · [Breakpoints](#breakpoints) · [Configuration](#configuration) · [Databases](#databases) · [Debugger](#debugger) · [Editor](#editor) · [Enhanced Inspector](#enhanced-inspector) · [GemStone Explorer](#explorer) · [GemStone Search](#search) · [In many panels](#common) · [Inspector](#inspector) · [Logins & Sessions](#logins-sessions) · [Method and class history](#history) · [Refactoring panels](#refactoring) · [Status bar](#status-bar) · [Testing](#testing)
+[Assistant](#assistant) · [Breakpoints](#breakpoints) · [Configuration](#configuration) · [Databases](#databases) · [Debugger](#debugger) · [Editor](#editor) · [Enhanced Inspector](#enhanced-inspector) · [GemStone Explorer](#explorer) · [GemStone Search](#search) · [In many panels](#common) · [Inspector](#inspector) · [Logins & Sessions](#logins-sessions) · [Method and class history](#history) · [Objects](#objects) · [Refactoring panels](#refactoring) · [Status bar](#status-bar) · [Testing](#testing)
 
 <a id="assistant"></a>
 
@@ -178,6 +178,19 @@ Not listed: symbols whose hover already says what they mean, such as the buttons
 | bold `~` in a version | A method modified in that version. |
 | dim `[3]` before a version | The version's place in the history. |
 | dim `[—]` before a version | This version is not in the history. |
+
+<a id="objects"></a>
+
+## Objects
+
+| You see | It means |
+|---|---|
+| orange `symbol-class` icon in the Explorer, GemStone Search and autocomplete | A class. |
+| `symbol-namespace` icon in the Explorer, GemStone Search and autocomplete | A symbol dictionary, such as `UserGlobals`. |
+| blue `symbol-variable` icon in GemStone Search and autocomplete | A global that is not a class, such as `Transcript`. |
+| purple `symbol-method` icon in the Explorer, GemStone Search and autocomplete | A method. |
+| blue `symbol-field` icon in the Explorer and autocomplete | An instance variable. |
+| `symbol-constant` icon in the Explorer | A class variable. |
 
 <a id="refactoring"></a>
 

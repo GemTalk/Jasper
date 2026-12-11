@@ -67,6 +67,10 @@ export const COLOR_WORDS: Record<string, string> = {
   'gitDecoration.addedResourceForeground': 'green',
   'gitDecoration.deletedResourceForeground': 'red',
   disabledForeground: 'grey',
+  'symbolIcon.classForeground': 'orange',
+  'symbolIcon.variableForeground': 'blue',
+  'symbolIcon.methodForeground': 'purple',
+  'symbolIcon.fieldForeground': 'blue',
 };
 
 /** The symbol in words, in Markdown, for a page that can't draw it. */
