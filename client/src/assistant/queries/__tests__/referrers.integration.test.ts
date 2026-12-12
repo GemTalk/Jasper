@@ -104,14 +104,22 @@ describe('what points at an object (integration)', () => {
     ]);
   });
 
+  // GemStone's path finder starts from every class and symbol dictionary in a symbol list, so the
+  // example is a global's entry in Globals, which is neither.
   it('finds the chain from a root to the object, each step with the slot that holds the next', async () => {
+    const result = await pathToRoot(nb(), oopOf('(Globals associationAt: #Array)'));
+
+    if (result.kind !== 'ok') throw new Error(result.kind);
+    const [holder, last] = result.steps.slice(-2);
+    expect(holder.via).not.toBe('');
+    expect([last.className, last.via]).toEqual(['SymbolAssociation', '']);
+  });
+
+  it('answers a class in a symbol list as a root, a path of just that class', async () => {
     const result = await pathToRoot(nb(), oopOf('(Globals at: #Array)'));
 
     if (result.kind !== 'ok') throw new Error(result.kind);
-    const [association, last] = result.steps.slice(-2);
-    expect([association.className, association.via]).toEqual(['SymbolAssociation', 'value']);
-    expect([last.className, last.printString, last.via]).toEqual(['Array class', 'Array', '']);
-    expect(result.steps[0].via).not.toBe('');
+    expect(result.steps.map((s) => s.className)).toEqual(['Array class']);
   });
 
   it('answers a root, such as a user profile, as a path of just that object', async () => {

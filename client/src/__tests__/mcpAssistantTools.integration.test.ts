@@ -203,13 +203,13 @@ rows`;
 
   it('shows the path from a root to an object, ending at the object', async () => {
     const reply = await tools.get('show_path_to_root_in_jasper')!({
-      title: 'Why Array is alive',
-      code: 'Globals at: #Array',
+      title: "Why Array's entry in Globals is alive",
+      code: 'Globals associationAt: #Array',
     });
 
     expect(reply.isError).toBeUndefined();
     const [, found] = vi.mocked(ui.showRootPath).mock.calls[0];
-    expect(found.steps.at(-1)?.className).toBe('Array class');
+    expect(found.steps.at(-1)?.className).toBe('SymbolAssociation');
     expect(found.steps.length).toBeGreaterThan(1);
   });
 

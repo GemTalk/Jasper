@@ -1695,8 +1695,9 @@ export function registerMcpTools(
           }
           const reply =
             result.steps.length === 1
-              ? 'The object is itself one of the roots everything else is reached from, so ' +
-                'nothing needs to hold it.'
+              ? 'The object is itself one of the roots GemStone searches from (every user ' +
+                'profile, and every class and symbol dictionary in a symbol list), so nothing ' +
+                'needs to hold it.'
               : rootPathReply(result.steps);
           const shown = await ui.showRootPath(args.title, {
             sessionId: session.id,
