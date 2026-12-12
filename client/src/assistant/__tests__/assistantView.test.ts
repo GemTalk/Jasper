@@ -144,6 +144,47 @@ describe('the banner under a result shown in Jasper', () => {
     expect(pressed!.textContent).toBe('Timeline');
   });
 
+  it('offers Show Answer As for highlighted code, with Highlights pressed', () => {
+    mount();
+    post({
+      command: 'answerFormats',
+      menu: { highlights: { suggested: [{ id: 'highlights', label: 'Highlights' }], more: [] } },
+    });
+
+    showResult('highlight_code_in_jasper', { title: 'Where addAll: adds' });
+
+    const pressed = document.querySelector('.show-as button[aria-pressed="true"]');
+    expect(pressed!.textContent).toBe('Highlights');
+  });
+
+  it('offers Show Answer As for an inspected object, with Inspector pressed', () => {
+    mount();
+    post({
+      command: 'answerFormats',
+      menu: { object: { suggested: [{ id: 'inspector', label: 'Inspector' }], more: [] } },
+    });
+
+    showResult('inspect_in_jasper', { title: 'The Config global' });
+
+    const pressed = document.querySelector('.show-as button[aria-pressed="true"]');
+    expect(pressed!.textContent).toBe('Inspector');
+  });
+
+  it('offers Show Answer As for what points at an object, with Reference Graph pressed', () => {
+    mount();
+    post({
+      command: 'answerFormats',
+      menu: {
+        references: { suggested: [{ id: 'referenceGraph', label: 'Reference Graph' }], more: [] },
+      },
+    });
+
+    showResult('show_references_in_jasper', { title: 'What points at Config' });
+
+    const pressed = document.querySelector('.show-as button[aria-pressed="true"]');
+    expect(pressed!.textContent).toBe('Reference Graph');
+  });
+
   it('says on hover what each button does and what its format is good for', () => {
     mount();
     post({
@@ -408,6 +449,45 @@ describe('a method history or configuration the assistant opened', () => {
       { className: 'OrderLine', selector: 'total' },
       'No recorded history for OrderLine>>total yet.',
     );
+
+    expect(document.querySelector('.answer-card')).toBeNull();
+  });
+
+  it('gets no card when Jasper showed nothing, though the answer has a title', () => {
+    mount();
+    post({ command: 'answerFormats', menu: { rootPath: menu.methodHistory } });
+    post({
+      command: 'event',
+      event: {
+        type: 'assistant',
+        message: {
+          content: [
+            {
+              type: 'tool_use',
+              id: 'p1',
+              name: 'mcp__jasper__show_path_to_root_in_jasper',
+              input: { title: 'Why it is alive', code: 'x' },
+            },
+          ],
+        },
+      },
+    });
+
+    post({
+      command: 'event',
+      event: {
+        type: 'user',
+        message: {
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'p1',
+              content: 'Nothing was shown: the session has uncommitted changes.',
+            },
+          ],
+        },
+      },
+    });
 
     expect(document.querySelector('.answer-card')).toBeNull();
   });

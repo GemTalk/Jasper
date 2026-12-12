@@ -260,6 +260,10 @@
     var zoom = null;
     // How a call graph is laid: 'across' or 'down' once the user picks; null picks what fits.
     var graphDir = null;
+    // The call graph's boxes folded now (chart.foldable), by index, and whether it was last
+    // drawn left to right: folding or unfolding keeps that, rather than choosing afresh.
+    var foldedNodes = {};
+    var lastAcross = false;
     var zoomAllEl = doc.getElementById('zoomAll');
     var reportEl = doc.getElementById('report');
     var codeBox = doc.getElementById('codeBox');
@@ -926,10 +930,12 @@
     /** The call graph: a box per method, class over selector, placed by graphLayout; an arrow
      *  from each caller to what it calls, a call back looping round outside the boxes. */
     function renderCallGraph(c) {
-      var nodes = chart.nodes;
-      var calls = chart.calls;
+      var view = drawnGraph();
+      var nodes = view.nodes;
+      var calls = view.calls;
       var layout = graphLayout(nodes.length, calls);
       var parts = nodes.map(function (n) {
+        if (n.lines) return { cls: n.lines[0], sel: n.lines[1] };
         // The first `>>`: a selector may hold one (`Behavior>>>>`, `Number>>>=`), a class never.
         var cut = n.name.indexOf('>>');
         return { cls: n.name.slice(0, cut), sel: n.name.slice(cut + 2) };
@@ -956,6 +962,7 @@
           ? graphDir === 'across'
           : acrossFit.width <= c.width || acrossFit.width < downFit.width + loop;
       setPressed('data-graphdir', across ? 'across' : 'down');
+      lastAcross = across;
       var fit = across ? acrossFit : downFit;
       var plotTop = 72 + (across ? 0 : 6);
       // Across, a call back runs into the first layer from the left and out of the last to the
@@ -984,7 +991,7 @@
         'font-size': 19,
         fill: c.ink,
       });
-      var counts = fmt(nodes.length) + ' methods, ' + fmt(calls.length) + ' calls';
+      var counts = chart.counts || fmt(nodes.length) + ' methods, ' + fmt(calls.length) + ' calls';
       text(svg, 0, 46, (chart.subtitle ? chart.subtitle + ' · ' : '') + counts, {
         fill: c.muted,
         'font-size': 12.5,
@@ -1148,7 +1155,7 @@
         // A wide, clear stroke over the thin one, so an arrow is easy to hover.
         el('path', { d: d, fill: 'none', stroke: 'transparent', 'stroke-width': 10 }, g);
         g.addEventListener('mousemove', function (ev) {
-          if (!dragged) showCallTip(k, ev);
+          if (!dragged) showCallTip(view.callAt[k], ev);
         });
         g.addEventListener('mouseleave', hideTip);
         return line;
@@ -1172,8 +1179,15 @@
       nodes.forEach(function (n, i) {
         var p = spots[i];
         var start = layout.layer[i] === 0;
-        var g = el('g', { class: 'method opens', 'data-node': i }, boxes);
-        el(
+        var folded = view.at[i] < 0;
+        var g = el(
+          'g',
+          folded
+            ? { class: 'method opens fold' }
+            : { class: 'method opens', 'data-node': view.at[i] },
+          boxes,
+        );
+        var frame = el(
           'rect',
           {
             x: p.x,
@@ -1187,6 +1201,7 @@
           },
           g,
         );
+        if (folded) frame.setAttribute('stroke-dasharray', '4 3');
         el(
           'rect',
           { x: p.x, y: p.y, width: p.w, height: p.h, rx: 4, fill: c.colors[0], opacity: 0.1 },
@@ -1202,14 +1217,21 @@
           light(true, i);
         });
         g.addEventListener('mousemove', function (ev) {
-          if (!dragged) showNodeTip(i, ev);
+          if (dragged) return;
+          if (folded) showFoldTip(n, ev);
+          else showNodeTip(view.at[i], ev);
         });
         g.addEventListener('mouseleave', function () {
           light(false, i);
           hideTip();
         });
         g.addEventListener('click', function () {
-          if (!dragged) vscode.postMessage({ command: 'open', index: i });
+          if (dragged) return;
+          if (!folded) return vscode.postMessage({ command: 'open', index: view.at[i] });
+          view.runs[i].forEach(function (k) {
+            delete foldedNodes[k];
+          });
+          refold();
         });
       });
       grabToMove(svg);
@@ -1221,7 +1243,7 @@
         { d: 'M0,' + height + ' L28,' + height, stroke: c.muted, 'marker-end': 'url(#cg-arrow)' },
         key,
       );
-      text(key, 34, height + 4, 'calls', { fill: c.muted, 'font-size': 11 });
+      text(key, 34, height + 4, chart.edgeWord || 'calls', { fill: c.muted, 'font-size': 11 });
       if (
         calls.some(function (call) {
           return !call.found;
@@ -1321,6 +1343,70 @@
       }
     }
 
+    /** Whether box `i` of a foldable chain may fold: any but its first and last. */
+    function canFold(i) {
+      return !!chart.foldable && i > 0 && i < chart.nodes.length - 1;
+    }
+
+    /** Draw the graph again after a fold or unfold, laid out the way it is now. */
+    function refold() {
+      graphDir = lastAcross ? 'across' : 'down';
+      hideTip();
+      render();
+    }
+
+    /** The call graph's boxes and arrows as drawn: folded boxes (chart.foldable) next to each
+     *  other are one box in their place. `at` gives each drawn box's node in the chart (-1 for a
+     *  folded box), `runs` a folded box's nodes, and `callAt` each drawn arrow's call. */
+    function drawnGraph() {
+      var nodes = [];
+      var at = [];
+      var runs = [];
+      var drawnAs = [];
+      chart.nodes.forEach(function (n, i) {
+        if (!(foldedNodes[i] && canFold(i))) {
+          drawnAs[i] = nodes.length;
+          nodes.push(n);
+          at.push(i);
+          return;
+        }
+        var last = nodes.length - 1;
+        if (at[last] !== -1) {
+          nodes.push(null);
+          at.push(-1);
+          runs[nodes.length - 1] = [];
+          last = nodes.length - 1;
+        }
+        runs[last].push(i);
+        drawnAs[i] = last;
+      });
+      runs.forEach(function (run, d) {
+        if (!run) return;
+        var names = run
+          .map(function (k) {
+            return chart.nodes[k].foldName || chart.nodes[k].name;
+          })
+          .join(', ');
+        var count = run.length + (run.length === 1 ? ' more step' : ' more steps');
+        nodes[d] = { name: count, lines: [names, count], note: names };
+      });
+      var calls = [];
+      var callAt = [];
+      chart.calls.forEach(function (call, k) {
+        var from = drawnAs[call.from];
+        var to = drawnAs[call.to];
+        if (from === to && call.from !== call.to) return;
+        calls.push({ from: from, to: to, note: call.note, found: call.found });
+        callAt.push(k);
+      });
+      return { nodes: nodes, calls: calls, at: at, runs: runs, callAt: callAt };
+    }
+
+    function showFoldTip(n, ev) {
+      tipLines(n.name, n.note ? [n.note] : [], 'Click to show them');
+      placeTip(ev);
+    }
+
     function showNodeTip(i, ev) {
       var n = chart.nodes[i];
       var callers = 0;
@@ -1330,14 +1416,23 @@
         if (call.from === i && call.to !== i) callees++;
       });
       var lines = n.note ? [n.note] : [];
-      lines.push('Called by ' + callers + ' here, calls ' + callees);
-      tipLines(n.name, lines, 'Click to open');
+      if (!chart.edgeWord) lines.push('Called by ' + callers + ' here, calls ' + callees);
+      var hint = n.inspects
+        ? 'Click to inspect'
+        : n.method || n.opens
+          ? 'Click to open'
+          : undefined;
+      if (canFold(i)) hint = hint ? hint + '; right-click to fold it' : 'Right-click to fold it';
+      tipLines(n.name, lines, hint);
       placeTip(ev);
     }
 
     function showCallTip(k, ev) {
       var call = chart.calls[k];
-      var lines = [chart.nodes[call.from].name + ' calls', chart.nodes[call.to].name];
+      var lines = [
+        chart.nodes[call.from].name + ' ' + (chart.edgeWord || 'calls'),
+        chart.nodes[call.to].name,
+      ];
       if (call.note) lines.push(call.note);
       if (!call.found) {
         lines.push(
@@ -1345,7 +1440,8 @@
             'call at all.',
         );
       }
-      tipLines(call.from === call.to ? 'Calls itself' : 'Call', lines);
+      var what = chart.edgeWord ? 'Reference' : 'Call';
+      tipLines(call.from === call.to && !chart.edgeWord ? 'Calls itself' : what, lines);
       placeTip(ev);
     }
 
@@ -2453,16 +2549,25 @@
       if (!mark || !chart) return hideMenu();
       hideTip();
       menuEl.textContent = '';
-      [
+      var items = [
         ['copy', 'Copy name'],
         ['ask', 'Ask about this'],
-      ].forEach(function (item) {
+      ];
+      // A reference graph's class box inspects on a click, so its class opens from here.
+      var node = mark.kind === 'node' && chart.type === 'callGraph' && chart.nodes[mark.index];
+      if (node && node.inspects && node.opens) items.push(['openClass', 'Open class']);
+      if (node && canFold(mark.index)) items.push(['fold', 'Fold this step']);
+      items.forEach(function (item) {
         var b = doc.createElement('button');
         b.type = 'button';
         b.setAttribute('data-action', item[0]);
         b.textContent = item[1];
         b.addEventListener('click', function () {
           hideMenu();
+          if (item[0] === 'fold') {
+            foldedNodes[mark.index] = true;
+            return refold();
+          }
           vscode.postMessage({
             command: 'markMenu',
             action: item[0],
@@ -2562,6 +2667,12 @@
       doc.documentElement.classList.toggle('fill-tab', chart.type === 'callGraph');
       if (chart.type === 'timeline' || chart.type === 'callGraph') {
         graphDir = null;
+        foldedNodes = {};
+        if (chart.type === 'callGraph' && chart.foldable) {
+          chart.foldable.folded.forEach(function (k) {
+            foldedNodes[k] = true;
+          });
+        }
         doc.getElementById('barTools').hidden = true;
         doc.getElementById('lineTools').hidden = true;
         hidden = {};

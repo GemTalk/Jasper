@@ -132,7 +132,7 @@ import { ActiveEditorDecorationProvider } from './activeEditorDecoration';
 import { findMethodInClass } from './commands/findMethodInClass';
 import { pickClass } from './commands/classPicker';
 import { showClassHierarchy } from './commands/classHierarchy';
-import { revealInspect } from './inspectRouter';
+import { revealInspect, routeInspect } from './inspectRouter';
 import {
   maybeOfferServerSupport,
   getAutoInstallMode,
@@ -216,6 +216,13 @@ import { methodHistoryLines, readMethodHistory } from './methodHistory/readMetho
 import { gemConfiguration, stoneConfiguration } from './configuration/queries/configurationReport';
 import { ChartPanels } from './assistant/chartPanel';
 import { ProposalPanels, proposalSessionGone } from './assistant/proposalPanel';
+import { CodeHighlights } from './assistant/codeHighlights';
+import { REFERRER_COLLECTION_LIMIT, referrerCollection } from './assistant/queries/referrers';
+import { setReferenceScanRunner, showReferenceScan } from './assistant/referenceScans';
+import { fetchObjectHeader } from './basicInspector/queries/basicInspectorQueries';
+import { INSPECTED_PRINT_LIMIT } from './assistant/queries/objectFromCode';
+import { scanExecutor } from './assistant/queries/scanExecutor';
+import { highlightsReply } from './assistant/highlightPlaces';
 import { proposalApplyDeps, rereadWhenFree } from './assistant/proposalApply';
 import { rereadProposal } from './assistant/queries/proposalSources';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
@@ -3962,7 +3969,64 @@ export function activate(context: vscode.ExtensionContext) {
           `"Profiled by the Jasper Assistant: ${name}"\n${promptComment(prompt)}\n${code.trim()}\n`,
         ),
       editPrompt: (prompt) => AssistantPanel.draft(assistantDeps(), prompt),
+      inspect: async (sessionId, what, label) => {
+        const session = sessionManager.getSession(sessionId);
+        if (!session) throw new Error('The session that graph came from has logged out.');
+        if ('oop' in what) {
+          routeInspect(session, BigInt(what.oop), label);
+          return;
+        }
+        let found;
+        try {
+          found = await referrerCollection(
+            scanExecutor(session),
+            BigInt(what.targetOop),
+            BigInt(what.classOop),
+          );
+        } catch (e) {
+          if (e instanceof NbCancelledError) return;
+          throw e;
+        }
+        if (found.kind === 'needsCommit') {
+          void vscode.window.showWarningMessage(
+            'Commit or abort first: finding these objects scans the repository, which aborts ' +
+              'the session, so GemStone will not do it while there are uncommitted changes.',
+          );
+          return;
+        }
+        if (found.kind === 'unavailable') throw new Error(found.reason);
+        const shown = Math.min(found.total, REFERRER_COLLECTION_LIMIT);
+        const of = shown < found.total ? `the first ${shown} of ${found.total}` : `${found.total}`;
+        routeInspect(session, BigInt(found.oop), `${label}: ${of} that point at it`);
+      },
     });
+    setReferenceScanRunner((session, scan, oop, label) =>
+      showReferenceScan(
+        {
+          executor: scanExecutor,
+          isImmediate: (s, target) => s.GciTsOopIsSpecial(target),
+          commit: (s) => commitSession(s),
+          abort: (s) => abortSession(s, { uncommittedAlreadyConfirmed: true }),
+          describe: (s, target) => {
+            const header = fetchObjectHeader(queries.defaultQueryExecutorUsing(s), target);
+            const print = header?.printString ?? '';
+            return {
+              className: header?.className ?? '',
+              printString:
+                print.length > INSPECTED_PRINT_LIMIT
+                  ? `${print.slice(0, INSPECTED_PRINT_LIMIT)}...`
+                  : print,
+            };
+          },
+          show: (chart, s) => charts.show(chart, loginLabel(s.login)),
+        },
+        session,
+        scan,
+        oop,
+        label,
+      ),
+    );
+    context.subscriptions.push({ dispose: () => setReferenceScanRunner(undefined) });
     // A proposal's changes were read from one session, and are applied to that one alone.
     const proposalSession = (sessionId: number) => {
       const session = sessionManager.getSession(sessionId);
@@ -3989,7 +4053,40 @@ export function activate(context: vscode.ExtensionContext) {
       openRow: (row) => omniSearch.openAnswerRow(row),
     });
     proposals.register(context);
+    const codeHighlights = new CodeHighlights();
+    const stepHighlights = (forward: boolean) => () => {
+      const editor = vscode.window.activeTextEditor;
+      if (editor) codeHighlights.step(editor, forward);
+    };
+    context.subscriptions.push(
+      codeHighlights,
+      vscode.languages.registerCodeLensProvider({ scheme: 'gemstone' }, codeHighlights),
+      vscode.window.registerFileDecorationProvider(codeHighlights),
+      vscode.commands.registerCommand('gemstone.assistantHighlights.next', stepHighlights(true)),
+      vscode.commands.registerCommand(
+        'gemstone.assistantHighlights.previous',
+        stepHighlights(false),
+      ),
+      vscode.commands.registerCommand('gemstone.assistantHighlights.clear', () => {
+        const editor = vscode.window.activeTextEditor;
+        if (editor) codeHighlights.clear(editor);
+      }),
+    );
+    const showHighlights = async (data: Extract<AnswerData, { kind: 'highlights' }>) => {
+      const session = sessionManager.getSelectedSession();
+      if (!session) throw new Error('Log in to GemStone to see the highlighted method.');
+      await codeHighlights.showAnswer(session.id, data, (method) =>
+        omniSearch.openAnswerRow({ cells: [], opens: { kind: 'method', method } }),
+      );
+    };
     proposalPanels = proposals;
+    // The object is held in the session it came from (objectFromCode.ts), so its OOP is still
+    // that object there, and means nothing in any other.
+    const openInspected = (data: Extract<AnswerData, { kind: 'object' }>) => {
+      const session = sessionManager.getSession(data.sessionId);
+      if (!session) throw new Error('The session that object came from has logged out.');
+      routeInspect(session, BigInt(data.oop), data.title);
+    };
     const openMethodHistoryPanel = async (
       className: string,
       selector: string,
@@ -4054,6 +4151,10 @@ export function activate(context: vscode.ExtensionContext) {
         }
         if (format === 'configPanel' && panel?.kind === 'configuration') {
           return await openConfigurationPanel(panel.filter);
+        }
+        if (format === 'inspector' && data.kind === 'object') return openInspected(data);
+        if (format === 'highlights' && data.kind === 'highlights') {
+          return await showHighlights(data);
         }
         if (format === 'changes' && data.kind === 'changes') {
           return proposals.show(
@@ -4184,6 +4285,49 @@ export function activate(context: vscode.ExtensionContext) {
           proposals.show(proposal, sessionId);
           return `Showing ${what} ${inTab}. Nothing has been compiled.`;
         }, `Will show ${what} ${inTab}, ${whenAnswered}. Nothing has been compiled.`);
+      },
+      showCodeHighlights: async (title, method, source, highlights) => {
+        const data: AnswerData = { kind: 'highlights', title, method, source, highlights };
+        answers.remember(data, heldDisplay.question);
+        const name = `${method.className}${method.isMeta ? ' class' : ''}>>${method.selector}`;
+        const { what, listed } = highlightsReply(name, highlights);
+        return await heldDisplay.show(async () => {
+          await showHighlights(data);
+          return `Highlighting ${what}:\n${listed}`;
+        }, `Will highlight ${what}, ${whenAnswered}:\n${listed}`);
+      },
+      showReferences: async (title, found) => {
+        const data: AnswerData = { kind: 'references', title, ...found };
+        answers.remember(data, heldDisplay.question);
+        const n = found.groups.length;
+        const what = `a reference graph of the ${n} ${n === 1 ? 'class' : 'classes'} that point at it`;
+        const inTab = `in an editor tab titled "${title}"`;
+        return await heldDisplay.show(async () => {
+          const chart = answerChart(data, 'referenceGraph');
+          if (chart) charts.show(chart, chartSource(), heldDisplay.question);
+          return `Showing ${what} ${inTab}.`;
+        }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
+      },
+      showRootPath: async (title, found) => {
+        const data: AnswerData = { kind: 'rootPath', title, ...found };
+        answers.remember(data, heldDisplay.question);
+        const n = found.steps.length;
+        const what = `a path of ${n} ${n === 1 ? 'step' : 'steps'} from a root to it`;
+        const inTab = `in an editor tab titled "${title}"`;
+        return await heldDisplay.show(async () => {
+          const chart = answerChart(data, 'rootPath');
+          if (chart) charts.show(chart, chartSource(), heldDisplay.question);
+          return `Showing ${what} ${inTab}.`;
+        }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
+      },
+      showObject: async (title, object, sessionId) => {
+        const data: AnswerData = { kind: 'object', title, sessionId, ...object };
+        answers.remember(data, heldDisplay.question);
+        const what = `the ${object.className} "${title}" in the Inspector`;
+        return await heldDisplay.show(async () => {
+          openInspected(data);
+          return `Opened ${what}.`;
+        }, `Will open ${what}, ${whenAnswered}.`);
       },
       showCallGraph: async (title, subtitle, graph) => {
         const data: AnswerData = { kind: 'callGraph', title, subtitle, ...graph };

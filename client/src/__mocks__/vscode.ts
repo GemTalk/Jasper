@@ -1008,6 +1008,10 @@ export class MarkdownString {
     this.value += value;
     return this;
   }
+  appendText(value: string): MarkdownString {
+    this.value += value.replace(/[\\`*_{}[\]()#+\-.!|<>]/g, '\\$&');
+    return this;
+  }
   appendCodeblock(code: string, language?: string): MarkdownString {
     this.value += '\n```' + (language || '') + '\n' + code + '\n```\n';
     return this;

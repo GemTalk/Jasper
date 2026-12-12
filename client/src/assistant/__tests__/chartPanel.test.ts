@@ -292,6 +292,51 @@ describe('the menu on a right-clicked bar, frame or event', () => {
     ]);
   });
 
+  it("inspects a reference graph's box on a click, opens its class from the menu, and tells the assistant what points at what", async () => {
+    const entry = { dictIndex: 0, dictName: 'UserGlobals', className: 'Order' };
+    const group = { classOop: '5', targetOop: '77' };
+    const graph: Chart = {
+      type: 'callGraph',
+      title: 'What points at Config',
+      nodes: [
+        {
+          name: 'Order',
+          lines: ['12 objects', 'Order'],
+          opens: { kind: 'class', entry },
+          inspects: group,
+        },
+        {
+          name: 'Dictionary: a Dictionary',
+          lines: ['Dictionary', 'a Dictionary'],
+          inspects: { oop: '77' },
+        },
+      ],
+      calls: [{ from: 0, to: 1, found: true }],
+      edgeWord: 'points at',
+      sessionId: 3,
+    };
+    const openRow = vi.fn();
+    const inspect = vi.fn(async () => {});
+    charts = new ChartPanels({ openRow, openWorkspace: vi.fn(), editPrompt: vi.fn(), inspect });
+    charts.show(graph, 's');
+
+    await lastPanel().send({ command: 'open', index: 0 });
+    await lastPanel().send({ command: 'open', index: 1 });
+    await lastPanel().send({ command: 'markMenu', action: 'openClass', kind: 'node', index: 0 });
+    await lastPanel().send({ command: 'markMenu', action: 'ask', kind: 'node', index: 1 });
+
+    expect(inspect.mock.calls).toEqual([
+      [3, group, 'Order'],
+      [3, { oop: '77' }, 'Dictionary: a Dictionary'],
+    ]);
+    expect(openRow.mock.calls).toEqual([[{ cells: [], opens: { kind: 'class', entry } }]]);
+    const [, about] = vi.mocked(vscode.commands.executeCommand).mock.calls[0] as [
+      string,
+      { context: string },
+    ];
+    expect(about.context).toContain('Order points at it');
+  });
+
   it("opens, copies or asks about a call graph's method, telling the assistant its calls", async () => {
     const m = (className: string, selector: string) => ({
       name: `${className}>>${selector}`,

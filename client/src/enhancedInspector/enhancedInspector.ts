@@ -27,6 +27,7 @@ import { readWebviewScript } from '../webviewAssets';
 import { SessionPanelRegistry } from '../sessionPanelRegistry';
 import { renderSymbolLegendHtml } from '../symbolGuide/symbolLegendHtml';
 import { SYMBOLS } from '../symbolGuide/symbolGuide';
+import { runReferenceScan, type ReferenceScan } from '../assistant/referenceScans';
 
 // Column-strip model, injected into the webview as a <script> tag (read at
 // runtime, not bundled — same pattern as listFilter.js / methodListView.js).
@@ -42,6 +43,7 @@ const MIN_COLUMN_WIDTH = 280;
 
 type InspectorMessage =
   | { command: 'ready' }
+  | { command: 'referenceScan'; scan: ReferenceScan; oop: string; label: string }
   | {
       command: 'fetchEnhancedInspectorViewData';
       columnId: number;
@@ -410,6 +412,11 @@ export class EnhancedInspector {
         this.panel.dispose();
         break;
       }
+
+      case 'referenceScan': {
+        void runReferenceScan(this.session, msg.scan, BigInt(msg.oop), msg.label);
+        break;
+      }
     }
   }
 
@@ -700,6 +707,12 @@ export class EnhancedInspector {
   <div id="rowCtxMenu" class="ctx-menu">
     <div class="ctx-item" id="rowCtxInspect">Inspect</div>
   </div>
+  <!-- A row is a node of a tree the stone builds, with no OOP of its own, so the scans are
+       offered on the column's header, for the column's object. -->
+  <div id="headerCtxMenu" class="ctx-menu">
+    <div class="ctx-item" data-scan="references">Show References</div>
+    <div class="ctx-item" data-scan="rootPath">Show Path to Root</div>
+  </div>
   <script nonce="${nonce}">${millerColumnsJs}</script>
   <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
@@ -933,9 +946,36 @@ export class EnhancedInspector {
 
     function hideCtxMenu() {
       document.getElementById('rowCtxMenu').style.display = 'none';
+      document.getElementById('headerCtxMenu').style.display = 'none';
       ctxMenuNodeId = null;
       ctxMenuColumnId = null;
     }
+
+    // Header context menu → Show References / Show Path to Root of the column's object
+    strip.addEventListener('contextmenu', e => {
+      const header = e.target.closest('.header');
+      if (!header) return;
+      const col = Columns.columnOf(header);
+      if (!col || !col.oop) return;
+      e.preventDefault();
+      Columns.focus(col);
+      document.getElementById('rowCtxMenu').style.display = 'none';
+      ctxMenuColumnId = col.id;
+      const menu = document.getElementById('headerCtxMenu');
+      menu.style.display = 'block';
+      const w = menu.offsetWidth || 80, h = menu.offsetHeight || 30;
+      menu.style.left = Math.min(e.clientX, window.innerWidth - w - 4) + 'px';
+      menu.style.top  = Math.min(e.clientY, window.innerHeight - h - 4) + 'px';
+    });
+
+    document.getElementById('headerCtxMenu').addEventListener('click', e => {
+      const item = e.target.closest('[data-scan]');
+      const col = ctxMenuColumnId != null ? Columns.get(ctxMenuColumnId) : null;
+      if (item && col) {
+        vscode.postMessage({ command: 'referenceScan', scan: item.dataset.scan, oop: String(col.oop), label: col.title || col.className });
+      }
+      hideCtxMenu();
+    });
     document.addEventListener('click', hideCtxMenu);
     document.addEventListener('keydown', e => { if (e.key === 'Escape') hideCtxMenu(); });
 

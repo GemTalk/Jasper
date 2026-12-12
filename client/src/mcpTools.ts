@@ -6,6 +6,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { ActiveSession } from './sessionManager';
 import * as queries from './browserQueries';
+import { scanExecutor } from './assistant/queries/scanExecutor';
 import { autoCommitAfterWrite, autoCommitTransactionSettled } from './autoCommit/autoCommitRunner';
 import { isAutoCommitArmed } from './autoCommit/autoCommitState';
 import * as sunit from './sunitQueries';
@@ -45,6 +46,22 @@ import type { TableRow } from './assistant/answerFormats';
 import { checkExample } from './assistant/queries/checkExample';
 import { classMethodsCode } from './assistant/queries/classMethodsCode';
 import { FoundStep, matchTrail, trailMethods } from './assistant/queries/trail';
+import { HIGHLIGHT_LIMIT, LocatedHighlight, locateHighlights } from './assistant/highlightPlaces';
+import {
+  INSPECTED_PRINT_LIMIT,
+  InspectedObject,
+  inspectObject,
+  inspectedReply,
+  objectFromCode,
+} from './assistant/queries/objectFromCode';
+import {
+  pathToRoot,
+  referencesReply,
+  referrers,
+  rootPathReply,
+} from './assistant/queries/referrers';
+import { fetchObjectHeader } from './basicInspector/queries/basicInspectorQueries';
+import type { FoundReferences, FoundRootPath } from './assistant/answerFormats';
 import { PROPOSAL_LIMIT, Proposal } from './assistant/proposedChanges';
 import { ChangeSpec, readProposal } from './assistant/queries/proposalSources';
 import {
@@ -85,6 +102,19 @@ export interface McpUiHooks {
   /** Changes to the user's code, read from session `sessionId`, for the user to review as diffs
    *  and apply there; nothing compiles until they do. */
   showProposal(proposal: Proposal, sessionId: number): Promise<string>;
+  /** Code in `method` marked in its editor, each piece with its note; `source` is what was read. */
+  showCodeHighlights(
+    title: string,
+    method: MethodSearchResult,
+    source: string,
+    highlights: LocatedHighlight[],
+  ): Promise<string>;
+  /** What points at one object, as a graph in a tab of its own. */
+  showReferences(title: string, found: FoundReferences): Promise<string>;
+  /** Why one object is alive: the chain from a root to it, as a graph in a tab of its own. */
+  showRootPath(title: string, found: FoundRootPath): Promise<string>;
+  /** An object open in the inspector the user chose, read from session `sessionId`. */
+  showObject(title: string, object: InspectedObject, sessionId: number): Promise<string>;
   /** Methods and the calls between them as a graph, in a tab of its own. */
   showCallGraph(title: string, subtitle: string | undefined, graph: CallGraph): Promise<string>;
   /** Rows under `columns`, sortable by each; with `chart`, a stacked bar chart, a line chart or a
@@ -1488,6 +1518,219 @@ export function registerMcpTools(
             );
           }
           return said.join(' ');
+        })(),
+    );
+
+    server.tool(
+      'highlight_code_in_jasper',
+      "Open one method in Jasper's editor with the code you point out highlighted, each piece " +
+        'with a note shown at the end of its line and on hover; the user steps through them with ' +
+        'Next and Previous. Use it whenever the user asks to see, find or point out things inside one ' +
+        'method: its strings, comments, literals or sends of a selector, where in it something ' +
+        'happens, which code in it does something ("the code in this test that adds to the ' +
+        'collection"), or what to look at in it; and for a problem you find in a method when you ' +
+        'have no fix to propose ' +
+        '(with a fix, use propose_changes_in_jasper). Quote the code exactly as it is in the ' +
+        "method's source, a statement or a few lines each, never line numbers: Jasper finds each " +
+        'quote and highlights every place it is. Mark a piece as a problem to give it a squiggle ' +
+        `and a row in the Problems panel. One method per call; at most ${HIGHLIGHT_LIMIT} pieces. ` +
+        'Afterwards answer in a sentence or two; do not repeat the code or the notes.',
+      {
+        title: z
+          .string()
+          .min(1)
+          .describe('What the highlights show, e.g. "Where testAddAll adds to the collection"'),
+        className: z.string().min(1).describe('The class, e.g. "OrderLine"'),
+        classSide: z.boolean().optional().describe('True for a class-side method'),
+        selector: z.string().min(1).describe('The selector, e.g. "total" or "at:put:"'),
+        dictionary: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Its symbol dictionary, when the class name may be defined in more than one'),
+        highlights: z
+          .array(
+            z.object({
+              code: z
+                .string()
+                .min(1)
+                .describe(
+                  "Code copied exactly from the method's source: a statement or a few lines",
+                ),
+              note: z.string().optional().describe('Why this code matters, under 60 characters'),
+              problem: z
+                .boolean()
+                .optional()
+                .describe('True when this code is wrong, rather than just worth seeing'),
+            }),
+          )
+          .min(1)
+          .max(HIGHLIGHT_LIMIT),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const [method] = trailMethods(
+            (code) => executeString(session, code),
+            [{ ...args, note: '' }],
+          );
+          const name = `${args.className}${args.classSide ? ' class' : ''}>>${args.selector}`;
+          if (!method) return `There is no method ${name}, so nothing was highlighted.`;
+          const source = queries.getMethodSource(
+            session,
+            method.className,
+            method.isMeta,
+            method.selector,
+            method.environmentId,
+          );
+          const { found, missing } = locateHighlights(source, args.highlights);
+          const notFound = missing.length
+            ? ` Not in its source, so not highlighted: ${missing.map((h) => JSON.stringify(h.code)).join(', ')}.`
+            : '';
+          if (found.length === 0) return `Nothing was highlighted.${notFound}`;
+          return (await ui.showCodeHighlights(args.title, method, source, found)) + notFound;
+        })(),
+    );
+
+    server.tool(
+      'show_references_in_jasper',
+      'Find what points at one object, across the whole repository, and show it in Jasper as a ' +
+        'graph in an editor tab: a box for each class whose instances hold a reference to the ' +
+        'object, with how many, and an arrow to the object. Use it when the user asks what ' +
+        'refers to or holds on to an object; for why it is alive, use show_path_to_root_in_jasper. ' +
+        '`code` is Smalltalk run on the stone as the body of a block: it may declare temporaries, ' +
+        'must not use ^, and its last expression is the object. The scan sees only committed ' +
+        'objects, and runs only when the session has no uncommitted changes, since it aborts the ' +
+        'session; otherwise it says so and shows nothing. The answer lists each class and count; ' +
+        'answer from those in a sentence or two.',
+      {
+        title: z
+          .string()
+          .min(1)
+          .describe('What the graph shows, e.g. "What points at the Config global"'),
+        code: z.string().min(1).describe('Smalltalk whose last expression is the object'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const execute = (code: string) => executeString(session, code);
+          const oop = objectFromCode(execute, args.code);
+          const header = fetchObjectHeader(execute, oop);
+          const result = await referrers(scanExecutor(session), oop);
+          if (result.kind === 'needsCommit') {
+            return (
+              'Nothing was shown: the session has uncommitted changes, and GemStone scans for ' +
+              'references only on a session with none, since the scan aborts it. Ask the user ' +
+              'whether to commit or abort first.'
+            );
+          }
+          if (result.kind === 'unavailable') {
+            return `Nothing was shown: GemStone could not scan for references to it: ${result.reason}`;
+          }
+          if (result.groups.length === 0) {
+            return 'Nothing in the repository points at it, so nothing was shown.';
+          }
+          const print = header?.printString ?? '';
+          const found: FoundReferences = {
+            sessionId: session.id,
+            target: {
+              oop: oop.toString(),
+              className: header?.className ?? '',
+              printString:
+                print.length > INSPECTED_PRINT_LIMIT
+                  ? `${print.slice(0, INSPECTED_PRINT_LIMIT)}...`
+                  : print,
+            },
+            groups: result.groups,
+            scanMillis: result.scanMillis,
+          };
+          return `${await ui.showReferences(args.title, found)}\n${referencesReply(result.groups)}`;
+        })(),
+    );
+
+    server.tool(
+      'show_path_to_root_in_jasper',
+      'Find why one object is alive: one chain of objects from a root of the repository (such ' +
+        'as Globals or a user profile) down to it, each holding the next, and show it in Jasper ' +
+        'as a graph in an editor tab. Use it when the user asks why an object is not garbage ' +
+        'collected, what keeps it alive, or how it is reached. It finds one path, not every ' +
+        'path; for everything that points at the object directly, use ' +
+        'show_references_in_jasper. `code` is Smalltalk run on the stone as the body of a ' +
+        'block: it may declare temporaries, must not use ^, and its last expression is the ' +
+        'object. The scan sees only committed objects, and runs only when the session has no ' +
+        'uncommitted changes, since it aborts the session; otherwise it says so and shows ' +
+        'nothing. The answer lists each step; answer from those in a sentence or two.',
+      {
+        title: z
+          .string()
+          .min(1)
+          .describe('What the path shows, e.g. "Why the Config global is alive"'),
+        code: z.string().min(1).describe('Smalltalk whose last expression is the object'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const execute = (code: string) => executeString(session, code);
+          const result = await pathToRoot(
+            scanExecutor(session),
+            objectFromCode(execute, args.code),
+          );
+          switch (result.kind) {
+            case 'needsCommit':
+              return (
+                'Nothing was shown: the session has uncommitted changes, and GemStone finds a ' +
+                'path to a root only on a session with none, since the scan aborts it. Ask the ' +
+                'user whether to commit or abort first.'
+              );
+            case 'unavailable':
+              return `Nothing was shown: GemStone could not find a path to it: ${result.reason}`;
+            case 'unreachable':
+              return (
+                'Nothing was shown: no root reaches the object, so it is garbage and will be ' +
+                'collected (or it is new and not yet committed).'
+              );
+          }
+          const reply =
+            result.steps.length === 1
+              ? 'The object is itself one of the roots GemStone searches from (every user ' +
+                'profile, and every class and symbol dictionary in a symbol list), so nothing ' +
+                'needs to hold it.'
+              : rootPathReply(result.steps);
+          const shown = await ui.showRootPath(args.title, {
+            sessionId: session.id,
+            steps: result.steps,
+          });
+          return `${shown}\n${reply}`;
+        })(),
+    );
+
+    server.tool(
+      'inspect_in_jasper',
+      "Open one object in Jasper's Inspector, the one the user chose in their settings, where " +
+        'they see its instance variables, elements or entries, and can click into each. Use it ' +
+        'when the user asks about one object: what is in it, what its slots hold, what a global ' +
+        'or a variable refers to ("what is in UserGlobals at: #Config?", "show me the first ' +
+        'order"), rather than listing its slots in chat. `code` is Smalltalk run on the stone as ' +
+        'the body of a block: it may declare temporaries, must not use ^, and its last expression ' +
+        'is the object. The answer tells you its class, how it prints, its instance variables ' +
+        'and its first elements or entries; answer from those in a sentence or two.',
+      {
+        title: z
+          .string()
+          .min(1)
+          .describe('What the object is, e.g. "The Config global" or "The first order"'),
+        code: z.string().min(1).describe('Smalltalk whose last expression is the object'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const execute = (code: string) => executeString(session, code);
+          const object = inspectObject(execute, objectFromCode(execute, args.code));
+          return `${await ui.showObject(args.title, object, session.id)}\n${inspectedReply(object)}`;
         })(),
     );
 

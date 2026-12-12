@@ -68,6 +68,27 @@ const classesAlone: AnswerData = {
   classes: [{ dictIndex: 1, dictName: 'Globals', className: 'Set' }],
 };
 
+const highlights: AnswerData = {
+  kind: 'highlights',
+  title: 'Where lend:to: checks',
+  method: methods.methods[0],
+  source: 'lend: b to: p\n\t^b',
+  highlights: [{ code: '^b', lines: [[2, 2]] }],
+};
+
+const inspected: AnswerData = {
+  kind: 'object',
+  title: 'The Config global',
+  sessionId: 1,
+  oop: '123',
+  className: 'Dictionary',
+  printString: 'a Dictionary',
+  slots: [],
+  items: [],
+  itemKind: 'entries',
+  itemCount: 0,
+};
+
 type Msg = Record<string, unknown>;
 
 /** The chat panel, opened on fake deps, with a way to play its page and see what it posted. The
@@ -76,6 +97,8 @@ function open() {
   const answers = new AnswerStore();
   answers.remember(methods);
   answers.remember(classesAlone);
+  answers.remember(highlights);
+  answers.remember(inspected);
   const deps: AssistantPanelDeps = {
     extensionPath: '/ext',
     socketPath: () => '/sock',
@@ -179,6 +202,32 @@ describe('Show Answer As, in the chat panel', () => {
 
     await vi.waitFor(() =>
       expect(opened.deps.showAnswerAs).toHaveBeenCalledWith(methods, 'barChart'),
+    );
+    expect(opened.deps.selectAnswerTab).not.toHaveBeenCalled();
+  });
+
+  it("highlights an answer's code again from its card, in the method's editor", async () => {
+    await opened.send({
+      command: 'revealResults',
+      title: 'Where lend:to: checks',
+      format: 'highlights',
+    });
+
+    await vi.waitFor(() =>
+      expect(opened.deps.showAnswerAs).toHaveBeenCalledWith(highlights, 'highlights'),
+    );
+    expect(opened.deps.selectAnswerTab).not.toHaveBeenCalled();
+  });
+
+  it('opens an inspected object again from its card', async () => {
+    await opened.send({
+      command: 'revealResults',
+      title: 'The Config global',
+      format: 'inspector',
+    });
+
+    await vi.waitFor(() =>
+      expect(opened.deps.showAnswerAs).toHaveBeenCalledWith(inspected, 'inspector'),
     );
     expect(opened.deps.selectAnswerTab).not.toHaveBeenCalled();
   });

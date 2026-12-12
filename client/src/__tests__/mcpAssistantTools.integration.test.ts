@@ -9,6 +9,7 @@ import { GciLibrary } from '../gciLibrary';
 import { testActiveSession } from './testActiveSession';
 import { registerMcpTools, type McpUiHooks } from '../mcpTools';
 import { answerChart, type AnswerData } from '../assistant/answerFormats';
+import { executeFetchString } from '../browserQueries';
 
 type Handler = (
   args: Record<string, unknown>,
@@ -34,6 +35,10 @@ describe("the assistant's display tools on the stone (integration)", () => {
       showTable: vi.fn(async () => 'shown'),
       showProfile: vi.fn(async () => 'shown'),
       showCallGraph: vi.fn(async () => 'shown'),
+      showCodeHighlights: vi.fn(async () => 'shown'),
+      showObject: vi.fn(async () => 'shown'),
+      showReferences: vi.fn(async () => 'shown'),
+      showRootPath: vi.fn(async () => 'shown'),
       showProposal: vi.fn(async () => 'shown'),
       showClass: vi.fn(async () => 'shown'),
       showMethodHistory: vi.fn(async () => 'shown'),
@@ -115,6 +120,97 @@ rows`;
     const [, found] = vi.mocked(ui.showTrail).mock.calls[0];
     expect(found.map((s) => s.method.selector)).toEqual(['add:']);
     expect(reply.content[0].text).toContain('OrderedCollection>>noSuchSelectorHere');
+  });
+
+  it("highlights code quoted from a method's source as the stone holds it, on the lines it is on", async () => {
+    // A class of the test's own: a kernel method's source differs between releases. The harness
+    // aborts after each test, which takes the class away again.
+    const exec = (code: string) => executeFetchString(testActiveSession(gci, handle), code);
+    exec(
+      `Object subclass: 'JasperHighlightDemo' instVarNames: #() classVars: #() classInstVars: #() ` +
+        `poolDictionaries: #() inDictionary: UserGlobals options: #(). 'ok'`,
+    );
+    exec(
+      `JasperHighlightDemo compileMethod: 'sumOf: anArray\n\t| total |\n\ttotal := 0.\n\t1 to: anArray size - 1 do: [:i | total := total + (anArray at: i)].\n\t^total' ` +
+        `dictionaries: System myUserProfile symbolList category: #demo environmentId: 0. 'ok'`,
+    );
+
+    const reply = await tools.get('highlight_code_in_jasper')!({
+      title: 'The loop that skips the last element',
+      className: 'JasperHighlightDemo',
+      selector: 'sumOf:',
+      highlights: [
+        { code: '1 to: anArray size - 1 do:', note: 'stops one short', problem: true },
+        { code: 'total := 0' },
+      ],
+    });
+
+    expect(reply.isError).toBeUndefined();
+    const [, method, , found] = vi.mocked(ui.showCodeHighlights).mock.calls[0];
+    expect([method.className, method.selector, method.dictName]).toEqual([
+      'JasperHighlightDemo',
+      'sumOf:',
+      'UserGlobals',
+    ]);
+    expect(found.map((h) => h.lines)).toEqual([[[4, 4]], [[3, 3]]]);
+  });
+
+  it('inspects what the code answers, holding it for the session, and tells the model what it holds', async () => {
+    const reply = await tools.get('inspect_in_jasper')!({
+      title: 'A small dictionary',
+      code: "| d | d := Dictionary new. d at: 'port' put: 8080. d",
+    });
+
+    expect(reply.isError).toBeUndefined();
+    const [title, object, sessionId] = vi.mocked(ui.showObject).mock.calls[0];
+    expect([title, object.className, object.itemKind, object.itemCount, sessionId]).toEqual([
+      'A small dictionary',
+      'Dictionary',
+      'entries',
+      1,
+      testActiveSession(gci, handle).id,
+    ]);
+    expect(object.items.map((r) => [r.label, r.value])).toEqual([["'port'", '8080']]);
+    expect(reply.content[0].text).toContain("- 'port': 8080 (SmallInteger)");
+    const held = executeFetchString(
+      testActiveSession(gci, handle),
+      `((SessionTemps current at: #JasperAssistantInspected) includes: (Object _objectForOop: ${object.oop})) printString`,
+    );
+    expect(held).toBe('true');
+  });
+
+  it("inspects an object's instance variables, and nil", async () => {
+    await tools.get('inspect_in_jasper')!({ title: 'An association', code: '#a -> 1' });
+    await tools.get('inspect_in_jasper')!({ title: 'Nothing', code: 'nil' });
+
+    const [[, assoc], [, nothing]] = vi.mocked(ui.showObject).mock.calls;
+    expect(assoc.slots.map((r) => r.label)).toEqual(['key', 'value']);
+    expect([nothing.className, nothing.printString]).toEqual(['UndefinedObject', 'nil']);
+  });
+
+  it('shows what points at an object, with the object as the stone prints it', async () => {
+    const reply = await tools.get('show_references_in_jasper')!({
+      title: 'What points at Array',
+      code: 'Globals at: #Array',
+    });
+
+    expect(reply.isError).toBeUndefined();
+    const [, found] = vi.mocked(ui.showReferences).mock.calls[0];
+    expect([found.target.className, found.target.printString]).toEqual(['Array class', 'Array']);
+    expect(found.groups.length).toBeGreaterThan(0);
+    expect(reply.content[0].text).toMatch(/\d+ class(es)? points? at it/);
+  });
+
+  it('shows the path from a root to an object, ending at the object', async () => {
+    const reply = await tools.get('show_path_to_root_in_jasper')!({
+      title: "Why Array's entry in Globals is alive",
+      code: 'Globals associationAt: #Array',
+    });
+
+    expect(reply.isError).toBeUndefined();
+    const [, found] = vi.mocked(ui.showRootPath).mock.calls[0];
+    expect(found.steps.at(-1)?.className).toBe('SymbolAssociation');
+    expect(found.steps.length).toBeGreaterThan(1);
   });
 
   it('reports code that does not compile as an error the model can read, showing nothing', async () => {
