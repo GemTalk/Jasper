@@ -11,6 +11,7 @@ vi.mock('../../browserQueries', () => {
   const getSourceOffsets = vi.fn((..._args: unknown[]) => [] as number[]);
   const getStepPointSelectorRanges = vi.fn((..._args: unknown[]) => [] as unknown[]);
   return {
+    quietly: <T>(query: () => T): T => query(),
     getMethodSource,
     getSourceOffsets,
     getStepPointSelectorRanges,

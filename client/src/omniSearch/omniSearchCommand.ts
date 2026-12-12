@@ -48,6 +48,8 @@ import { RegexPatternError, searchMethodSourceRegexAsync } from '../queries/rege
 import { NbCancelledError, stoppedRunHolds } from '../nbRunner';
 import { refreshRegexSupportAvailable } from '../regex/regexAvailability';
 import { GCI_ERR_OP_IN_PROGRESS } from '../gciConstants';
+import { SESSION_BUSY_MESSAGE } from '../gciLibraryError';
+import { QueryExecutor } from '../queries/types';
 import { runOmniAction, OmniActionHandlers } from './omniActions';
 import { createClassesProvider } from './providers/classesProvider';
 import { createDictionariesProvider } from './providers/dictionariesProvider';
@@ -128,7 +130,9 @@ export function lookupSettingDetails(key: string): SettingDetails | undefined {
   return entry && settingDetails(entry, vscode.workspace.getConfiguration().inspect(key));
 }
 
-function showOmniError(message: string): void {
+export function showOmniError(message: string): void {
+  // The results list already says the session is busy, and the run's own notice offers Stop.
+  if (message === SESSION_BUSY_MESSAGE) return;
   void vscode.window.showErrorMessage(`GemStone Search: ${message}`);
 }
 
@@ -344,30 +348,35 @@ export function resolveReferencesUsing(
 /** Build the enabled providers for a session, in canonical category order. */
 export function buildProviders(session: ActiveSession, enabled: readonly string[]): OmniProvider[] {
   const exec = defaultQueryExecutorUsing(session);
+  // For the queries Search makes on its own while open (as the user types, or folding in a compiled
+  // class): a run refusing one says so in the results list, or not at all, rather than in a busy
+  // notice per keystroke. Corpus loads keep `exec`; a refused one is loaded again once the run ends.
+  const asTyped: QueryExecutor = (code) => quietly(() => exec(code));
   const all: OmniProvider[] = [
     createClassesProvider(
       session.id,
       () => getAllClassNames(exec),
-      (name) => getClassNameEntriesFor(exec, name),
+      (name) => getClassNameEntriesFor(asTyped, name),
     ),
     createMethodsProvider(
       session.id,
-      (term, limit, ignoreCase) => searchSelectors(exec, term, { limit, ignoreCase }),
-      (className, isMeta, selector) => lookupMethod(exec, className, isMeta, selector),
-      (className, isMeta) => classSelectors(exec, className, isMeta),
+      (term, limit, ignoreCase) => searchSelectors(asTyped, term, { limit, ignoreCase }),
+      (className, isMeta, selector) => lookupMethod(asTyped, className, isMeta, selector),
+      (className, isMeta) => classSelectors(asTyped, className, isMeta),
     ),
     createDictionariesProvider(session.id, () => getDictionaryNames(exec)),
     createGlobalsProvider(session.id, () => getAllGlobalNames(exec)),
     createSourceProvider(session.id, (term, ignoreCase, mode) =>
-      searchMethodSource(exec, term, ignoreCase, mode),
+      searchMethodSource(asTyped, term, ignoreCase, mode),
     ),
     createLiteralsProvider(
       session.id,
-      (symbolExpr) => literalSymbolReferences(exec, symbolExpr),
-      (text, ignoreCase) => stringLiteralReferences(exec, text, ignoreCase),
+      (symbolExpr) => literalSymbolReferences(asTyped, symbolExpr),
+      (text, ignoreCase) => stringLiteralReferences(asTyped, text, ignoreCase),
       // Surface a real runner failure (GCI drop / aborted transaction) to the durable log instead of
       // letting it masquerade as "no results". A bare string, so the thunk is all we need.
       (msg) => logWarning(msg),
+      isBusyRefusal,
     ),
     createCategoriesProvider(session.id, () => getAllClassCategories(exec)),
     createSettingsProvider(jasperSettings),
@@ -377,29 +386,32 @@ export function buildProviders(session: ActiveSession, enabled: readonly string[
 
 /** Source text to preview for a result in the preview pane: a method's source, a class (or global's
  *  class) definition. Reveal-only actions (dictionary / category) have no source → ''. Runs
- *  synchronously against the session; the host wraps the call so a failure just shows no preview. */
+ *  synchronously against the session; the host wraps the call so a failure just shows no preview.
+ *  Quiet, since moving through the results asks for each row. */
 export function buildPreviewSource(session: ActiveSession): (result: OmniResult) => string {
-  return (result) => {
-    const a = result.action;
-    if (a.kind === 'openMethod') {
-      return getMethodSource(
-        session,
-        a.className,
-        a.isMeta,
-        a.selector,
-        a.environmentId,
-        a.dictIndex > 0 ? a.dictIndex : a.dictName,
-      );
-    }
-    if (a.kind === 'openClass') {
-      return getClassDefinition(session, a.className, a.dictIndex);
-    }
-    if (a.kind === 'revealGlobal') {
-      // Preview the class of the global's value (e.g. Transcript → its stream class definition).
-      return getClassDefinition(session, a.className);
-    }
-    return '';
-  };
+  return (result) => quietly(() => previewSourceOf(session, result));
+}
+
+function previewSourceOf(session: ActiveSession, result: OmniResult): string {
+  const a = result.action;
+  if (a.kind === 'openMethod') {
+    return getMethodSource(
+      session,
+      a.className,
+      a.isMeta,
+      a.selector,
+      a.environmentId,
+      a.dictIndex > 0 ? a.dictIndex : a.dictName,
+    );
+  }
+  if (a.kind === 'openClass') {
+    return getClassDefinition(session, a.className, a.dictIndex);
+  }
+  if (a.kind === 'revealGlobal') {
+    // Preview the class of the global's value (e.g. Transcript → its stream class definition).
+    return getClassDefinition(session, a.className);
+  }
+  return '';
 }
 
 // Corpus loads a run refused, in either Search host, loaded again once that session is free. Set
