@@ -449,7 +449,8 @@
       const named = ANSWER_TITLE[card.dataset.tool];
       const title = input.title || (named && named(input));
       // A history or a configuration that found nothing is told as such, and offers no formats.
-      const found = !named || /\d+ (versions?|parameters?)/.test(text);
+      const found =
+        (!named || /\d+ (versions?|parameters?)/.test(text)) && !/nothing was shown/i.test(text);
       if (menu && title && found) {
         // "Will show 40 classes… when your answer is finished" stops being true once it is, so the
         // card names the list and its size instead.

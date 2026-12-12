@@ -52,6 +52,7 @@ import { openLiveFilterBox, LiveFilterBox } from '../liveFilterBox';
 import { filterRegExp } from '../explorerFilter';
 import { SessionPanelRegistry } from '../sessionPanelRegistry';
 import { SYMBOLS } from '../symbolGuide/symbolGuide';
+import { runReferenceScan, type ReferenceScan } from '../assistant/referenceScans';
 
 // All three webview scripts are read at runtime and injected as <script> tags —
 // they are NOT compiled into the bundle (see webviewAssets.ts, and the `!` lines
@@ -281,6 +282,7 @@ type BasicInspectorMessage =
       isClassSide: boolean;
     }
   | { command: 'browseClass'; oop: string }
+  | { command: 'referenceScan'; scan: ReferenceScan; oop: string; label: string }
   | { command: 'browseMethod'; oop: string; selector: string; isMeta: boolean }
   | { command: 'copyText'; text: string; what: string }
   | { command: 'openSetting'; id: string }
@@ -535,6 +537,9 @@ export class BasicInspector {
           return;
         case 'browseClass':
           this.browseClass(BigInt(msg.oop));
+          return;
+        case 'referenceScan':
+          void runReferenceScan(this.session, msg.scan, BigInt(msg.oop), msg.label);
           return;
         case 'browseMethod':
           this.browseMethod(BigInt(msg.oop), msg.selector, msg.isMeta);
@@ -1830,6 +1835,9 @@ export class BasicInspector {
     <div class="ctx-item" data-action="copyOop">Copy OOP</div>
     <div class="ctx-sep"></div>
     <div class="ctx-item" data-action="browse">Browse Class</div>
+    <div class="ctx-sep" data-scan-sep></div>
+    <div class="ctx-item" data-action="references">Show References</div>
+    <div class="ctx-item" data-action="rootPath">Show Path to Root</div>
   </div>
   <!-- The Meta tab's selector rows are not table rows, so they get their own
        menu rather than a mostly-hidden copy of the row menu above. Its one item
@@ -1839,9 +1847,13 @@ export class BasicInspector {
     <div class="ctx-item" data-action="browseMethod">Browse Method</div>
   </div>
   <!-- The column header and the Meta tab's header are read-only labels, so the
-       host's Cut and Paste mean nothing over them; this menu keeps only Copy. -->
+       host's Cut and Paste mean nothing over them; this menu keeps Copy, and acts
+       on the column's object. -->
   <div id="headerCtxMenu" class="ctx-menu">
     <div class="ctx-item" data-action="copy">Copy</div>
+    <div class="ctx-sep"></div>
+    <div class="ctx-item" data-action="references">Show References</div>
+    <div class="ctx-item" data-action="rootPath">Show Path to Root</div>
   </div>
   <script nonce="${nonce}">${evaluatePaneJs}</script>
   <script nonce="${nonce}">${millerColumnsJs}</script>

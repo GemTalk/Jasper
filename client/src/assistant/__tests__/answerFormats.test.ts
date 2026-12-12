@@ -1198,6 +1198,17 @@ describe('why an object is alive', () => {
     expect([chart.edgeWord, chart.counts]).toEqual(['holds', '4 steps from a root']);
   });
 
+  it("tips each box with the class it holds and where, rather than an abstract 'next step'", () => {
+    const chart = graph(short);
+
+    expect(chart.nodes.map((n) => n.note)).toEqual([
+      'The root. Holds Association in value',
+      'Holds Set at [2]',
+      'Holds Order as an element',
+      'The object asked about',
+    ]);
+  });
+
   it("inspects each step's object in the scan's session", () => {
     const chart = graph(short);
 
@@ -1224,16 +1235,33 @@ describe('why an object is alive', () => {
     expect(graph(path([...steps, step('T', '', '9')])).foldable?.folded).toHaveLength(2);
   });
 
+  it('shows a root as its one box, saying it is a root rather than counting steps', () => {
+    const root = path([step('UserProfile', '', '7')]);
+
+    const chart = graph(root);
+
+    expect(chart.counts).toBe('It is itself a root');
+    expect(chart.nodes.map((n) => n.note)).toEqual(['The object asked about, itself a root']);
+    expect(chart.calls).toEqual([]);
+    expect(answerText(root)).toContain('It is itself a root, so nothing needs to hold it:');
+  });
+
   it('is a table and a numbered list of every step, folded or not', () => {
     const { columns, rows } = answerTable(long);
     const text = answerText(short);
 
-    expect(columns).toEqual(['Step', 'Class', 'Holds the next', 'Prints as']);
+    expect(columns).toEqual(['Step', 'Class', 'Holds', 'Prints as']);
     expect(rows).toHaveLength(7);
+    expect(answerTable(short).rows.map((r) => r.cells[2])).toEqual([
+      'Association in value',
+      'Set at [2]',
+      'Order as an element',
+      '',
+    ]);
     expect(text).toContain(
-      '1. **SymbolDictionary:** a SymbolDictionary, which holds the next in value',
+      '1. **SymbolDictionary:** a SymbolDictionary, which holds Association in value',
     );
-    expect(text).toContain('3. **Set:** a Set, which holds the next as an element');
+    expect(text).toContain('3. **Set:** a Set, which holds Order as an element');
     expect(text).toContain('4. **Order:** a Order');
   });
 });

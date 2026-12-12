@@ -452,6 +452,45 @@ describe('a method history or configuration the assistant opened', () => {
 
     expect(document.querySelector('.answer-card')).toBeNull();
   });
+
+  it('gets no card when Jasper showed nothing, though the answer has a title', () => {
+    mount();
+    post({ command: 'answerFormats', menu: { rootPath: menu.methodHistory } });
+    post({
+      command: 'event',
+      event: {
+        type: 'assistant',
+        message: {
+          content: [
+            {
+              type: 'tool_use',
+              id: 'p1',
+              name: 'mcp__jasper__show_path_to_root_in_jasper',
+              input: { title: 'Why it is alive', code: 'x' },
+            },
+          ],
+        },
+      },
+    });
+
+    post({
+      command: 'event',
+      event: {
+        type: 'user',
+        message: {
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'p1',
+              content: 'Nothing was shown: the session has uncommitted changes.',
+            },
+          ],
+        },
+      },
+    });
+
+    expect(document.querySelector('.answer-card')).toBeNull();
+  });
 });
 
 describe('a table in the chat', () => {

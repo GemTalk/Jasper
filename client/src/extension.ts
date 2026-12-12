@@ -212,6 +212,10 @@ import { ChartPanels } from './assistant/chartPanel';
 import { ProposalPanels, proposalSessionGone } from './assistant/proposalPanel';
 import { CodeHighlights } from './assistant/codeHighlights';
 import { REFERRER_COLLECTION_LIMIT, referrerCollection } from './assistant/queries/referrers';
+import { setReferenceScanRunner, showReferenceScan } from './assistant/referenceScans';
+import { fetchObjectHeader } from './basicInspector/queries/basicInspectorQueries';
+import { INSPECTED_PRINT_LIMIT } from './assistant/queries/objectFromCode';
+import { scanExecutor } from './assistant/queries/scanExecutor';
 import { highlightsReply } from './assistant/highlightPlaces';
 import { proposalApplyDeps, rereadWhenFree } from './assistant/proposalApply';
 import { rereadProposal } from './assistant/queries/proposalSources';
@@ -3944,11 +3948,17 @@ export function activate(context: vscode.ExtensionContext) {
           routeInspect(session, BigInt(what.oop), label);
           return;
         }
-        const found = referrerCollection(
-          queries.defaultQueryExecutorUsing(session),
-          BigInt(what.targetOop),
-          BigInt(what.classOop),
-        );
+        let found;
+        try {
+          found = await referrerCollection(
+            scanExecutor(session),
+            BigInt(what.targetOop),
+            BigInt(what.classOop),
+          );
+        } catch (e) {
+          if (e instanceof NbCancelledError) return;
+          throw e;
+        }
         if (found.kind === 'needsCommit') {
           void vscode.window.showWarningMessage(
             'Commit or abort first: finding these objects scans the repository, which aborts ' +
@@ -3962,6 +3972,33 @@ export function activate(context: vscode.ExtensionContext) {
         routeInspect(session, BigInt(found.oop), `${label}: ${of} that point at it`);
       },
     });
+    setReferenceScanRunner((session, scan, oop, label) =>
+      showReferenceScan(
+        {
+          executor: scanExecutor,
+          isImmediate: (s, target) => s.GciTsOopIsSpecial(target),
+          commit: (s) => commitSession(s),
+          abort: (s) => abortSession(s, { uncommittedAlreadyConfirmed: true }),
+          describe: (s, target) => {
+            const header = fetchObjectHeader(queries.defaultQueryExecutorUsing(s), target);
+            const print = header?.printString ?? '';
+            return {
+              className: header?.className ?? '',
+              printString:
+                print.length > INSPECTED_PRINT_LIMIT
+                  ? `${print.slice(0, INSPECTED_PRINT_LIMIT)}...`
+                  : print,
+            };
+          },
+          show: (chart, s) => charts.show(chart, loginLabel(s.login)),
+        },
+        session,
+        scan,
+        oop,
+        label,
+      ),
+    );
+    context.subscriptions.push({ dispose: () => setReferenceScanRunner(undefined) });
     // A proposal's changes were read from one session, and are applied to that one alone.
     const proposalSession = (sessionId: number) => {
       const session = sessionManager.getSession(sessionId);

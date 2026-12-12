@@ -7,7 +7,12 @@ import { Profile, ProfileNode, profileNodeName } from './queries/profileFromCode
 import { CallGraph, callTree } from './queries/callGraph';
 import { LocatedHighlight, linesLabel } from './highlightPlaces';
 import { aClass, type InspectedObject } from './queries/objectFromCode';
-import { slotPhrase, type ReferenceRow, type ReferrerGroup } from './queries/referrers';
+import {
+  holdsPhrase,
+  slotPhrase,
+  type ReferenceRow,
+  type ReferrerGroup,
+} from './queries/referrers';
 import {
   Proposal,
   changeAction,
@@ -530,9 +535,9 @@ export function answerTable(data: AnswerData): { columns: string[]; rows: TableR
   }
   if (data.kind === 'rootPath') {
     return {
-      columns: ['Step', 'Class', 'Holds the next', 'Prints as'],
+      columns: ['Step', 'Class', 'Holds', 'Prints as'],
       rows: data.steps.map((s, i) => ({
-        cells: [String(i + 1), s.className, s.via, s.printString],
+        cells: [String(i + 1), s.className, holdsPhrase(data.steps, i), s.printString],
       })),
     };
   }
@@ -1121,9 +1126,11 @@ function rootPathGraph(data: Extract<AnswerData, { kind: 'rootPath' }>): CallGra
     return {
       name: `${s.className}: ${s.printString}`,
       note:
-        i === n - 1
-          ? 'The object asked about'
-          : `${i === 0 ? 'The root. ' : ''}Holds the next step${slot ? ` ${slot}` : ''}`,
+        n === 1
+          ? 'The object asked about, itself a root'
+          : i === n - 1
+            ? 'The object asked about'
+            : `${i === 0 ? 'The root. ' : ''}Holds ${holdsPhrase(steps, i)}`,
       lines: [slot ? `${s.className} ${slot}` : s.className, s.printString],
       inspects: { oop: s.oop },
       foldName: s.className,
@@ -1137,8 +1144,9 @@ function rootPathGraph(data: Extract<AnswerData, { kind: 'rootPath' }>): CallGra
     type: 'callGraph',
     title: data.title,
     counts:
-      `${n} ${n === 1 ? 'step' : 'steps'} from a root` +
-      (fold ? '; click the folded box to show the middle' : ''),
+      n === 1
+        ? 'It is itself a root'
+        : `${n} steps from a root` + (fold ? '; click the folded box to show the middle' : ''),
     nodes,
     calls: steps.slice(1).map((_, i) => ({ from: i, to: i + 1, found: true })),
     edgeWord: 'holds',
@@ -1218,11 +1226,17 @@ export function answerText(data: AnswerData): string {
       lines.push(`- **${g.referrerClass}:** ${what}`);
     }
   } else if (data.kind === 'rootPath') {
-    lines.push('Why it is alive, from a root down to it:', '');
+    lines.push(
+      data.steps.length === 1
+        ? 'It is itself a root, so nothing needs to hold it:'
+        : 'Why it is alive, from a root down to it:',
+      '',
+    );
     data.steps.forEach((s, i) => {
-      const slot = slotPhrase(s.via);
-      const holds = i < data.steps.length - 1 && slot ? `, which holds the next ${slot}` : '';
-      lines.push(`${i + 1}. **${s.className}:** ${s.printString}${holds}`);
+      const holds = holdsPhrase(data.steps, i);
+      lines.push(
+        `${i + 1}. **${s.className}:** ${s.printString}${holds ? `, which holds ${holds}` : ''}`,
+      );
     });
   } else if (data.kind === 'object') {
     const row = (r: { label: string; value: string; className: string }) =>

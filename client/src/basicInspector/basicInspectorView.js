@@ -19,7 +19,7 @@
   var strip, ctxMenu, methodCtxMenu, headerCtxMenu, statusLine, vscode, PAGE_SIZE, Columns;
   var ctxTarget = null; // rowContext() of the row right-clicked, plus `selection`: the rows it acts on
   var methodCtxTarget = null; // { oop, selector, isMeta } — the Meta tab's selector rows
-  var headerCtxTarget = null; // { text, what } — what the header menu's Copy copies
+  var headerCtxTarget = null; // { text, what } for Copy, plus the column's { oop, label }
 
   // ── Small helpers ─────────────────────────
 
@@ -1518,6 +1518,10 @@
     var one = rows.length === 1;
     showCtxItem('inspect', one);
     showCtxItem('dive', one);
+    showCtxItem('references', one);
+    showCtxItem('rootPath', one);
+    var scanSep = ctxMenu.querySelector('[data-scan-sep]');
+    if (scanSep) scanSep.style.display = one ? '' : 'none';
     showCtxItem('inspectKey', one && !!target.keyOop);
     showCtxItem('diveKey', one && !!target.keyOop);
     showCtxItem('edit', one && target.editable);
@@ -1631,11 +1635,11 @@
   }
 
   /**
-   * The column header and the Meta tab's header get a Copy-only menu. They are
-   * read-only labels, so the host's own menu offered Cut and Paste that did
+   * The column header and the Meta tab's header get a menu of their own. They
+   * are read-only labels, so the host's own menu offered Cut and Paste that did
    * nothing there. Copy takes the piece right-clicked -- the class name, the
    * label, the oop, one info-bar fact -- and falls back to the class name for
-   * the space between them.
+   * the space between them; the scans act on the column's object.
    */
   function showHeaderCtxMenu(x, y, target) {
     headerCtxTarget = target;
@@ -1655,7 +1659,11 @@
   function runHeaderCtxAction(action) {
     var t = headerCtxTarget;
     hideHeaderCtxMenu();
-    if (t && action === 'copy') post({ command: 'copyText', text: t.text, what: t.what });
+    if (!t) return;
+    if (action === 'copy') post({ command: 'copyText', text: t.text, what: t.what });
+    if (action === 'references' || action === 'rootPath') {
+      post({ command: 'referenceScan', scan: action, oop: String(t.oop), label: t.label });
+    }
   }
 
   /** What Copy takes from a right-click at `el` in `col`'s header rows, or null
@@ -1741,6 +1749,8 @@
       copyEach(t.selection, 'oop', 'OOP', 'OOPs');
     } else if (action === 'browse') {
       post({ command: 'browseClass', oop: t.oop });
+    } else if (action === 'references' || action === 'rootPath') {
+      post({ command: 'referenceScan', scan: action, oop: String(t.oop), label: t.value });
     }
   }
 
@@ -1962,6 +1972,9 @@
         Columns.focus(col);
         hideCtxMenu();
         hideMethodCtxMenu();
+        // Show References and Show Path to Root act on the column's own object.
+        header.oop = col.oop;
+        header.label = col.el.root.querySelector('.header .obj-label').textContent;
         showHeaderCtxMenu(ev.clientX, ev.clientY, header);
         return;
       }

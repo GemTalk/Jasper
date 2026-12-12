@@ -1,11 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
-vi.mock('../browserQueries', () => ({
-  executeFetchString: vi.fn(() => ''),
-  getMethodSource: vi.fn(() => ''),
-  BrowserQueryError: class BrowserQueryError extends Error {},
-}));
+vi.mock('../browserQueries', () => {
+  const executeFetchString = vi.fn((_session: unknown, _code: string) => '');
+  return {
+    executeFetchString,
+    queuedNbQueryExecutorUsing: vi.fn(
+      (session: unknown) => (code: string) => Promise.resolve(executeFetchString(session, code)),
+    ),
+    getMethodSource: vi.fn(() => ''),
+    BrowserQueryError: class BrowserQueryError extends Error {},
+  };
+});
 
 import { z } from 'zod';
 import * as queries from '../browserQueries';
@@ -294,7 +300,7 @@ describe("the assistant's tools that show answers in Jasper", () => {
     );
   });
 
-  it('show no path to a root, and say why, when the session is dirty, the object is a root or garbage, or the stone cannot scan', async () => {
+  it('show no path to a root, and say why, when the session is dirty, the object is garbage, or the stone cannot scan', async () => {
     const run = async (scan: string) => {
       stoneAnswers([
         [/answer asOop printString/, '123'],
@@ -305,15 +311,26 @@ describe("the assistant's tools that show answers in Jasper", () => {
     };
 
     const dirty = await run('needsCommit');
-    const root = await run('isRoot');
     const garbage = await run('unreachable');
     const refused = await run('unavailable\nno repository');
 
     expect(ui.showRootPath).not.toHaveBeenCalled();
     expect(dirty).toContain('commit or abort first');
-    expect(root).toContain('itself one of the roots');
     expect(garbage).toContain('garbage');
     expect(refused).toContain('no repository');
+  });
+
+  it('show a root as a path of the one object, and tell the model it is a root', async () => {
+    stoneAnswers([
+      [/answer asOop printString/, '7'],
+      [/GsSingleRefPathFinder/, 'ok\t\n7\tUserProfile\t-\tanUserProfile\nend\t1\n'],
+    ]);
+
+    const reply = await tools.get('show_path_to_root_in_jasper')!({ title: 'Why', code: 'x' });
+
+    const [, found] = vi.mocked(ui.showRootPath).mock.calls[0];
+    expect(found.steps.map((s) => s.className)).toEqual(['UserProfile']);
+    expect(reply.content[0].text).toContain('itself one of the roots');
   });
 
   it('show the path to a root, and tell the model each step', async () => {
@@ -336,7 +353,7 @@ describe("the assistant's tools that show answers in Jasper", () => {
       ],
     ]);
     expect(reply.content[0].text).toBe(
-      'path shown.\n1. Set: a Set, holding the next as an element\n2. Order: an Order',
+      'path shown.\n1. Set: a Set, holding Order as an element\n2. Order: an Order',
     );
   });
 

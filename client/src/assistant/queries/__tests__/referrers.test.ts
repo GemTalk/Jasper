@@ -89,7 +89,7 @@ describe('what the assistant is told points at the object', () => {
 });
 
 describe('the chain from a root to an object', () => {
-  it('reads each step with its class, the slot holding the next, and its printString', () => {
+  it('reads each step with its class, the slot holding the next, and its printString', async () => {
     const raw = [
       'ok\t',
       '10\tSymbolDictionary\t[7]\taSymbolDictionary',
@@ -99,7 +99,7 @@ describe('the chain from a root to an object', () => {
       '',
     ].join('\n');
 
-    expect(pathToRoot(() => raw, 30n)).toEqual({
+    expect(await pathToRoot(async () => raw, 30n)).toEqual({
       kind: 'ok',
       steps: [
         { oop: '10', className: 'SymbolDictionary', via: '[7]', printString: 'aSymbolDictionary' },
@@ -109,23 +109,31 @@ describe('the chain from a root to an object', () => {
     });
   });
 
-  it('says when the object is a root, when nothing reaches it, and when the session is dirty', () => {
-    expect(pathToRoot(() => 'isRoot', 1n)).toEqual({ kind: 'isRoot' });
-    expect(pathToRoot(() => 'unreachable', 1n)).toEqual({ kind: 'unreachable' });
-    expect(pathToRoot(() => 'needsCommit', 1n)).toEqual({ kind: 'needsCommit' });
+  it('answers a root as a path of the one object, since nothing needs to hold it', async () => {
+    const raw = ['ok\t', '7\tUserProfile\t-\tanUserProfile', 'end\t1', ''].join('\n');
+
+    expect(await pathToRoot(async () => raw, 7n)).toEqual({
+      kind: 'ok',
+      steps: [{ oop: '7', className: 'UserProfile', via: '', printString: 'anUserProfile' }],
+    });
+  });
+
+  it('says when nothing reaches the object, and when the session is dirty', async () => {
+    expect(await pathToRoot(async () => 'unreachable', 1n)).toEqual({ kind: 'unreachable' });
+    expect(await pathToRoot(async () => 'needsCommit', 1n)).toEqual({ kind: 'needsCommit' });
   });
 });
 
 describe("a class's objects that point at an object", () => {
-  it('reads the total and each object, and refuses a reply cut short', () => {
+  it('reads the total and each object, and refuses a reply cut short', async () => {
     const rows = ['ok\t250', '40\tOrder\tcustomer\tan Order'];
 
-    expect(referrerObjects(() => [...rows, 'end\t1', ''].join('\n'), 1n, 2n)).toEqual({
+    expect(await referrerObjects(async () => [...rows, 'end\t1', ''].join('\n'), 1n, 2n)).toEqual({
       kind: 'ok',
       total: 250,
       objects: [{ oop: '40', className: 'Order', via: 'customer', printString: 'an Order' }],
     });
-    expect(referrerObjects(() => rows.join('\n'), 1n, 2n).kind).toBe('unavailable');
+    expect((await referrerObjects(async () => rows.join('\n'), 1n, 2n)).kind).toBe('unavailable');
   });
 });
 
@@ -140,7 +148,7 @@ describe('where a step of a path holds the next', () => {
     ]);
   });
 
-  it('tells the assistant each step, root first, and where it holds the next', () => {
+  it('tells the assistant each step, root first, and the class it holds and where', () => {
     const row = (className: string, via: string) => ({
       oop: '1',
       className,
@@ -149,7 +157,7 @@ describe('where a step of a path holds the next', () => {
     });
 
     expect(rootPathReply([row('Set', '(element)'), row('Order', '')])).toBe(
-      '1. Set: a Set, holding the next as an element\n2. Order: a Order',
+      '1. Set: a Set, holding Order as an element\n2. Order: a Order',
     );
   });
 });

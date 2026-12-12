@@ -6,6 +6,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { ActiveSession } from './sessionManager';
 import * as queries from './browserQueries';
+import { scanExecutor } from './assistant/queries/scanExecutor';
 import { autoCommitAfterWrite, autoCommitTransactionSettled } from './autoCommit/autoCommitRunner';
 import { isAutoCommitArmed } from './autoCommit/autoCommitState';
 import * as sunit from './sunitQueries';
@@ -1617,7 +1618,7 @@ export function registerMcpTools(
           const execute = (code: string) => executeString(session, code);
           const oop = objectFromCode(execute, args.code);
           const header = fetchObjectHeader(execute, oop);
-          const result = referrers(execute, oop);
+          const result = await referrers(scanExecutor(session), oop);
           if (result.kind === 'needsCommit') {
             return (
               'Nothing was shown: the session has uncommitted changes, and GemStone scans for ' +
@@ -1673,7 +1674,10 @@ export function registerMcpTools(
           const session = getSession();
           if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
           const execute = (code: string) => executeString(session, code);
-          const result = pathToRoot(execute, objectFromCode(execute, args.code));
+          const result = await pathToRoot(
+            scanExecutor(session),
+            objectFromCode(execute, args.code),
+          );
           switch (result.kind) {
             case 'needsCommit':
               return (
@@ -1683,15 +1687,17 @@ export function registerMcpTools(
               );
             case 'unavailable':
               return `Nothing was shown: GemStone could not find a path to it: ${result.reason}`;
-            case 'isRoot':
-              return 'Nothing was shown: the object is itself one of the roots everything else is reached from.';
             case 'unreachable':
               return (
                 'Nothing was shown: no root reaches the object, so it is garbage and will be ' +
                 'collected (or it is new and not yet committed).'
               );
           }
-          const reply = rootPathReply(result.steps);
+          const reply =
+            result.steps.length === 1
+              ? 'The object is itself one of the roots everything else is reached from, so ' +
+                'nothing needs to hold it.'
+              : rootPathReply(result.steps);
           const shown = await ui.showRootPath(args.title, {
             sessionId: session.id,
             steps: result.steps,

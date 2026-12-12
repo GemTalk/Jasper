@@ -6,7 +6,7 @@
  * GemStone runs the scan only on a session with no uncommitted work: it aborts the session, so
  * it refuses rather than discard anything. The check comes first, and says so.
  */
-import type { QueryExecutor } from '../../queries/types';
+import type { NbQueryExecutor } from '../../queries/types';
 import { INSPECTED_HOLD } from './objectFromCode';
 
 /** One class of referrer, and how many of its instances point at the object. */
@@ -127,8 +127,8 @@ export function parseReferrers(raw: string): ReferrersResult {
   return { kind: 'ok', groups, scanMillis: Number(millis) || 0 };
 }
 
-export function referrers(execute: QueryExecutor, oop: bigint): ReferrersResult {
-  return parseReferrers(execute(referrersCode(oop)));
+export async function referrers(execute: NbQueryExecutor, oop: bigint): Promise<ReferrersResult> {
+  return parseReferrers(await execute(referrersCode(oop)));
 }
 
 /** What the assistant is told points at the object, so it can answer from the graph the user sees. */
@@ -154,12 +154,12 @@ export type ReferrerCollectionResult =
 /** Gather the objects of the class at `classOop` that point at the object at `targetOop` into an
  *  Array, held for the session, for an inspector to open. A fresh scan: the graph keeps only
  *  counts. The class is named by OOP, since versions of a class share its name. */
-export function referrerCollection(
-  execute: QueryExecutor,
+export async function referrerCollection(
+  execute: NbQueryExecutor,
   targetOop: bigint,
   classOop: bigint,
-): ReferrerCollectionResult {
-  const raw = execute(`| obj cls pairs bm coll |
+): Promise<ReferrerCollectionResult> {
+  const raw = await execute(`| obj cls pairs bm coll |
 System needsCommit ifTrue: [^ 'needsCommit'].
 obj := [Object objectForOop: ${targetOop}]
   ${RESCUE_UNAVAILABLE}.
@@ -275,13 +275,13 @@ export type ReferrerObjectsResult =
 /** The objects of the class at `classOop` that point at the object at `targetOop`, the first
  *  `limit` of them, each with where it holds the target. Each is held for the session, so it can
  *  be inspected later. `total` counts them all. */
-export function referrerObjects(
-  execute: QueryExecutor,
+export async function referrerObjects(
+  execute: NbQueryExecutor,
   targetOop: bigint,
   classOop: bigint,
   limit = REFERRER_PAGE_SIZE,
-): ReferrerObjectsResult {
-  const raw = execute(`| obj cls pairs bm out ws via row held total |
+): Promise<ReferrerObjectsResult> {
+  const raw = await execute(`| obj cls pairs bm out ws via row held total |
 System needsCommit ifTrue: [^ 'needsCommit'].
 obj := [Object objectForOop: ${targetOop}]
   ${RESCUE_UNAVAILABLE}.
@@ -307,9 +307,8 @@ ws contents`);
 }
 
 export type PathToRootResult =
+  /** A root itself is a path of one step: nothing needs to hold it. */
   | { kind: 'ok'; steps: ReferenceRow[] }
-  /** The object is itself one of the roots everything is reached from. */
-  | { kind: 'isRoot' }
   /** Nothing reaches it: it will be collected. */
   | { kind: 'unreachable' }
   | { kind: 'needsCommit' }
@@ -322,19 +321,23 @@ export type PathToRootResult =
  * every path; it stops at the first class on the way, since classes are kept alive anyway. Each
  * step is held for the session, so it can be inspected later.
  */
-export function pathToRoot(execute: QueryExecutor, oop: bigint): PathToRootResult {
-  const raw = execute(`| obj result steps ws via row held |
+export async function pathToRoot(execute: NbQueryExecutor, oop: bigint): Promise<PathToRootResult> {
+  const raw = await execute(`| obj result isRoot steps ws via row held |
 System needsCommit ifTrue: [^ 'needsCommit'].
 obj := [Object objectForOop: ${oop}]
   ${RESCUE_UNAVAILABLE}.
+isRoot := false.
 result := [(GsSingleRefPathFinder newForSearchObjects: { obj }) runScan buildResultObjects first]
   on: Error do: [:ex |
     ((ex messageText ifNil: ['']) includesString: 'limit set')
-      ifTrue: [^ 'isRoot']
+      ifTrue: [isRoot := true. ex return: nil]
       ifFalse: [^ 'unavailable
 ', (ex messageText ifNil: ['GemStone error ', ex number printString])]].
-result isDead ifTrue: [^ 'unreachable'].
-steps := Array withAll: result.
+isRoot
+  ifTrue: [steps := { obj }]
+  ifFalse: [
+    result isDead ifTrue: [^ 'unreachable'].
+    steps := Array withAll: result].
 held := ${HELD}.
 ws := WriteStream on: String new.
 via := ${VIA_BLOCK}.
@@ -346,7 +349,6 @@ ws nextPutAll: 'ok'; tab; lf.
 ws nextPutAll: '${REPLY_END}'; tab; nextPutAll: steps size printString; lf.
 ws contents`);
   const status = raw.trim();
-  if (status === 'isRoot') return { kind: 'isRoot' };
   if (status === 'unreachable') return { kind: 'unreachable' };
   const reply = parseRowsReply(raw);
   if (reply.kind !== 'ok') return reply;
@@ -360,13 +362,20 @@ export function slotPhrase(via: string): string {
   return via.startsWith('[') ? `at ${via}` : `in ${via}`;
 }
 
-/** What the assistant is told of a path to a root: each step, root first, and where it holds the
- *  next. */
+/** What step `i` of a path holds, and where: "Association in value"; empty for the last step. */
+export function holdsPhrase(steps: readonly ReferenceRow[], i: number): string {
+  const next = steps[i + 1];
+  if (!next) return '';
+  const slot = slotPhrase(steps[i].via);
+  return slot ? `${next.className} ${slot}` : next.className;
+}
+
+/** What the assistant is told of a path to a root: each step, root first, with what it holds. */
 export function rootPathReply(steps: readonly ReferenceRow[]): string {
   return steps
     .map((s, i) => {
-      const slot = i < steps.length - 1 ? slotPhrase(s.via) : '';
-      return `${i + 1}. ${s.className}: ${s.printString}${slot ? `, holding the next ${slot}` : ''}`;
+      const holds = holdsPhrase(steps, i);
+      return `${i + 1}. ${s.className}: ${s.printString}${holds ? `, holding ${holds}` : ''}`;
     })
     .join('\n');
 }
