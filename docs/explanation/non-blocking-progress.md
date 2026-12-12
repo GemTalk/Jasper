@@ -31,7 +31,7 @@ work on `main`.
 | The **Globals** tab: Show Globals on a dictionary, and its re-read after an abort                                                                                                                                                        | E        | #1016 |
 | An Inspector's **Edit Value**, revert, **Add…** and **Remove…** (a run still refuses them)                                                                                                                                               | B (part) | #1023 |
 | An Inspector's header, read again after an abort (its tab's rows still block)                                                                                                                                                            | E        | #1023 |
-| The repository scans behind **Show References** and **Show Path to Root** (the Inspectors' menus and the Jasper Assistant), and opening a class's referrers from the reference graph. Queued like E, though each scan aborts the session | E        | #1033 |
+| The repository scans behind **Show References** and **Show Path to Root** (the Inspectors' menus and the Jasper Assistant), and opening a class's referrers from the reference graph. Queued like E, though each scan aborts the session | E        | #1077 |
 
 ## Still blocking, though it looks done
 
