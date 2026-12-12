@@ -5,11 +5,27 @@ vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 // `StepPointModel.fetch` asks for all three in one query now. The bundle mock
 // delegates to the three separate mocks so every test keeps setting up its
 // method the same way, one fact at a time.
+// Whether a query is running inside `quietly`, so a test can see which callers
+// ask without the busy notice.
+const quiet = vi.hoisted(() => ({ now: false, seen: [] as boolean[] }));
+
 vi.mock('../../browserQueries', () => {
-  const getMethodSource = vi.fn(() => '');
+  const getMethodSource = vi.fn(() => {
+    quiet.seen.push(quiet.now);
+    return '';
+  });
   const getSourceOffsets = vi.fn((): number[] => []);
   const getStepPointSelectorRanges = vi.fn((): unknown[] => []);
   return {
+    quietly: <T>(query: () => T): T => {
+      const was = quiet.now;
+      quiet.now = true;
+      try {
+        return query();
+      } finally {
+        quiet.now = was;
+      }
+    },
     getMethodSource,
     getSourceOffsets,
     getStepPointSelectorRanges,
@@ -202,7 +218,11 @@ describe('StepPointModel', () => {
   }
 
   beforeEach(() => {
-    mockGetMethodSource.mockReset().mockReturnValue('at: index\n^self basicAt: index');
+    quiet.seen = [];
+    mockGetMethodSource.mockReset().mockImplementation(() => {
+      quiet.seen.push(quiet.now);
+      return 'at: index\n^self basicAt: index';
+    });
     mockGetSourceOffsets.mockReset().mockReturnValue([11]);
     mockGetRanges.mockReset().mockReturnValue([]);
   });
@@ -257,6 +277,18 @@ describe('StepPointModel', () => {
     });
     const model = new StepPointModel(makeSessionManager());
     expect(model.get(makeDocument())).toBeNull();
+  });
+
+  describe('while a run holds the session', () => {
+    it('asks quietly for the hover and inlay hints, which VS Code calls by itself', () => {
+      new StepPointModel(makeSessionManager()).get(makeDocument());
+      expect(quiet.seen).toEqual([true]);
+    });
+
+    it('asks out loud for a command the developer chose, so the busy notice shows', () => {
+      new StepPointModel(makeSessionManager()).explain(makeDocument());
+      expect(quiet.seen).toEqual([false]);
+    });
   });
 
   describe('explain', () => {

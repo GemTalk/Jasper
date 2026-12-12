@@ -2,7 +2,20 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 
+// Whether a query is running inside `quietly`, so a test can see that the search asks without
+// the busy notice.
+const quiet = vi.hoisted(() => ({ now: false }));
+
 vi.mock('../browserQueries', () => ({
+  quietly: <T>(query: () => T): T => {
+    const was = quiet.now;
+    quiet.now = true;
+    try {
+      return query();
+    } finally {
+      quiet.now = was;
+    }
+  },
   getAllClassNames: vi.fn(() => [
     { dictIndex: 1, dictName: 'Globals', className: 'Array' },
     { dictIndex: 1, dictName: 'Globals', className: 'String' },
@@ -98,6 +111,20 @@ describe('GemStoneWorkspaceSymbolProvider', () => {
       provider.invalidateCache();
       provider.provideWorkspaceSymbols('Array');
       expect(mockGetAllClassNames).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('while a run holds the session', () => {
+    it('asks quietly, so typing a search raises no busy notice', () => {
+      let askedQuietly: boolean | undefined;
+      mockGetAllClassNames.mockImplementationOnce(() => {
+        askedQuietly = quiet.now;
+        throw new Error('session busy');
+      });
+      const provider = new GemStoneWorkspaceSymbolProvider(makeSessionManager(true));
+
+      expect(provider.provideWorkspaceSymbols('Array')).toEqual([]);
+      expect(askedQuietly).toBe(true);
     });
   });
 

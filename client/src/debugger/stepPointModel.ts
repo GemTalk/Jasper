@@ -59,12 +59,13 @@ export class StepPointModel {
    * Step points for `document`, or null when they can't be trusted or fetched.
    *
    * For the quiet consumers — the hover and the inlay hints — which have nothing
-   * useful to say about a document that has no step points and must not nag. A
+   * useful to say about a document that has no step points and must not nag, so
+   * a run holding the session doesn't raise the busy notice either. A
    * command the developer invoked deliberately should use `explain` instead, so
    * "nothing happened" can be told apart from "nothing was supposed to happen".
    */
   get(document: vscode.TextDocument): StepPointInfo | null {
-    const result = this.explain(document);
+    const result = queries.quietly(() => this.explain(document));
     return 'info' in result ? result.info : null;
   }
 

@@ -3536,9 +3536,11 @@ export class ExplorerController {
   /**
    * Runs `read` once every read queued before it has settled. Each query
    * already waits its turn on the session, so this isn't what keeps rows from
-   * refusing each other. It keeps the Explorer's reads in the order they were
-   * asked for, and lets a row read decide whether it is still wanted when its
-   * turn comes rather than when it was asked for.
+   * refusing each other. The session orders single queries; this orders whole
+   * reads, which may be several queries (a dictionary click runs four), so no
+   * other read lands between them, and `readAgain` reads for the selection the
+   * click queued before it leaves. It also lets a row read decide whether it is
+   * still wanted when its turn comes rather than when it was asked for.
    */
   private async inReadOrder<T>(read: () => Promise<T>): Promise<T> {
     const previous = this.readsTail;
