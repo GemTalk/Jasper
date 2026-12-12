@@ -100,20 +100,27 @@ export function settingTitle(key: string): string {
 /** Markdown reduced to the words a reader sees: code spans, emphasis, links (including VS Code's
  *  `#setting.key#` links) and line breaks collapse to plain text. */
 export function plainText(markdown: string): string {
-  return (
-    markdown
-      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-      .replace(/`#([^`#]+)#`/g, '$1')
-      .replace(/#([A-Za-z][\w.]*\.[\w.]+)#/g, '$1')
-      .replace(/`([^`]*)`/g, '$1')
-      .replace(/\*\*(.*?)\*\*/g, '$1')
-      .replace(/\*(\S.*?)\*/g, '$1')
-      // Underscore emphasis only at word edges, as in markdown, so `claude_desktop_config` survives.
-      .replace(/(^|\W)__(\S.*?)__(?!\w)/g, '$1$2')
-      .replace(/(^|\W)_(\S.*?)_(?!\w)/g, '$1$2')
-      .replace(/\s+/g, ' ')
-      .trim()
-  );
+  const linked = markdown
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/`#([^`#]+)#`/g, '$1')
+    .replace(/#([A-Za-z][\w.]*\.[\w.]+)#/g, '$1');
+  // Emphasis is removed only outside code, so a `*` or `_` inside a code span stays.
+  return linked
+    .split(/`([^`]*)`/)
+    .map((part, i) =>
+      i % 2
+        ? part
+        : part
+            .replace(/\*\*(.*?)\*\*/g, '$1')
+            .replace(/\*(\S.*?)\*/g, '$1')
+            // Underscore emphasis only at word edges, as in markdown, so claude_desktop_config
+            // survives outside code too.
+            .replace(/(^|\W)__(\S.*?)__(?!\w)/g, '$1$2')
+            .replace(/(^|\W)_(\S.*?)_(?!\w)/g, '$1$2'),
+    )
+    .join('')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 /** Flatten a manifest's `contributes.configuration` (one section or a list) into setting entries,

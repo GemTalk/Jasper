@@ -72,6 +72,7 @@ export type SymbolAreaId =
   | 'refactoring'
   | 'search'
   | 'configuration'
+  | 'objects'
   | 'assistant'
   | 'common';
 
@@ -900,6 +901,44 @@ export const SYMBOLS = {
     glyph: '◀',
     meaning: 'The class you started from.',
   },
+
+  // ── Objects ──
+  // Autocomplete gets these from each suggestion's kind, which VS Code draws
+  // (gemstoneCompletionProvider.ts); its dictionary kind is drawn as the same `{}`.
+  objectClass: {
+    where: 'in the Explorer, GemStone Search and autocomplete',
+    icon: 'symbol-class',
+    color: 'symbolIcon.classForeground',
+    meaning: 'A class.',
+  },
+  objectDictionary: {
+    where: 'in the Explorer, GemStone Search and autocomplete',
+    icon: 'symbol-namespace',
+    meaning: 'A symbol dictionary, such as `UserGlobals`.',
+  },
+  objectGlobal: {
+    where: 'in GemStone Search and autocomplete',
+    icon: 'symbol-variable',
+    color: 'symbolIcon.variableForeground',
+    meaning: 'A global that is not a class, such as `Transcript`.',
+  },
+  objectMethod: {
+    where: 'in the Explorer, GemStone Search and autocomplete',
+    icon: 'symbol-method',
+    color: 'symbolIcon.methodForeground',
+    meaning: 'A method.',
+  },
+  objectInstVar: {
+    where: 'in the Explorer and autocomplete',
+    icon: 'symbol-field',
+    color: 'symbolIcon.fieldForeground',
+    meaning: 'An instance variable.',
+  },
+  objectClassVar: {
+    where: 'in the Explorer',
+    icon: 'symbol-constant',
+    meaning: 'A class variable.',
+  },
 } as const satisfies Record<string, SymbolEntry>;
 
 export type SymbolName = keyof typeof SYMBOLS;
@@ -1005,6 +1044,14 @@ export const SYMBOL_AREAS: readonly SymbolArea[] = [
     'enterKey',
   ]),
   area('configuration', 'Configuration', ['emptyString']),
+  area('objects', 'Objects', [
+    'objectClass',
+    'objectDictionary',
+    'objectGlobal',
+    'objectMethod',
+    'objectInstVar',
+    'objectClassVar',
+  ]),
   area('assistant', 'Assistant', ['toolRunning', 'toolDone', 'toolFailed', 'assistantResult']),
   area('common', 'In many panels', [
     'collapsed',

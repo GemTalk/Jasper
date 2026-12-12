@@ -9,9 +9,29 @@ vi.mock('fs', async (original) => ({
   existsSync: vi.fn(() => true),
 }));
 
+// Every place the search looks holds a native Claude Code, unless a test says otherwise, and the
+// login shell knows none.
+const disk = vi.hoisted(() => ({
+  isProgram: vi.fn((_file: string) => true),
+  realpath: vi.fn((file: string) => file),
+}));
+vi.mock('../findClaude', async (original) => ({
+  ...(await original<typeof import('../findClaude')>()),
+  realFiles: {
+    isProgram: (file: string) => disk.isProgram(file),
+    listDir: () => [],
+    readText: () => undefined,
+    realpath: (file: string) => disk.realpath(file),
+  },
+  askLoginShell: vi.fn(async () => ({ path: undefined, timedOut: false })),
+}));
+
 import { spawn } from 'child_process';
+import * as path from 'path';
+import { LoginShellAnswer, askLoginShell, installFolders } from '../findClaude';
 
 import * as vscode from 'vscode';
+import { __configUpdates, __resetConfig } from '../../__mocks__/vscode';
 import {
   APPROVAL_WAIT_MS,
   AssistantPanel,
@@ -20,6 +40,13 @@ import {
 } from '../assistantPanel';
 import { AnswerData, AnswerStore } from '../answerFormats';
 import { HeldDisplay } from '../heldDisplay';
+
+beforeEach(() => {
+  __resetConfig();
+  disk.isProgram.mockImplementation(() => true);
+  disk.realpath.mockImplementation((file) => file);
+  vi.mocked(askLoginShell).mockResolvedValue({ path: undefined, timedOut: false });
+});
 
 const methods: AnswerData = {
   kind: 'methods',
@@ -335,21 +362,63 @@ describe('the Claude Code process behind the chat', () => {
     ]);
   });
 
-  it('says once that Claude Code is missing, and survives the question it could not take', async () => {
+  it('says how to fix it once when Claude Code vanishes, and survives the question it could not take', async () => {
     await opened.send({ command: 'send', text: 'a question' });
     const { child } = processes[0];
+    disk.isProgram.mockReturnValue(false);
 
     child.emit('error', Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT' }));
     child.stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
     child.emit('close', -2, null);
 
-    const errors = opened.posted().filter((m) => m.command === 'error');
-    expect(errors).toEqual([
-      {
-        command: 'error',
-        text: 'Claude Code (`claude`) is not on the PATH VS Code was started with.',
-      },
-    ]);
+    await vi.waitFor(() =>
+      expect(
+        opened
+          .posted()
+          .filter((m) => m.command === 'claudeStatus')
+          .at(-1),
+      ).toMatchObject({ found: null }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const missing = opened.posted().filter((m) => m.command === 'claudeStatus' && m.found === null);
+    expect(missing).toHaveLength(1);
+    expect(opened.posted().filter((m) => m.command === 'error')).toEqual([]);
+  });
+
+  it('says why Claude Code could not start when it is still where it was found', async () => {
+    await opened.send({ command: 'send', text: 'a question' });
+    const first = vi.mocked(spawn).mock.calls[0][0];
+
+    processes[0].child.emit(
+      'error',
+      Object.assign(new Error('spawn /usr/local/bin/node ENOENT'), { code: 'ENOENT' }),
+    );
+
+    await vi.waitFor(() =>
+      expect(opened.posted().filter((m) => m.command === 'error')).toEqual([
+        {
+          command: 'error',
+          text: `Claude Code at ${first} could not start: spawn /usr/local/bin/node ENOENT`,
+        },
+      ]),
+    );
+  });
+
+  it('asks for the question again when Claude Code vanishes but another is found', async () => {
+    await opened.send({ command: 'send', text: 'a question' });
+    const first = vi.mocked(spawn).mock.calls[0][0];
+    disk.isProgram.mockImplementation((file) => file !== first);
+
+    processes[0].child.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }));
+
+    await vi.waitFor(() =>
+      expect(opened.posted().filter((m) => m.command === 'error')).toEqual([
+        {
+          command: 'error',
+          text: `Claude Code is no longer at ${first}. Send the question again.`,
+        },
+      ]),
+    );
   });
 });
 
@@ -473,5 +542,276 @@ describe('starting Claude Code for the chat', () => {
     expect(config.mcpServers.jasper.command).toBe(process.execPath);
     expect(config.mcpServers.jasper.env).toEqual({ ELECTRON_RUN_AS_NODE: '1' });
     opened.panel.dispose();
+  });
+});
+
+describe('finding Claude Code for the chat', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(spawn).mockImplementation(
+      () => fakeClaude().child as unknown as ReturnType<typeof spawn>,
+    );
+  });
+
+  let opened: ReturnType<typeof open> | undefined;
+
+  afterEach(() => {
+    opened?.panel.dispose();
+    opened = undefined;
+  });
+
+  const statuses = () => opened!.posted().filter((m) => m.command === 'claudeStatus');
+
+  it('says how to fix it as soon as the chat opens, before anything is asked', async () => {
+    disk.isProgram.mockReturnValue(false);
+    opened = open();
+
+    await opened.send({ command: 'ready' });
+
+    await vi.waitFor(() =>
+      expect(statuses()).toEqual([
+        {
+          command: 'claudeStatus',
+          found: null,
+          setting: '',
+          folders: installFolders(process.platform),
+          askedShell: process.platform !== 'win32',
+          shellTimeoutSeconds: null,
+        },
+      ]),
+    );
+  });
+
+  it('starts nothing for a question when there is no Claude Code', async () => {
+    disk.isProgram.mockReturnValue(false);
+    opened = open();
+
+    await opened.send({ command: 'send', text: 'a question' });
+
+    await vi.waitFor(() => expect(statuses().at(-1)).toMatchObject({ found: null }));
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('runs the Claude Code it found by its full path', async () => {
+    const firstOnPath = path.join(
+      (process.env.PATH ?? '').split(path.delimiter)[0],
+      process.platform === 'win32' ? 'claude.exe' : 'claude',
+    );
+    opened = open();
+
+    await opened.send({ command: 'send', text: 'a question' });
+
+    expect(vi.mocked(spawn).mock.calls[0][0]).toBe(firstOnPath);
+  });
+
+  it('writes which Claude Code it runs into the conversation, once', async () => {
+    opened = open();
+    await opened.send({ command: 'newConversation' });
+
+    await opened.send({ command: 'send', text: 'a question' });
+    await opened.send({ command: 'stop' });
+    await opened.send({ command: 'send', text: 'another' });
+
+    const used = opened.posted().filter((m) => m.command === 'claudeUsed');
+    expect(used).toHaveLength(1);
+    expect(used[0].text).toMatch(/^Using Claude Code at .* \(from the PATH\)\.$/);
+    expect(AssistantPanel.logMarkdown()).toContain(`*${used[0].text as string}*`);
+    await opened.send({ command: 'newConversation' });
+  });
+
+  it('saves the program the user chooses in the setting, for every workspace', async () => {
+    const chosen = vscode.Uri.file('/opt/x/claude').fsPath;
+    vi.mocked(vscode.window.showOpenDialog).mockResolvedValue([vscode.Uri.file('/opt/x/claude')]);
+    opened = open();
+
+    await opened.send({ command: 'claudeAction', action: 'choose' });
+
+    await vi.waitFor(() => expect(statuses().at(-1)?.setting).toBe(chosen));
+    expect(__configUpdates).toEqual([
+      {
+        section: 'jasper.assistant',
+        key: 'claudePath',
+        value: chosen,
+        target: vscode.ConfigurationTarget.Global,
+      },
+    ]);
+    expect(statuses().at(-1)?.found).toBe(
+      `Using Claude Code at ${chosen} (from the \`jasper.assistant.claudePath\` setting).`,
+    );
+  });
+
+  it('changes nothing when the user cancels choosing a program', async () => {
+    vi.mocked(vscode.window.showOpenDialog).mockResolvedValue(undefined);
+    opened = open();
+
+    await opened.send({ command: 'claudeAction', action: 'choose' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(__configUpdates).toEqual([]);
+  });
+
+  it("opens Claude Code's install page and the setting", async () => {
+    opened = open();
+
+    await opened.send({ command: 'claudeAction', action: 'install' });
+    await opened.send({ command: 'claudeAction', action: 'openSetting' });
+
+    expect(vi.mocked(vscode.env.openExternal).mock.calls[0][0].toString()).toBe(
+      'https://code.claude.com/docs/en/setup',
+    );
+    expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
+      'workbench.action.openSettings',
+      'jasper.assistant.claudePath',
+    );
+  });
+
+  it('looks again when asked to try again', async () => {
+    disk.isProgram.mockReturnValue(false);
+    opened = open();
+    await opened.send({ command: 'ready' });
+    disk.isProgram.mockReturnValue(true);
+
+    await opened.send({ command: 'claudeAction', action: 'retry' });
+
+    await vi.waitFor(() => expect(statuses().at(-1)?.found).toMatch(/^Using Claude Code at /));
+  });
+
+  it('starts the Claude Code the login shell knows when no other place has one, and sends the question', async (ctx) => {
+    if (process.platform === 'win32') ctx.skip('Windows asks no login shell');
+    disk.isProgram.mockImplementation((file) => file === '/Users/ann/tools/claude');
+    vi.mocked(askLoginShell).mockResolvedValue({
+      path: '/Users/ann/tools/claude',
+      timedOut: false,
+    });
+    const child = fakeClaude().child;
+    vi.mocked(spawn).mockImplementation(() => child as unknown as ReturnType<typeof spawn>);
+    const written: string[] = [];
+    child.stdin.on('data', (chunk: Buffer) => written.push(chunk.toString()));
+    opened = open();
+
+    await opened.send({ command: 'send', text: 'a question' });
+
+    await vi.waitFor(() => expect(written.join('')).toContain('a question'));
+    expect(vi.mocked(spawn).mock.calls[0][0]).toBe('/Users/ann/tools/claude');
+  });
+
+  it('asks the login shell once while the chat is open, and again on Try Again', async (ctx) => {
+    if (process.platform === 'win32') ctx.skip('Windows asks no login shell');
+    disk.isProgram.mockReturnValue(false);
+    opened = open();
+
+    await opened.send({ command: 'ready' });
+    await opened.send({ command: 'newConversation' });
+    await vi.waitFor(() => expect(statuses()).toHaveLength(2));
+    await opened.send({ command: 'claudeAction', action: 'retry' });
+
+    await vi.waitFor(() => expect(statuses()).toHaveLength(3));
+    expect(askLoginShell).toHaveBeenCalledTimes(2);
+  });
+
+  it.for<[string, Record<string, unknown>]>([
+    ['Stop', { command: 'stop' }],
+    ['Clear', { command: 'newConversation' }],
+  ])(
+    'drops a question when %s comes while the login shell is still answering',
+    async ([, interruption], ctx) => {
+      if (process.platform === 'win32') ctx.skip('Windows asks no login shell');
+      disk.isProgram.mockImplementation((file) => file === '/Users/ann/tools/claude');
+      let answer: (shell: LoginShellAnswer) => void = () => {};
+      vi.mocked(askLoginShell).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+      opened = open();
+      await opened.send({ command: 'send', text: 'a question' });
+
+      await opened.send(interruption);
+      answer({ path: '/Users/ann/tools/claude', timedOut: false });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(spawn).not.toHaveBeenCalled();
+    },
+  );
+
+  it('drops a question when the chat closes while the login shell is still answering', async (ctx) => {
+    if (process.platform === 'win32') ctx.skip('Windows asks no login shell');
+    disk.isProgram.mockImplementation((file) => file === '/Users/ann/tools/claude');
+    let answer: (shell: LoginShellAnswer) => void = () => {};
+    vi.mocked(askLoginShell).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const closing = open();
+    await closing.send({ command: 'send', text: 'a question' });
+
+    closing.panel.dispose();
+    answer({ path: '/Users/ann/tools/claude', timedOut: false });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('keeps a running answer when the setting changes, and starts the new choice for the next question', async () => {
+    const children = [fakeClaude().child, fakeClaude().child];
+    vi.mocked(spawn).mockImplementation(
+      () => children.shift() as unknown as ReturnType<typeof spawn>,
+    );
+    opened = open();
+    await opened.send({ command: 'send', text: 'a question' });
+    const statusesBefore = statuses().length;
+    const settingChanged = vi
+      .mocked(vscode.workspace.onDidChangeConfiguration)
+      .mock.calls.at(-1)![0] as (e: { affectsConfiguration: (s: string) => boolean }) => void;
+
+    disk.isProgram.mockReturnValue(false);
+    settingChanged({ affectsConfiguration: (key) => key === 'jasper.assistant.claudePath' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const whileAnswering = statuses().slice(statusesBefore);
+    disk.isProgram.mockReturnValue(true);
+    await opened.send({ command: 'send', text: 'the next question' });
+
+    expect(whileAnswering).toEqual([]);
+    expect(spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it('checks again when the setting changes with no answer running', async () => {
+    opened = open();
+    const settingChanged = vi
+      .mocked(vscode.workspace.onDidChangeConfiguration)
+      .mock.calls.at(-1)![0] as (e: { affectsConfiguration: (s: string) => boolean }) => void;
+
+    settingChanged({ affectsConfiguration: (key) => key === 'jasper.assistant.claudePath' });
+    settingChanged({ affectsConfiguration: () => false });
+
+    await vi.waitFor(() => expect(statuses()).toHaveLength(1));
+  });
+
+  it("starts an npm install's script on VS Code's own Node", async (ctx) => {
+    if (process.platform === 'win32') ctx.skip('Windows npm installs are read from claude.cmd');
+    disk.realpath.mockImplementation((file) =>
+      file.endsWith('claude') ? '/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js' : file,
+    );
+    opened = open();
+
+    await opened.send({ command: 'send', text: 'a question' });
+
+    const [command, args, options] = vi.mocked(spawn).mock.calls[0];
+    expect(command).toBe(process.execPath);
+    expect((args as string[])[0]).toBe('/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js');
+    expect((args as string[])[1]).toBe('-p');
+    expect(options.env?.ELECTRON_RUN_AS_NODE).toBe('1');
+  });
+
+  it("runs a native Claude Code without telling it it's Node", async () => {
+    opened = open();
+
+    await opened.send({ command: 'send', text: 'a question' });
+
+    expect(vi.mocked(spawn).mock.calls[0][2].env?.ELECTRON_RUN_AS_NODE).toBe(
+      process.env.ELECTRON_RUN_AS_NODE,
+    );
+  });
+
+  it('asks no shell while a quicker place has a Claude Code', async () => {
+    opened = open();
+
+    await opened.send({ command: 'ready' });
+
+    await vi.waitFor(() => expect(statuses()).toHaveLength(1));
+    expect(askLoginShell).not.toHaveBeenCalled();
   });
 });

@@ -3,25 +3,42 @@ import { SessionManager, ActiveSession } from './sessionManager';
 import * as queries from './browserQueries';
 import { sessionForDocument } from './selectorProviders';
 import { completionEnabled } from './completionSetting';
+import { logInfo } from './gciLog';
 
 /** How long a class selection settles before its completions are fetched. Clicking
  *  through classes is a navigation gesture, so a prime must not fire once per row
  *  passed through on the way to the one wanted. */
 const PRIME_DEBOUNCE_MS = 250;
 
+/** Most selectors one prefix lookup brings back. A list cut off here can't answer a longer
+ *  prefix, so the next keystroke asks the stone again. */
+export const SELECTOR_PREFIX_LIMIT = 1000;
+
+/** Prefix lookups kept per provider before they are all dropped; a bound, not a tuning knob. */
+const MAX_PREFIX_ENTRIES = 200;
+
+interface PrefixLookup {
+  items: vscode.CompletionItem[];
+  complete: boolean;
+}
+
+const WORD_BEFORE_CURSOR = /[A-Za-z0-9_]*$/;
+const RECEIVER_BEFORE_WORD = /([A-Za-z_][A-Za-z0-9_]*)\s+$/;
+
 export class GemStoneCompletionProvider implements vscode.CompletionItemProvider {
-  private classNameCache = new Map<number, vscode.CompletionItem[]>();
+  private nameCache = new Map<number, { items: vscode.CompletionItem[]; classes: Set<string> }>();
   private selectorCache = new Map<string, vscode.CompletionItem[]>();
+  private prefixCache = new Map<string, PrefixLookup>();
   private instVarCache = new Map<string, vscode.CompletionItem[]>();
   private primeTimer: ReturnType<typeof setTimeout> | undefined;
 
   /**
    * The cache lifecycle lives here rather than at the call sites, because these
-   * three maps are only correct for as long as the image they were read from is.
+   * maps are only correct for as long as the image they were read from is.
    *
    * Session selection and removal clear EVERYTHING rather than the entries for one
-   * session. All three maps are keyed by session id, and a registered session's id
-   * is never reused, so a reconnect cannot serve a class list from the old
+   * session. Every map is keyed by session id, and a registered session's id
+   * is never reused, so a reconnect cannot serve a name list from the old
    * connection. A full clear is also what the workspace symbol provider does on
    * the same signal, and the cost is one refetch on the next request. It doubles
    * as the only bound on how much these maps hold: there is no LRU or TTL, so
@@ -34,34 +51,39 @@ export class GemStoneCompletionProvider implements vscode.CompletionItemProvider
   }
 
   invalidateCache(): void {
-    this.classNameCache.clear();
+    this.nameCache.clear();
     this.selectorCache.clear();
+    this.prefixCache.clear();
     this.instVarCache.clear();
   }
 
   /**
    * Drop one class's selectors and instance variables, for a compile that changed
-   * exactly that class. Kept narrow on purpose: a compile is the commonest way these
-   * go stale, and dropping all three maps over it would throw away the image-wide
-   * class list — much the most expensive of the three to refetch — every time a
-   * method is saved.
+   * exactly that class, and that session's prefix lookups, which a new selector
+   * makes short. Kept narrow on purpose: dropping every map over a compile would
+   * throw away the image-wide name list — much the most expensive to refetch —
+   * every time a method is saved.
    */
   invalidateClass(sessionId: number, className: string): void {
     const key = `${sessionId}:${className}`;
     this.selectorCache.delete(key);
+    this.selectorCache.delete(`${key} class`);
     this.instVarCache.delete(key);
+    for (const k of this.prefixCache.keys()) {
+      if (k.startsWith(`${sessionId}:`)) this.prefixCache.delete(k);
+    }
   }
 
-  /** Drop the image-wide class-name list, for a change that can add or remove a
-   *  class rather than alter one. */
-  invalidateClassNames(): void {
-    this.classNameCache.clear();
+  /** Drop the image-wide list of class, dictionary and global names, for a change
+   *  that can add or remove one: a class definition, a commit or an abort. */
+  invalidateNames(): void {
+    this.nameCache.clear();
   }
 
   /**
    * A method or class definition was just compiled at `uri`, so whatever that URI's
    * class had cached is now a version behind. A class-definition compile can also
-   * introduce a name the class list has never seen, hence the second drop.
+   * introduce a name the name list has never seen, hence the second drop.
    *
    * The session is read off the URI's authority, which is where a `gemstone://` URI
    * carries the session it belongs to, and where the Explorer and GemStone Search
@@ -75,7 +97,7 @@ export class GemStoneCompletionProvider implements vscode.CompletionItemProvider
     const sessionId = parseInt(uri.authority, 10);
     const className = this.extractClassName(uri);
     if (!Number.isNaN(sessionId) && className) this.invalidateClass(sessionId, className);
-    if (definitionChanged) this.invalidateClassNames();
+    if (definitionChanged) this.invalidateNames();
   }
 
   /**
@@ -123,22 +145,67 @@ export class GemStoneCompletionProvider implements vscode.CompletionItemProvider
     this.primeTimer = undefined;
   }
 
-  provideCompletionItems(document: vscode.TextDocument): vscode.CompletionItem[] {
-    if (!completionEnabled()) return [];
+  /**
+   * The case of the word being typed decides what is offered: a capital starts a class,
+   * dictionary or global name, a lowercase letter a method name. A method name after a
+   * class name is one of that class's class-side methods; anywhere else it can be any
+   * method in the image, looked up by the letters typed so far. With nothing typed, the
+   * start of an expression offers names, and a position after a word offers a method
+   * editor's own instance variables and methods.
+   */
+  provideCompletionItems(
+    document: vscode.TextDocument,
+    position: vscode.Position,
+  ): vscode.CompletionList {
+    if (!completionEnabled()) return new vscode.CompletionList([]);
     const session = sessionForDocument(this.sessionManager, document);
-    if (!session) return [];
+    if (!session) return new vscode.CompletionList([]);
 
-    const items: vscode.CompletionItem[] = [];
+    const before = document.lineAt(position.line).text.slice(0, position.character);
+    const word = WORD_BEFORE_CURSOR.exec(before)![0];
+    const receiver = RECEIVER_BEFORE_WORD.exec(before.slice(0, before.length - word.length))?.[1];
+    // VS Code's own filter matches the typed letters scattered through a name, in any case
+    // (`Glo` offers `GsLog`). So only names that start with the word, exactly, are offered,
+    // and the list is always incomplete: VS Code then asks again on every keystroke instead
+    // of filtering this list itself.
+    const startingWithWord = (items: vscode.CompletionItem[]) =>
+      new vscode.CompletionList(
+        items.filter((i) => (i.label as string).startsWith(word)),
+        true,
+      );
 
-    items.push(...this.getClassNameItems(session));
+    if (/^[A-Z]/.test(word)) return startingWithWord(this.getNameItems(session));
 
-    const className = this.extractClassName(document.uri);
-    if (className) {
-      items.push(...this.getInstVarItems(session, className));
-      items.push(...this.getSelectorItems(session, className));
+    if (receiver && this.isClassName(session, receiver)) {
+      return startingWithWord(this.getSelectorItems(session, `${receiver} class`));
     }
 
-    return items;
+    if (/^[0-9]/.test(word)) return new vscode.CompletionList([]);
+
+    // With nothing typed, a word in front means a message goes here, not a name. Only the
+    // method's own class has a short enough list of methods to offer without a prefix.
+    const className = this.extractClassName(document.uri);
+    if (word.length === 0) {
+      if (!receiver) return startingWithWord(this.getNameItems(session));
+      return startingWithWord(className ? this.getOwnItems(session, className) : []);
+    }
+
+    const lookup = this.getPrefixItems(session, word);
+    if (!className) return startingWithWord(lookup.items);
+
+    const own = this.getOwnItems(session, className);
+    const ownLabels = new Set(own.map((i) => i.label as string));
+    return startingWithWord([
+      ...own.map((i) => withSortText(i, '0')),
+      ...lookup.items.filter((i) => !ownLabels.has(i.label as string)),
+    ]);
+  }
+
+  private getOwnItems(session: ActiveSession, className: string): vscode.CompletionItem[] {
+    return [
+      ...this.getInstVarItems(session, className),
+      ...this.getSelectorItems(session, className),
+    ];
   }
 
   private extractClassName(uri: vscode.Uri): string | null {
@@ -149,25 +216,80 @@ export class GemStoneCompletionProvider implements vscode.CompletionItemProvider
     return parts[1];
   }
 
-  private getClassNameItems(session: ActiveSession): vscode.CompletionItem[] {
-    const cached = this.classNameCache.get(session.id);
-    if (cached) return cached;
+  private isClassName(session: ActiveSession, name: string): boolean {
+    this.getNameItems(session);
+    return this.nameCache.get(session.id)?.classes.has(name) ?? false;
+  }
+
+  /** Classes, the symbol-list dictionaries, and every other global, once each: a name in
+   *  several dictionaries shows the first, and a dictionary that holds itself is listed
+   *  as a dictionary. A refused or failed read is not cached. */
+  private getNameItems(session: ActiveSession): vscode.CompletionItem[] {
+    const cached = this.nameCache.get(session.id);
+    if (cached) return cached.items;
 
     try {
-      const entries = queries.quietly(() => queries.getAllClassNames(session));
+      const { classes, dictionaries, globals } = queries.quietly(() => ({
+        classes: queries.getAllClassNames(session),
+        dictionaries: queries.getDictionaryNames(session),
+        globals: queries.getAllGlobalNames(session),
+      }));
       const seen = new Set<string>();
       const items: vscode.CompletionItem[] = [];
-      for (const e of entries) {
-        if (seen.has(e.className)) continue;
-        seen.add(e.className);
-        const item = new vscode.CompletionItem(e.className, vscode.CompletionItemKind.Class);
-        item.detail = e.dictName;
+      const add = (label: string, kind: vscode.CompletionItemKind, detail: string) => {
+        if (seen.has(label)) return;
+        seen.add(label);
+        const item = new vscode.CompletionItem(label, kind);
+        item.detail = detail;
         items.push(item);
-      }
-      this.classNameCache.set(session.id, items);
+      };
+      for (const e of classes) add(e.className, vscode.CompletionItemKind.Class, e.dictName);
+      for (const d of dictionaries) add(d, vscode.CompletionItemKind.Module, 'Symbol dictionary');
+      for (const g of globals) add(g.name, vscode.CompletionItemKind.Variable, g.dictName);
+      this.nameCache.set(session.id, {
+        items,
+        classes: new Set(classes.map((e) => e.className)),
+      });
       return items;
-    } catch {
+    } catch (e) {
+      logLookupFailed(session, 'class, dictionary or global names', e);
       return [];
+    }
+  }
+
+  /**
+   * Method names starting with `prefix`. A complete answer for a shorter prefix already
+   * holds every answer for this one, so it is filtered here instead of asking the stone.
+   */
+  private getPrefixItems(session: ActiveSession, prefix: string): PrefixLookup {
+    for (let n = prefix.length; n > 0; n--) {
+      const hit = this.prefixCache.get(`${session.id}:${prefix.slice(0, n)}`);
+      if (!hit) continue;
+      if (n === prefix.length) return hit;
+      if (hit.complete) {
+        return {
+          items: hit.items.filter((i) => (i.label as string).startsWith(prefix)),
+          complete: true,
+        };
+      }
+    }
+
+    try {
+      const { selectors, total } = queries.quietly(() =>
+        queries.getSelectorsStartingWith(session, prefix, SELECTOR_PREFIX_LIMIT),
+      );
+      const lookup = {
+        items: selectors.map((sel) =>
+          withSortText(new vscode.CompletionItem(sel, vscode.CompletionItemKind.Method), '1'),
+        ),
+        complete: total <= selectors.length,
+      };
+      if (this.prefixCache.size >= MAX_PREFIX_ENTRIES) this.prefixCache.clear();
+      this.prefixCache.set(`${session.id}:${prefix}`, lookup);
+      return lookup;
+    } catch (e) {
+      logLookupFailed(session, `method names starting with "${prefix}"`, e);
+      return { items: [], complete: false };
     }
   }
 
@@ -185,7 +307,8 @@ export class GemStoneCompletionProvider implements vscode.CompletionItemProvider
       });
       this.instVarCache.set(key, items);
       return items;
-    } catch {
+    } catch (e) {
+      logLookupFailed(session, `instance variables of ${className}`, e);
       return [];
     }
   }
@@ -202,8 +325,24 @@ export class GemStoneCompletionProvider implements vscode.CompletionItemProvider
       );
       this.selectorCache.set(key, items);
       return items;
-    } catch {
+    } catch (e) {
+      logLookupFailed(session, `methods of ${className}`, e);
       return [];
     }
   }
+}
+
+/** Autocomplete asks quietly, so a failed lookup shows nothing on screen. This line in the
+ *  GemStone GCI output, beside the query's own error, says what the empty list was for. */
+function logLookupFailed(session: ActiveSession, what: string, e: unknown): void {
+  const why = e instanceof Error ? e.message : String(e);
+  logInfo(`[Session ${session.id}] Autocomplete could not read the ${what}: ${why}`);
+}
+
+/** A copy of `item` grouped ahead of, or behind, items with a later or earlier `group`,
+ *  keeping alphabetical order within it. A copy, so a cached item keeps no group. */
+function withSortText(item: vscode.CompletionItem, group: string): vscode.CompletionItem {
+  return Object.assign(new vscode.CompletionItem(item.label, item.kind), item, {
+    sortText: `${group}${item.label as string}`,
+  });
 }

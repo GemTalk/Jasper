@@ -138,9 +138,9 @@ export async function withGemstoneLanguage(doc: vscode.TextDocument): Promise<vs
 }
 
 /**
- * The documents the GCI-backed Definition, Hover and Completion providers are
- * registered for — editors holding GemStone source that a live session can be
- * asked about.
+ * The documents the GCI-backed Definition and Hover providers are registered for —
+ * editors holding GemStone source that a live session can be asked about. Completion
+ * takes these and notebook cells (`COMPLETION_SELECTORS`).
  *
  * Exported for countSurfaces.test.ts, which pins where the senders/implementors
  * counts must be served.
@@ -152,4 +152,10 @@ export const GCI_PROVIDER_SELECTORS: vscode.DocumentFilter[] = [
   { scheme: 'file', language: SMALLTALK_LANGUAGE },
   { scheme: 'file', language: 'gemstone-topaz' },
   { scheme: 'file', language: 'gemstone-tonel' },
+];
+
+/** `GCI_PROVIDER_SELECTORS`, and the Smalltalk cells of a notebook. */
+export const COMPLETION_SELECTORS: vscode.DocumentFilter[] = [
+  ...GCI_PROVIDER_SELECTORS,
+  { scheme: 'vscode-notebook-cell', language: SMALLTALK_LANGUAGE },
 ];

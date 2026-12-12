@@ -5,6 +5,8 @@ export type LogMessage =
   | { command: 'user'; text: string; about?: string }
   | { command: 'event'; event: unknown }
   | { command: 'error'; text: string }
+  /** Which Claude Code the chat runs, written when that changes. */
+  | { command: 'claudeUsed'; text: string }
   | { command: 'stopped' }
   /** Text in Chat: a list Jasper wrote out itself, not the assistant. */
   | { command: 'shown'; text: string }
@@ -65,6 +67,9 @@ export function conversationMarkdown(log: readonly LogMessage[]): string {
         break;
       case 'stopped':
         out.push('*Stopped.*');
+        break;
+      case 'claudeUsed':
+        out.push(`*${m.text}*`);
         break;
       case 'shown':
         out.push('## Shown by Jasper', m.text);
