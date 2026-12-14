@@ -1208,7 +1208,8 @@ export class BreakpointManager {
   /**
    * The open document for `uri` and its step points. Only an *open* document
    * will do — these entry points are all driven by a click in one, and the
-   * document is what turns a step point offset back into a position.
+   * document is what turns a step point offset back into a position. The click
+   * was deliberate, so a run holding the session still raises the busy notice.
    */
   private contextFor(
     uri: vscode.Uri,
@@ -1216,9 +1217,9 @@ export class BreakpointManager {
     const uriStr = uri.toString();
     const document = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uriStr);
     if (!document) return null;
-    const info = this.stepPoints.get(document);
-    if (!info) return null;
-    return { document, info };
+    const result = this.stepPoints.explain(document);
+    if (!('info' in result)) return null;
+    return { document, info: result.info };
   }
 
   /** Clear every breakpoint in the method the caret is in. */

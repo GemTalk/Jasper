@@ -2,8 +2,9 @@
  * The Literals provider must not let a REAL runner failure (a GCI drop, an aborted
  * transaction) masquerade as "no results". A well-formed literal that reaches the server-side runner
  * and throws is reported through the injected error sink; the "still typing / not a literal" cases
- * stay silent (they never touch the server). In every case the provider returns [] — throwing would
- * abort sibling providers in the All scope, and the sync API has no error row.
+ * stay silent (they never touch the server). The provider then returns [], since the sync API has no
+ * error row. The exception is a refusal the results list reports itself (a run holding the session),
+ * which the provider passes on.
  *
  * Kept in its own file (not providers.test.ts) so this runs clear of parallel edits to
  * providers.test.ts.
@@ -59,5 +60,35 @@ describe('literalsProvider surfaces real runner failures via onError', () => {
 
     expect(() => p.search('#at:put:', cfg(), NEVER_CANCELLED)).not.toThrow();
     expect(p.search('#at:put:', cfg(), NEVER_CANCELLED)).toEqual([]);
+  });
+});
+
+describe('literalsProvider passes on a refusal the results list reports itself', () => {
+  const refused = new Error('session busy');
+  const isRefusal = (e: unknown) => e === refused;
+  const refuse = () => {
+    throw refused;
+  };
+
+  it('throws a refused #symbol search on, without reporting it as a failure', () => {
+    const onError = vi.fn();
+    const p = createLiteralsProvider(1, refuse, vi.fn(), onError, isRefusal);
+
+    expect(() => p.search('#at:put:', cfg(), NEVER_CANCELLED)).toThrow(refused);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('throws a refused string search on too', () => {
+    const p = createLiteralsProvider(1, vi.fn(), refuse, vi.fn(), isRefusal);
+
+    expect(() => p.search("'oops'", cfg(), NEVER_CANCELLED)).toThrow(refused);
+  });
+
+  it('still answers no rows for any other failure', () => {
+    const onError = vi.fn();
+    const p = createLiteralsProvider(1, boom, vi.fn(), onError, isRefusal);
+
+    expect(p.search('#at:put:', cfg(), NEVER_CANCELLED)).toEqual([]);
+    expect(onError).toHaveBeenCalledTimes(1);
   });
 });
