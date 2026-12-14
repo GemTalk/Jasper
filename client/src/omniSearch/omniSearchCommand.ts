@@ -132,7 +132,7 @@ export function lookupSettingDetails(key: string): SettingDetails | undefined {
 
 export function showOmniError(message: string): void {
   // The results list already says the session is busy, and the run's own notice offers Stop.
-  if (message === SESSION_BUSY_MESSAGE) return;
+  if (message.includes(SESSION_BUSY_MESSAGE)) return;
   void vscode.window.showErrorMessage(`GemStone Search: ${message}`);
 }
 

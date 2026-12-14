@@ -2,6 +2,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
+// Whether each step point fetch ran inside `quietly`, so a test can see which
+// actions would raise the busy notice during a run.
+const quiet = vi.hoisted(() => ({ now: false, seen: [] as boolean[] }));
+
 vi.mock('../../browserQueries', () => {
   // The step point model reads source, offsets and selector ranges in ONE round
   // trip. These three stay as the knobs the tests turn, with the bundle built
@@ -11,15 +15,26 @@ vi.mock('../../browserQueries', () => {
   const getSourceOffsets = vi.fn((..._args: unknown[]) => [] as number[]);
   const getStepPointSelectorRanges = vi.fn((..._args: unknown[]) => [] as unknown[]);
   return {
-    quietly: <T>(query: () => T): T => query(),
+    quietly: <T>(query: () => T): T => {
+      const was = quiet.now;
+      quiet.now = true;
+      try {
+        return query();
+      } finally {
+        quiet.now = was;
+      }
+    },
     getMethodSource,
     getSourceOffsets,
     getStepPointSelectorRanges,
-    getStepPointBundle: vi.fn((...args: unknown[]) => ({
-      source: getMethodSource(...args),
-      offsets: getSourceOffsets(...args),
-      selectors: getStepPointSelectorRanges(...args),
-    })),
+    getStepPointBundle: vi.fn((...args: unknown[]) => {
+      quiet.seen.push(quiet.now);
+      return {
+        source: getMethodSource(...args),
+        offsets: getSourceOffsets(...args),
+        selectors: getStepPointSelectorRanges(...args),
+      };
+    }),
     setBreakAtStepPoint: vi.fn(),
     clearBreakAtStepPoint: vi.fn(),
     disableBreakAtStepPoint: vi.fn(),
@@ -2549,6 +2564,52 @@ describe('BreakpointManager', () => {
       expect(vi.mocked(debug.removeBreakpoints)).not.toHaveBeenCalled();
       expect(debug.breakpoints).toHaveLength(2);
     });
+  });
+
+  describe('while a run holds the session', () => {
+    // Step points are fetched afresh after a recompile; a click on a number the
+    // hint or hover drew before it must still raise the busy notice, which offers Stop.
+    const SOURCE = 'foo\n  ^1 + 2';
+
+    function openMethod(): void {
+      const starts = buildLineStarts(SOURCE);
+      workspace.textDocuments = [
+        {
+          uri: Uri.parse(METHOD_URI),
+          isDirty: false,
+          getText: () => SOURCE,
+          positionAt: (o: number) => {
+            const line = o >= starts[2] ? 2 : 1;
+            return new Position(line - 1, o - starts[line]);
+          },
+        },
+      ];
+      mockGetMethodSource.mockReturnValue(SOURCE);
+      mockGetSourceOffsets.mockReturnValue([7, 10]);
+      quiet.seen = [];
+    }
+
+    const uri = () => Uri.parse(METHOD_URI);
+
+    it.each<[string, (m: BreakpointManager) => unknown]>([
+      ['toggles a breakpoint', (m: BreakpointManager) => m.toggleAtStepPoint(uri(), 1)],
+      ['enables a breakpoint', (m: BreakpointManager) => m.setEnabledAtStepPoint(uri(), 1, true)],
+      ['clears a breakpoint', (m: BreakpointManager) => m.clearAtStepPoint(uri(), 1)],
+      [
+        'edits a condition',
+        (m: BreakpointManager) => {
+          vi.mocked(window.showInputBox).mockResolvedValue(undefined);
+          return m.editConditionAtStepPoint(uri(), 1);
+        },
+      ],
+    ])(
+      'a click on a step point that %s asks out loud, so the busy notice shows',
+      async (_, click) => {
+        openMethod();
+        await click(makeManager());
+        expect(quiet.seen).toEqual([false]);
+      },
+    );
   });
 
   describe('removeAll', () => {

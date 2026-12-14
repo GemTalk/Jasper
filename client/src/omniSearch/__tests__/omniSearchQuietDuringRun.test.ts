@@ -134,6 +134,11 @@ describe("GemStone Search's error toast", () => {
     expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
   });
 
+  it('stays away for a busy session even when the message has been wrapped', () => {
+    showOmniError(`Search failed: ${SESSION_BUSY_MESSAGE}`);
+    expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+  });
+
   it('still shows any other failure', () => {
     showOmniError('The stone went away.');
     expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
