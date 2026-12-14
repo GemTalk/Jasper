@@ -390,6 +390,21 @@ export class BasicInspector {
   }
 
   /**
+   * Focus the panel this session already has open on the object at `oop`, if there is one, and
+   * answer whether it took focus. A reference graph asks, so clicking a box again lands on the
+   * Inspector it opened rather than stacking up another.
+   */
+  static revealRoot(session: ActiveSession, oop: bigint): boolean {
+    for (const inspector of BasicInspector.panels.of(session.id)) {
+      if (inspector.rootOop === oop) {
+        inspector.panel.reveal();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * Bring every Inspector on a session in line with a transaction view that was
    * just replaced: an abort, a transaction-mode switch, a begin. An abort puts
    * committed objects back, so the reverts recorded on them no longer describe

@@ -529,6 +529,14 @@ describe('right-clicking a chart', () => {
     ]);
   });
 
+  it('leaves Ask about this out while the Jasper Assistant is off', () => {
+    api.onMessage({ data: { command: 'chart', chart: methods, canAsk: false } });
+
+    rightClick(label('Set'));
+
+    expect([...menu().querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Copy name']);
+  });
+
   it('asks Jasper to copy the name of, or ask about, the bar that was right-clicked', () => {
     rightClick(label('Set'));
     menu().querySelector<HTMLButtonElement>('[data-action="copy"]')!.click();
@@ -1040,7 +1048,7 @@ describe('a call graph in its own tab', () => {
     expect(tip().textContent).toContain('Order points at');
   });
 
-  it('says a box inspects on a click, and offers Open class on a right-click when it stands for a class', () => {
+  it("says a box inspects on a click, and offers Inspect Class and Browse Class on a right-click for a referrer's class", () => {
     mount({
       type: 'callGraph',
       title: 'What points at Config',
@@ -1053,6 +1061,7 @@ describe('a call graph in its own tab', () => {
             entry: { dictIndex: 0, dictName: 'UserGlobals', className: 'Order' },
           },
           inspects: { classOop: '5', targetOop: '77' },
+          inspectsClass: { oop: '5', name: 'Order' },
         },
         {
           name: 'Dictionary: a Dictionary',
@@ -1076,7 +1085,7 @@ describe('a call graph in its own tab', () => {
       .dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
 
     expect(tip().textContent).toContain('Click to inspect');
-    expect(menuFor(0)).toEqual(['Copy name', 'Ask about this', 'Open class']);
+    expect(menuFor(0)).toEqual(['Copy name', 'Ask about this', 'Inspect Class', 'Browse Class']);
     expect(menuFor(1)).toEqual(['Copy name', 'Ask about this']);
   });
 

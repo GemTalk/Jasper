@@ -18,9 +18,12 @@ import { SYMBOLS } from '../symbolGuide/symbolGuide';
 import type { MethodSearchResult } from '../queries/methodSearch';
 import { CodeHighlight, Place, findPlaces } from './highlightPlaces';
 
-/** Which method: highlights from one session's stone stay off another session's editors. */
+/** Which method: highlights from one session's stone stay off another session's editors, and
+ *  those on one class stay off a class of the same name in another dictionary. */
 export interface HighlightedMethod {
   sessionId: number;
+  dictName: string;
+  environmentId: number;
   className: string;
   isMeta: boolean;
   selector: string;
@@ -43,6 +46,8 @@ function sameMethod(uri: vscode.Uri, m: HighlightedMethod): boolean {
     return (
       p.kind === 'method' &&
       p.sessionId === m.sessionId &&
+      p.dictName === m.dictName &&
+      p.environmentId === m.environmentId &&
       p.className === m.className &&
       p.isMeta === m.isMeta &&
       p.selector === m.selector
@@ -53,7 +58,7 @@ function sameMethod(uri: vscode.Uri, m: HighlightedMethod): boolean {
 }
 
 function methodId(m: HighlightedMethod): string {
-  return [m.sessionId, m.className, m.isMeta, m.selector].join('|');
+  return [m.sessionId, m.dictName, m.environmentId, m.className, m.isMeta, m.selector].join('|');
 }
 
 interface Shown {
@@ -116,8 +121,16 @@ export class CodeHighlights
       vscode.window.onDidChangeVisibleTextEditors((eds) => eds.forEach((ed) => this.apply(ed))),
       vscode.window.onDidChangeActiveTextEditor(() => this.updateContext()),
       vscode.workspace.onDidChangeTextDocument((e) => {
-        if (e.contentChanges.length > 0 && e.document.isDirty)
+        if (e.contentChanges.length === 0) return;
+        if (e.document.isDirty) {
           this.clearWhere((s) => sameMethod(e.document.uri, s.method));
+          return;
+        }
+        // Jasper reloaded the method from the stone: its code may have moved, so find it again.
+        const uri = e.document.uri.toString();
+        vscode.window.visibleTextEditors
+          .filter((ed) => ed.document.uri.toString() === uri)
+          .forEach((ed) => this.apply(ed));
       }),
       vscode.window.tabGroups.onDidChangeTabs((e) => {
         if (e.closed.length === 0) return;
@@ -153,7 +166,14 @@ export class CodeHighlights
   ): Promise<void> {
     const { method } = answer;
     this.show(
-      { sessionId, className: method.className, isMeta: method.isMeta, selector: method.selector },
+      {
+        sessionId,
+        dictName: method.dictName,
+        environmentId: method.environmentId,
+        className: method.className,
+        isMeta: method.isMeta,
+        selector: method.selector,
+      },
       answer.title,
       answer.highlights,
     );

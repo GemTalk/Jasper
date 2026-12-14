@@ -83,7 +83,7 @@
     '- Every list and chart remembers the prompt that made it. Its **Prompt** button shows it in full, with **Copy**, and **Edit in Assistant**, which puts it back in this box to change and send again. A Workspace the assistant opens starts with the prompt as a comment.',
     '- A regular-expression search opens in GemStone Search instead.',
     '- A blue card under the answer names each list and its size.',
-    '- On that card, **Show Answer As** shows the list another way: **List**, **By Class**, **By Hierarchy** (each class under its superclass), **Steps**, **Table**, **Bar Chart**, **Line Chart**, **Flame Graph**, **Timeline**, **Reference Graph**, **Highlights**, **Inspector**, or **Text in Chat** to write it out here. The pressed button is the way its tab shows it now; click it to bring that tab up. **More…** offers the ways that fit it less well. When Jasper does not have what one needs (steps from a list of classes alone), it asks the assistant to do its best.',
+    '- On that card, **Show Answer As** shows the list another way: **List**, **By Class**, **By Hierarchy** (each class under its superclass), **Steps**, **Table**, **Bar Chart**, **Line Chart**, **Flame Graph**, **Timeline**, **Reference Graph**, **Path to Root**, **Highlights**, **Inspector**, or **Text in Chat** to write it out here. The pressed button is the way its tab shows it now; click it to bring that tab up. **More…** offers the ways that fit it less well. When Jasper does not have what one needs (steps from a list of classes alone), it asks the assistant to do its best.',
     '- Lists, charts, the Explorer and example Workspaces change when the answer is finished, all at once. A regular-expression search shows straight away.',
     '- A class the assistant creates, or one you ask to see, opens in the GemStone Explorer with its definition; the methods it created follow in Assistant Results.',
     '- When it creates several classes at once, they are listed in Assistant Results instead, each with its methods under it, and the Explorer opens on the one you would use first.',
@@ -99,7 +99,7 @@
       JasperSymbols.assistantHighlightedTab +
       ", and a line above the method says what the highlights show. **Next**, **Previous** and **Clear** there, or the buttons in the editor's title bar, step through them and clear them; editing the method clears them too. Something wrong that the assistant has no fix for also gets a squiggle and a row in the **Problems** panel.",
     '- Ask about one object ("what is in UserGlobals at: #Config?", "show me the first order") and it opens in the Inspector you chose in Jasper\'s settings, where you can click into its slots and elements. **Text in Chat** and **Table** on its card list what it holds.',
-    "- Ask what points at an object (\"what refers to the Config global?\") and the assistant scans the repository and opens a reference graph in an editor tab: a box for each class whose objects point at it, with how many, and an arrow to the object. Click a box to inspect it: a class's box opens the inspector on its objects that point at it, and the object's box on the object. Right-click a class's box for **Open class**. The scan aborts the session, so it runs only when you have nothing uncommitted; otherwise the assistant asks you to commit or abort first.",
+    "- Ask what points at an object (\"what refers to the Config global?\") and the assistant scans the repository and opens a reference graph in an editor tab: a box for each class whose objects point at it, in alphabetical order, with how many, and an arrow to the object. Click anywhere on a box to inspect it: a class's box opens the inspector on its objects that point at it, and the object's box on the object. Clicking it again brings that inspector back rather than opening another. Right-click a class's box for **Inspect Class** or **Browse Class**. The scan aborts the session, so it runs only when you have nothing uncommitted; otherwise the assistant asks you to commit or abort first.",
     '- Ask why an object is alive ("why is this order not garbage collected?") and the assistant finds one path from a root, such as Globals or a user profile, down to it, and opens it as a graph in an editor tab: a box for each object on the way, naming the slot that holds the next. A path of 6 or more steps shows the 2 at each end, with the middle folded into one box; click it to show them, and right-click a step to fold it again. Click any box to inspect its object. Like the reference scan, it runs only when you have nothing uncommitted.',
     '- A method written like `Class>>selector` in an answer is a link: click it to open the method. After creating a class, the assistant lists where to start reading it.',
     '- After creating classes, the assistant also opens a new Workspace with a short example of using them. Put the cursor on an expression and Display It or Inspect It to see what it answers. Jasper compiles the example first, without running it, so it will not hold a typo or a message nothing implements. It cannot tell what an expression does when run, so read each one before running it.',
@@ -495,9 +495,11 @@
       const menu = kind && formatMenu[kind];
       const named = ANSWER_TITLE[card.dataset.tool];
       const title = input.title || (named && named(input));
-      // A history or a configuration that found nothing is told as such, and offers no formats.
+      // A history or a configuration that found nothing is told as such, and offers no formats;
+      // so does a tool that stored nothing to show again.
       const found =
-        (!named || /\d+ (versions?|parameters?)/.test(text)) && !/nothing was shown/i.test(text);
+        (!named || /\d+ (versions?|parameters?)/.test(text)) &&
+        !/nothing was (shown|highlighted)/i.test(text);
       if (menu && title && found) {
         // "Will show 40 classes… when your answer is finished" stops being true once it is, so the
         // card names the list and its size instead.

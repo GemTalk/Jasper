@@ -38,6 +38,7 @@ describe("the assistant's display tools on the stone (integration)", () => {
       showCodeHighlights: vi.fn(async () => 'shown'),
       showObject: vi.fn(async () => 'shown'),
       showReferences: vi.fn(async () => 'shown'),
+      afterScan: vi.fn(async () => {}),
       showRootPath: vi.fn(async () => 'shown'),
       showProposal: vi.fn(async () => 'shown'),
       showClass: vi.fn(async () => 'shown'),

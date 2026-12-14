@@ -240,6 +240,8 @@
     var when = '';
     // The prompt to the assistant the chart answers: shown on request, and kept in a saved SVG.
     var prompt = '';
+    // False when the Jasper Assistant is off, so there is no one to ask about a mark.
+    var canAsk = true;
     var showPromptEl = doc.getElementById('showPrompt');
     var promptBox = doc.getElementById('promptBox');
     var orientation = 'vertical';
@@ -2549,13 +2551,12 @@
       if (!mark || !chart) return hideMenu();
       hideTip();
       menuEl.textContent = '';
-      var items = [
-        ['copy', 'Copy name'],
-        ['ask', 'Ask about this'],
-      ];
-      // A reference graph's class box inspects on a click, so its class opens from here.
+      var items = [['copy', 'Copy name']];
+      if (canAsk) items.push(['ask', 'Ask about this']);
+      // A reference graph's box inspects its objects on a click, so its class is reached from here.
       var node = mark.kind === 'node' && chart.type === 'callGraph' && chart.nodes[mark.index];
-      if (node && node.inspects && node.opens) items.push(['openClass', 'Open class']);
+      if (node && node.inspectsClass) items.push(['inspectClass', 'Inspect Class']);
+      if (node && node.inspects && node.opens) items.push(['openClass', 'Browse Class']);
       if (node && canFold(mark.index)) items.push(['fold', 'Fold this step']);
       items.forEach(function (item) {
         var b = doc.createElement('button');
@@ -2641,6 +2642,7 @@
       source = msg.source || '';
       when = msg.when || '';
       prompt = msg.prompt || '';
+      canAsk = msg.canAsk !== false;
       showPromptEl.hidden = !prompt;
       doc.getElementById('promptText').textContent = prompt;
       if (!prompt) showPrompt(false);

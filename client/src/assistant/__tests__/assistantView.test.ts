@@ -491,6 +491,40 @@ describe('a method history or configuration the assistant opened', () => {
 
     expect(document.querySelector('.answer-card')).toBeNull();
   });
+
+  it.each([
+    'Nothing was highlighted. Not in its source, so not highlighted: "x".',
+    'There is no method Bag>>ghost, so nothing was highlighted.',
+  ])('gets no card when no code was highlighted: %s', (reply) => {
+    mount();
+    post({ command: 'answerFormats', menu: { highlights: menu.methodHistory } });
+    post({
+      command: 'event',
+      event: {
+        type: 'assistant',
+        message: {
+          content: [
+            {
+              type: 'tool_use',
+              id: 'h1',
+              name: 'mcp__jasper__highlight_code_in_jasper',
+              input: { title: 'Where it adds', className: 'Bag', selector: 'ghost' },
+            },
+          ],
+        },
+      },
+    });
+
+    post({
+      command: 'event',
+      event: {
+        type: 'user',
+        message: { content: [{ type: 'tool_result', tool_use_id: 'h1', content: reply }] },
+      },
+    });
+
+    expect(document.querySelector('.answer-card')).toBeNull();
+  });
 });
 
 describe('a table in the chat', () => {

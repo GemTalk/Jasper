@@ -8,6 +8,9 @@ import {
   ABORT_AND_SCAN,
   COMMIT_AND_SCAN,
   type ReferenceScanDeps,
+  type GraphInspectDeps,
+  inspectFromGraph,
+  refreshIfScanMoved,
   showReferenceScan,
 } from '../referenceScans';
 
@@ -37,8 +40,9 @@ function deps(
     isImmediate: over.isImmediate ?? (() => false),
     commit: over.commit ?? vi.fn<(s: ActiveSession) => Promise<boolean>>(async () => true),
     abort: vi.fn<(s: ActiveSession) => Promise<void>>(async () => {}),
-    describe: () => ({ className: 'Order', printString: 'an Order' }),
-    show: vi.fn<(chart: Chart, s: ActiveSession) => void>(),
+    describe: async () => ({ className: 'Order', printString: 'an Order' }),
+    show: vi.fn<(chart: Chart, s: ActiveSession, subject: string) => void>(),
+    afterScan: vi.fn<(s: ActiveSession) => Promise<void>>(async () => {}),
   } satisfies ReferenceScanDeps;
 }
 
@@ -60,9 +64,20 @@ describe('showing what points at an object, or why it is alive, from an inspecto
 
     const shown = d.show.mock.calls.map(([chart, s]) => [chart.title, s]);
     expect(shown).toEqual([
-      ['What points at an Order', session],
-      ['Why an Order is alive', session],
+      ['References to an Order', session],
+      ['Path from Root to an Order', session],
     ]);
+  });
+
+  it('keeps the graphs of two objects that print alike apart, and of one object together', async () => {
+    const d = deps(stone([REFERENCES, REFERENCES, REFERENCES]));
+
+    await showReferenceScan(d, session, 'references', 9n, 'an Order');
+    await showReferenceScan(d, session, 'references', 10n, 'an Order');
+    await showReferenceScan(d, session, 'references', 9n, 'an Order');
+
+    const [first, second, again] = d.show.mock.calls.map(([, , subject]) => subject);
+    expect([first === second, first === again]).toEqual([false, true]);
   });
 
   it('says nothing points at it, rather than opening an empty graph', async () => {
@@ -108,6 +123,59 @@ describe('showing what points at an object, or why it is alive, from an inspecto
     await showReferenceScan(d, session, 'rootPath', 9n, 'an Order');
 
     expect(vi.mocked(vscode.window.showErrorMessage).mock.calls[0][0]).toContain('no repository');
+  });
+});
+
+describe("bringing Jasper's views up to the view a scan's own abort moved to", () => {
+  it('refreshes after a scan that showed its graph, failed, or was cancelled', async () => {
+    const shown = deps(stone([REFERENCES]));
+    const failed = deps(stone(['unavailable\nno repository']));
+    const cancelled = deps(vi.fn(() => Promise.reject(new NbCancelledError())));
+
+    await showReferenceScan(shown, session, 'references', 9n, 'an Order');
+    await showReferenceScan(failed, session, 'rootPath', 9n, 'an Order');
+    await showReferenceScan(cancelled, session, 'references', 9n, 'an Order');
+
+    expect([shown, failed, cancelled].map((d) => d.afterScan.mock.calls)).toEqual([
+      [[session]],
+      [[session]],
+      [[session]],
+    ]);
+  });
+
+  it('scans nothing, and refreshes nothing, for a number or nil', async () => {
+    const d = deps(stone([REFERENCES]), { isImmediate: () => true });
+
+    await showReferenceScan(d, session, 'references', 3n, '3');
+
+    expect(d.afterScan).not.toHaveBeenCalled();
+  });
+});
+
+describe('deciding whether a scan moved the session to a newer view', () => {
+  it('refreshes when the session has no uncommitted work, which is when the scan ran', async () => {
+    const refresh = vi.fn(async () => {});
+
+    await refreshIfScanMoved(async () => 'false', refresh);
+
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes nothing when GemStone refused the scan for uncommitted work', async () => {
+    const refresh = vi.fn(async () => {});
+
+    await refreshIfScanMoved(async () => 'true', refresh);
+
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('refreshes nothing when the session cannot say, such as while it is still busy', async () => {
+    const refresh = vi.fn(async () => {});
+
+    await refreshIfScanMoved(() => Promise.reject(new Error('busy')), refresh);
+    await refreshIfScanMoved(async () => 'BIError: no session', refresh);
+
+    expect(refresh).not.toHaveBeenCalled();
   });
 });
 
@@ -164,5 +232,59 @@ describe('scanning a session with uncommitted changes', () => {
     await showReferenceScan(d, session, 'references', 9n, 'an Order');
 
     expect(d.show).not.toHaveBeenCalled();
+  });
+});
+
+describe("inspecting what a reference graph's box stands for", () => {
+  function graphDeps(execute: (code: string) => Promise<string>, open: bigint[] = []) {
+    return {
+      executor: () => execute,
+      afterScan: vi.fn<(s: ActiveSession) => Promise<void>>(async () => {}),
+      inspect: vi.fn<(s: ActiveSession, oop: bigint, label: string) => void>(),
+      reveal: vi.fn((_s: ActiveSession, oop: bigint) => open.includes(oop)),
+    } satisfies GraphInspectDeps;
+  }
+
+  it("inspects a box's one object, or the object asked about, without a scan", async () => {
+    const execute = vi.fn(async () => '');
+    const d = graphDeps(execute);
+
+    await inspectFromGraph(d, session, { oop: '40' }, 'GsPathTerm');
+
+    expect(execute).not.toHaveBeenCalled();
+    expect(d.inspect.mock.calls).toEqual([[session, 40n, 'GsPathTerm']]);
+  });
+
+  it("inspects a class's objects that point at the object, gathered by a scan", async () => {
+    const d = graphDeps(stone(['ok\t500\t8\n']));
+
+    await inspectFromGraph(d, session, { classOop: '7', targetOop: '9' }, 'Association');
+
+    expect(d.inspect.mock.calls).toEqual([[session, 500n, 'Association: 8 that point at it']]);
+    expect(d.afterScan).toHaveBeenCalledWith(session);
+  });
+
+  it('brings back the Inspector a box opened, rather than scanning and opening another', async () => {
+    const execute = stone(['ok\t500\t8\n', 'ok\t501\t8\n']);
+    const open: bigint[] = [];
+    const d = graphDeps(execute, open);
+    const what = { classOop: '7', targetOop: '9' };
+    await inspectFromGraph(d, session, what, 'Association');
+    open.push(500n);
+
+    await inspectFromGraph(d, session, what, 'Association');
+
+    expect(d.inspect).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('scans again once the Inspector that box opened has been closed', async () => {
+    const d = graphDeps(stone(['ok\t600\t8\n', 'ok\t601\t8\n']));
+    const what = { classOop: '17', targetOop: '19' };
+    await inspectFromGraph(d, session, what, 'Association');
+
+    await inspectFromGraph(d, session, what, 'Association');
+
+    expect(d.inspect.mock.calls.map(([, oop]) => oop)).toEqual([600n, 601n]);
   });
 });

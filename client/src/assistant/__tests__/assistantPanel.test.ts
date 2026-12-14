@@ -71,6 +71,7 @@ const classesAlone: AnswerData = {
 const highlights: AnswerData = {
   kind: 'highlights',
   title: 'Where lend:to: checks',
+  sessionId: 1,
   method: methods.methods[0],
   source: 'lend: b to: p\n\t^b',
   highlights: [{ code: '^b', lines: [[2, 2]] }],

@@ -1,7 +1,6 @@
 /**
  * What points at an object: every class whose instances hold a reference to it, with how many,
- * from one repository-wide scan. Brought over from the Show Reference Graph experiment (PR #585),
- * whose stone tests proved it on 3.6.2.
+ * from one repository-wide scan.
  *
  * GemStone runs the scan only on a session with no uncommitted work: it aborts the session, so
  * it refuses rather than discard anything. The check comes first, and says so.
@@ -264,48 +263,6 @@ function parseRowsReply(raw: string):
   return { kind: 'ok', first: first ?? '', rows: parseRows(lines) };
 }
 
-/** The most objects of one class listed at a time. */
-export const REFERRER_PAGE_SIZE = 100;
-
-export type ReferrerObjectsResult =
-  | { kind: 'ok'; total: number; objects: ReferenceRow[] }
-  | { kind: 'needsCommit' }
-  | { kind: 'unavailable'; reason: string };
-
-/** The objects of the class at `classOop` that point at the object at `targetOop`, the first
- *  `limit` of them, each with where it holds the target. Each is held for the session, so it can
- *  be inspected later. `total` counts them all. */
-export async function referrerObjects(
-  execute: NbQueryExecutor,
-  targetOop: bigint,
-  classOop: bigint,
-  limit = REFERRER_PAGE_SIZE,
-): Promise<ReferrerObjectsResult> {
-  const raw = await execute(`| obj cls pairs bm out ws via row held total |
-System needsCommit ifTrue: [^ 'needsCommit'].
-obj := [Object objectForOop: ${targetOop}]
-  ${RESCUE_UNAVAILABLE}.
-cls := [Object objectForOop: ${classOop}]
-  ${RESCUE_UNAVAILABLE}.
-pairs := [SystemRepository allReferencesByParentClass: (Array with: obj)]
-  ${RESCUE_UNAVAILABLE}.
-bm := nil.
-pairs do: [:pair | (pair at: 1) == cls ifTrue: [bm := pair at: 2]].
-total := bm isNil ifTrue: [0] ifFalse: [bm size].
-out := bm isNil ifTrue: [#()] ifFalse: [bm enumerateWithLimit: ${limit} startingAfter: 0].
-held := ${HELD}.
-ws := WriteStream on: String new.
-via := ${VIA_BLOCK}.
-row := ${ROW_BLOCK}.
-ws nextPutAll: 'ok'; tab; nextPutAll: total printString; lf.
-out do: [:o | held add: o. row value: o value: obj].
-ws nextPutAll: '${REPLY_END}'; tab; nextPutAll: out size printString; lf.
-ws contents`);
-  const reply = parseRowsReply(raw);
-  if (reply.kind !== 'ok') return reply;
-  return { kind: 'ok', total: Number(reply.first) || 0, objects: reply.rows };
-}
-
 export type PathToRootResult =
   /** A root itself is a path of one step: nothing needs to hold it. */
   | { kind: 'ok'; steps: ReferenceRow[] }
@@ -316,10 +273,11 @@ export type PathToRootResult =
 
 /**
  * Why the object at `oop` is alive: one chain of objects from one of the repository's roots to
- * it, each step with where it holds the next. GemStone's own GsSingleRefPathFinder finds it, in
- * one repository scan that, like the referrer scan, aborts the session. It finds one path, not
- * every path; it stops at the first class on the way, since classes are kept alive anyway. Each
- * step is held for the session, so it can be inspected later.
+ * it, each step with where it holds the next. GemStone's own GsSingleRefPathFinder finds it, and
+ * like the referrer scan it aborts the session. It scans the repository once per step, each pass
+ * finding the parents of the last, so a long path takes several scans, and Cancel lands only
+ * between them. It finds one path, not every path; it stops at the first class on the way, since
+ * classes are kept alive anyway. Each step is held for the session, so it can be inspected later.
  */
 export async function pathToRoot(execute: NbQueryExecutor, oop: bigint): Promise<PathToRootResult> {
   const raw = await execute(`| obj result isRoot steps ws via row held |
@@ -329,7 +287,7 @@ obj := [Object objectForOop: ${oop}]
 isRoot := false.
 result := [(GsSingleRefPathFinder newForSearchObjects: { obj }) runScan buildResultObjects first]
   on: Error do: [:ex |
-    ((ex messageText ifNil: ['']) includesString: 'limit set')
+    ((ex isKindOf: ArgumentError) and: [(ex messageText ifNil: ['']) includesString: 'limit set'])
       ifTrue: [isRoot := true. ex return: nil]
       ifFalse: [^ 'unavailable
 ', (ex messageText ifNil: ['GemStone error ', ex number printString])]].

@@ -53,6 +53,7 @@ function fakeUi(): McpUiHooks {
     showObject: vi.fn(async () => 'object shown.'),
     showReferences: vi.fn(async () => 'references shown.'),
     showRootPath: vi.fn(async () => 'path shown.'),
+    afterScan: vi.fn(async () => {}),
     showProposal: vi.fn(async () => 'proposal shown.'),
     showClass: vi.fn(async () => 'class shown'),
     showMethodHistory: vi.fn(async () => 'history shown'),
@@ -261,6 +262,35 @@ describe("the assistant's tools that show answers in Jasper", () => {
     expect(vi.mocked(queries.getMethodSource).mock.calls[0][1]).toBe('Collection');
   });
 
+  it('read the source from the dictionary the method was found in, not the first class of its name', async () => {
+    stoneAnswers([[TRAIL, `${method('Bag', 'new').replace('UserGlobals', 'Shapes')}\t1`]]);
+    vi.mocked(queries.getMethodSource).mockReturnValue('new\n\t^super new init');
+
+    await tools.get('highlight_code_in_jasper')!({
+      title: 'T',
+      className: 'Bag',
+      dictionary: 'Shapes',
+      selector: 'new',
+      highlights: [{ code: 'super new' }],
+    });
+
+    expect(vi.mocked(queries.getMethodSource).mock.calls[0][5]).toBe('Shapes');
+  });
+
+  it('show the highlights in the session the source was read from', async () => {
+    stoneAnswers([[TRAIL, `${method('Bag', 'new')}\t1`]]);
+    vi.mocked(queries.getMethodSource).mockReturnValue('new\n\t^super new init');
+
+    await tools.get('highlight_code_in_jasper')!({
+      title: 'T',
+      className: 'Bag',
+      selector: 'new',
+      highlights: [{ code: 'super new' }],
+    });
+
+    expect(vi.mocked(ui.showCodeHighlights).mock.calls[0][4]).toBe(1);
+  });
+
   it('show nothing, and say why, when the session has uncommitted changes or the stone cannot scan', async () => {
     const run = async (scan: string) => {
       stoneAnswers([
@@ -320,6 +350,18 @@ describe("the assistant's tools that show answers in Jasper", () => {
     expect(refused).toContain('no repository');
   });
 
+  it("refresh Jasper's views after each scan, which aborts the session, even one the stone refused", async () => {
+    stoneAnswers([
+      [/answer asOop printString/, '123'],
+      [/allReferencesByParentClass|GsSingleRefPathFinder/, 'unavailable\nno repository'],
+    ]);
+
+    await tools.get('show_references_in_jasper')!({ title: 'Refs', code: 'x' });
+    await tools.get('show_path_to_root_in_jasper')!({ title: 'Why', code: 'x' });
+
+    expect(vi.mocked(ui.afterScan).mock.calls.length).toBe(2);
+  });
+
   it('show a root as a path of the one object, and tell the model it is a root', async () => {
     stoneAnswers([
       [/answer asOop printString/, '7'],
@@ -330,7 +372,7 @@ describe("the assistant's tools that show answers in Jasper", () => {
 
     const [, found] = vi.mocked(ui.showRootPath).mock.calls[0];
     expect(found.steps.map((s) => s.className)).toEqual(['UserProfile']);
-    expect(reply.content[0].text).toContain('itself one of the roots');
+    expect(reply.content[0].text).toContain('shows as a root of its own');
   });
 
   it('show the path to a root, and tell the model each step', async () => {

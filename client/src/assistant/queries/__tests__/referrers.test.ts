@@ -3,7 +3,6 @@ import {
   parseReferrers,
   pathToRoot,
   referencesReply,
-  referrerObjects,
   referrersCode,
   rootPathReply,
   slotPhrase,
@@ -121,19 +120,6 @@ describe('the chain from a root to an object', () => {
   it('says when nothing reaches the object, and when the session is dirty', async () => {
     expect(await pathToRoot(async () => 'unreachable', 1n)).toEqual({ kind: 'unreachable' });
     expect(await pathToRoot(async () => 'needsCommit', 1n)).toEqual({ kind: 'needsCommit' });
-  });
-});
-
-describe("a class's objects that point at an object", () => {
-  it('reads the total and each object, and refuses a reply cut short', async () => {
-    const rows = ['ok\t250', '40\tOrder\tcustomer\tan Order'];
-
-    expect(await referrerObjects(async () => [...rows, 'end\t1', ''].join('\n'), 1n, 2n)).toEqual({
-      kind: 'ok',
-      total: 250,
-      objects: [{ oop: '40', className: 'Order', via: 'customer', printString: 'an Order' }],
-    });
-    expect((await referrerObjects(async () => rows.join('\n'), 1n, 2n)).kind).toBe('unavailable');
   });
 });
 

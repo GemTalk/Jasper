@@ -23,10 +23,10 @@ const order: InspectedObject = {
 };
 
 describe("running the assistant's code for an object to inspect", () => {
-  it('runs the code as a block, holds what it answers for the session, and answers its OOP', () => {
-    const execute = vi.fn((_code: string) => '20482561\n');
+  it('runs the code as a block, holds what it answers for the session, and answers its OOP', async () => {
+    const execute = vi.fn((_code: string) => Promise.resolve('20482561\n'));
 
-    const oop = objectFromCode(execute, 'UserGlobals at: #Config');
+    const oop = await objectFromCode(execute, 'UserGlobals at: #Config');
 
     const code = execute.mock.calls[0][0];
     expect(oop).toBe(20482561n);
@@ -35,8 +35,10 @@ describe("running the assistant's code for an object to inspect", () => {
     expect(code).toContain('answer isNil ifFalse: [held add: answer]');
   });
 
-  it('refuses an answer that is not an OOP, rather than inspecting some other object', () => {
-    expect(() => objectFromCode(() => '', 'nil')).toThrow('no object to inspect');
+  it('refuses an answer that is not an OOP, rather than inspecting some other object', async () => {
+    await expect(objectFromCode(() => Promise.resolve(''), 'nil')).rejects.toThrow(
+      'no object to inspect',
+    );
   });
 });
 

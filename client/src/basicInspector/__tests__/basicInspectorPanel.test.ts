@@ -2292,6 +2292,14 @@ describe('the panel title and lifetime', () => {
     expect(panel.reveal).toHaveBeenCalled();
   });
 
+  it('reveals the panel a session already has open on an object, whatever its label', () => {
+    open(100n, 'Transcript');
+
+    expect(BasicInspector.revealRoot(session, 100n)).toBe(true);
+    expect(BasicInspector.revealRoot(session, 101n)).toBe(false);
+    expect(panel.reveal).toHaveBeenCalledTimes(1);
+  });
+
   it('has nothing to reveal for a label no panel was opened with', () => {
     open(100n, 'Transcript');
 

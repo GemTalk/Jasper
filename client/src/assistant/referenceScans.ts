@@ -8,8 +8,13 @@ import type { ActiveSession } from '../activeSession';
 import { NbCancelledError } from '../nbRunner';
 import type { NbQueryExecutor } from '../queries/types';
 import { committedAmong } from '../basicInspector/queries/inspectorEditQueries';
-import { answerChart, type AnswerData, type Chart } from './answerFormats';
-import { pathToRoot, referrers } from './queries/referrers';
+import { answerChart, type AnswerData, type Chart, type InspectWhat } from './answerFormats';
+import {
+  pathToRoot,
+  REFERRER_COLLECTION_LIMIT,
+  referrerCollection,
+  referrers,
+} from './queries/referrers';
 
 export type ReferenceScan = 'references' | 'rootPath';
 
@@ -24,9 +29,16 @@ export interface ReferenceScanDeps {
    *  holds it rather than as an object of its own. */
   isImmediate(session: ActiveSession, oop: bigint): boolean;
   /** The object's class name and printString, for the graph's box for it. */
-  describe(session: ActiveSession, oop: bigint): { className: string; printString: string };
-  /** Open the graph in an editor tab, naming the session it came from. */
-  show(chart: Chart, session: ActiveSession): void;
+  describe(
+    session: ActiveSession,
+    oop: bigint,
+  ): Promise<{ className: string; printString: string }>;
+  /** Bring Jasper's views up to the view the scan's own abort moved the session to. Called after
+   *  every scan, even one that failed or was cancelled, since the abort may already have run. */
+  afterScan(session: ActiveSession): Promise<void>;
+  /** Open the graph in an editor tab, naming the session it came from. `subject` tells apart
+   *  graphs of two objects that print alike, so each keeps a tab of its own. */
+  show(chart: Chart, session: ActiveSession, subject: string): void;
 }
 
 type Runner = (
@@ -50,13 +62,26 @@ export async function runReferenceScan(
   oop: bigint,
   label: string,
 ): Promise<void> {
-  if (!runner) {
-    void vscode.window.showWarningMessage(
-      'The reference graphs open only while the jasper.mcp.enabled setting is on.',
-    );
+  await runner?.(session, scan, oop, label);
+}
+
+/**
+ * After a scan, `refresh` Jasper's views if the scan's own abort moved the session to a newer
+ * view. A scan GemStone refused for uncommitted work moved nothing. The check waits behind the
+ * scan in the session's queue, so a cancelled scan has let go first; an answer that is not a
+ * clear "nothing uncommitted" refreshes nothing, rather than re-read a session still busy.
+ */
+export async function refreshIfScanMoved(
+  execute: NbQueryExecutor,
+  refresh: () => Promise<void>,
+): Promise<void> {
+  let needsCommit: string;
+  try {
+    needsCommit = (await execute('System needsCommit printString')).trim();
+  } catch {
     return;
   }
-  await runner(session, scan, oop, label);
+  if (needsCommit === 'false') await refresh();
 }
 
 export const COMMIT_AND_SCAN = 'Commit and Scan';
@@ -70,8 +95,8 @@ function shortLabel(label: string): string {
 
 export function scanTitle(scan: ReferenceScan, label: string): string {
   return scan === 'references'
-    ? `What points at ${shortLabel(label)}`
-    : `Why ${shortLabel(label)} is alive`;
+    ? `References to ${shortLabel(label)}`
+    : `Path from Root to ${shortLabel(label)}`;
 }
 
 /** Run `scan` on the object at `oop` and show its graph, or say why there is none. */
@@ -105,6 +130,8 @@ export async function showReferenceScan(
     void vscode.window.showErrorMessage(
       `Could not scan the repository: ${e instanceof Error ? e.message : String(e)}`,
     );
+  } finally {
+    await deps.afterScan(session);
   }
 }
 
@@ -132,7 +159,7 @@ async function scanAndShow(
       kind: 'references',
       title,
       sessionId: session.id,
-      target: { oop: oop.toString(), ...deps.describe(session, oop) },
+      target: { oop: oop.toString(), ...(await deps.describe(session, oop)) },
       groups: result.groups,
       scanMillis: result.scanMillis,
     };
@@ -143,14 +170,15 @@ async function scanAndShow(
     if (result.kind === 'unreachable') {
       void vscode.window.showInformationMessage(
         `No root reaches ${shortLabel(label)}: it is garbage and will be collected, or it is ` +
-          'new and not yet committed.',
+          'new and not yet committed. Objects Jasper has inspected in this session stay alive ' +
+          'until it logs out, even so.',
       );
       return 'shown';
     }
     data = { kind: 'rootPath', title, sessionId: session.id, steps: result.steps };
   }
   const chart = answerChart(data, scan === 'references' ? 'referenceGraph' : 'rootPath');
-  if (chart) deps.show(chart, session);
+  if (chart) deps.show(chart, session, `${scan} ${session.id} ${oop}`);
   return 'shown';
 }
 
@@ -188,4 +216,60 @@ async function madeClean(
     return true;
   }
   return false;
+}
+
+export interface GraphInspectDeps {
+  /** Runs the scan that gathers a class's referring objects, as for the graph itself. */
+  executor(session: ActiveSession): NbQueryExecutor;
+  afterScan(session: ActiveSession): Promise<void>;
+  /** Focus an Inspector already open on `oop`, or open one. */
+  inspect(session: ActiveSession, oop: bigint, label: string): void;
+  /** Focus an Inspector already open on `oop`; answers whether there was one. */
+  reveal(session: ActiveSession, oop: bigint): boolean;
+}
+
+// The array each class box gathered, by session, object and class: clicking the box again
+// brings back its Inspector rather than scanning the repository for another copy.
+const gathered = new Map<string, bigint>();
+
+/** Inspect what a reference graph's box stands for: its one object, or the objects of its class
+ *  that point at the object asked about, which takes a scan. */
+export async function inspectFromGraph(
+  deps: GraphInspectDeps,
+  session: ActiveSession,
+  what: InspectWhat,
+  label: string,
+): Promise<void> {
+  if ('oop' in what) {
+    deps.inspect(session, BigInt(what.oop), label);
+    return;
+  }
+  const key = `${session.id} ${what.targetOop} ${what.classOop}`;
+  const before = gathered.get(key);
+  if (before !== undefined && deps.reveal(session, before)) return;
+  let found;
+  try {
+    found = await referrerCollection(
+      deps.executor(session),
+      BigInt(what.targetOop),
+      BigInt(what.classOop),
+    );
+  } catch (e) {
+    if (e instanceof NbCancelledError) return;
+    throw e;
+  } finally {
+    await deps.afterScan(session);
+  }
+  if (found.kind === 'needsCommit') {
+    void vscode.window.showWarningMessage(
+      'Commit or abort first: finding these objects scans the repository, which aborts ' +
+        'the session, so GemStone will not do it while there are uncommitted changes.',
+    );
+    return;
+  }
+  if (found.kind === 'unavailable') throw new Error(found.reason);
+  gathered.set(key, BigInt(found.oop));
+  const shown = Math.min(found.total, REFERRER_COLLECTION_LIMIT);
+  const of = shown < found.total ? `the first ${shown} of ${found.total}` : `${found.total}`;
+  deps.inspect(session, BigInt(found.oop), `${label}: ${of} that point at it`);
 }

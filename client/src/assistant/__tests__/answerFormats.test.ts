@@ -911,6 +911,7 @@ describe('code highlighted in a method', () => {
   const highlights: AnswerData = {
     kind: 'highlights',
     title: 'Where total: adds up',
+    sessionId: 1,
     method: method('Order', 'total:'),
     source,
     highlights: [
@@ -1064,14 +1065,14 @@ describe('what points at an object', () => {
     expect(needsAssistant(methods, 'referenceGraph')).toBe(true);
   });
 
-  it('draws a box per class of referrer and one for the object, each class pointing at it', () => {
+  it('draws a box per class of referrer, in alphabetical order, and one for the object, each class pointing at it', () => {
     const chart = graph();
 
     expect(chart.nodes.map((n) => n.lines)).toEqual([
-      ['12 objects', 'Order'],
       ['Association', '#Config->a Dictionary'],
       ['2 objects', 'Config class'],
       ['3 objects', 'Hidden'],
+      ['12 objects', 'Order'],
       ['Dictionary', 'a Dictionary'],
     ]);
     expect(chart.calls).toEqual([0, 1, 2, 3].map((from) => ({ from, to: 4, found: true })));
@@ -1081,23 +1082,23 @@ describe('what points at an object', () => {
   it("opens a referring class from its box, the class itself for a class-side reference, and nothing where the user's dictionaries do not hold it", () => {
     const opens = graph().nodes.map((n) => n.opens);
 
-    expect(opens[0]).toEqual({
+    expect(opens[3]).toEqual({
       kind: 'class',
       entry: { dictIndex: 0, dictName: 'UserGlobals', className: 'Order' },
     });
-    expect(opens[2]).toEqual({
+    expect(opens[1]).toEqual({
       kind: 'class',
       entry: { dictIndex: 0, dictName: 'UserGlobals', className: 'Config' },
     });
-    expect([opens[3], opens[4]]).toEqual([undefined, undefined]);
+    expect([opens[2], opens[4]]).toEqual([undefined, undefined]);
   });
 
   it("inspects a box's one object, a class's referring objects, or the object itself, in the scan's session", () => {
     const chart = graph();
 
     expect(chart.nodes.map((n) => n.inspects)).toEqual([
-      { classOop: '1', targetOop: '77' },
       { oop: '9' },
+      { classOop: '1', targetOop: '77' },
       { classOop: '1', targetOop: '77' },
       { classOop: '1', targetOop: '77' },
       { oop: '77' },
@@ -1105,15 +1106,45 @@ describe('what points at an object', () => {
     expect(chart.sessionId).toBe(3);
   });
 
+  it('orders the boxes alphabetically, ignoring case, whatever their counts', () => {
+    const mixed: AnswerData = {
+      ...references,
+      groups: [group('Zebra', 9), group('apple', 5), group('Mango', 3), group('banana', 1)],
+    };
+
+    const chart = answerChart(mixed, 'referenceGraph') as Extract<Chart, { type: 'callGraph' }>;
+
+    expect(chart.nodes.slice(0, -1).map((n) => n.name)).toEqual([
+      'apple',
+      'banana',
+      'Mango',
+      'Zebra',
+    ]);
+  });
+
+  it("lets each referrer's box inspect its class, and not the object asked about", () => {
+    expect(graph().nodes.map((n) => n.inspectsClass?.name)).toEqual([
+      'Association',
+      'Config class',
+      'Hidden',
+      'Order',
+      undefined,
+    ]);
+  });
+
   it('draws only the classes with the most objects when there are too many, and says so', () => {
     const many: AnswerData = {
       ...references,
-      groups: Array.from({ length: REFERENCE_GRAPH_LIMIT + 5 }, (_, i) => group(`C${i}`, 100 - i)),
+      // The stone lists the most objects first; here those are the classes last in the alphabet.
+      groups: Array.from({ length: REFERENCE_GRAPH_LIMIT + 5 }, (_, i) =>
+        group(`C${REFERENCE_GRAPH_LIMIT + 4 - i}`, 100 - i),
+      ),
     };
 
     const chart = answerChart(many, 'referenceGraph') as Extract<Chart, { type: 'callGraph' }>;
 
-    expect(chart.nodes).toHaveLength(REFERENCE_GRAPH_LIMIT + 1);
+    const drawn = chart.nodes.slice(0, -1).map((n) => n.name);
+    expect(drawn).toEqual(Array.from({ length: REFERENCE_GRAPH_LIMIT }, (_, i) => `C${i + 5}`));
     expect(chart.counts).toBe(
       `${REFERENCE_GRAPH_LIMIT + 5} classes point at it; the ${REFERENCE_GRAPH_LIMIT} with the most objects shown`,
     );

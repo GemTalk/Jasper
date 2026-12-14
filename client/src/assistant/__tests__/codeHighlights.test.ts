@@ -15,6 +15,8 @@ const SOURCE =
   'addAll: items\n\titems do: [:each |\n\t\tself add: each].\n\tself add: nil.\n\t^items';
 const METHOD: HighlightedMethod = {
   sessionId: 1,
+  dictName: 'UserGlobals',
+  environmentId: 0,
   className: 'Bag',
   isMeta: false,
   selector: 'addAll:',
@@ -167,6 +169,15 @@ describe('highlighting code in a method', () => {
 
     expect(other.setDecorations).not.toHaveBeenCalled();
     expect(otherSession.setDecorations).not.toHaveBeenCalled();
+  });
+
+  it('leaves a class of the same name in another dictionary alone', () => {
+    const otherClass = editorOn(doc(SOURCE, URI.replace('/UserGlobals/', '/Published/')));
+    vscode.window.visibleTextEditors = [otherClass];
+
+    new CodeHighlights().show(METHOD, 'Where addAll: adds', [{ code: 'self add:' }]);
+
+    expect(otherClass.setDecorations).not.toHaveBeenCalled();
   });
 
   it('puts each note at the end of the last line its code is on, and on hover', () => {
@@ -439,6 +450,19 @@ describe('when the highlights go', () => {
     changeTo(d);
 
     expect(highlights.step(editor, true)).toBe(true);
+  });
+
+  it('moves with the code when Jasper reloads the method and its lines have shifted', () => {
+    const editor = editorOn(doc(SOURCE));
+    vscode.window.visibleTextEditors = [editor];
+    new CodeHighlights().show(METHOD, 'Where addAll: adds', [{ code: '^items' }]);
+    const reloaded = doc(SOURCE.replace('\n', '\n\t"checked"\n\t"twice"\n'));
+    editor.document = reloaded;
+
+    changeTo(reloaded);
+
+    const [shown] = lastSet(editor, 'highlights');
+    expect([text(reloaded, shown.range), shown.range.start.line]).toEqual(['^items', 6]);
   });
 
   it("stays when the Explorer's tab of the method takes the place of the one that closed", () => {

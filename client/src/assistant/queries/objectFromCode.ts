@@ -1,4 +1,4 @@
-import type { QueryExecutor } from '../../queries/types';
+import type { NbQueryExecutor, QueryExecutor } from '../../queries/types';
 import {
   fetchEntries,
   fetchItems,
@@ -37,19 +37,27 @@ export interface InspectedObject {
   itemCount: number;
 }
 
-/** Run `code`, the body of a block, and hold what it answers in INSPECTED_HOLD; answer its OOP. */
-export function objectFromCode(execute: QueryExecutor, code: string): bigint {
-  const raw = execute(`| answer held |
+function holdCode(code: string): string {
+  return `| answer held |
 answer := [
 ${code}
 ] value.
 held := SessionTemps current at: #${INSPECTED_HOLD} ifAbsent: [
   SessionTemps current at: #${INSPECTED_HOLD} put: IdentitySet new].
 answer isNil ifFalse: [held add: answer].
-answer asOop printString`);
+answer asOop printString`;
+}
+
+function heldOop(raw: string): bigint {
   const oop = raw.trim();
   if (!/^\d+$/.test(oop)) throw new Error(`The code answered no object to inspect: ${oop}`);
   return BigInt(oop);
+}
+
+/** Run `code`, the body of a block, and hold what it answers in INSPECTED_HOLD; answer its OOP.
+ *  It does not block: the model's code can run as long as it likes. */
+export async function objectFromCode(execute: NbQueryExecutor, code: string): Promise<bigint> {
+  return heldOop(await execute(holdCode(code)));
 }
 
 /** What the inspector will show of the object at `oop`, read the way the basic Inspector reads it. */

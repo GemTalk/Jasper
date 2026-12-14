@@ -8,7 +8,7 @@ import { useIntegrationTest } from '../../../__tests__/useIntegrationTest';
 import { GciLibrary } from '../../../gciLibrary';
 import { executeFetchString, nbQueryExecutorUsing } from '../../../browserQueries';
 import { testActiveSession } from '../../../__tests__/testActiveSession';
-import { pathToRoot, referrerCollection, referrerObjects, referrers } from '../referrers';
+import { pathToRoot, referrerCollection, referrers } from '../referrers';
 
 describe('what points at an object (integration)', () => {
   let gci: GciLibrary;
@@ -88,22 +88,6 @@ describe('what points at an object (integration)', () => {
     ).toBe('true');
   });
 
-  it("lists a class's objects that point at the object, each with the slot it holds it in", async () => {
-    const target = oopOf('(Globals at: #Array)');
-    const scan = await referrers(nb(), target);
-    if (scan.kind !== 'ok') throw new Error(scan.kind);
-    const associations = scan.groups.find((g) => g.referrerClass === 'SymbolAssociation')!;
-
-    const result = await referrerObjects(nb(), target, BigInt(associations.referrerClassOop));
-
-    if (result.kind !== 'ok') throw new Error(result.kind);
-    expect(result.total).toBe(associations.count);
-    expect(result.objects.map((o) => [o.className, o.via])).toContainEqual([
-      'SymbolAssociation',
-      'value',
-    ]);
-  });
-
   // Not a class: whether GemStone's path finder treats a class as a root (one box) or finds a path
   // to it varies with the stone's state, and on CI with the tests run before this one.
   it('finds the chain from a root to the object, each step with the slot that holds the next', async () => {
@@ -128,7 +112,7 @@ describe('what points at an object (integration)', () => {
 
     expect(await referrers(nb(), target)).toEqual({ kind: 'needsCommit' });
     expect(await pathToRoot(nb(), target)).toEqual({ kind: 'needsCommit' });
-    expect(await referrerObjects(nb(), target, target)).toEqual({ kind: 'needsCommit' });
+    expect(await referrerCollection(nb(), target, target)).toEqual({ kind: 'needsCommit' });
   });
 
   it("says why it can't scan for an immediate such as a SmallInteger", async () => {

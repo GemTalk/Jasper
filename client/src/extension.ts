@@ -132,7 +132,7 @@ import { ActiveEditorDecorationProvider } from './activeEditorDecoration';
 import { findMethodInClass } from './commands/findMethodInClass';
 import { pickClass } from './commands/classPicker';
 import { showClassHierarchy } from './commands/classHierarchy';
-import { revealInspect, routeInspect } from './inspectRouter';
+import { revealInspect, revealInspectorOn, revealOrInspect, routeInspect } from './inspectRouter';
 import {
   maybeOfferServerSupport,
   getAutoInstallMode,
@@ -217,9 +217,13 @@ import { gemConfiguration, stoneConfiguration } from './configuration/queries/co
 import { ChartPanels } from './assistant/chartPanel';
 import { ProposalPanels, proposalSessionGone } from './assistant/proposalPanel';
 import { CodeHighlights } from './assistant/codeHighlights';
-import { REFERRER_COLLECTION_LIMIT, referrerCollection } from './assistant/queries/referrers';
-import { setReferenceScanRunner, showReferenceScan } from './assistant/referenceScans';
-import { fetchObjectHeader } from './basicInspector/queries/basicInspectorQueries';
+import {
+  inspectFromGraph,
+  refreshIfScanMoved,
+  setReferenceScanRunner,
+  showReferenceScan,
+} from './assistant/referenceScans';
+import { fetchObjectHeaderAsync } from './basicInspector/queries/basicInspectorQueries';
 import { INSPECTED_PRINT_LIMIT } from './assistant/queries/objectFromCode';
 import { scanExecutor } from './assistant/queries/scanExecutor';
 import { highlightsReply } from './assistant/highlightPlaces';
@@ -3918,6 +3922,74 @@ export function activate(context: vscode.ExtensionContext) {
     }),
   );
 
+  // A repository scan (Show References, Show Path to Root, a graph's class click) aborts the
+  // session itself, so Jasper's views need the same refresh as after an Abort.
+  const afterReferenceScan = (session: ActiveSession): Promise<void> =>
+    refreshIfScanMoved(queries.queuedNbQueryExecutorUsing(session), () =>
+      refreshAfterViewReplaced(session),
+    );
+  // Set once the Jasper Assistant exists (jasper.mcp.enabled): a chart's Edit Prompt puts the
+  // prompt in its box, and its Ask about this asks there.
+  let draftAssistantPrompt: ((prompt: string) => void) | undefined;
+  // The graphs Show References and Show Path to Root open from the Inspectors, with or without
+  // the Assistant; the Assistant opens its charts here too.
+  const charts = new ChartPanels({
+    openRow: (row) => omniSearch.openAnswerRow(row),
+    openWorkspace: (name, code, prompt) =>
+      openCodeWorkspace(
+        name,
+        `"Profiled by the Jasper Assistant: ${name}"\n${promptComment(prompt)}\n${code.trim()}\n`,
+      ),
+    editPrompt: (prompt) => draftAssistantPrompt?.(prompt),
+    canAsk: () => draftAssistantPrompt !== undefined,
+    inspect: async (sessionId, what, label) => {
+      const session = sessionManager.getSession(sessionId);
+      if (!session) throw new Error('The session that graph came from has logged out.');
+      await inspectFromGraph(
+        {
+          executor: scanExecutor,
+          afterScan: afterReferenceScan,
+          inspect: revealOrInspect,
+          reveal: revealInspectorOn,
+        },
+        session,
+        what,
+        label,
+      );
+    },
+  });
+  setReferenceScanRunner((session, scan, oop, label) =>
+    showReferenceScan(
+      {
+        executor: scanExecutor,
+        isImmediate: (s, target) => s.GciTsOopIsSpecial(target),
+        commit: (s) => commitSession(s),
+        abort: (s) => abortSession(s, { uncommittedAlreadyConfirmed: true }),
+        describe: async (s, target) => {
+          const header = await fetchObjectHeaderAsync(
+            queries.queuedNbQueryExecutorUsing(s),
+            target,
+          );
+          const print = header?.printString ?? '';
+          return {
+            className: header?.className ?? '',
+            printString:
+              print.length > INSPECTED_PRINT_LIMIT
+                ? `${print.slice(0, INSPECTED_PRINT_LIMIT)}...`
+                : print,
+          };
+        },
+        show: (chart, s, subject) => charts.show(chart, loginLabel(s.login), undefined, subject),
+        afterScan: afterReferenceScan,
+      },
+      session,
+      scan,
+      oop,
+      label,
+    ),
+  );
+  context.subscriptions.push({ dispose: () => setReferenceScanRunner(undefined) });
+
   // ── Claude Code & Claude Desktop MCP integration ─────────────────────────
   // Jasper exposes a single global MCP server at a fixed socket path. The
   // server name (`gemstone`) and socket path are written into each client's
@@ -3961,72 +4033,7 @@ export function activate(context: vscode.ExtensionContext) {
     let reshownQuestion: string | undefined;
     omniSearch.setQuestionSource(() => heldDisplay.question ?? reshownQuestion);
     const answers = new AnswerStore();
-    const charts = new ChartPanels({
-      openRow: (row) => omniSearch.openAnswerRow(row),
-      openWorkspace: (name, code, prompt) =>
-        openCodeWorkspace(
-          name,
-          `"Profiled by the Jasper Assistant: ${name}"\n${promptComment(prompt)}\n${code.trim()}\n`,
-        ),
-      editPrompt: (prompt) => AssistantPanel.draft(assistantDeps(), prompt),
-      inspect: async (sessionId, what, label) => {
-        const session = sessionManager.getSession(sessionId);
-        if (!session) throw new Error('The session that graph came from has logged out.');
-        if ('oop' in what) {
-          routeInspect(session, BigInt(what.oop), label);
-          return;
-        }
-        let found;
-        try {
-          found = await referrerCollection(
-            scanExecutor(session),
-            BigInt(what.targetOop),
-            BigInt(what.classOop),
-          );
-        } catch (e) {
-          if (e instanceof NbCancelledError) return;
-          throw e;
-        }
-        if (found.kind === 'needsCommit') {
-          void vscode.window.showWarningMessage(
-            'Commit or abort first: finding these objects scans the repository, which aborts ' +
-              'the session, so GemStone will not do it while there are uncommitted changes.',
-          );
-          return;
-        }
-        if (found.kind === 'unavailable') throw new Error(found.reason);
-        const shown = Math.min(found.total, REFERRER_COLLECTION_LIMIT);
-        const of = shown < found.total ? `the first ${shown} of ${found.total}` : `${found.total}`;
-        routeInspect(session, BigInt(found.oop), `${label}: ${of} that point at it`);
-      },
-    });
-    setReferenceScanRunner((session, scan, oop, label) =>
-      showReferenceScan(
-        {
-          executor: scanExecutor,
-          isImmediate: (s, target) => s.GciTsOopIsSpecial(target),
-          commit: (s) => commitSession(s),
-          abort: (s) => abortSession(s, { uncommittedAlreadyConfirmed: true }),
-          describe: (s, target) => {
-            const header = fetchObjectHeader(queries.defaultQueryExecutorUsing(s), target);
-            const print = header?.printString ?? '';
-            return {
-              className: header?.className ?? '',
-              printString:
-                print.length > INSPECTED_PRINT_LIMIT
-                  ? `${print.slice(0, INSPECTED_PRINT_LIMIT)}...`
-                  : print,
-            };
-          },
-          show: (chart, s) => charts.show(chart, loginLabel(s.login)),
-        },
-        session,
-        scan,
-        oop,
-        label,
-      ),
-    );
-    context.subscriptions.push({ dispose: () => setReferenceScanRunner(undefined) });
+    draftAssistantPrompt = (prompt) => AssistantPanel.draft(assistantDeps(), prompt);
     // A proposal's changes were read from one session, and are applied to that one alone.
     const proposalSession = (sessionId: number) => {
       const session = sessionManager.getSession(sessionId);
@@ -4073,8 +4080,8 @@ export function activate(context: vscode.ExtensionContext) {
       }),
     );
     const showHighlights = async (data: Extract<AnswerData, { kind: 'highlights' }>) => {
-      const session = sessionManager.getSelectedSession();
-      if (!session) throw new Error('Log in to GemStone to see the highlighted method.');
+      const session = sessionManager.getSession(data.sessionId);
+      if (!session) throw new Error('The session that method was read from has logged out.');
       await codeHighlights.showAnswer(session.id, data, (method) =>
         omniSearch.openAnswerRow({ cells: [], opens: { kind: 'method', method } }),
       );
@@ -4286,8 +4293,15 @@ export function activate(context: vscode.ExtensionContext) {
           return `Showing ${what} ${inTab}. Nothing has been compiled.`;
         }, `Will show ${what} ${inTab}, ${whenAnswered}. Nothing has been compiled.`);
       },
-      showCodeHighlights: async (title, method, source, highlights) => {
-        const data: AnswerData = { kind: 'highlights', title, method, source, highlights };
+      showCodeHighlights: async (title, method, source, highlights, sessionId) => {
+        const data: AnswerData = {
+          kind: 'highlights',
+          title,
+          sessionId,
+          method,
+          source,
+          highlights,
+        };
         answers.remember(data, heldDisplay.question);
         const name = `${method.className}${method.isMeta ? ' class' : ''}>>${method.selector}`;
         const { what, listed } = highlightsReply(name, highlights);
@@ -4308,6 +4322,7 @@ export function activate(context: vscode.ExtensionContext) {
           return `Showing ${what} ${inTab}.`;
         }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
       },
+      afterScan: afterReferenceScan,
       showRootPath: async (title, found) => {
         const data: AnswerData = { kind: 'rootPath', title, ...found };
         answers.remember(data, heldDisplay.question);

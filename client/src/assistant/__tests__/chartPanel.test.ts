@@ -60,6 +60,17 @@ describe('the chart tabs', () => {
     );
   });
 
+  it('tells the page whether the Jasper Assistant is there to ask about a mark', async () => {
+    const without = new ChartPanels({ openRow, openWorkspace, editPrompt, canAsk: () => false });
+
+    without.show(chart, 'DataCurator on gs64stone');
+    await lastPanel().send({ command: 'ready' });
+
+    expect(lastPanel().panel.webview.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ command: 'chart', canAsk: false }),
+    );
+  });
+
   it('sends the prompt the chart answers, and passes it on to the profiled code', async () => {
     const flame: Chart = {
       type: 'flame',
@@ -103,6 +114,38 @@ describe('the chart tabs', () => {
     expect(lastPanel().panel.webview.postMessage).toHaveBeenCalledWith(
       expect.objectContaining({ chart: expect.objectContaining({ series: ['Other'] }) }),
     );
+  });
+
+  it('opens a tab of its own for a chart of the same title about something else, numbered', () => {
+    charts.show(chart, 's', undefined, 'order 1');
+    charts.show(chart, 's', undefined, 'order 2');
+    charts.show(chart, 's', undefined, 'order 3');
+
+    const titles = vi.mocked(vscode.window.createWebviewPanel).mock.calls.map(([, t]) => t);
+    expect(titles).toEqual(['Methods per class', 'Methods per class (2)', 'Methods per class (3)']);
+  });
+
+  it('redraws the tab about the same thing, however many share its title', () => {
+    charts.show(chart, 's', undefined, 'order 1');
+    charts.show(chart, 's', undefined, 'order 2');
+
+    charts.show({ ...chart, series: ['Other'] }, 's', undefined, 'order 2');
+
+    expect(vscode.window.createWebviewPanel).toHaveBeenCalledTimes(2);
+    expect(lastPanel().panel.webview.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ chart: expect.objectContaining({ series: ['Other'] }) }),
+    );
+  });
+
+  it('reuses a number once the tab that had it is closed', () => {
+    charts.show(chart, 's', undefined, 'order 1');
+    charts.show(chart, 's', undefined, 'order 2');
+    const second = lastPanel().panel;
+    vi.mocked(second.onDidDispose).mock.calls[0][0]();
+
+    charts.show(chart, 's', undefined, 'order 3');
+
+    expect(lastPanel().panel.title).toBe('Methods per class (2)');
   });
 
   it('opens the class a clicked bar stands for', async () => {
@@ -304,6 +347,7 @@ describe('the menu on a right-clicked bar, frame or event', () => {
           lines: ['12 objects', 'Order'],
           opens: { kind: 'class', entry },
           inspects: group,
+          inspectsClass: { oop: '5', name: 'Order' },
         },
         {
           name: 'Dictionary: a Dictionary',
@@ -323,11 +367,13 @@ describe('the menu on a right-clicked bar, frame or event', () => {
     await lastPanel().send({ command: 'open', index: 0 });
     await lastPanel().send({ command: 'open', index: 1 });
     await lastPanel().send({ command: 'markMenu', action: 'openClass', kind: 'node', index: 0 });
+    await lastPanel().send({ command: 'markMenu', action: 'inspectClass', kind: 'node', index: 0 });
     await lastPanel().send({ command: 'markMenu', action: 'ask', kind: 'node', index: 1 });
 
     expect(inspect.mock.calls).toEqual([
       [3, group, 'Order'],
       [3, { oop: '77' }, 'Dictionary: a Dictionary'],
+      [3, { oop: '5' }, 'Order'],
     ]);
     expect(openRow.mock.calls).toEqual([[{ cells: [], opens: { kind: 'class', entry } }]]);
     const [, about] = vi.mocked(vscode.commands.executeCommand).mock.calls[0] as [

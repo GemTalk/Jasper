@@ -6,7 +6,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { ActiveSession } from './sessionManager';
 import * as queries from './browserQueries';
-import { scanExecutor } from './assistant/queries/scanExecutor';
+import { assistantCodeExecutor, scanExecutor } from './assistant/queries/scanExecutor';
 import { autoCommitAfterWrite, autoCommitTransactionSettled } from './autoCommit/autoCommitRunner';
 import { isAutoCommitArmed } from './autoCommit/autoCommitState';
 import * as sunit from './sunitQueries';
@@ -60,7 +60,7 @@ import {
   referrers,
   rootPathReply,
 } from './assistant/queries/referrers';
-import { fetchObjectHeader } from './basicInspector/queries/basicInspectorQueries';
+import { fetchObjectHeaderAsync } from './basicInspector/queries/basicInspectorQueries';
 import type { FoundReferences, FoundRootPath } from './assistant/answerFormats';
 import { PROPOSAL_LIMIT, Proposal } from './assistant/proposedChanges';
 import { ChangeSpec, readProposal } from './assistant/queries/proposalSources';
@@ -102,17 +102,22 @@ export interface McpUiHooks {
   /** Changes to the user's code, read from session `sessionId`, for the user to review as diffs
    *  and apply there; nothing compiles until they do. */
   showProposal(proposal: Proposal, sessionId: number): Promise<string>;
-  /** Code in `method` marked in its editor, each piece with its note; `source` is what was read. */
+  /** Code in `method` marked in its editor, each piece with its note; `source` is what was read,
+   *  from session `sessionId`. */
   showCodeHighlights(
     title: string,
     method: MethodSearchResult,
     source: string,
     highlights: LocatedHighlight[],
+    sessionId: number,
   ): Promise<string>;
   /** What points at one object, as a graph in a tab of its own. */
   showReferences(title: string, found: FoundReferences): Promise<string>;
   /** Why one object is alive: the chain from a root to it, as a graph in a tab of its own. */
   showRootPath(title: string, found: FoundRootPath): Promise<string>;
+  /** Bring Jasper's views up to the view a repository scan's own abort moved `session` to.
+   *  Called after every scan, even one that failed, since the abort may already have run. */
+  afterScan(session: ActiveSession): Promise<void>;
   /** An object open in the inspector the user chose, read from session `sessionId`. */
   showObject(title: string, object: InspectedObject, sessionId: number): Promise<string>;
   /** Methods and the calls between them as a graph, in a tab of its own. */
@@ -1583,13 +1588,16 @@ export function registerMcpTools(
             method.isMeta,
             method.selector,
             method.environmentId,
+            method.dictName,
           );
           const { found, missing } = locateHighlights(source, args.highlights);
           const notFound = missing.length
             ? ` Not in its source, so not highlighted: ${missing.map((h) => JSON.stringify(h.code)).join(', ')}.`
             : '';
           if (found.length === 0) return `Nothing was highlighted.${notFound}`;
-          return (await ui.showCodeHighlights(args.title, method, source, found)) + notFound;
+          return (
+            (await ui.showCodeHighlights(args.title, method, source, found, session.id)) + notFound
+          );
         })(),
     );
 
@@ -1608,17 +1616,21 @@ export function registerMcpTools(
         title: z
           .string()
           .min(1)
-          .describe('What the graph shows, e.g. "What points at the Config global"'),
+          .describe('What the graph shows, e.g. "References to the Config global"'),
         code: z.string().min(1).describe('Smalltalk whose last expression is the object'),
       },
       async (args) =>
         await uiTool(async () => {
           const session = getSession();
           if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
-          const execute = (code: string) => executeString(session, code);
-          const oop = objectFromCode(execute, args.code);
-          const header = fetchObjectHeader(execute, oop);
-          const result = await referrers(scanExecutor(session), oop);
+          const oop = await objectFromCode(assistantCodeExecutor(session), args.code);
+          const header = await fetchObjectHeaderAsync(assistantCodeExecutor(session), oop);
+          let result;
+          try {
+            result = await referrers(scanExecutor(session), oop);
+          } finally {
+            await ui.afterScan(session);
+          }
           if (result.kind === 'needsCommit') {
             return (
               'Nothing was shown: the session has uncommitted changes, and GemStone scans for ' +
@@ -1666,18 +1678,20 @@ export function registerMcpTools(
         title: z
           .string()
           .min(1)
-          .describe('What the path shows, e.g. "Why the Config global is alive"'),
+          .describe('What the path shows, e.g. "Path from Root to the Config global"'),
         code: z.string().min(1).describe('Smalltalk whose last expression is the object'),
       },
       async (args) =>
         await uiTool(async () => {
           const session = getSession();
           if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
-          const execute = (code: string) => executeString(session, code);
-          const result = await pathToRoot(
-            scanExecutor(session),
-            objectFromCode(execute, args.code),
-          );
+          const oop = await objectFromCode(assistantCodeExecutor(session), args.code);
+          let result;
+          try {
+            result = await pathToRoot(scanExecutor(session), oop);
+          } finally {
+            await ui.afterScan(session);
+          }
           switch (result.kind) {
             case 'needsCommit':
               return (
@@ -1690,14 +1704,15 @@ export function registerMcpTools(
             case 'unreachable':
               return (
                 'Nothing was shown: no root reaches the object, so it is garbage and will be ' +
-                'collected (or it is new and not yet committed).'
+                'collected (or it is new and not yet committed). Objects Jasper has inspected ' +
+                'in this session stay alive until it logs out, even so.'
               );
           }
           const reply =
             result.steps.length === 1
-              ? 'The object is itself one of the roots GemStone searches from (every user ' +
-                'profile, and every class and symbol dictionary in a symbol list), so nothing ' +
-                'needs to hold it.'
+              ? "The object is in the set GemStone's path finder starts from (user profiles, " +
+                'symbol dictionaries and objects close to them), so it shows as a root of its ' +
+                'own.'
               : rootPathReply(result.steps);
           const shown = await ui.showRootPath(args.title, {
             sessionId: session.id,
@@ -1728,8 +1743,9 @@ export function registerMcpTools(
         await uiTool(async () => {
           const session = getSession();
           if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
-          const execute = (code: string) => executeString(session, code);
-          const object = inspectObject(execute, objectFromCode(execute, args.code));
+          const oop = await objectFromCode(assistantCodeExecutor(session), args.code);
+          // The reads that follow are a few small, bounded ones, as the Inspector's own are.
+          const object = inspectObject((code) => executeString(session, code), oop);
           return `${await ui.showObject(args.title, object, session.id)}\n${inspectedReply(object)}`;
         })(),
     );

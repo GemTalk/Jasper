@@ -43,6 +43,8 @@ export type AnswerData =
   | {
       kind: 'highlights';
       title: string;
+      /** The session the source was read from, whose editors Show Answer As highlights again. */
+      sessionId: number;
       method: MethodSearchResult;
       /** The source the highlights were found in, for Text in Chat. */
       source: string;
@@ -720,6 +722,8 @@ export interface CallGraphChart {
     lines?: [string, string];
     /** What a click on the box inspects, in session `sessionId`, in place of opening it. */
     inspects?: InspectWhat;
+    /** The class its right-click menu's Inspect Class inspects, in session `sessionId`. */
+    inspectsClass?: { oop: string; name: string };
     /** What a folded box lists this one as (see `foldable`). */
     foldName?: string;
   }[];
@@ -1081,10 +1085,15 @@ export function answerChart(data: AnswerData, format: AnswerFormat): Chart | und
   return undefined;
 }
 
-/** A box for each class of referrer, the biggest first, each with an arrow to a box for the
- *  object. A class with one referring object shows that object. */
+/** A box for each class of referrer, in alphabetical order, each with an arrow to a box for the
+ *  object. Too many, and the ones with the most objects are drawn. A class with one referring
+ *  object shows that object. */
 function referenceGraph(data: Extract<AnswerData, { kind: 'references' }>): CallGraphChart {
-  const shown = data.groups.slice(0, REFERENCE_GRAPH_LIMIT);
+  const shown = data.groups
+    .slice(0, REFERENCE_GRAPH_LIMIT)
+    .sort((a, b) =>
+      a.referrerClass.localeCompare(b.referrerClass, 'en', { sensitivity: 'base', numeric: true }),
+    );
   const { target } = data;
   const nodes: CallGraphChart['nodes'] = shown.map((g) => ({
     name: g.soleOop ? `${g.referrerClass}: ${g.solePrintString ?? ''}` : g.referrerClass,
@@ -1096,6 +1105,7 @@ function referenceGraph(data: Extract<AnswerData, { kind: 'references' }>): Call
     inspects: g.soleOop
       ? { oop: g.soleOop }
       : { classOop: g.referrerClassOop, targetOop: target.oop },
+    inspectsClass: { oop: g.referrerClassOop, name: g.referrerClass },
   }));
   nodes.push({
     name: `${target.className}: ${target.printString}`,
