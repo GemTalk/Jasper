@@ -24,7 +24,9 @@ export class GemStoneWorkspaceSymbolProvider implements vscode.WorkspaceSymbolPr
 
     try {
       if (this.cachedSessionId !== session.id || !this.cache) {
-        this.cache = queries.getAllClassNames(session);
+        // Quiet: VS Code asks on every keystroke, and a run holding the session must not
+        // raise the busy notice each time.
+        this.cache = queries.quietly(() => queries.getAllClassNames(session));
         this.cachedSessionId = session.id;
       }
     } catch {

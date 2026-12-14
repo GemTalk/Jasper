@@ -55,6 +55,9 @@ export function createLiteralsProvider(
   runSymbol: LiteralSymbolRunner,
   runString: LiteralStringRunner,
   onError?: LiteralSearchErrorSink,
+  /** True for a failure the results list reports itself, such as a run refusing the search, which
+   *  is passed on rather than turned into an empty list. */
+  isRefusal?: (e: unknown) => boolean,
 ): OmniProvider {
   return {
     category: CATEGORY_BY_ID.literals,
@@ -82,9 +85,11 @@ export function createLiteralsProvider(
       try {
         rows = run();
       } catch (e) {
+        // Literals is never in the All scope, so passing a refusal on can't cost a sibling its rows.
+        if (isRefusal?.(e)) throw e;
         // A real failure from the server-side runner (GCI drop, aborted transaction, ...). Surface it
         // so it's diagnosable instead of masquerading as "no results". Still return [] — the sync
-        // provider API has no error row, and throwing would abort sibling providers in the All scope.
+        // provider API has no error row.
         onError?.(
           `Literals search failed for ${term}: ${e instanceof Error ? e.message : String(e)}`,
         );
