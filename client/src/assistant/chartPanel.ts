@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import type { Chart, TableRow } from './answerFormats';
+import type { Chart, InspectWhat, TableRow } from './answerFormats';
 import type { AskAbout } from './assistantPanel';
 import { chartHtml } from './chartPage';
 import { ASK_ABOUT_COMMAND } from '../omniSearch/assistantResultsView';
@@ -11,6 +11,11 @@ export interface ChartPanelDeps {
   openWorkspace(name: string, code: string, prompt?: string): Promise<void>;
   /** Put `prompt` in the Jasper Assistant's message box, unsent, to change and send again. */
   editPrompt(prompt: string): void;
+  /** Inspect what a reference graph's box stands for, in session `sessionId`, as `label`. */
+  inspect?(sessionId: number, what: InspectWhat, label: string): Promise<void>;
+  /** Whether the Jasper Assistant is there to ask about a mark; without it the menu leaves
+   *  Ask about this out. Absent means it is. */
+  canAsk?(): boolean;
 }
 
 type Inbound =
@@ -22,13 +27,20 @@ type Inbound =
   | { command: 'copyCode' }
   | { command: 'copyPrompt' }
   | { command: 'editPrompt' }
-  | { command: 'markMenu'; action: 'copy' | 'ask'; kind: MarkKind; index: number };
+  | {
+      command: 'markMenu';
+      action: 'copy' | 'ask' | 'openClass' | 'inspectClass';
+      kind: MarkKind;
+      index: number;
+    };
 
 /** What a right-click landed on: a bar or point's row, a flame graph's frame or a call graph's
  *  method, a timeline's event, or a timeline's lane. */
 type MarkKind = 'row' | 'node' | 'event' | 'lane';
 
 interface OpenChart {
+  /** What it is about: its title, unless it was shown about something in particular. */
+  subject: string;
   panel: vscode.WebviewPanel;
   chart: Chart;
   source: string;
@@ -37,8 +49,9 @@ interface OpenChart {
 }
 
 /**
- * The Jasper Assistant's charts, each in an editor tab of its own, titled by the chart: the bottom
- * panel is too short for an axis. Showing a chart with a title already open redraws that tab.
+ * The Jasper Assistant's charts, and the Inspectors' reference graphs, each in an editor tab of its
+ * own, titled by the chart: the bottom panel is too short for an axis. Showing a chart about what
+ * an open one is about (by default, one of the same title) redraws that tab.
  */
 export class ChartPanels {
   private readonly open = new Map<string, OpenChart>();
@@ -46,10 +59,12 @@ export class ChartPanels {
   constructor(private readonly deps: ChartPanelDeps) {}
 
   /** Show `chart`, `source` naming where its numbers came from (the session) in its footer, and
-   *  `prompt` the prompt to the assistant it answers, if any. */
-  show(chart: Chart, source: string, prompt?: string): void {
+   *  `prompt` the prompt to the assistant it answers, if any. `subject` says what it is about
+   *  when its title alone may not, as for two objects that print alike: a chart about the same
+   *  subject redraws its tab, and one about another opens its own, its title numbered. */
+  show(chart: Chart, source: string, prompt?: string, subject = chart.title): void {
     const when = new Date().toLocaleString();
-    const found = this.open.get(chart.title);
+    const found = this.open.get(subject);
     if (found) {
       Object.assign(found, { chart, source, when, prompt });
       found.panel.reveal(undefined, true);
@@ -58,22 +73,32 @@ export class ChartPanels {
     }
     const panel = vscode.window.createWebviewPanel(
       'jasperChart',
-      chart.title,
+      this.freeTitle(chart.title),
       { viewColumn: vscode.ViewColumn.One, preserveFocus: true },
       { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [] },
     );
-    const entry: OpenChart = { panel, chart, source, when, prompt };
-    this.open.set(chart.title, entry);
+    const entry: OpenChart = { subject, panel, chart, source, when, prompt };
+    this.open.set(subject, entry);
     panel.webview.html = chartHtml();
     panel.webview.onDidReceiveMessage((m: Inbound) => void this.onMessage(entry, m));
     panel.onDidDispose(() => {
-      if (this.open.get(entry.chart.title) === entry) this.open.delete(entry.chart.title);
+      if (this.open.get(subject) === entry) this.open.delete(subject);
     });
+  }
+
+  /** `title`, or `title (2)`, `(3)`… when an open tab already has it. */
+  private freeTitle(title: string): string {
+    const taken = new Set([...this.open.values()].map((e) => e.panel.title));
+    if (!taken.has(title)) return title;
+    let n = 2;
+    while (taken.has(`${title} (${n})`)) n++;
+    return `${title} (${n})`;
   }
 
   /** Bring the chart titled `title` to the front; false when none is open. */
   reveal(title: string): boolean {
-    const found = this.open.get(title);
+    const found =
+      this.open.get(title) ?? [...this.open.values()].find((e) => e.panel.title === title);
     found?.panel.reveal(undefined, true);
     return !!found;
   }
@@ -85,6 +110,7 @@ export class ChartPanels {
       source: entry.source,
       when: entry.when,
       prompt: entry.prompt,
+      canAsk: this.deps.canAsk?.() ?? true,
     });
   }
 
@@ -94,6 +120,12 @@ export class ChartPanels {
         case 'ready':
           return this.post(entry);
         case 'open': {
+          const { chart } = entry;
+          const node = chart.type === 'callGraph' ? chart.nodes[m.index] : undefined;
+          if (node?.inspects && chart.type === 'callGraph' && chart.sessionId !== undefined) {
+            await this.deps.inspect?.(chart.sessionId, node.inspects, node.name);
+            return;
+          }
           const opens = whatOpens(entry.chart, m.index);
           if (opens) await this.deps.openRow({ cells: [], opens });
           return;
@@ -121,6 +153,25 @@ export class ChartPanels {
           if (entry.prompt) this.deps.editPrompt(entry.prompt);
           return;
         case 'markMenu': {
+          if (m.action === 'inspectClass') {
+            const { chart } = entry;
+            const node = chart.type === 'callGraph' ? chart.nodes[m.index] : undefined;
+            if (
+              node?.inspectsClass &&
+              chart.type === 'callGraph' &&
+              chart.sessionId !== undefined
+            ) {
+              const { oop, name } = node.inspectsClass;
+              await this.deps.inspect?.(chart.sessionId, { oop }, name);
+            }
+            return;
+          }
+          if (m.action === 'openClass') {
+            const { chart } = entry;
+            const opens = chart.type === 'callGraph' ? chart.nodes[m.index]?.opens : undefined;
+            if (opens) await this.deps.openRow({ cells: [], opens });
+            return;
+          }
           const name = markName(entry.chart, m.kind, m.index);
           if (name === undefined) return;
           if (m.action === 'copy') {
@@ -162,8 +213,8 @@ function whatOpens(chart: Chart, index: number): TableRow['opens'] {
   if (chart.type === 'line') return undefined;
   if (chart.type === 'timeline') return chart.events[index]?.opens;
   if (chart.type === 'callGraph') {
-    const method = chart.nodes[index]?.method;
-    return method ? { kind: 'method', method } : undefined;
+    const node = chart.nodes[index];
+    return node?.method ? { kind: 'method', method: node.method } : node?.opens;
   }
   if (chart.type === 'flame') {
     const method = chart.nodes[index]?.method;
@@ -222,9 +273,13 @@ function askAboutMark(entry: OpenChart, kind: MarkKind, index: number, name: str
     const names = (ends: number[]) => ends.map((i) => chart.nodes[i].name).join(', ');
     const callers = chart.calls.filter((c) => c.to === index && c.from !== index);
     const callees = chart.calls.filter((c) => c.from === index && c.to !== index);
+    const word = chart.edgeWord;
     if (n.note) facts.push(`the note "${n.note}"`);
-    if (callers.length) facts.push(`it is called by ${names(callers.map((c) => c.from))}`);
-    if (callees.length) facts.push(`it calls ${names(callees.map((c) => c.to))}`);
+    if (callers.length) {
+      const from = names(callers.map((c) => c.from));
+      facts.push(word ? `${from} ${word} it` : `it is called by ${from}`);
+    }
+    if (callees.length) facts.push(`it ${word ?? 'calls'} ${names(callees.map((c) => c.to))}`);
   } else if (kind === 'event' && chart.type === 'timeline') {
     const e = chart.events[index];
     facts.push(`${chart.laneColumn}: ${chart.lanes[e.lane]}`, `Event: ${e.label}`);

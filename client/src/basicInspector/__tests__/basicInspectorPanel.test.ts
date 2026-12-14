@@ -34,6 +34,9 @@ vi.mock('../../browserQueries', () => ({
   queuedNbQueryExecutorUsing: vi.fn(() => vi.fn()),
 }));
 vi.mock('../../gciLog', () => ({ logError: vi.fn() }));
+vi.mock('../../assistant/referenceScans', () => ({
+  runReferenceScan: vi.fn(() => Promise.resolve()),
+}));
 vi.mock('../../autoCommit/autoCommitRunner', () => ({
   announceWriteLanded: vi.fn(),
   autoCommitAfterWrite: vi.fn(),
@@ -94,6 +97,7 @@ import * as edits from '../queries/inspectorEditQueries';
 import { autoCommitAfterWrite } from '../../autoCommit/autoCommitRunner';
 import * as pins from '../../exportSetPins';
 import * as browser from '../../browserQueries';
+import { runReferenceScan } from '../../assistant/referenceScans';
 import { openLiveFilterBox } from '../../liveFilterBox';
 import type { ActiveSession } from '../../sessionManager';
 import { fakeActiveSession, startNonBlockingCall } from '../../__tests__/fakeActiveSession';
@@ -267,7 +271,7 @@ describe('opening the panel', () => {
     expect(panel.webview.html.match(/<\/script>/g)).toHaveLength(4);
   });
 
-  it("builds the header rows' Copy-only menu and hands it to the view", () => {
+  it("builds the header rows' menu of Copy and the column object's scans, and hands it to the view", () => {
     // The view is exercised in jsdom with a hand-built harness, so only the page
     // can say whether the real webview has the element the view needs.
     open();
@@ -278,7 +282,7 @@ describe('opening the panel', () => {
     const menu = new RegExp(`<div id="${id}"[^>]*>([\\s\\S]*?)</div>\\s*</div>`).exec(html)?.[1];
     expect(menu).toBeDefined();
     const actions = Array.from(menu!.matchAll(/data-action="([^"]+)"/g), (m) => m[1]);
-    expect(actions).toEqual(['copy']);
+    expect(actions).toEqual(['copy', 'references', 'rootPath']);
   });
 
   it('offers both the value and, for an entry, its key on the row menu', () => {
@@ -2143,6 +2147,12 @@ describe('acting on a row', () => {
     expect(vscode.window.showWarningMessage).toHaveBeenCalled();
   });
 
+  it("scans for a value's references or path to a root in the inspector's own session", () => {
+    send({ command: 'referenceScan', scan: 'rootPath', oop: '900', label: 'an Order' });
+
+    expect(runReferenceScan).toHaveBeenCalledWith(session, 'rootPath', 900n, 'an Order');
+  });
+
   /**
    * The Meta tab's Browse Method is the same landing one level in: the class the
    * row's value belongs to, refined to the selector — which is where the
@@ -2280,6 +2290,14 @@ describe('the panel title and lifetime', () => {
 
     expect(BasicInspector.revealExisting(session, 'Transcript')).toBe(true);
     expect(panel.reveal).toHaveBeenCalled();
+  });
+
+  it('reveals the panel a session already has open on an object, whatever its label', () => {
+    open(100n, 'Transcript');
+
+    expect(BasicInspector.revealRoot(session, 100n)).toBe(true);
+    expect(BasicInspector.revealRoot(session, 101n)).toBe(false);
+    expect(panel.reveal).toHaveBeenCalledTimes(1);
   });
 
   it('has nothing to reveal for a label no panel was opened with', () => {

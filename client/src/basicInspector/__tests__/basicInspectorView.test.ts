@@ -126,8 +126,10 @@ function setup() {
     '<div class="ctx-item" data-action="browseMethod"></div>' +
     '</div>' +
     // The column header and the Meta tab's header are read-only labels: their
-    // menu offers Copy and nothing else.
-    '<div id="headerCtx" class="ctx-menu"><div class="ctx-item" data-action="copy"></div></div>' +
+    // menu offers Copy, and the scans of the column's object.
+    '<div id="headerCtx" class="ctx-menu"><div class="ctx-item" data-action="copy"></div>' +
+    '<div class="ctx-item" data-action="references"></div>' +
+    '<div class="ctx-item" data-action="rootPath"></div></div>' +
     '<div id="status"></div>';
   posted = [];
   // jsdom implements neither layout nor scrolling; the strip asks for both, and
@@ -2065,7 +2067,7 @@ describe('the Meta tab', () => {
 
   // The column header and the Meta tab's header are read-only text. Falling
   // through to the host menu offered Cut and Paste over them, which do nothing;
-  // Copy is the only action that means anything there.
+  // Copy and the column object's scans are what mean anything there.
   describe('right-clicking a header row', () => {
     const headerMenu = () => document.getElementById('headerCtx')!;
 
@@ -2086,6 +2088,20 @@ describe('the Meta tab', () => {
       Array.from(col.el.contentPane.querySelectorAll('.meta-info-bar span')).find((el) =>
         el.textContent.startsWith(`${label}:`),
       )!;
+
+    it("shows the references and the path to a root of the column's own object", () => {
+      const col = openRoot();
+      rightClick(inHeader(col, '.obj-class'));
+
+      (headerMenu().querySelector('[data-action="references"]') as HTMLElement).click();
+      rightClick(inHeader(col, '.obj-class'));
+      (headerMenu().querySelector('[data-action="rootPath"]') as HTMLElement).click();
+
+      expect(sent('referenceScan')).toEqual([
+        { command: 'referenceScan', scan: 'references', oop: String(col.oop), label: 'anAccount' },
+        { command: 'referenceScan', scan: 'rootPath', oop: String(col.oop), label: 'anAccount' },
+      ]);
+    });
 
     it('takes the menu over from the host on the class name', () => {
       const col = openRoot();
@@ -2224,8 +2240,25 @@ describe('acting on a row', () => {
         'beforeend',
         '<div class="ctx-item" data-action="copyValue"></div>' +
           '<div class="ctx-item" data-action="copyOop"></div>' +
-          '<div class="ctx-item" data-action="browse"></div>',
+          '<div class="ctx-item" data-action="browse"></div>' +
+          '<div class="ctx-item" data-action="references"></div>' +
+          '<div class="ctx-item" data-action="rootPath"></div>',
       );
+  });
+
+  it('shows the references and the path to a root of the value a row points at', () => {
+    const col = openRoot({ namedSize: 1 });
+    sendRows(0, 'slots', [row({ oop: '900', value: 'an Order' })]);
+    openMenuOnFirstRow(col);
+
+    (document.querySelector('[data-action="references"]') as HTMLElement).click();
+    openMenuOnFirstRow(col);
+    (document.querySelector('[data-action="rootPath"]') as HTMLElement).click();
+
+    expect(sent('referenceScan')).toEqual([
+      { command: 'referenceScan', scan: 'references', oop: '900', label: 'an Order' },
+      { command: 'referenceScan', scan: 'rootPath', oop: '900', label: 'an Order' },
+    ]);
   });
 
   it('copies the value a row is showing', () => {

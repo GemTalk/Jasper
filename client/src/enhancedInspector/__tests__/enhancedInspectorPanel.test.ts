@@ -45,6 +45,9 @@ vi.mock('../queries/getEnhancedInspectorViewSpecs', () => ({
 vi.mock('../../systemBrowser', () => ({
   SystemBrowser: { navigateBeside: vi.fn() },
 }));
+vi.mock('../../assistant/referenceScans', () => ({
+  runReferenceScan: vi.fn(() => Promise.resolve()),
+}));
 
 import * as vscode from 'vscode';
 import * as debug from '../../debugger/debugQueries';
@@ -54,6 +57,7 @@ import { EnhancedInspector } from '../enhancedInspector';
 import { ActiveSession } from '../../sessionManager';
 import { fakeActiveSession, startNonBlockingCall } from '../../__tests__/fakeActiveSession';
 import * as pins from '../../exportSetPins';
+import { runReferenceScan } from '../../assistant/referenceScans';
 import {
   exchangeUntilQuiet,
   hoverRulesFor,
@@ -901,5 +905,30 @@ describe('the symbol legend', () => {
     const legend = page.document.querySelector('.symbol-legend');
     expect(legend?.querySelector('summary')?.getAttribute('aria-label')).toBe('Symbol guide');
     expect(legend?.textContent).toContain('A dictionary or a set.');
+  });
+});
+
+describe("a column header's menu", () => {
+  it("shows the references and the path to a root of the column's own object", () => {
+    setup(1000n);
+    const page = loadServedPage(mock.html);
+    exchangeUntilQuiet(page, mock.sendMessage, mock.postMessage);
+    const header = page.document.querySelector('.column .header')!;
+    const rightClick = () =>
+      header.dispatchEvent(new page.window.MouseEvent('contextmenu', { bubbles: true }));
+    const item = (scan: string) =>
+      page.document.querySelector<HTMLElement>(`#headerCtxMenu [data-scan="${scan}"]`)!;
+
+    rightClick();
+    item('references').click();
+    rightClick();
+    item('rootPath').click();
+    exchangeUntilQuiet(page, mock.sendMessage, mock.postMessage);
+
+    expect(vi.mocked(runReferenceScan).mock.calls.map(([, scan, oop]) => [scan, oop])).toEqual([
+      ['references', 1000n],
+      ['rootPath', 1000n],
+    ]);
+    expect(vi.mocked(runReferenceScan).mock.calls[0][0]).toBe(session);
   });
 });

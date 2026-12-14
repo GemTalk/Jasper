@@ -60,6 +60,17 @@ describe('the chart tabs', () => {
     );
   });
 
+  it('tells the page whether the Jasper Assistant is there to ask about a mark', async () => {
+    const without = new ChartPanels({ openRow, openWorkspace, editPrompt, canAsk: () => false });
+
+    without.show(chart, 'DataCurator on gs64stone');
+    await lastPanel().send({ command: 'ready' });
+
+    expect(lastPanel().panel.webview.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ command: 'chart', canAsk: false }),
+    );
+  });
+
   it('sends the prompt the chart answers, and passes it on to the profiled code', async () => {
     const flame: Chart = {
       type: 'flame',
@@ -103,6 +114,38 @@ describe('the chart tabs', () => {
     expect(lastPanel().panel.webview.postMessage).toHaveBeenCalledWith(
       expect.objectContaining({ chart: expect.objectContaining({ series: ['Other'] }) }),
     );
+  });
+
+  it('opens a tab of its own for a chart of the same title about something else, numbered', () => {
+    charts.show(chart, 's', undefined, 'order 1');
+    charts.show(chart, 's', undefined, 'order 2');
+    charts.show(chart, 's', undefined, 'order 3');
+
+    const titles = vi.mocked(vscode.window.createWebviewPanel).mock.calls.map(([, t]) => t);
+    expect(titles).toEqual(['Methods per class', 'Methods per class (2)', 'Methods per class (3)']);
+  });
+
+  it('redraws the tab about the same thing, however many share its title', () => {
+    charts.show(chart, 's', undefined, 'order 1');
+    charts.show(chart, 's', undefined, 'order 2');
+
+    charts.show({ ...chart, series: ['Other'] }, 's', undefined, 'order 2');
+
+    expect(vscode.window.createWebviewPanel).toHaveBeenCalledTimes(2);
+    expect(lastPanel().panel.webview.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ chart: expect.objectContaining({ series: ['Other'] }) }),
+    );
+  });
+
+  it('reuses a number once the tab that had it is closed', () => {
+    charts.show(chart, 's', undefined, 'order 1');
+    charts.show(chart, 's', undefined, 'order 2');
+    const second = lastPanel().panel;
+    vi.mocked(second.onDidDispose).mock.calls[0][0]();
+
+    charts.show(chart, 's', undefined, 'order 3');
+
+    expect(lastPanel().panel.title).toBe('Methods per class (2)');
   });
 
   it('opens the class a clicked bar stands for', async () => {
@@ -290,6 +333,54 @@ describe('the menu on a right-clicked bar, frame or event', () => {
       '1 make an Array of 300,000 random integers',
       'SortedCollection>>add:',
     ]);
+  });
+
+  it("inspects a reference graph's box on a click, opens its class from the menu, and tells the assistant what points at what", async () => {
+    const entry = { dictIndex: 0, dictName: 'UserGlobals', className: 'Order' };
+    const group = { classOop: '5', targetOop: '77' };
+    const graph: Chart = {
+      type: 'callGraph',
+      title: 'What points at Config',
+      nodes: [
+        {
+          name: 'Order',
+          lines: ['12 objects', 'Order'],
+          opens: { kind: 'class', entry },
+          inspects: group,
+          inspectsClass: { oop: '5', name: 'Order' },
+        },
+        {
+          name: 'Dictionary: a Dictionary',
+          lines: ['Dictionary', 'a Dictionary'],
+          inspects: { oop: '77' },
+        },
+      ],
+      calls: [{ from: 0, to: 1, found: true }],
+      edgeWord: 'points at',
+      sessionId: 3,
+    };
+    const openRow = vi.fn();
+    const inspect = vi.fn(async () => {});
+    charts = new ChartPanels({ openRow, openWorkspace: vi.fn(), editPrompt: vi.fn(), inspect });
+    charts.show(graph, 's');
+
+    await lastPanel().send({ command: 'open', index: 0 });
+    await lastPanel().send({ command: 'open', index: 1 });
+    await lastPanel().send({ command: 'markMenu', action: 'openClass', kind: 'node', index: 0 });
+    await lastPanel().send({ command: 'markMenu', action: 'inspectClass', kind: 'node', index: 0 });
+    await lastPanel().send({ command: 'markMenu', action: 'ask', kind: 'node', index: 1 });
+
+    expect(inspect.mock.calls).toEqual([
+      [3, group, 'Order'],
+      [3, { oop: '77' }, 'Dictionary: a Dictionary'],
+      [3, { oop: '5' }, 'Order'],
+    ]);
+    expect(openRow.mock.calls).toEqual([[{ cells: [], opens: { kind: 'class', entry } }]]);
+    const [, about] = vi.mocked(vscode.commands.executeCommand).mock.calls[0] as [
+      string,
+      { context: string },
+    ];
+    expect(about.context).toContain('Order points at it');
   });
 
   it("opens, copies or asks about a call graph's method, telling the assistant its calls", async () => {

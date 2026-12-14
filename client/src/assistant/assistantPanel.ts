@@ -67,6 +67,10 @@ const GUI_TOOLS = [
   'mcp__jasper__profile_in_jasper',
   'mcp__jasper__show_call_graph_in_jasper',
   'mcp__jasper__propose_changes_in_jasper',
+  'mcp__jasper__highlight_code_in_jasper',
+  'mcp__jasper__inspect_in_jasper',
+  'mcp__jasper__show_references_in_jasper',
+  'mcp__jasper__show_path_to_root_in_jasper',
   'mcp__jasper__show_class_in_explorer',
   'mcp__jasper__show_method_history_in_jasper',
   'mcp__jasper__show_configuration_in_jasper',
@@ -91,6 +95,10 @@ When the user asks how a method changed, who changed it or what it used to be, o
 When the user asks about stone or gem configuration settings, open them with show_configuration_in_jasper, filtered to the ones the question is about.
 When the user asks how something works or where something happens, trace the real sends and show them with show_trail_in_search, titled for example "How an order is priced", one note per step.
 When the user asks about call chains (what calls a method, what it ends up calling, how one method reaches another), follow the real sends and show them with show_call_graph_in_jasper rather than drawing arrows in chat.
+When the user asks to see, find or point out things inside one method (its strings, comments or sends, where something happens in it, which code in it does something), or you find a problem in a method with no fix to propose, show them in the method with highlight_code_in_jasper, quoting the code exactly, rather than listing them in chat.
+When the user asks about one object (what is in it, what its slots hold, what a global or variable refers to), open it with inspect_in_jasper rather than listing its slots in chat.
+When the user asks what refers to or holds on to an object, show it with show_references_in_jasper rather than writing your own scan.
+When the user asks why an object is alive, what keeps it from being garbage collected, or how it is reached, show it with show_path_to_root_in_jasper.
 When you propose a fix or any change to existing code, show it with propose_changes_in_jasper so the user can review the diffs and apply them, rather than compiling it yourself or pasting it in chat, unless the user asked you to make the change.
 Keep answers short. When you show Smalltalk, use fenced code blocks.`;
 
@@ -340,8 +348,12 @@ export class AssistantPanel {
         return;
       case 'revealResults': {
         // A chart, and proposed changes, open in an editor tab of their own; a tab the user
-        // closed is drawn again.
+        // closed is drawn again. Highlights are shown again in their method's editor, and an
+        // object in a new Inspector.
         const tab = msg.format;
+        if ((tab === 'highlights' || tab === 'inspector') && msg.title) {
+          return await this.showAnswerAs(msg.title, tab);
+        }
         if (msg.title && tab && (CHART_FORMATS.includes(tab) || tab === 'changes')) {
           if (!this.deps.revealChart(msg.title)) await this.showAnswerAs(msg.title, tab);
           return;

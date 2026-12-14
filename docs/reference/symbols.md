@@ -79,6 +79,9 @@ Not listed: symbols whose hover already says what they mean, such as the buttons
 | `⏎` inside a Display It result | A line break in the result, shown on one line. |
 | blue italic `7` in the file | Text Display It just inserted. The styling goes at your next edit. |
 | find-match colour `balance` in a method | The match that opened it from GemStone Search, or each use of the variable the Explorer is filtered by. |
+| yellow highlight on a tinted line `items add: each` in a method | Code the Jasper Assistant pointed out, outlined on a tinted line with a bar at its left. Hover it for why; Next and Previous, above the method and in the title bar, step through them. Editing the method takes them away. |
+| gold `✦` on an editor tab | The method has code the Jasper Assistant highlighted. The line above the method says what the highlights show. |
+| italic `adds straight to the collection` at the end of a line | The Jasper Assistant's note on the code highlighted in that line; hover the code for all of it. |
 | `⁄` in a tab title | Stands for `/` in a selector such as `//`, which a tab title cannot hold. |
 | italic `UserGlobals` in a class hover | The dictionary the class is in. |
 

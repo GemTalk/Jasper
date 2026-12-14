@@ -75,3 +75,18 @@ export function routeInspect(session: ActiveSession, oop: bigint, label: string)
 export function revealInspect(session: ActiveSession, label: string): boolean {
   return inspectorFor(session) === 'basic' ? BasicInspector.revealExisting(session, label) : false;
 }
+
+/**
+ * Focus an inspector this session already has open on the object at `oop`, or open one: a
+ * reference graph's box clicked again lands on the Inspector it opened. Only the basic Inspector
+ * answers, as for {@link revealInspect}; the Enhanced Inspector opens a fresh panel each time.
+ */
+export function revealOrInspect(session: ActiveSession, oop: bigint, label: string): void {
+  if (!revealInspectorOn(session, oop)) routeInspect(session, oop, label);
+}
+
+/** Focus an inspector this session already has open on the object at `oop`, and answer whether
+ *  there was one; see {@link revealOrInspect}. */
+export function revealInspectorOn(session: ActiveSession, oop: bigint): boolean {
+  return inspectorFor(session) === 'basic' && BasicInspector.revealRoot(session, oop);
+}
