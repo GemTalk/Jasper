@@ -456,7 +456,8 @@ describe('when the highlights go', () => {
     const editor = editorOn(doc(SOURCE));
     vscode.window.visibleTextEditors = [editor];
     new CodeHighlights().show(METHOD, 'Where addAll: adds', [{ code: '^items' }]);
-    const reloaded = doc(SOURCE.replace('\n', '\n\t"checked"\n\t"twice"\n'));
+    const [selectorLine, ...body] = SOURCE.split('\n');
+    const reloaded = doc([selectorLine, '\t"checked"', '\t"twice"', ...body].join('\n'));
     editor.document = reloaded;
 
     changeTo(reloaded);
