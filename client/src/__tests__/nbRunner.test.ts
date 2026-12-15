@@ -3465,3 +3465,63 @@ describe('a call a VS Code cancellation token can stop', () => {
     }
   });
 });
+
+describe('runNbCall — the GCI log names every run', () => {
+  const logged = (): string => vi.mocked(logInfo).mock.calls.flat().join('\n');
+
+  it('logs when a run starts, when the gem answers it and when it ends, by its label', async () => {
+    vi.mocked(logInfo).mockClear();
+    const { session } = makeSession([{ result: 0 }, { result: 1 }]);
+
+    await runNbCall(
+      session,
+      () => ({ success: true, err: noErr as never }),
+      () => 'done',
+      { label: 'classDefinition(RsrTestCase)' },
+    );
+
+    const log = logged();
+    expect(log).toMatch(/Run \d+ started: classDefinition\(RsrTestCase\)/);
+    expect(log).toMatch(/Run \d+ answered by the gem after \d+ ms/);
+    expect(log).toMatch(/Run \d+ ended after \d+ ms: ok/);
+  });
+
+  it('logs a run that fails with why it failed', async () => {
+    vi.mocked(logInfo).mockClear();
+    const { session } = makeSession([{ result: 1 }]);
+
+    await runNbCall(
+      session,
+      () => ({ success: true, err: noErr as never }),
+      () => {
+        throw new Error('fetch failed');
+      },
+      { label: 'methodSource' },
+    ).catch(() => {});
+
+    expect(logged()).toMatch(/Run \d+ ended after \d+ ms: failed: fetch failed/);
+  });
+
+  it('a run the gem has not answered is logged as started and never as answered', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(logInfo).mockClear();
+      const { session } = makeSession([{ result: 0 }]);
+
+      const p = runNbCall(
+        session,
+        () => ({ success: true, err: noErr as never }),
+        () => 'unused',
+        { label: 'slowQuery', suppressNotification: true },
+      );
+      p.catch(() => {});
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(logged()).toMatch(/Run \d+ started: slowQuery/);
+      expect(logged()).not.toMatch(/answered by the gem/);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+});

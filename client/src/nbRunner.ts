@@ -88,6 +88,8 @@ export function pollNbResultReady(session: ActiveSession): { result: number; err
 export interface NbRunOptions {
   /** Progress-notification title shown only if the call runs past ~2s. */
   title?: string;
+  /** What the GCI log calls this run; the title when omitted. */
+  label?: string;
   /**
    * Skip the ~2s notification toast entirely. The debugger uses this because its
    * in-panel busy overlay (with its own Cancel) already covers these ops — the
@@ -1163,6 +1165,11 @@ export function pollNbToCompletion<T>(
   onReady: (signal: AbortSignal) => T | Promise<T>,
   opts: NbRunOptions = {},
 ): Promise<T> {
+  const runId = ++lastRunId;
+  const runStartedAt = performance.now();
+  logInfo(
+    `[Session ${session.id}] Run ${runId} started: ${opts.label ?? opts.title ?? 'untitled'}`,
+  );
   const run = new Promise<T>((resolve, reject) => {
     let settled = false;
     let pollIndex = 0;
@@ -1291,6 +1298,10 @@ export function pollNbToCompletion<T>(
         // Don't settle until onReady's (possibly async) work finishes — a
         // transcript-forwarding settle loop may keep the server running well
         // past this first ready signal, and Cancel must stay live throughout.
+        logInfo(
+          `[Session ${session.id}] Run ${runId} answered by the gem after ` +
+            `${Math.round(performance.now() - startedAt)} ms`,
+        );
         reading = Promise.resolve(onReady(abandoned.signal));
         reading.then(
           (value) => settle(() => resolve(value)),
@@ -1384,8 +1395,25 @@ export function pollNbToCompletion<T>(
 
     doPoll();
   });
+  const ended = (outcome: string): void =>
+    logInfo(
+      `[Session ${session.id}] Run ${runId} ended after ` +
+        `${Math.round(performance.now() - runStartedAt)} ms: ${outcome}`,
+    );
+  run.then(
+    () => ended('ok'),
+    (e: unknown) =>
+      ended(
+        e instanceof NbCancelledError
+          ? 'stopped'
+          : `failed: ${e instanceof Error ? e.message : String(e)}`,
+      ),
+  );
   return run;
 }
+
+/** Numbers the runs in the GCI log, so a run's start can be matched with its end. */
+let lastRunId = 0;
 
 /**
  * Start a non-blocking GemStone call and poll it to completion.

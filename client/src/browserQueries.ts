@@ -553,6 +553,7 @@ export async function executeFetchStringAsync(
       },
       {
         title,
+        label: codeLabel(code),
         disposableProcess: true,
         disposableResult: true,
         onStart,
@@ -566,6 +567,16 @@ export async function executeFetchStringAsync(
     }
     throw e;
   }
+}
+
+/** A query in the GCI log: its first line that is neither blank nor its temporaries, cut short. */
+export function codeLabel(code: string): string {
+  const line =
+    code
+      .split('\n')
+      .map((l) => l.trim())
+      .find((l) => l !== '' && !/^\|[^|]*\|$/.test(l)) ?? '';
+  return line.length > 100 ? `${line.slice(0, 100)}…` : line;
 }
 
 /**
@@ -716,6 +727,7 @@ export async function executeFetchStringNb(
     },
     {
       title: progressTitle ?? `GemStone: ${label}…`,
+      label,
       suppressNotification,
       onStart,
       disposableProcess: true,
