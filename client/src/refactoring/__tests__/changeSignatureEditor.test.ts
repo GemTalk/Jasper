@@ -333,3 +333,43 @@ describe('change-signature editor: colon on a unary selector', () => {
     expect((document.getElementById('ok') as HTMLButtonElement).disabled).toBe(true);
   });
 });
+
+describe("the change-signature editor opened on someone else's suggestion", () => {
+  it('opens on the suggested rows and scope, saying who suggested it and why, ready to preview', () => {
+    const html = renderSignatureEditorHtml({
+      className: 'Foo',
+      oldSelector: 'at:put:',
+      isMeta: false,
+      argNames: ['k', 'v'],
+      nonce: 'test',
+      script: '',
+      suggested: {
+        rows: [
+          { part: 'put:', hasArg: true, argName: 'v', defaultValue: '', originalIndex: 2 },
+          { part: 'at:', hasArg: true, argName: 'k', defaultValue: '', originalIndex: 1 },
+          { part: 'in:', hasArg: true, argName: 'aDict', defaultValue: 'nil', originalIndex: 0 },
+        ],
+        scope: 'class',
+        note: 'Suggested by the assistant.',
+      },
+    });
+    document.documentElement.innerHTML = html
+      .replace(/^[\s\S]*?<body>/, '')
+      .replace(/<\/body>[\s\S]*$/, '');
+    const vscode = { postMessage: vi.fn() };
+    const handle = api().wire(document, vscode);
+
+    expect(handle.parts()).toEqual(['put:', 'at:', 'in:']);
+    expect(handle.permutation()).toEqual([2, 1, 0]);
+    expect(handle.newArgNames()).toEqual(['v', 'k', 'aDict']);
+    expect(handle.defaults()).toEqual(['', '', 'nil']);
+    expect((document.getElementById('scope') as HTMLSelectElement).value).toBe('class');
+    expect(document.querySelector('.suggested')?.textContent).toContain(
+      'Suggested by the assistant.',
+    );
+    (document.getElementById('ok') as HTMLButtonElement).click();
+    expect(vscode.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ command: 'ok', permutation: [2, 1, 0], scope: { kind: 'class' } }),
+    );
+  });
+});

@@ -30,6 +30,10 @@
     'rename_instance_variable_in_jasper',
     'push_methods_in_jasper',
     'move_methods_in_jasper',
+    'move_instance_variable_in_jasper',
+    'rename_class_in_jasper',
+    'change_method_signature_in_jasper',
+    'undo_last_change_in_jasper',
   ]);
   // The list tools, by the kind of answer each finds. Their card offers Show Answer As, whose
   // pressed button also brings up the list's tab; the other GUI tools' cards have a plain button,
@@ -102,7 +106,8 @@
     '- Ask where in a method something happens ("show me the code in testAddAll that adds to the collection") and the method opens with that code outlined, its note at the end of the line and on hover. Its tab is marked ' +
       JasperSymbols.assistantHighlightedTab +
       ", and a line above the method says what the highlights show. **Next**, **Previous** and **Clear** there, or the buttons in the editor's title bar, step through them and clear them; editing the method clears them too. Something wrong that the assistant has no fix for also gets a squiggle and a row in the **Problems** panel.",
-    '- Ask to rename a method or an instance variable, to push or move methods, or to move an instance variable up or down ("rename OrderLine>>total to sum", "push OrderLine>>tax up") and Jasper opens its own refactoring, as the Explorer does, with the assistant\'s choices filled in. A method rename opens with the new name and the scope the assistant chose, and why; change either, then preview. You see every change before you apply it; the assistant never applies a refactoring itself. Refactoring needs Jasper\'s server support installed in the stone.',
+    '- Ask to rename a method, an instance variable or a class, to change a method\'s arguments, to push or move methods, or to move an instance variable up or down ("rename OrderLine>>total to sum", "add a currency: argument to Order>>total", "push OrderLine>>tax up") and Jasper opens its own refactoring, as the Explorer does, with the assistant\'s choices filled in. A rename or a signature change opens with the assistant\'s choice and the scope it chose, and why; change either, then preview. You see every change before you apply it; the assistant never applies a refactoring itself. Refactoring needs Jasper\'s server support installed in the stone.',
+    '- Ask to undo what was just done ("undo that") and Jasper undoes the newest change in your session as its own Undo does: a refactoring shows what it reverses for you to apply, anything else asks you first.',
     '- Ask about one object ("what is in UserGlobals at: #Config?", "show me the first order") and it opens in the Inspector you chose in Jasper\'s settings, where you can click into its slots and elements. **Text in Chat** and **Table** on its card list what it holds.',
     "- Ask what points at an object (\"what refers to the Config global?\") and the assistant scans the repository and opens a reference graph in an editor tab: a box for each class whose objects point at it, in alphabetical order, with how many, and an arrow to the object. Click anywhere on a box to inspect it: a class's box opens the inspector on its objects that point at it, and the object's box on the object. Clicking it again brings that inspector back rather than opening another. Right-click a class's box for **Inspect Class** or **Browse Class**. The scan aborts the session, so it runs only when you have nothing uncommitted; otherwise the assistant asks you to commit or abort first.",
     '- Ask why an object is alive ("why is this order not garbage collected?") and the assistant finds one path from a root, such as Globals or a user profile, down to it, and opens it as a graph in an editor tab: a box for each object on the way, naming the slot that holds the next. A path of 6 or more steps shows the 2 at each end, with the middle folded into one box; click it to show them, and right-click a step to fold it again. Click any box to inspect its object. Like the reference scan, it runs only when you have nothing uncommitted.',

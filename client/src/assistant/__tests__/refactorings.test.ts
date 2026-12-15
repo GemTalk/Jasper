@@ -2,9 +2,12 @@ import { describe, it, expect } from 'vitest';
 import {
   type AssistantRefactoring,
   describeRefactoring,
+  newClassNameProblem,
   newInstVarNameProblem,
   newSelectorProblem,
   refactoringReply,
+  signatureRowsFor,
+  undoReply,
 } from '../refactorings';
 
 const ORDER_LINE = { className: 'OrderLine', dictIndex: 2, dictName: 'UserGlobals' };
@@ -83,5 +86,159 @@ describe('what the assistant is told about a refactoring Jasper opens', () => {
     expect(refactoringReply(rename, 'when your answer is finished')).toMatch(
       /^Jasper will open the rename .* when your answer is finished, as a preview/,
     );
+  });
+});
+
+describe('which new class names an assistant class rename accepts', () => {
+  it('accepts a class name that differs from the old one', () => {
+    expect(newClassNameProblem('OrderLine', 'LineItem')).toBeUndefined();
+  });
+
+  it('refuses the name it already has, and one that is not a class name', () => {
+    expect(newClassNameProblem('OrderLine', ' OrderLine ')).toMatch(/already has/);
+    expect(newClassNameProblem('OrderLine', 'Line Item')).toBeDefined();
+    expect(newClassNameProblem('OrderLine', '2Lines')).toBeDefined();
+  });
+});
+
+describe("turning the assistant's new signature into the signature editor's rows", () => {
+  const ARGS = ['anIndex', 'anObject'];
+
+  it('keeps existing arguments by name, in the new order, and adds a new one with its default', () => {
+    const made = signatureRowsFor('at:put:', ARGS, [
+      { keyword: 'put:', argument: 'anObject' },
+      { keyword: 'at:', argument: 'anIndex' },
+      { keyword: 'currency:', newArgument: 'aCurrency', default: '#USD' },
+    ]);
+
+    expect(made).toEqual({
+      newSelector: 'put:at:currency:',
+      rows: [
+        { part: 'put:', hasArg: true, argName: 'anObject', defaultValue: '', originalIndex: 2 },
+        { part: 'at:', hasArg: true, argName: 'anIndex', defaultValue: '', originalIndex: 1 },
+        {
+          part: 'currency:',
+          hasArg: true,
+          argName: 'aCurrency',
+          defaultValue: '#USD',
+          originalIndex: 0,
+        },
+      ],
+    });
+  });
+
+  it('drops an argument the new signature leaves out', () => {
+    const made = signatureRowsFor('at:put:', ARGS, [{ keyword: 'at:', argument: 'anIndex' }]);
+
+    expect(made).toMatchObject({ newSelector: 'at:' });
+  });
+
+  it('turns a unary selector into a keyword one with a new argument', () => {
+    const made = signatureRowsFor(
+      'total',
+      [],
+      [{ keyword: 'totalIn:', newArgument: 'aCurrency', default: 'nil' }],
+    );
+
+    expect(made).toMatchObject({ newSelector: 'totalIn:' });
+  });
+
+  it('names the current arguments when asked to keep one the method does not have', () => {
+    const made = signatureRowsFor('at:put:', ARGS, [{ keyword: 'at:', argument: 'index' }]);
+
+    expect(made).toEqual({
+      error: 'at:put: has no argument named index; its arguments are anIndex, anObject.',
+    });
+  });
+
+  it('refuses a new argument without the value its senders should pass', () => {
+    const made = signatureRowsFor(
+      'at:',
+      ['anIndex'],
+      [
+        { keyword: 'at:', argument: 'anIndex' },
+        { keyword: 'in:', newArgument: 'aDict' },
+      ],
+    );
+
+    expect(made).toMatchObject({ error: expect.stringMatching(/in: needs a default/) });
+  });
+
+  it('refuses a keyword part with no argument, and an argument kept twice', () => {
+    expect(signatureRowsFor('at:', ['anIndex'], [{ keyword: 'at:' }])).toMatchObject({
+      error: expect.any(String),
+    });
+    expect(
+      signatureRowsFor('at:put:', ARGS, [
+        { keyword: 'at:', argument: 'anIndex' },
+        { keyword: 'put:', argument: 'anIndex' },
+      ]),
+    ).toMatchObject({ error: expect.stringMatching(/anIndex.*more than once/) });
+  });
+
+  it('refuses a signature that changes nothing', () => {
+    expect(
+      signatureRowsFor('at:put:', ARGS, [
+        { keyword: 'at:', argument: 'anIndex' },
+        { keyword: 'put:', argument: 'anObject' },
+      ]),
+    ).toMatchObject({ error: expect.stringMatching(/unchanged/) });
+  });
+});
+
+describe('what the assistant is told about a class rename, a signature change and an undo', () => {
+  it('names each in plain words', () => {
+    expect(
+      describeRefactoring({
+        kind: 'renameClass',
+        target: ORDER_LINE,
+        newName: 'LineItem',
+        scope: 'wholeSystem',
+      }),
+    ).toBe('the rename of class OrderLine to LineItem, in the whole system');
+    expect(
+      describeRefactoring({
+        kind: 'changeSignature',
+        target: ORDER_LINE,
+        isMeta: false,
+        selector: 'at:',
+        newSelector: 'at:in:',
+        rows: [],
+        scope: 'hierarchy',
+      }),
+    ).toBe('the change of OrderLine>>at: to #at:in:, in the class and its hierarchy');
+  });
+
+  it('asks for the scope and why on a class rename and a signature change', () => {
+    expect(
+      refactoringReply({
+        kind: 'renameClass',
+        target: ORDER_LINE,
+        newName: 'LineItem',
+        scope: 'wholeSystem',
+      }),
+    ).toContain('which scope you chose and why');
+  });
+});
+
+describe('what the assistant is told about undoing the last change', () => {
+  it('names the change, and says a refactoring opens a preview of its reversal', () => {
+    const reply = undoReply({ kind: 'refactoring', label: 'Push up from OrderLine' });
+
+    expect(reply).toMatch(/^Jasper opened the undo of "Push up from OrderLine"/);
+    expect(reply).toContain('a preview of what it reverses');
+    expect(reply).toContain('Nothing is undone unless they apply it.');
+  });
+
+  it('says any other change is undone only once the user confirms', () => {
+    const reply = undoReply(
+      { kind: 'methodEdit', label: 'Edit OrderLine>>total' },
+      'when your answer is finished',
+    );
+
+    expect(reply).toMatch(
+      /^Jasper will open the undo of "Edit OrderLine>>total" when your answer is finished/,
+    );
+    expect(reply).toContain('Nothing is undone unless they confirm it.');
   });
 });

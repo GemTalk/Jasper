@@ -111,6 +111,23 @@ describe('the banner under a result shown in Jasper', () => {
     return document.querySelector<HTMLButtonElement>('.gui-result button');
   }
 
+  it.each([
+    'rename_method_in_jasper',
+    'rename_instance_variable_in_jasper',
+    'rename_class_in_jasper',
+    'change_method_signature_in_jasper',
+    'push_methods_in_jasper',
+    'move_methods_in_jasper',
+    'move_instance_variable_in_jasper',
+    'undo_last_change_in_jasper',
+  ])('marks what %s opened in Jasper, under its card', (tool) => {
+    mount();
+
+    showResult(tool);
+
+    expect(document.querySelector('.gui-result')).not.toBeNull();
+  });
+
   it('brings up GemStone Search for a regular-expression search', () => {
     mount();
 

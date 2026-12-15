@@ -64,6 +64,7 @@ function fakeUi(): McpUiHooks {
     showConfiguration: vi.fn(async () => 'configuration shown'),
     showExample: vi.fn(async () => 'example shown'),
     startRefactoring: vi.fn(async () => 'refactoring opened'),
+    undoLast: vi.fn(async () => 'undo opened'),
     maxMethods: () => 200,
   };
 }
@@ -107,6 +108,10 @@ const UI_TOOLS = [
   'rename_instance_variable_in_jasper',
   'push_methods_in_jasper',
   'move_methods_in_jasper',
+  'move_instance_variable_in_jasper',
+  'rename_class_in_jasper',
+  'change_method_signature_in_jasper',
+  'undo_last_change_in_jasper',
 ];
 
 describe('what a hierarchy tab holds', () => {

@@ -297,7 +297,7 @@ The full tool list lives in [`client/src/mcpTools.ts`](../client/src/mcpTools.ts
 - **Session control** — `commit`, `abort`, `refresh`, `status`.
 - **Dictionaries** — `list_dictionaries`, `list_dictionary_entries`, `add_dictionary`, `remove_dictionary`, `list_all_classes`.
 - **Testing** — `list_test_classes`, `list_failing_tests`, `run_test_class`, `run_test_method`, `describe_test_failure`.
-- **Refactoring** — `rename_method_in_jasper`, `rename_instance_variable_in_jasper`, `push_methods_in_jasper`, `move_methods_in_jasper`, `move_instance_variable_in_jasper`. Each opens Jasper's own preview for the user to check and apply, so they work only in VS Code; the standalone server lists them and refuses, saying so. They also refuse when the stone lacks Jasper's refactoring engine.
+- **Refactoring** — `rename_method_in_jasper`, `rename_instance_variable_in_jasper`, `rename_class_in_jasper`, `change_method_signature_in_jasper`, `push_methods_in_jasper`, `move_methods_in_jasper`, `move_instance_variable_in_jasper`, `undo_last_change_in_jasper`. Each opens Jasper's own rename editor or preview for the user to check and apply (the undo asks first when what it undoes is not a refactoring), so they work only in VS Code; the standalone server lists them and refuses, saying so. All but the undo also refuse when the stone lacks Jasper's refactoring engine.
 - **Misc** — `set_class_comment`, `list_methods`, `search_method_source`.
 
 All tools share the same query/execution layer as the IDE itself

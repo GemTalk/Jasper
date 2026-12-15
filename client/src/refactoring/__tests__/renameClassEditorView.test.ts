@@ -147,3 +147,46 @@ describe('rename-class editor', () => {
     expect(document.getElementById('optWarn')?.textContent).toBe('');
   });
 });
+
+describe("the rename-class editor opened on someone else's suggestion", () => {
+  function mountSuggested(
+    scope: 'class' | 'hierarchy' | 'dictionary' | 'wholeSystem',
+    dictName?: string,
+  ) {
+    const full = renderClassEditorHtml({
+      oldName: 'Account',
+      dictName,
+      nonce: 'test',
+      script: '',
+      suggested: { newName: 'BankAccount', scope, note: 'Suggested by the assistant.' },
+    });
+    document.body.innerHTML = full.match(/<body([^>]*)>([\s\S]*)<\/body>/)![2];
+    const vscode = { postMessage: vi.fn() };
+    api().wire(document, vscode);
+    return vscode;
+  }
+
+  it('opens on the suggested name and scope, saying who suggested it and why, ready to preview', () => {
+    const vscode = mountSuggested('hierarchy');
+
+    expect((document.getElementById('name') as HTMLInputElement).value).toBe('BankAccount');
+    expect((document.getElementById('scope') as HTMLSelectElement).value).toBe('hierarchy');
+    expect(document.querySelector('.suggested')?.textContent).toContain(
+      'Suggested by the assistant.',
+    );
+    (document.getElementById('ok') as HTMLButtonElement).click();
+    expect(vscode.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: 'ok',
+        newName: 'BankAccount',
+        scope: { kind: 'hierarchy' },
+      }),
+    );
+  });
+
+  it('falls back to the whole system when the suggested dictionary scope is not offered', () => {
+    mountSuggested('dictionary');
+
+    expect((document.getElementById('scope') as HTMLSelectElement).value).toBe('wholeSystem');
+  });
+});

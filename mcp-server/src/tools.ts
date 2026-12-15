@@ -189,6 +189,21 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
     },
   );
 
+  const refusesRefactoring = (name: string): void => {
+    const tool = REFACTORING_TOOLS.find((t) => t.name === name)!;
+    server.tool(
+      tool.name,
+      `${tool.does} Works only with Jasper open in VS Code, where the user applies it; here it ` +
+        'only says so.',
+      {},
+      async () => ({
+        content: [{ type: 'text' as const, text: `Error: ${REFACTORING_NEEDS_VS_CODE}` }],
+        isError: true,
+      }),
+    );
+  };
+  refusesRefactoring('change_method_signature_in_jasper');
+
   server.tool(
     'commit',
     'Commit the current transaction, persisting all changes (compiled methods, object modifications, etc.).',
@@ -841,19 +856,6 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
     },
   );
 
-  const refusesRefactoring = (name: string): void => {
-    const tool = REFACTORING_TOOLS.find((t) => t.name === name)!;
-    server.tool(
-      tool.name,
-      `${tool.does} Works only with Jasper open in VS Code, where the user applies it; here it ` +
-        'only says so.',
-      {},
-      async () => ({
-        content: [{ type: 'text' as const, text: `Error: ${REFACTORING_NEEDS_VS_CODE}` }],
-        isError: true,
-      }),
-    );
-  };
   refusesRefactoring('move_instance_variable_in_jasper');
   refusesRefactoring('move_methods_in_jasper');
   refusesRefactoring('push_methods_in_jasper');
@@ -888,6 +890,7 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
     },
   );
 
+  refusesRefactoring('rename_class_in_jasper');
   refusesRefactoring('rename_instance_variable_in_jasper');
   refusesRefactoring('rename_method_in_jasper');
 
@@ -1017,4 +1020,6 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
       }
     },
   );
+
+  refusesRefactoring('undo_last_change_in_jasper');
 }

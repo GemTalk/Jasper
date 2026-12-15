@@ -54,6 +54,7 @@ describe('tools', () => {
     const expected = [
       'abort',
       'add_dictionary',
+      'change_method_signature_in_jasper',
       'commit',
       'compile_class_definition',
       'compile_method',
@@ -83,6 +84,7 @@ describe('tools', () => {
       'push_methods_in_jasper',
       'refresh',
       'remove_dictionary',
+      'rename_class_in_jasper',
       'rename_instance_variable_in_jasper',
       'rename_method_in_jasper',
       'run_test_class',
@@ -90,17 +92,21 @@ describe('tools', () => {
       'search_method_source',
       'set_class_comment',
       'status',
+      'undo_last_change_in_jasper',
     ];
     expect(toolNames).toEqual(expected);
   });
 
   describe("refactorings, which need Jasper's preview in VS Code", () => {
     it.each([
+      'change_method_signature_in_jasper',
       'move_instance_variable_in_jasper',
       'move_methods_in_jasper',
       'push_methods_in_jasper',
+      'rename_class_in_jasper',
       'rename_instance_variable_in_jasper',
       'rename_method_in_jasper',
+      'undo_last_change_in_jasper',
     ])('%s says it needs Jasper open in VS Code, and leaves the stone alone', async (name) => {
       const tool = server.getTool(name)!;
 

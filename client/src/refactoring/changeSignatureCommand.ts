@@ -3,12 +3,13 @@
  * parameters across its implementors and senders, previewed and applied server-side
  * WITHOUT committing. It generalizes R2 (rename method) so the arity can change.
  *
- * Two entry points share one flow, `beginChangeSignature`:
+ * Three entry points share one flow, `beginChangeSignature`:
  *   1. the Explorer's "Change Signature…" command on a method row
- *      (gemstone.explorer.changeSignature), and
+ *      (gemstone.explorer.changeSignature),
  *   2. the method source pane's native Refactor… menu
  *      (gemstone.changeMethodSignature), which targets the EDITED method's own
- *      signature (resolved from the editor URI — no text selection needed).
+ *      signature (resolved from the editor URI — no text selection needed), and
+ *   3. the Jasper Assistant, which opens the editor on the signature it suggests.
  *
  * The flow: gate on the engine → save the source editor if dirty → pre-flight
  * analyse (to pre-populate the signature editor) → signature editor → start the
@@ -33,6 +34,7 @@ import {
   buildSelector,
 } from './changeSignaturePreview';
 import { showChangeSignatureEditor } from './changeSignatureEditor';
+import type { SuggestedSignature } from './changeSignatureEditorHtml';
 import { showChangeSignaturePanel } from './changeSignaturePanel';
 import { logInfo } from '../gciLog';
 import { resolveMethodEditor, ensureRbSupport, refuse, saveIfDirty } from './renameAtCursorShared';
@@ -62,6 +64,7 @@ export interface ChangeSignatureDeps {
 export async function beginChangeSignature(
   target: ChangeSignatureTarget,
   deps: ChangeSignatureDeps,
+  suggested?: SuggestedSignature,
 ): Promise<boolean> {
   const { session } = deps;
   if (!(await ensureRbSupport(session, 'Changing a method signature'))) {
@@ -98,6 +101,7 @@ export async function beginChangeSignature(
     isMeta,
     argNames: analysis.argNames,
     dictName: target.dictName,
+    suggested,
   });
   if (!edit) return false;
 

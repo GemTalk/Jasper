@@ -28,7 +28,10 @@ function register(rbSupportAvailable: boolean | undefined) {
       tools.set(name, handler);
     },
   };
-  const ui = { startRefactoring: vi.fn(async () => 'opened') } as unknown as McpUiHooks;
+  const ui = {
+    startRefactoring: vi.fn(async () => 'opened'),
+    undoLast: vi.fn(async () => 'undo opened'),
+  } as unknown as McpUiHooks;
   registerMcpTools(
     server as unknown as Parameters<typeof registerMcpTools>[0],
     () =>
@@ -54,9 +57,9 @@ describe('the refactoring tools both MCP servers list', () => {
     const { tools } = register(true);
 
     expect(REFACTORING_TOOLS.map((t) => t.name).filter((name) => !tools.has(name))).toEqual([]);
-    expect([...tools.keys()].filter((name) => /^(rename|push|move)_/.test(name)).sort()).toEqual(
-      REFACTORING_TOOLS.map((t) => t.name).sort(),
-    );
+    expect(
+      [...tools.keys()].filter((name) => /^(rename|push|move|change|undo)_/.test(name)).sort(),
+    ).toEqual(REFACTORING_TOOLS.map((t) => t.name).sort());
   });
 });
 
@@ -66,6 +69,11 @@ describe('what the assistant does when the user leaves out what a refactoring ne
     ['rename_instance_variable_in_jasper', 'the new name'],
     ['move_methods_in_jasper', 'the class to move them to'],
     ['move_instance_variable_in_jasper', 'the class to move it to'],
+    ['rename_class_in_jasper', 'the new name'],
+    [
+      'change_method_signature_in_jasper',
+      'the new signature, or what senders pass for a new argument',
+    ],
   ])('%s tells the model to ask in the chat for %s rather than invent it', (tool, what) => {
     register(true);
 
@@ -76,13 +84,13 @@ describe('what the assistant does when the user leaves out what a refactoring ne
 
   it('the system prompt forbids reshaping classes by hand where a refactoring tool does it', () => {
     expect(SYSTEM_PROMPT).toContain(
-      'Never rename, add to or move instance variables, or rename or move methods, by compiling class definitions or methods yourself',
+      'Never rename classes, rename, add to or move instance variables, or rename, re-sign or move methods, by compiling class definitions or methods yourself',
     );
   });
 
   it('the system prompt says to ask in the chat before refactoring with a missing name', () => {
     expect(SYSTEM_PROMPT).toContain(
-      'When the user has not said the new name, or where methods should move to, ask in the chat before calling the tool; never make one up.',
+      'When the user has not said the new name, the new arguments, or where methods should move to, ask in the chat before calling the tool; never make one up.',
     );
   });
 });
@@ -110,6 +118,19 @@ describe("the assistant's refactorings, which only ever open Jasper's own previe
     [
       'move_instance_variable_in_jasper',
       { direction: 'up', className: 'OrderLine', name: 'qty', to: ['Line'] },
+    ],
+    [
+      'rename_class_in_jasper',
+      { className: 'OrderLine', newName: 'LineItem', scope: 'wholeSystem' },
+    ],
+    [
+      'change_method_signature_in_jasper',
+      {
+        className: 'OrderLine',
+        selector: 'tax',
+        newSignature: [{ keyword: 'taxIn:', newArgument: 'aRegion', default: 'nil' }],
+        scope: 'class',
+      },
     ],
   ])(
     '%s refuses, saying how to install it, when the stone has no refactoring engine',
@@ -278,5 +299,118 @@ describe("the assistant's refactorings, which only ever open Jasper's own previe
       },
       7,
     );
+  });
+});
+
+/** As stoneFinds, and the method's current arguments when the signature is analysed. */
+function stoneFindsMethodWithArguments(argNames: string[]): void {
+  vi.mocked(queries.executeFetchString).mockImplementation((_session, code: string) =>
+    code.includes('GsChangeSignatureRefactoring')
+      ? JSON.stringify({ selectorKind: 'keyword', arity: argNames.length, argNames, decline: null })
+      : 'found\t2\tUserGlobals',
+  );
+}
+
+describe('a class rename, a signature change and an undo the assistant asks for', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    stoneFinds();
+  });
+
+  it('opens a class rename with the new name, the scope and why, in the session it read', async () => {
+    const { tools, ui } = register(true);
+
+    await tools.get('rename_class_in_jasper')!({
+      className: 'OrderLine',
+      newName: ' LineItem ',
+      scope: 'hierarchy',
+      why: 'Only its subclasses refer to it.',
+    });
+
+    expect(ui.startRefactoring).toHaveBeenCalledWith(
+      {
+        kind: 'renameClass',
+        target: ORDER_LINE,
+        newName: 'LineItem',
+        scope: 'hierarchy',
+        why: 'Only its subclasses refer to it.',
+      },
+      7,
+    );
+  });
+
+  it('refuses a new class name that is not a class name, before asking the stone', async () => {
+    const { tools, ui } = register(true);
+
+    const result = await tools.get('rename_class_in_jasper')!({
+      className: 'OrderLine',
+      newName: 'Line Item',
+      scope: 'wholeSystem',
+    });
+
+    expect(result.isError).toBe(true);
+    expect(queries.executeFetchString).not.toHaveBeenCalled();
+    expect(ui.startRefactoring).not.toHaveBeenCalled();
+  });
+
+  it("opens a signature change built from the method's own arguments, in the order asked", async () => {
+    stoneFindsMethodWithArguments(['anIndex', 'anObject']);
+    const { tools, ui } = register(true);
+
+    await tools.get('change_method_signature_in_jasper')!({
+      className: 'OrderLine',
+      selector: 'at:put:',
+      newSignature: [
+        { keyword: 'put:', argument: 'anObject' },
+        { keyword: 'at:', argument: 'anIndex' },
+      ],
+      scope: 'wholeSystem',
+      why: 'Senders are everywhere.',
+    });
+
+    expect(ui.startRefactoring).toHaveBeenCalledWith(
+      {
+        kind: 'changeSignature',
+        target: ORDER_LINE,
+        isMeta: false,
+        selector: 'at:put:',
+        newSelector: 'put:at:',
+        rows: [
+          { part: 'put:', hasArg: true, argName: 'anObject', defaultValue: '', originalIndex: 2 },
+          { part: 'at:', hasArg: true, argName: 'anIndex', defaultValue: '', originalIndex: 1 },
+        ],
+        scope: 'wholeSystem',
+        why: 'Senders are everywhere.',
+      },
+      7,
+    );
+  });
+
+  it('names the arguments the method has when asked to keep one it does not', async () => {
+    stoneFindsMethodWithArguments(['anIndex']);
+    const { tools, ui } = register(true);
+
+    const result = await tools.get('change_method_signature_in_jasper')!({
+      className: 'OrderLine',
+      selector: 'at:',
+      newSignature: [{ keyword: 'at:', argument: 'index' }],
+      scope: 'class',
+    });
+
+    expect(result.content[0].text).toBe(
+      'Error: at: has no argument named index; its arguments are anIndex.',
+    );
+    expect(ui.startRefactoring).not.toHaveBeenCalled();
+  });
+
+  it('opens the undo of the last change in the session it works in, with or without the refactoring engine', async () => {
+    for (const installed of [true, false]) {
+      const { tools, ui } = register(installed);
+
+      const result = await tools.get('undo_last_change_in_jasper')!({});
+
+      expect(result.content[0].text).toBe('undo opened');
+      expect(ui.undoLast).toHaveBeenCalledWith(7);
+    }
   });
 });

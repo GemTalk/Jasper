@@ -10,7 +10,7 @@
  */
 import * as vscode from 'vscode';
 import * as crypto from 'crypto';
-import { renderSignatureEditorHtml } from './changeSignatureEditorHtml';
+import { renderSignatureEditorHtml, type SuggestedSignature } from './changeSignatureEditorHtml';
 import { ChangeSignatureScope } from './queries/previewChangeSignature';
 import { readWebviewScript } from '../webviewAssets';
 
@@ -40,6 +40,8 @@ export interface SignatureEditorOptions {
   argNames: string[];
   /** The current dictionary's name; enables a "This dictionary" scope option. */
   dictName?: string;
+  /** A signature and scope to open on instead of the current signature. */
+  suggested?: SuggestedSignature;
 }
 
 /** Show the signature editor; resolve with the edit, or undefined if cancelled. */

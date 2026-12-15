@@ -42,6 +42,10 @@ ws contents`;
  */
 export const REFACTORING_TOOLS: ReadonlyArray<{ name: string; does: string }> = [
   {
+    name: 'change_method_signature_in_jasper',
+    does: "Change a method's signature: rename keywords, reorder, add or remove arguments.",
+  },
+  {
     name: 'move_instance_variable_in_jasper',
     does: 'Move an instance variable up to a superclass, or down into subclasses.',
   },
@@ -53,11 +57,16 @@ export const REFACTORING_TOOLS: ReadonlyArray<{ name: string; does: string }> = 
     name: 'push_methods_in_jasper',
     does: "Push methods up to their class's superclass, or down into its subclasses.",
   },
+  { name: 'rename_class_in_jasper', does: 'Rename a class and every reference to it.' },
   {
     name: 'rename_instance_variable_in_jasper',
     does: 'Rename an instance variable and every method that uses it.',
   },
   { name: 'rename_method_in_jasper', does: 'Rename a method: its implementors and every sender.' },
+  {
+    name: 'undo_last_change_in_jasper',
+    does: "Undo the last edit or refactoring, with Jasper's own Undo.",
+  },
 ];
 
 export const REFACTORING_NEEDS_VS_CODE =

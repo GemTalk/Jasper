@@ -156,6 +156,7 @@ import {
   validateNewClassName,
 } from './refactoring/renameClassPreview';
 import { showRenameClassEditor } from './refactoring/renameClassEditor';
+import type { SuggestedClassRename } from './refactoring/renameClassEditorHtml';
 import { showRenameClassPanel } from './refactoring/renameClassPanel';
 import {
   parseStartPreview as parseStartClassVarPreview,
@@ -1278,6 +1279,18 @@ async function mapUnlessBusyAsync<K, V>(read: () => Promise<Map<K, V>>): Promise
 interface DictSelection {
   entries: queries.ClassCategoryEntry[];
   metadata: ClassRowMetadata;
+}
+
+/** What a refactoring editor says above the assistant's suggestion. */
+function suggestionNote(
+  scope: keyof typeof SCOPE_WORDS,
+  why: string | undefined,
+  what: 'name' | 'signature',
+): string {
+  return (
+    `Suggested by the Jasper Assistant, in ${SCOPE_WORDS[scope]}.${why ? ` ${why}` : ''} ` +
+    `Change the ${what} or the scope if you like, then preview.`
+  );
 }
 
 export class ExplorerController {
@@ -4975,9 +4988,14 @@ export class ExplorerController {
 
   /** Rename the class `oldName` across the image, resolving it through `dictArg`
    *  (a 1-based SymbolList index, a dictionary name, or undefined to resolve across the whole
-   *  symbol list). Shared by the Explorer class-row / hierarchy pencil and the method
-   *  editor's Rename… when the cursor is on a class reference. */
-  async renameClassNamed(oldName: string, dictArg: number | string | undefined): Promise<void> {
+   *  symbol list). Shared by the Explorer class-row / hierarchy pencil, the method
+   *  editor's Rename… when the cursor is on a class reference, and the Jasper Assistant,
+   *  which passes the name and scope it suggests for the editor to open on. */
+  async renameClassNamed(
+    oldName: string,
+    dictArg: number | string | undefined,
+    suggested?: SuggestedClassRename,
+  ): Promise<void> {
     const session = this.session();
     if (!session) return;
     if (!(await this.ensureRbSupport('Renaming a class'))) return;
@@ -5018,8 +5036,9 @@ export class ExplorerController {
 
     // The class is filed back into its OWN dictionary, so that is what a collision is measured
     // against -- `scopeDictName` is where it lives, resolved above.
-    const edit = await showRenameClassEditor({ oldName, dictName: scopeDictName }, (newName) =>
-      this.validateRenameTarget(newName, oldName, dictArg ?? scopeDictName),
+    const edit = await showRenameClassEditor(
+      { oldName, dictName: scopeDictName, suggested },
+      (newName) => this.validateRenameTarget(newName, oldName, dictArg ?? scopeDictName),
     );
     if (!edit) return;
     const { newName, scope, options } = edit;
@@ -6848,17 +6867,33 @@ export class ExplorerController {
     const { className, dictName, dictIndex } = r.target;
     switch (r.kind) {
       case 'renameMethod': {
-        const why = r.why ? ` ${r.why}` : '';
         await this.renameMethodNamed(className, r.selector, r.isMeta, dictIndex, dictName, {
           parts: selectorParts(r.newSelector),
           scope: r.scope,
-          note: `Suggested by the Jasper Assistant, in ${SCOPE_WORDS[r.scope]}.${why} Change the name or the scope if you like, then preview.`,
+          note: suggestionNote(r.scope, r.why, 'name'),
         });
         return;
       }
       case 'renameInstVar':
         await this.renameInstVarNamed(className, r.name, dictIndex, r.newName);
         return;
+      case 'renameClass':
+        await this.renameClassNamed(className, dictIndex, {
+          newName: r.newName,
+          scope: r.scope,
+          note: suggestionNote(r.scope, r.why, 'name'),
+        });
+        return;
+      case 'changeSignature': {
+        const session = this.session();
+        if (!session) return;
+        await beginChangeSignature(
+          { className, selector: r.selector, isMeta: r.isMeta, dictIndex, dictName },
+          { session, onApplied: (o, n) => this.refreshAfterSignatureChange(o, n) },
+          { rows: r.rows, scope: r.scope, note: suggestionNote(r.scope, r.why, 'signature') },
+        );
+        return;
+      }
       case 'pushMethods':
         await this.pushMethodsNamed(
           className,

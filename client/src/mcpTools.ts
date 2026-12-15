@@ -76,7 +76,11 @@ import {
   type AssistantRefactoring,
   newInstVarNameProblem,
   newSelectorProblem,
+  newClassNameProblem,
+  signatureRowsFor,
 } from './assistant/refactorings';
+import { analyzeChangeSignature } from './refactoring/queries/previewChangeSignature';
+import { parseAnalysis as parseSignatureAnalysis } from './refactoring/changeSignaturePreview';
 
 /** More classes than this, and a class list with methods leaves out where reading starts. */
 const MAX_CLASSES_NOTED = 20;
@@ -155,6 +159,9 @@ export interface McpUiHooks {
   /** Open a refactoring's preview, as the Explorer's own command would, for the user to check
    *  and apply; `sessionId` is the session its classes were found in. */
   startRefactoring(refactoring: AssistantRefactoring, sessionId: number): Promise<string>;
+  /** Undo the last edit or refactoring made in session `sessionId`, as Jasper's own Undo does:
+   *  a refactoring's undo opens a preview of its reversals, anything else asks first. */
+  undoLast(sessionId: number): Promise<string>;
   /** Open the Session Configuration panel, its parameters filtered to those naming `filter`. */
   showConfiguration(filter?: string): Promise<string>;
   /** Open a new Workspace holding `code`, an example of using `className`. */
@@ -2121,6 +2128,158 @@ export function registerMcpTools(
             { kind: 'moveMethods', target, isMeta, selectors: args.selectors, destination },
             session,
           );
+        })(),
+    );
+
+    server.tool(
+      'rename_class_in_jasper',
+      'Rename a class and every reference to it, in a scope; its subclasses and methods move ' +
+        'to the new name. Jasper opens its own rename, filled in with your new name and scope, ' +
+        'for the user to check, preview and apply; you never apply it yourself. Choose the ' +
+        'narrowest scope that holds every reference that should change. ' +
+        askForMissing('the new name'),
+      {
+        className: z.string().min(1).describe('The class now, e.g. "OrderLine"'),
+        dictionary: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Its symbol dictionary, when the class name may be defined in more than one'),
+        newName: z.string().min(1).describe('Its new name, e.g. "LineItem"'),
+        scope: z
+          .enum(['class', 'hierarchy', 'dictionary', 'wholeSystem'])
+          .describe('Where references are changed'),
+        why: z
+          .string()
+          .optional()
+          .describe('Why that scope, in a short sentence the user sees beside it'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const problem = newClassNameProblem(args.className, args.newName);
+          if (problem) throw new Error(problem);
+          const session = refactoringSession();
+          const target = refactoringClass(
+            session,
+            args.className,
+            { kind: 'class' },
+            args.dictionary,
+          );
+          return await openRefactoring(
+            {
+              kind: 'renameClass',
+              target,
+              newName: args.newName.trim(),
+              scope: args.scope,
+              why: args.why,
+            },
+            session,
+          );
+        })(),
+    );
+
+    server.tool(
+      'change_method_signature_in_jasper',
+      "Change a method's signature: rename its keywords, reorder, add or remove arguments, " +
+        'across its implementors and senders in a scope. Give the whole new signature, one part ' +
+        'per keyword in the new order: each keeps an argument the method has now, by name, or ' +
+        'adds a new one with the Smalltalk every existing sender passes for it. Leave an ' +
+        'argument out to remove it; it must be unused. Jasper opens its own signature editor, ' +
+        'filled in, for the user to check, preview and apply; you never apply it yourself. ' +
+        askForMissing('the new signature, or what senders pass for a new argument'),
+      {
+        className: z.string().min(1).describe('The class that defines it, e.g. "OrderLine"'),
+        classSide: z.boolean().optional().describe('True for a class-side method'),
+        dictionary: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Its symbol dictionary, when the class name may be defined in more than one'),
+        selector: z.string().min(1).describe('The selector now, e.g. "at:put:"'),
+        newSignature: z
+          .array(
+            z.object({
+              keyword: z
+                .string()
+                .min(1)
+                .describe('A keyword, e.g. "at:", or the whole selector when it takes none'),
+              argument: z
+                .string()
+                .min(1)
+                .optional()
+                .describe('An argument the method has now, kept under this keyword'),
+              newArgument: z
+                .string()
+                .min(1)
+                .optional()
+                .describe('A new argument, e.g. "aCurrency"'),
+              default: z
+                .string()
+                .min(1)
+                .optional()
+                .describe("For a new argument: the Smalltalk every sender passes, e.g. '#USD'"),
+            }),
+          )
+          .min(1)
+          .describe('The new signature, in order'),
+        scope: z
+          .enum(['class', 'hierarchy', 'dictionary', 'wholeSystem'])
+          .describe('Where implementors and senders are changed'),
+        why: z
+          .string()
+          .optional()
+          .describe('Why that scope, in a short sentence the user sees beside it'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = refactoringSession();
+          const isMeta = args.classSide === true;
+          const target = refactoringClass(
+            session,
+            args.className,
+            { kind: 'methods', isMeta, selectors: [args.selector] },
+            args.dictionary,
+          );
+          const analysis = parseSignatureAnalysis(
+            await analyzeChangeSignature(
+              async (_label, code) => executeString(session, code),
+              target.className,
+              args.selector,
+              isMeta,
+              target.dictIndex,
+            ),
+          );
+          if (analysis.decline) throw new Error(analysis.decline);
+          const made = signatureRowsFor(args.selector, analysis.argNames, args.newSignature);
+          if ('error' in made) throw new Error(made.error);
+          return await openRefactoring(
+            {
+              kind: 'changeSignature',
+              target,
+              isMeta,
+              selector: args.selector,
+              newSelector: made.newSelector,
+              rows: made.rows,
+              scope: args.scope,
+              why: args.why,
+            },
+            session,
+          );
+        })(),
+    );
+
+    server.tool(
+      'undo_last_change_in_jasper',
+      "Undo the last edit or refactoring made in the user's session, with Jasper's own Undo: " +
+        'a refactoring opens a preview of what it reverses, for the user to check and apply; ' +
+        'anything else asks the user first. Use it when the user asks to undo or take back ' +
+        'what was just done. It always undoes the newest change, so the answer says which one.',
+      {},
+      async () =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          return await ui.undoLast(session.id);
         })(),
     );
 

@@ -54,8 +54,8 @@ const GUI_UPDATES_KEY = 'jasper.assistant.guiUpdates';
 // The tools that change what Jasper shows. Turning GUI updates off withholds them from Claude
 // rather than telling it not to call them: on --resume Claude Code reuses the system prompt it
 // recorded first, so a prompt change would not reach a running conversation.
-// The refactoring tools are not here: their preview is the only way the assistant refactors, so
-// withholding them would leave it editing the methods itself.
+// The refactoring tools, and the undo, are not here: their preview is the only way the assistant
+// refactors or undoes, so withholding them would leave it editing the methods itself.
 const GUI_TOOLS = [
   'mcp__jasper__show_regex_source_search',
   'mcp__jasper__show_methods_in_search',
@@ -102,7 +102,7 @@ When the user asks about one object (what is in it, what its slots hold, what a 
 When the user asks what refers to or holds on to an object, show it with show_references_in_jasper rather than writing your own scan.
 When the user asks why an object is alive, what keeps it from being garbage collected, or how it is reached, show it with show_path_to_root_in_jasper.
 When you propose a fix or any change to existing code, show it with propose_changes_in_jasper so the user can review the diffs and apply them, rather than compiling it yourself or pasting it in chat, unless the user asked you to make the change.
-When the user asks to rename a method or an instance variable, push methods up or down, move methods to another class or side, or move an instance variable up or down, use rename_method_in_jasper, rename_instance_variable_in_jasper, push_methods_in_jasper, move_methods_in_jasper or move_instance_variable_in_jasper. Never rename, add to or move instance variables, or rename or move methods, by compiling class definitions or methods yourself: Jasper opens its own refactoring for the user to check and apply. For a method rename, say which scope you chose and why. When the user has not said the new name, or where methods should move to, ask in the chat before calling the tool; never make one up.
+When the user asks to rename a method, an instance variable or a class, change a method's arguments, push methods up or down, move methods to another class or side, or move an instance variable up or down, use rename_method_in_jasper, rename_instance_variable_in_jasper, rename_class_in_jasper, change_method_signature_in_jasper, push_methods_in_jasper, move_methods_in_jasper or move_instance_variable_in_jasper. Never rename classes, rename, add to or move instance variables, or rename, re-sign or move methods, by compiling class definitions or methods yourself: Jasper opens its own refactoring for the user to check and apply. For a rename or a signature change, say which scope you chose and why. When the user has not said the new name, the new arguments, or where methods should move to, ask in the chat before calling the tool; never make one up. When the user asks to undo or take back what was just done, use undo_last_change_in_jasper.
 Keep answers short. When you show Smalltalk, use fenced code blocks.`;
 
 export interface AssistantPanelDeps {

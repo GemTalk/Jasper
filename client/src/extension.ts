@@ -151,7 +151,7 @@ import { FS_CHANGED_COMMAND, SEARCH_RESYNC_COMMAND } from './undo/afterUndo';
 import { resyncEditorsAfterAbort } from './afterAbort';
 import { GlobalsBrowser } from './globalsBrowser/globalsBrowser';
 import { BasicInspector } from './basicInspector/basicInspector';
-import { clearUndoStack, onUndoStackChanged, recordAsOne } from './undo/undoStack';
+import { clearUndoStack, onUndoStackChanged, peekUndoEntry, recordAsOne } from './undo/undoStack';
 import {
   AUTO_COMMIT_NEEDS_AUTO_BEGIN,
   autoCommitBlockedByMode,
@@ -203,7 +203,12 @@ import {
 } from './completionSetting';
 import { promptComment, openCodeWorkspace, openExampleWorkspace, openWorkspace } from './workspace';
 import { HeldDisplay } from './assistant/heldDisplay';
-import { describeRefactoring, refactoringReply } from './assistant/refactorings';
+import {
+  NOTHING_TO_UNDO,
+  describeRefactoring,
+  refactoringReply,
+  undoReply,
+} from './assistant/refactorings';
 import {
   AnswerData,
   AnswerStore,
@@ -4379,6 +4384,28 @@ export function activate(context: vscode.ExtensionContext) {
             return refactoringReply(refactoring);
           },
           refactoringReply(refactoring, whenAnswered),
+        );
+      },
+      undoLast: async (sessionId) => {
+        // Jasper's Undo works on the selected session.
+        if (sessionManager.getSelectedSession()?.id !== sessionId) {
+          throw new Error(
+            'The session the assistant works in is not the one selected in Jasper, so Jasper ' +
+              'cannot undo in it. Ask the user to select it.',
+          );
+        }
+        const entry = peekUndoEntry(sessionId);
+        if (!entry) return NOTHING_TO_UNDO;
+        return await heldDisplay.show(
+          async () => {
+            // Not awaited: it settles only when the user applies, confirms or closes it.
+            vscode.commands.executeCommand('gemstone.undoLast').then(undefined, (e: unknown) => {
+              const message = e instanceof Error ? e.message : String(e);
+              void vscode.window.showErrorMessage(`Could not undo: ${message}`);
+            });
+            return undoReply(entry);
+          },
+          undoReply(entry, whenAnswered),
         );
       },
       showClass: async (className, dictName) => {

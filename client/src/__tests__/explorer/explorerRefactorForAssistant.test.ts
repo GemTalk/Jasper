@@ -9,11 +9,16 @@ vi.mock('../../browserQueries', () => ({
 }));
 vi.mock('../../refactoring/pushMethodCommand', () => ({ pushMethod: vi.fn() }));
 vi.mock('../../refactoring/instVarStructureCommand', () => ({ moveInstVar: vi.fn() }));
+vi.mock('../../refactoring/changeSignatureCommand', () => ({
+  beginChangeSignature: vi.fn(async () => false),
+  changeSignatureCommand: vi.fn(),
+}));
 
 import * as vscode from 'vscode';
 import { ExplorerController } from '../../gemstoneExplorer';
 import { pushMethod } from '../../refactoring/pushMethodCommand';
 import { moveInstVar } from '../../refactoring/instVarStructureCommand';
+import { beginChangeSignature } from '../../refactoring/changeSignatureCommand';
 import * as queries from '../../browserQueries';
 import type { SessionManager, ActiveSession } from '../../sessionManager';
 import type { AssistantRefactoring } from '../../assistant/refactorings';
@@ -133,5 +138,54 @@ describe("opening the Jasper Assistant's refactorings as the Explorer's own", ()
       [ORDER],
       3,
     ]);
+  });
+
+  it("opens a class rename on the assistant's class, filled in with its new name, scope and reason", async () => {
+    const ctl = makeController();
+    const rename = vi.spyOn(ctl, 'renameClassNamed').mockResolvedValue();
+
+    await ctl.refactorForAssistant({
+      kind: 'renameClass',
+      target: ORDER_LINE,
+      newName: 'LineItem',
+      scope: 'hierarchy',
+      why: 'Only its subclasses refer to it.',
+    });
+
+    expect(rename).toHaveBeenCalledWith('OrderLine', 3, {
+      newName: 'LineItem',
+      scope: 'hierarchy',
+      note: expect.stringMatching(
+        /Jasper Assistant, in the class and its hierarchy\. Only its subclasses refer to it\./,
+      ),
+    });
+  });
+
+  it("opens a signature change on the assistant's method, filled in with its new signature and scope", async () => {
+    const ctl = makeController();
+    const rows = [
+      { part: 'at:', hasArg: true, argName: 'k', defaultValue: '', originalIndex: 1 },
+      { part: 'in:', hasArg: true, argName: 'aDict', defaultValue: 'nil', originalIndex: 0 },
+    ];
+
+    await ctl.refactorForAssistant({
+      kind: 'changeSignature',
+      target: ORDER_LINE,
+      isMeta: true,
+      selector: 'at:',
+      newSelector: 'at:in:',
+      rows,
+      scope: 'class',
+    });
+
+    expect(beginChangeSignature).toHaveBeenCalledWith(
+      { className: 'OrderLine', selector: 'at:', isMeta: true, dictIndex: 3, dictName: 'Orders' },
+      expect.objectContaining({ onApplied: expect.any(Function) }),
+      {
+        rows,
+        scope: 'class',
+        note: expect.stringMatching(/Jasper Assistant, in this class only\./),
+      },
+    );
   });
 });
