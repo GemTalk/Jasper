@@ -203,6 +203,7 @@ import {
 } from './completionSetting';
 import { promptComment, openCodeWorkspace, openExampleWorkspace, openWorkspace } from './workspace';
 import { HeldDisplay } from './assistant/heldDisplay';
+import { describeRefactoring, refactoringReply } from './assistant/refactorings';
 import {
   AnswerData,
   AnswerStore,
@@ -4355,6 +4356,31 @@ export function activate(context: vscode.ExtensionContext) {
           return `Showing ${what} ${inTab}.`;
         }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
       },
+      startRefactoring: async (refactoring, sessionId) => {
+        // The Explorer's refactorings run on the selected session; the classes were found in
+        // `sessionId`, so the two must be one.
+        if (sessionManager.getSelectedSession()?.id !== sessionId) {
+          throw new Error(
+            'The session the assistant works in is not the one selected in Jasper, so Jasper ' +
+              'cannot open the refactoring. Ask the user to select it.',
+          );
+        }
+        return await heldDisplay.show(
+          async () => {
+            // Not awaited: it settles only when the user applies or closes the preview.
+            vscode.commands
+              .executeCommand('gemstone.explorer.refactorForAssistant', refactoring)
+              .then(undefined, (e: unknown) => {
+                const message = e instanceof Error ? e.message : String(e);
+                void vscode.window.showErrorMessage(
+                  `Could not open ${describeRefactoring(refactoring)}: ${message}`,
+                );
+              });
+            return refactoringReply(refactoring);
+          },
+          refactoringReply(refactoring, whenAnswered),
+        );
+      },
       showClass: async (className, dictName) => {
         const where = `${className} in the GemStone Explorer, with its definition open`;
         return await heldDisplay.show(async () => {
@@ -4450,9 +4476,17 @@ export function activate(context: vscode.ExtensionContext) {
       maxMethods: () =>
         readOmniConfig(vscode.workspace.getConfiguration('gemstone.omniSearch')).maxServerScan,
     };
+    // The Explorer shows the selected session: a class or method an MCP tool deleted there has to
+    // drop out of its panes, as one deleted in the Explorer does.
+    const refreshExplorerAfterMcpDelete = (sessionId: number) => {
+      if (sessionManager.getSelectedSession()?.id === sessionId) {
+        void vscode.commands.executeCommand('gemstone.explorer.refresh');
+      }
+    };
     const mcpSocketServer = new McpSocketServer({
       getSession: () => sessionManager.getSelectedSession(),
       onTransactionStateMayHaveMoved: (id) => sessionManager.refreshTransactionState(id),
+      onCodeChanged: refreshExplorerAfterMcpDelete,
       ui: mcpUi,
       getSessionLabel: () => {
         const session = sessionManager.getSelectedSession();
@@ -4467,6 +4501,7 @@ export function activate(context: vscode.ExtensionContext) {
     const assistantMcpServer = new McpSocketServer({
       getSession: () => sessionManager.getSelectedSession(),
       onTransactionStateMayHaveMoved: (id) => sessionManager.refreshTransactionState(id),
+      onCodeChanged: refreshExplorerAfterMcpDelete,
       ui: mcpUi,
       socketPath: assistantSocketPath(),
       assistant: { askApproval: (items) => AssistantPanel.askApproval(items) },
@@ -4582,6 +4617,7 @@ export function activate(context: vscode.ExtensionContext) {
       httpServer = new McpHttpServer({
         getSession: () => sessionManager.getSelectedSession(),
         onTransactionStateMayHaveMoved: (id) => sessionManager.refreshTransactionState(id),
+        onCodeChanged: refreshExplorerAfterMcpDelete,
         ui: mcpUi,
         port: httpPort,
         tls: { cert: tls.cert, key: tls.key },

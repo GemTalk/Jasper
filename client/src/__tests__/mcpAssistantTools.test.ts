@@ -24,11 +24,15 @@ type Handler = (
 
 const transactionMayHaveMoved = vi.fn();
 
+const descriptions = new Map<string, string>();
+
 function register(ui: McpUiHooks | undefined) {
   const tools = new Map<string, Handler>();
   const server = {
-    tool: (name: string, _description: string, _schema: unknown, handler: Handler) =>
-      tools.set(name, handler),
+    tool: (name: string, description: string, _schema: unknown, handler: Handler) => {
+      descriptions.set(name, description);
+      tools.set(name, handler);
+    },
   };
   registerMcpTools(
     server as unknown as Parameters<typeof registerMcpTools>[0],
@@ -59,6 +63,7 @@ function fakeUi(): McpUiHooks {
     showMethodHistory: vi.fn(async () => 'history shown'),
     showConfiguration: vi.fn(async () => 'configuration shown'),
     showExample: vi.fn(async () => 'example shown'),
+    startRefactoring: vi.fn(async () => 'refactoring opened'),
     maxMethods: () => 200,
   };
 }
@@ -98,7 +103,21 @@ const UI_TOOLS = [
   'show_table_in_jasper',
   'show_timeline_in_jasper',
   'show_trail_in_search',
+  'rename_method_in_jasper',
+  'rename_instance_variable_in_jasper',
+  'push_methods_in_jasper',
+  'move_methods_in_jasper',
 ];
+
+describe('what a hierarchy tab holds', () => {
+  it('the model is told to return the subclasses it talks about, so they appear in the tree', () => {
+    register(fakeUi());
+
+    expect(descriptions.get('show_hierarchy_in_search')).toContain(
+      'Return every class your answer names: when you mention the subclasses of the classes you show, return them too, or they appear only in the chat.',
+    );
+  });
+});
 
 describe("the assistant's tools that show answers in Jasper", () => {
   let ui: McpUiHooks;

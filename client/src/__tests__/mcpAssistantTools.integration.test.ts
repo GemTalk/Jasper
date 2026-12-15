@@ -45,6 +45,7 @@ describe("the assistant's display tools on the stone (integration)", () => {
       showMethodHistory: vi.fn(async () => 'shown'),
       showConfiguration: vi.fn(async () => 'shown'),
       showExample: vi.fn(async () => 'shown'),
+      startRefactoring: vi.fn(async () => 'shown'),
       maxMethods: () => 200,
     };
     tools = new Map();

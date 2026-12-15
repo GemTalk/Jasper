@@ -8,10 +8,10 @@ listeners.
 
 ## Quick reference
 
-| Surface | Endpoint | Used by |
-|---------|----------|---------|
-| stdio (via local proxy) | `~/.jasper/mcp.sock` (Unix) / `\\.\pipe\jasper-mcp` (Windows) | Claude Code, Claude Desktop |
-| HTTPS/SSE | `https://127.0.0.1:27101/sse` | "Add custom connector" UIs, MCP Inspector, any URL-based client |
+| Surface                 | Endpoint                                                      | Used by                                                         |
+| ----------------------- | ------------------------------------------------------------- | --------------------------------------------------------------- |
+| stdio (via local proxy) | `~/.jasper/mcp.sock` (Unix) / `\\.\pipe\jasper-mcp` (Windows) | Claude Code, Claude Desktop                                     |
+| HTTPS/SSE               | `https://127.0.0.1:27101/sse`                                 | "Add custom connector" UIs, MCP Inspector, any URL-based client |
 
 Both surfaces are served by the same Jasper window and share the same active
 session — what you see from one transport is what you see from the other.
@@ -83,13 +83,13 @@ The socket and HTTPS port are global resources, so only one Jasper window can se
   the window closing. A claim from another window cannot take a socket that is
   still bound, which is why the owning window has to be identified and told to
   stop rather than simply overruled.
-The sidecar also records the owner's `workspaceName` (`vscode.workspace.name` —
-what its title bar shows) and its `workspaceFile` when it has a multi-root
-workspace open. Both are optional: a sidecar written by an older Jasper carries
-neither, and a window with no folder open has no name. They exist because a
-folder path does not identify a window to a person — nor does a multi-root
-workspace's recorded path, which is only its first folder (see **Switch to
-Owning Window** below).
+  The sidecar also records the owner's `workspaceName` (`vscode.workspace.name` —
+  what its title bar shows) and its `workspaceFile` when it has a multi-root
+  workspace open. Both are optional: a sidecar written by an older Jasper carries
+  neither, and a window with no folder open has no name. They exist because a
+  folder path does not identify a window to a person — nor does a multi-root
+  workspace's recorded path, which is only its first folder (see **Switch to
+  Owning Window** below).
 
 - **A passive window can ask for it.** `mcp.release-request.json`, written
   beside the sidecar, names the pid being asked; the owner is already watching
@@ -122,7 +122,7 @@ Every value carries the sentence explaining it, which the removed pane could
 only fit on a row tooltip: what the socket is for, what the HTTPS endpoint is
 for, and that switching the active session in the owning window changes which
 database the tools hit without any re-claim. An owning window holding the
-server with *no* session selected says so explicitly — every tool call fails,
+server with _no_ session selected says so explicitly — every tool call fails,
 which is strictly worse than an unclaimed server.
 
 It is also where the actions are, including the two that need each other:
@@ -132,7 +132,7 @@ It is also where the actions are, including the two that need each other:
   release at all — when a window owned the server it showed status and nothing
   to act on — so the only way to hand MCP over was to close or disable Jasper
   in the owning window.
-- **Ask It to Release** is the remote form of that: it has the *other* window
+- **Ask It to Release** is the remote form of that: it has the _other_ window
   let go, then claims here. This is the action offered when another window
   holds the server, because Claim alone cannot succeed against a bound socket.
 - **Switch to Owning Window…** opens VS Code's own window list
@@ -159,7 +159,7 @@ that says so.
 The **Databases** section header carries the same state at a glance —
 `MCP: this window`, `MCP: other window`, or `MCP: unclaimed`, and nothing at all
 when MCP is off in this window. It is on that header, rather than on a session
-or database row, because claiming the server is a property of the *window*:
+or database row, because claiming the server is a property of the _window_:
 there is exactly one Databases header per window, and a user has several rows.
 
 ## Which session does MCP use?
@@ -167,7 +167,7 @@ there is exactly one Databases header per window, and a user has several rows.
 The owning window's **currently active session** — the one selected in the
 Sessions view (or shown in the status bar `$(database) <label>` indicator). If
 the owning window has two logins, MCP tools act on whichever one is active
-*right now*. Switching sessions in the owning window changes which database
+_right now_. Switching sessions in the owning window changes which database
 the AI sees on the next tool call.
 
 The **Logins & Sessions** view shows the live answer on the session itself: the
@@ -186,7 +186,7 @@ Three clients are wired up out of the box. Each gets the same `jasper` entry poi
 - **Written by:** [`client/src/claudeCodeUserMcpConfig.ts`](../client/src/claudeCodeUserMcpConfig.ts)
 - **Always on.** The Claude Code CLI is the same on all platforms, so one path covers macOS/Linux/Windows.
 - Claude Code snapshots its MCP server list when each session starts. The
-  *first* time Jasper writes the entry, any Claude Code session already running
+  _first_ time Jasper writes the entry, any Claude Code session already running
   in that VS Code window won't see it via `/mcp` until it re-activates — Jasper
   detects this case and pops a one-time **"Reload Window"** prompt. Every
   subsequent VS Code launch is silent.
@@ -233,10 +233,10 @@ Anything that can run an `command + args` stdio MCP server can use Jasper:
       "args": [
         "/absolute/path/to/extension/mcp-server/out/index.js",
         "--proxy-socket",
-        "/Users/<you>/.jasper/mcp.sock"
-      ]
-    }
-  }
+        "/Users/<you>/.jasper/mcp.sock",
+      ],
+    },
+  },
 }
 ```
 
@@ -297,6 +297,7 @@ The full tool list lives in [`client/src/mcpTools.ts`](../client/src/mcpTools.ts
 - **Session control** — `commit`, `abort`, `refresh`, `status`.
 - **Dictionaries** — `list_dictionaries`, `list_dictionary_entries`, `add_dictionary`, `remove_dictionary`, `list_all_classes`.
 - **Testing** — `list_test_classes`, `list_failing_tests`, `run_test_class`, `run_test_method`, `describe_test_failure`.
+- **Refactoring** — `rename_method_in_jasper`, `rename_instance_variable_in_jasper`, `push_methods_in_jasper`, `move_methods_in_jasper`, `move_instance_variable_in_jasper`. Each opens Jasper's own preview for the user to check and apply, so they work only in VS Code; the standalone server lists them and refuses, saying so. They also refuse when the stone lacks Jasper's refactoring engine.
 - **Misc** — `set_class_comment`, `list_methods`, `search_method_source`.
 
 All tools share the same query/execution layer as the IDE itself
@@ -320,7 +321,7 @@ a human looking at the Browser/Inspector would see.
 - **GemStone on macOS cannot detect stale stoned locks.** This is a GemStone
   limitation, not an MCP one, but it surfaces here because killing/restarting
   the stone affects which session MCP can use. See the **Processes** view's
-  *Delete Stale Lock File* action for the workaround.
+  _Delete Stale Lock File_ action for the workaround.
 - **No write-side audit trail.** Tools that mutate state (`compile_method`,
   `delete_class`, `commit`) act with the active session's full privileges and
   leave no Jasper-side log. Use the regular GemStone audit facilities if you

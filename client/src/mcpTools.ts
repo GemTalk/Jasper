@@ -71,6 +71,12 @@ import {
   parseMethodRef,
 } from './assistant/queries/callGraph';
 import type { ClassNameEntry } from './queries/getAllClassNames';
+import { findRefactoringTarget, type FoundClass } from './assistant/queries/refactoringTarget';
+import {
+  type AssistantRefactoring,
+  newInstVarNameProblem,
+  newSelectorProblem,
+} from './assistant/refactorings';
 
 /** More classes than this, and a class list with methods leaves out where reading starts. */
 const MAX_CLASSES_NOTED = 20;
@@ -146,6 +152,9 @@ export interface McpUiHooks {
     isMeta: boolean,
     dictName?: string,
   ): Promise<string>;
+  /** Open a refactoring's preview, as the Explorer's own command would, for the user to check
+   *  and apply; `sessionId` is the session its classes were found in. */
+  startRefactoring(refactoring: AssistantRefactoring, sessionId: number): Promise<string>;
   /** Open the Session Configuration panel, its parameters filtered to those naming `filter`. */
   showConfiguration(filter?: string): Promise<string>;
   /** Open a new Workspace holding `code`, an example of using `className`. */
@@ -308,6 +317,9 @@ export function registerMcpTools(
   /** The connection serves the Jasper Assistant: what commits, aborts or deletes waits for the
    *  user's approval (assistant/assistantGuard.ts), and nothing is auto-committed. */
   assistant?: AssistantConnection,
+  /** Told which session's classes or methods a tool deleted, so Jasper's views stop showing
+   *  them. Defaults to doing nothing. */
+  onCodeChanged: (sessionId: number) => void = () => {},
 ): void {
   // Wrap the MCP server so each tool's input shape gets the actionable-error
   // zod error map attached at registration time. Per-schema attachment (not
@@ -529,7 +541,9 @@ export function registerMcpTools(
     },
     async (args) =>
       wrap<typeof args>((session, a) => {
-        return queries.deleteClass(session, a.dictionaryName, a.className);
+        const answer = queries.deleteClass(session, a.dictionaryName, a.className);
+        if (answer.startsWith('Deleted')) onCodeChanged(session.id);
+        return answer;
       })(args),
   );
 
@@ -549,7 +563,15 @@ export function registerMcpTools(
     },
     async (args) =>
       wrap<typeof args>((session, a) => {
-        return queries.deleteMethod(session, a.className, a.isMeta, a.selector, a.dictionaryName);
+        const answer = queries.deleteMethod(
+          session,
+          a.className,
+          a.isMeta,
+          a.selector,
+          a.dictionaryName,
+        );
+        if (answer.startsWith('Deleted')) onCodeChanged(session.id);
+        return answer;
       })(args),
   );
 
@@ -1152,7 +1174,9 @@ export function registerMcpTools(
         'the body of a block, as for show_classes_in_search, whose last expression is the classes ' +
         'to place: for "the hierarchy of Collection" include its subclasses, e.g. ' +
         '`Collection allSubclasses asArray copyWith: Collection`; their superclasses are added ' +
-        `for you. At most ${HIERARCHY_LIMIT} are shown. Afterwards reply with one or two sentences; ` +
+        'for you, but subclasses are not. Return every class your answer names: when you mention ' +
+        'the subclasses of the classes you show, return them too, or they appear only in the ' +
+        `chat. At most ${HIERARCHY_LIMIT} are shown. Afterwards reply with one or two sentences; ` +
         'do not draw the tree again.',
       {
         title: z.string().min(1).describe('What the tree is, e.g. "Hierarchy of Collection"'),
@@ -1851,6 +1875,255 @@ export function registerMcpTools(
       async (args) => await uiTool(() => ui.showClass(args.className, args.dictionary))(),
     );
 
+    // A refactoring only ever opens its preview: the user applies it, never the assistant.
+    const refactoringSession = (): ActiveSession => {
+      const session = getSession();
+      if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+      if (session.rbSupportAvailable !== true) throw new Error(REFACTORING_NOT_INSTALLED);
+      return session;
+    };
+    const refactoringClass = (
+      session: ActiveSession,
+      className: string,
+      needs: Parameters<typeof findRefactoringTarget>[2],
+      dictName?: string,
+    ): FoundClass => {
+      const found = findRefactoringTarget(
+        (code) => executeString(session, code),
+        className,
+        needs,
+        dictName,
+      );
+      if ('error' in found) throw new Error(found.error);
+      return found;
+    };
+    const askForMissing = (what: string) =>
+      `When the user has not given ${what}, ask for it in the chat; never make one up.`;
+    const openRefactoring = (refactoring: AssistantRefactoring, session: ActiveSession) =>
+      ui.startRefactoring(refactoring, session.id);
+
+    server.tool(
+      'rename_method_in_jasper',
+      'Rename a method: its implementors and every sender, in a scope. Jasper opens its own ' +
+        'rename, filled in with your new selector and scope, for the user to check, preview and ' +
+        'apply; you never apply it yourself. Choose the narrowest scope that holds every sender ' +
+        'that should change: the class, its hierarchy, its dictionary, or the whole system. ' +
+        'A rename keeps the number of arguments. ' +
+        askForMissing('the new selector'),
+      {
+        className: z.string().min(1).describe('The class that defines it, e.g. "OrderLine"'),
+        classSide: z.boolean().optional().describe('True for a class-side method'),
+        dictionary: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Its symbol dictionary, when the class name may be defined in more than one'),
+        selector: z.string().min(1).describe('The selector now, e.g. "total" or "at:put:"'),
+        newSelector: z.string().min(1).describe('The new selector, e.g. "sum" or "atIndex:put:"'),
+        scope: z
+          .enum(['class', 'hierarchy', 'dictionary', 'wholeSystem'])
+          .describe('Where senders and implementors are renamed'),
+        why: z
+          .string()
+          .optional()
+          .describe('Why that scope, in a short sentence the user sees beside it'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const problem = newSelectorProblem(args.selector, args.newSelector);
+          if (problem) throw new Error(problem);
+          const session = refactoringSession();
+          const isMeta = args.classSide === true;
+          const target = refactoringClass(
+            session,
+            args.className,
+            { kind: 'methods', isMeta, selectors: [args.selector] },
+            args.dictionary,
+          );
+          return await openRefactoring(
+            {
+              kind: 'renameMethod',
+              target,
+              isMeta,
+              selector: args.selector,
+              newSelector: args.newSelector,
+              scope: args.scope,
+              why: args.why,
+            },
+            session,
+          );
+        })(),
+    );
+
+    server.tool(
+      'rename_instance_variable_in_jasper',
+      'Rename an instance variable in the class that defines it, its subclasses, and every ' +
+        "method that uses it. Jasper opens its own rename's preview, under your new name, for " +
+        'the user to check and apply; you never apply it yourself. ' +
+        askForMissing('the new name'),
+      {
+        className: z.string().min(1).describe('The class that defines it, e.g. "OrderLine"'),
+        dictionary: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Its symbol dictionary, when the class name may be defined in more than one'),
+        name: z.string().min(1).describe('The instance variable now, e.g. "qty"'),
+        newName: z.string().min(1).describe('Its new name, e.g. "quantity"'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const problem = newInstVarNameProblem(args.name, args.newName);
+          if (problem) throw new Error(problem);
+          const session = refactoringSession();
+          const target = refactoringClass(
+            session,
+            args.className,
+            { kind: 'instVar', name: args.name },
+            args.dictionary,
+          );
+          return await openRefactoring(
+            { kind: 'renameInstVar', target, name: args.name, newName: args.newName.trim() },
+            session,
+          );
+        })(),
+    );
+
+    server.tool(
+      'push_methods_in_jasper',
+      "Push methods up to their class's superclass, or down into its subclasses. Jasper checks " +
+        'which can move, says why any cannot, and opens its own preview for the user to check ' +
+        'and apply; you never apply it yourself.',
+      {
+        direction: z.enum(['up', 'down']).describe('Up to the superclass, or down into subclasses'),
+        className: z.string().min(1).describe('The class that has them now, e.g. "OrderLine"'),
+        classSide: z.boolean().optional().describe('True for class-side methods'),
+        dictionary: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Its symbol dictionary, when the class name may be defined in more than one'),
+        selectors: z.array(z.string().min(1)).min(1).describe('The methods to push'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = refactoringSession();
+          const isMeta = args.classSide === true;
+          const target = refactoringClass(
+            session,
+            args.className,
+            { kind: 'methods', isMeta, selectors: args.selectors },
+            args.dictionary,
+          );
+          return await openRefactoring(
+            {
+              kind: 'pushMethods',
+              direction: args.direction,
+              target,
+              isMeta,
+              selectors: args.selectors,
+            },
+            session,
+          );
+        })(),
+    );
+
+    server.tool(
+      'move_instance_variable_in_jasper',
+      'Move an instance variable up to a superclass, or down into one or more subclasses, with ' +
+        'the methods that use it. Jasper opens its own preview for the user to check and apply; ' +
+        'you never apply it yourself. "Up one level" is the immediate superclass. ' +
+        askForMissing('the class to move it to'),
+      {
+        direction: z.enum(['up', 'down']).describe('Up to a superclass, or down into subclasses'),
+        className: z.string().min(1).describe('The class that defines it now, e.g. "OrderLine"'),
+        dictionary: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Its symbol dictionary, when the class name may be defined in more than one'),
+        name: z.string().min(1).describe('The instance variable, e.g. "qty"'),
+        to: z
+          .array(z.string().min(1))
+          .min(1)
+          .describe('Up: the one superclass to move it to. Down: the subclasses to move it to'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          if (args.direction === 'up' && args.to.length > 1) {
+            throw new Error('An instance variable moves up to one superclass; name just one.');
+          }
+          const session = refactoringSession();
+          const target = refactoringClass(
+            session,
+            args.className,
+            { kind: 'instVar', name: args.name },
+            args.dictionary,
+          );
+          const destinations = args.to.map((className) =>
+            refactoringClass(session, className, { kind: 'class' }),
+          );
+          return await openRefactoring(
+            {
+              kind: 'moveInstVar',
+              direction: args.direction,
+              target,
+              name: args.name,
+              destinations,
+            },
+            session,
+          );
+        })(),
+    );
+
+    server.tool(
+      'move_methods_in_jasper',
+      'Move methods to another class, or to the other side (instance or class) of their own ' +
+        'class: give the same class as targetClass for that. Jasper opens its own preview for ' +
+        'the user to check and apply; you never apply it yourself. ' +
+        askForMissing('the class to move them to'),
+      {
+        className: z.string().min(1).describe('The class that has them now, e.g. "OrderLine"'),
+        classSide: z.boolean().optional().describe('True for class-side methods'),
+        dictionary: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Its symbol dictionary, when the class name may be defined in more than one'),
+        selectors: z.array(z.string().min(1)).min(1).describe('The methods to move'),
+        targetClass: z.string().min(1).describe('The class to move them to'),
+        targetDictionary: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "The target class's symbol dictionary, when its name is defined in more than one",
+          ),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = refactoringSession();
+          const isMeta = args.classSide === true;
+          const target = refactoringClass(
+            session,
+            args.className,
+            { kind: 'methods', isMeta, selectors: args.selectors },
+            args.dictionary,
+          );
+          const destination = refactoringClass(
+            session,
+            args.targetClass,
+            { kind: 'class' },
+            args.targetDictionary ??
+              (args.targetClass === args.className ? args.dictionary : undefined),
+          );
+          return await openRefactoring(
+            { kind: 'moveMethods', target, isMeta, selectors: args.selectors, destination },
+            session,
+          );
+        })(),
+    );
+
     server.tool(
       'show_method_history_in_jasper',
       "Open Jasper's Method History panel on one method: every version recorded in this stone, " +
@@ -2078,6 +2351,11 @@ function formatTestResults(results: TestRunResult[]): string {
     })
     .join('\n');
 }
+
+export const REFACTORING_NOT_INSTALLED =
+  "Jasper's refactoring engine is not installed in this stone, so it can't refactor here. The " +
+  'user can install it with the command "Install Server Support (Enhanced Inspector, ' +
+  'Refactoring, Regex)", which needs a SystemUser login, and then ask again.';
 
 function executeString(session: ActiveSession, code: string): string {
   return queries.executeFetchString(session, code);

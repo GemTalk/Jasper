@@ -2,7 +2,12 @@
 // out-of-extension counterpart to client/src/mcpTools.ts, wrapping its own GCI
 // session (mcpSession.ts) for AI tool calls.
 // Full design: docs/mcp-server.md
-import { REFRESH_TOOL_DESCRIPTION, SESSION_STATUS_CODE } from '../../client/src/mcpSharedText';
+import {
+  REFACTORING_NEEDS_VS_CODE,
+  REFACTORING_TOOLS,
+  REFRESH_TOOL_DESCRIPTION,
+  SESSION_STATUS_CODE,
+} from '../../client/src/mcpSharedText';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { McpSession } from './mcpSession';
@@ -836,6 +841,23 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
     },
   );
 
+  const refusesRefactoring = (name: string): void => {
+    const tool = REFACTORING_TOOLS.find((t) => t.name === name)!;
+    server.tool(
+      tool.name,
+      `${tool.does} Works only with Jasper open in VS Code, where the user applies it; here it ` +
+        'only says so.',
+      {},
+      async () => ({
+        content: [{ type: 'text' as const, text: `Error: ${REFACTORING_NEEDS_VS_CODE}` }],
+        isError: true,
+      }),
+    );
+  };
+  refusesRefactoring('move_instance_variable_in_jasper');
+  refusesRefactoring('move_methods_in_jasper');
+  refusesRefactoring('push_methods_in_jasper');
+
   server.tool('refresh', REFRESH_TOOL_DESCRIPTION, {}, async () => {
     try {
       const result = session.executeFetchString(VIEW_REFRESH_CODE);
@@ -865,6 +887,9 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
       }
     },
   );
+
+  refusesRefactoring('rename_instance_variable_in_jasper');
+  refusesRefactoring('rename_method_in_jasper');
 
   server.tool(
     'run_test_class',

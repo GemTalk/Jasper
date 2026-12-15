@@ -1,5 +1,5 @@
 import { VIEW_REFRESH_CODE } from '../../../client/src/queries/transactionMode';
-import { SESSION_STATUS_CODE } from '../../../client/src/mcpSharedText';
+import { REFACTORING_NEEDS_VS_CODE, SESSION_STATUS_CODE } from '../../../client/src/mcpSharedText';
 import { WRITE_WRITE_ANSWER } from '../../../client/src/queries/__tests__/conflictFixtures';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { McpSession } from '../mcpSession';
@@ -78,8 +78,13 @@ describe('tools', () => {
       'list_failing_tests',
       'list_methods',
       'list_test_classes',
+      'move_instance_variable_in_jasper',
+      'move_methods_in_jasper',
+      'push_methods_in_jasper',
       'refresh',
       'remove_dictionary',
+      'rename_instance_variable_in_jasper',
+      'rename_method_in_jasper',
       'run_test_class',
       'run_test_method',
       'search_method_source',
@@ -87,6 +92,25 @@ describe('tools', () => {
       'status',
     ];
     expect(toolNames).toEqual(expected);
+  });
+
+  describe("refactorings, which need Jasper's preview in VS Code", () => {
+    it.each([
+      'move_instance_variable_in_jasper',
+      'move_methods_in_jasper',
+      'push_methods_in_jasper',
+      'rename_instance_variable_in_jasper',
+      'rename_method_in_jasper',
+    ])('%s says it needs Jasper open in VS Code, and leaves the stone alone', async (name) => {
+      const tool = server.getTool(name)!;
+
+      const result = await tool.handler({ className: 'OrderLine', selectors: ['tax'] });
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toBe(`Error: ${REFACTORING_NEEDS_VS_CODE}`);
+      expect(session.executeFetchString).not.toHaveBeenCalled();
+      expect(tool.description).toContain('only with Jasper open in VS Code');
+    });
   });
 
   describe('execute_code', () => {
