@@ -175,3 +175,42 @@ describe('withGemstoneLanguage', () => {
     expect(setLanguage).toHaveBeenCalledWith(expect.anything(), SMALLTALK_LANGUAGE);
   });
 });
+
+// VS Code changes a document's language by taking its own reference to the document, setting
+// the language and letting go at once. When nothing else holds the document (a Go to Definition
+// preview has already let go of it), that reference reads the document afresh, which VS Code
+// reports as the document opening again, still plain text, while the first change is under way.
+describe('setting the language of a document opened as plain text', () => {
+  const plainDefinition = (): vscode.TextDocument =>
+    ({ uri: Uri.parse(DEFINITION), languageId: 'plaintext' }) as unknown as vscode.TextDocument;
+
+  it('does not start another change while one for the same document is under way', async () => {
+    const setLanguage = vi.mocked(vscode.languages.setTextDocumentLanguage);
+    setLanguage.mockReset();
+    let reopened: Promise<vscode.TextDocument> | undefined;
+    let reopenedOnce = false;
+    setLanguage.mockImplementation(async (doc, language) => {
+      if (!reopenedOnce) {
+        reopenedOnce = true;
+        reopened = withGemstoneLanguage(plainDefinition());
+      }
+      return { ...doc, languageId: language };
+    });
+
+    await withGemstoneLanguage(plainDefinition());
+    await reopened;
+
+    expect(setLanguage).toHaveBeenCalledTimes(1);
+  });
+
+  it('changes it again once the earlier change has finished', async () => {
+    const setLanguage = vi.mocked(vscode.languages.setTextDocumentLanguage);
+    setLanguage.mockReset();
+    setLanguage.mockImplementation(async (doc, language) => ({ ...doc, languageId: language }));
+
+    await withGemstoneLanguage(plainDefinition());
+    await withGemstoneLanguage(plainDefinition());
+
+    expect(setLanguage).toHaveBeenCalledTimes(2);
+  });
+});
