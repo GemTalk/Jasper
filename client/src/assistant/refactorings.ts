@@ -4,6 +4,9 @@ import { selectorParts } from '../refactoring/selectorShape';
 import { validateNewParts } from '../refactoring/renameMethodPreview';
 import { validateNewIvarName } from '../refactoring/renameInstVarPreview';
 import type { RenameClassScope } from '../refactoring/queries/previewRenameClass';
+import { validateNewClassVarName } from '../refactoring/renameClassVarPreview';
+import type { HoistSets } from '../refactoring/queries/previewExtractSuperclass';
+import type { MemberCandidates } from '../refactoring/extractSuperclassPreview';
 import {
   type SignatureRow,
   buildSelector,
@@ -65,6 +68,18 @@ export type AssistantRefactoring =
       /** Why that scope, in the assistant's words, shown in the signature editor. */
       why?: string;
     }
+  | { kind: 'renameClassVar'; target: FoundClass; name: string; newName: string }
+  | { kind: 'addInstVar'; target: FoundClass; name: string; accessors: boolean }
+  | { kind: 'removeInstVar'; target: FoundClass; name: string }
+  | {
+      kind: 'extractSuperclass';
+      target: FoundClass;
+      newName: string;
+      /** Classes beside the target that move under the new superclass too. */
+      siblings: string[];
+      hoist: HoistSets;
+    }
+  | { kind: 'splitClass'; target: FoundClass; newName: string; instVars: string[] }
   | {
       kind: 'moveMethods';
       target: FoundClass;
@@ -106,6 +121,95 @@ export function newClassNameProblem(oldName: string, newName: string): string | 
     return `${name} is not a class name: a letter, then letters, digits or underscores.`;
   }
   return undefined;
+}
+
+/** Why `newName` can't be the new name of class variable `name`, or undefined when it can. */
+export function newClassVarNameProblem(name: string, newName: string): string | undefined {
+  if (newName.trim() === name) return `${name} is the name it already has.`;
+  return validateNewClassVarName(newName, name);
+}
+
+/** Why `name` can't be a new instance variable, or undefined when it can. Lowercase first, as the
+ *  Explorer's own add asks: a capitalised identifier in a method body reads as a global. */
+export function newInstVarProblem(name: string): string | undefined {
+  const trimmed = name.trim();
+  return /^[a-z_][A-Za-z0-9_]*$/.test(trimmed)
+    ? undefined
+    : `${trimmed} is not an instance-variable name: a lowercase letter or underscore, then ` +
+        'letters, digits or underscores.';
+}
+
+/** Why `name` can't name a class that a superclass extraction or a class split creates. */
+export function newComponentClassNameProblem(name: string): string | undefined {
+  const trimmed = name.trim();
+  return /^[A-Z][A-Za-z0-9_]*$/.test(trimmed)
+    ? undefined
+    : `${trimmed} is not a class name: an uppercase letter, then letters, digits or underscores.`;
+}
+
+/** The members a superclass extraction pulls up, or why it can't. With none named, what Jasper's
+ *  own extraction ticks by default; with either kind named, exactly those, and none of the other. */
+export function hoistFor(
+  candidates: MemberCandidates,
+  methods?: string[],
+  instVars?: string[],
+): HoistSets | { error: string } {
+  if (methods === undefined && instVars === undefined) {
+    return {
+      methods: candidates.methods.filter((m) => m.defaultChecked).map((m) => m.selector),
+      instVars: candidates.instVars.filter((v) => v.defaultChecked).map((v) => v.name),
+    };
+  }
+  const movable = candidates.methods.filter((m) => m.kind !== 'unhoistable');
+  for (const selector of methods ?? []) {
+    const found = candidates.methods.find((m) => m.selector === selector);
+    if (found?.kind === 'unhoistable') {
+      // The engine's reason is a whole sentence of its own.
+      return { error: found.reason ?? `#${selector} cannot be pulled up.` };
+    }
+    if (!found) {
+      return {
+        error:
+          `There is no method #${selector} to pull up; the ones that can be are ` +
+          `${movable.map((m) => `#${m.selector}`).join(', ') || 'none'}.`,
+      };
+    }
+  }
+  const movableVars = candidates.instVars.filter((v) => v.kind !== 'unhoistable');
+  for (const name of instVars ?? []) {
+    if (!movableVars.some((v) => v.name === name)) {
+      return {
+        error:
+          `There is no instance variable ${name} to pull up; the ones that can be are ` +
+          `${movableVars.map((v) => v.name).join(', ') || 'none'}.`,
+      };
+    }
+  }
+  return { methods: [...new Set(methods ?? [])], instVars: [...new Set(instVars ?? [])] };
+}
+
+/** The instance variables a split of `className` extracts, each once, or why it can't. */
+export function splitInstVarsFor(
+  className: string,
+  own: string[],
+  wanted: string[],
+): string[] | { error: string } {
+  if (own.length === 0) {
+    return { error: `${className} has no instance variables of its own to extract.` };
+  }
+  const chosen: string[] = [];
+  for (const raw of wanted) {
+    const name = raw.trim();
+    if (!own.includes(name)) {
+      return {
+        error:
+          `${className} has no instance variable of its own named ${name}; its own are ` +
+          `${own.join(', ')}.`,
+      };
+    }
+    if (!chosen.includes(name)) chosen.push(name);
+  }
+  return chosen;
 }
 
 /** One part of the signature the assistant asks for: its keyword, and the argument it binds,
@@ -193,6 +297,13 @@ function methods(className: string, isMeta: boolean, selectors: string[]): strin
     : `${selectors.length} methods of ${owner} (${selectors.map((s) => `#${s}`).join(', ')})`;
 }
 
+/** "a", "a and b", "a, b and c". */
+function andList(items: string[]): string {
+  return items.length <= 1
+    ? items.join('')
+    : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
+}
+
 /** The refactoring in a phrase: "the rename of Order>>total to #sum, in the whole system". */
 export function describeRefactoring(r: AssistantRefactoring): string {
   switch (r.kind) {
@@ -219,6 +330,28 @@ export function describeRefactoring(r: AssistantRefactoring): string {
       return (
         `the change of ${methods(r.target.className, r.isMeta, [r.selector])} to ` +
         `#${r.newSelector}, in ${SCOPE_WORDS[r.scope]}`
+      );
+    case 'renameClassVar':
+      return `the rename of class variable ${r.name} of ${r.target.className} to ${r.newName}`;
+    case 'addInstVar':
+      return (
+        `the addition of instance variable ${r.name}${r.accessors ? ', with accessors,' : ''} ` +
+        `to ${r.target.className}`
+      );
+    case 'removeInstVar':
+      return `the removal of instance variable ${r.name} from ${r.target.className}`;
+    case 'extractSuperclass': {
+      const classes = [r.target.className, ...r.siblings];
+      const members = [...r.hoist.methods.map((m) => `#${m}`), ...r.hoist.instVars];
+      return (
+        `the extraction of superclass ${r.newName} above ${andList(classes)}` +
+        (members.length ? `, pulling up ${andList(members)}` : '')
+      );
+    }
+    case 'splitClass':
+      return (
+        `the split of ${r.target.className}, moving ${andList(r.instVars)} into a new class ` +
+        r.newName
       );
     case 'moveMethods':
       return r.destination.className === r.target.className

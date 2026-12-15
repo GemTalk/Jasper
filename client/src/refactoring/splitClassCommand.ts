@@ -8,6 +8,7 @@
  *   2. List the source's own instance variables (candidatesForSplitClass). If none, say so.
  *   3. Multi-select which ivars to extract.
  *   4. Prompt for the new component class's name (a capitalised identifier).
+ *   (The Jasper Assistant passes both, checked by its tool, and skips steps 2–4.)
  *   5. Pre-flight (analyzeSplitClass): a decline blocks the panel; otherwise open the preview.
  *   6. Paginated preview → apply (server-side, all-or-nothing, never commits).
  *
@@ -85,10 +86,21 @@ async function promptNewClassName(source: string): Promise<string | undefined> {
  *  into a new component class, leaving the source with a lazy accessor + delegators. */
 export async function splitClassCommand(
   ctx: SplitClassContext,
+  fromChat?: { newName: string; instVars: string[] },
 ): Promise<SplitClassResult | undefined> {
-  const { session, className, dict } = ctx;
+  const { session, className } = ctx;
   logInfo(`[splitClass] ${className}`);
   if (!(await ensureRbSupport(session, 'Split Class'))) return undefined;
+  const chosen = fromChat?.instVars ?? (await pickInstVars(ctx));
+  if (!chosen) return undefined;
+  const newName = fromChat?.newName ?? (await promptNewClassName(className));
+  if (!newName) return undefined;
+  return await runSplit(ctx, chosen, newName);
+}
+
+/** The instance variables the user picks to extract, or undefined after saying why there are none. */
+async function pickInstVars(ctx: SplitClassContext): Promise<string[] | undefined> {
+  const { session, className, dict } = ctx;
 
   // 1. Which of the source's own instance variables can be extracted?
   let candidates;
@@ -126,10 +138,16 @@ export async function splitClassCommand(
     );
     return undefined;
   }
+  return chosen;
+}
 
-  // 3. Name the new component class.
-  const newName = await promptNewClassName(className);
-  if (!newName) return undefined;
+/** Pre-flight, preview and apply, once the extract set and the new class's name are known. */
+async function runSplit(
+  ctx: SplitClassContext,
+  chosen: string[],
+  newName: string,
+): Promise<SplitClassResult | undefined> {
+  const { session, className, dict } = ctx;
 
   // The engine moves methods by reading each method's STORED source, so flush any unsaved method
   // edits first — otherwise a dirty editor's method would move at its stale saved version.

@@ -2,11 +2,16 @@ import { describe, it, expect } from 'vitest';
 import {
   type AssistantRefactoring,
   describeRefactoring,
+  hoistFor,
   newClassNameProblem,
+  newClassVarNameProblem,
+  newComponentClassNameProblem,
+  newInstVarProblem,
   newInstVarNameProblem,
   newSelectorProblem,
   refactoringReply,
   signatureRowsFor,
+  splitInstVarsFor,
   undoReply,
 } from '../refactorings';
 
@@ -240,5 +245,139 @@ describe('what the assistant is told about undoing the last change', () => {
       /^Jasper will open the undo of "Edit OrderLine>>total" when your answer is finished/,
     );
     expect(reply).toContain('Nothing is undone unless they confirm it.');
+  });
+});
+
+describe('which names the class-variable and class-reshaping refactorings accept', () => {
+  it('accepts a new class-variable name, and refuses the same or a bad one', () => {
+    expect(newClassVarNameProblem('Rate', 'TaxRate')).toBeUndefined();
+    expect(newClassVarNameProblem('Rate', 'Rate')).toBe('Rate is the name it already has.');
+    expect(newClassVarNameProblem('Rate', 'Tax Rate')).toBeDefined();
+  });
+
+  it('accepts an instance variable to add only when it starts lowercase or with an underscore', () => {
+    expect(newInstVarProblem('discount')).toBeUndefined();
+    expect(newInstVarProblem('_cache')).toBeUndefined();
+    expect(newInstVarProblem('Discount')).toBe(
+      'Discount is not an instance-variable name: a lowercase letter or underscore, then ' +
+        'letters, digits or underscores.',
+    );
+  });
+
+  it('accepts a new class name only when it starts with an uppercase letter', () => {
+    expect(newComponentClassNameProblem('Address')).toBeUndefined();
+    expect(newComponentClassNameProblem('address')).toBe(
+      'address is not a class name: an uppercase letter, then letters, digits or underscores.',
+    );
+  });
+});
+
+describe('which members an assistant superclass extraction pulls up', () => {
+  const candidates = {
+    decline: null,
+    sharedParent: 'Object',
+    methods: [
+      { selector: 'total', kind: 'identical' as const, defaultChecked: true, reason: null },
+      { selector: 'tax', kind: 'divergent' as const, defaultChecked: false, reason: null },
+      {
+        selector: 'rate',
+        kind: 'unhoistable' as const,
+        defaultChecked: false,
+        reason:
+          'Cannot pull up #rate: it uses class/pool variable(s) not defined on the new superclass (Rate).',
+      },
+    ],
+    instVars: [
+      { name: 'qty', kind: 'identical' as const, defaultChecked: true },
+      { name: 'note', kind: 'partial' as const, defaultChecked: false },
+    ],
+  };
+
+  it("pulls up what Jasper's own extraction offers by default when the assistant names nothing", () => {
+    expect(hoistFor(candidates)).toEqual({ methods: ['total'], instVars: ['qty'] });
+  });
+
+  it('pulls up exactly the members named, and nothing of a kind left unnamed', () => {
+    expect(hoistFor(candidates, ['tax'])).toEqual({ methods: ['tax'], instVars: [] });
+    expect(hoistFor(candidates, undefined, ['note'])).toEqual({ methods: [], instVars: ['note'] });
+  });
+
+  it('says why a member cannot be pulled up, and names the ones that can', () => {
+    expect(hoistFor(candidates, ['rate'])).toEqual({
+      error:
+        'Cannot pull up #rate: it uses class/pool variable(s) not defined on the new superclass (Rate).',
+    });
+    expect(hoistFor(candidates, ['size'])).toEqual({
+      error: 'There is no method #size to pull up; the ones that can be are #total, #tax.',
+    });
+    expect(hoistFor(candidates, [], ['price'])).toEqual({
+      error: 'There is no instance variable price to pull up; the ones that can be are qty, note.',
+    });
+  });
+});
+
+describe('which instance variables an assistant class split extracts', () => {
+  it("extracts the class's own instance variables named, once each", () => {
+    expect(
+      splitInstVarsFor('Person', ['street', 'city', 'name'], [' street', 'city', 'city']),
+    ).toEqual(['street', 'city']);
+  });
+
+  it('names its own instance variables when asked for one it does not have', () => {
+    expect(splitInstVarsFor('Person', ['street', 'city'], ['zip'])).toEqual({
+      error: 'Person has no instance variable of its own named zip; its own are street, city.',
+    });
+    expect(splitInstVarsFor('Person', [], ['zip'])).toEqual({
+      error: 'Person has no instance variables of its own to extract.',
+    });
+  });
+});
+
+describe('what the assistant is told about the class-variable and class-reshaping refactorings', () => {
+  it('names each in plain words', () => {
+    const cases: Array<[AssistantRefactoring, string]> = [
+      [
+        { kind: 'renameClassVar', target: ORDER_LINE, name: 'Rate', newName: 'TaxRate' },
+        'the rename of class variable Rate of OrderLine to TaxRate',
+      ],
+      [
+        { kind: 'addInstVar', target: ORDER_LINE, name: 'discount', accessors: true },
+        'the addition of instance variable discount, with accessors, to OrderLine',
+      ],
+      [
+        { kind: 'addInstVar', target: ORDER_LINE, name: 'discount', accessors: false },
+        'the addition of instance variable discount to OrderLine',
+      ],
+      [
+        { kind: 'removeInstVar', target: ORDER_LINE, name: 'note' },
+        'the removal of instance variable note from OrderLine',
+      ],
+      [
+        {
+          kind: 'extractSuperclass',
+          target: ORDER_LINE,
+          newName: 'Line',
+          siblings: ['TaxLine'],
+          hoist: { methods: ['total'], instVars: ['qty'] },
+        },
+        'the extraction of superclass Line above OrderLine and TaxLine, pulling up #total and qty',
+      ],
+      [
+        {
+          kind: 'extractSuperclass',
+          target: ORDER_LINE,
+          newName: 'Line',
+          siblings: [],
+          hoist: { methods: [], instVars: [] },
+        },
+        'the extraction of superclass Line above OrderLine',
+      ],
+      [
+        { kind: 'splitClass', target: ORDER, newName: 'Address', instVars: ['street', 'city'] },
+        'the split of Order, moving street and city into a new class Address',
+      ],
+    ];
+
+    expect(cases.map(([r]) => describeRefactoring(r))).toEqual(cases.map(([, words]) => words));
   });
 });

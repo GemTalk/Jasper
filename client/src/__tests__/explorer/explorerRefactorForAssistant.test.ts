@@ -9,6 +9,20 @@ vi.mock('../../browserQueries', () => ({
 }));
 vi.mock('../../refactoring/pushMethodCommand', () => ({ pushMethod: vi.fn() }));
 vi.mock('../../refactoring/instVarStructureCommand', () => ({ moveInstVar: vi.fn() }));
+vi.mock('../../refactoring/instVarRefactorCommand', () => ({
+  runInstVarRefactor: vi.fn(async () => undefined),
+}));
+vi.mock('../../refactoring/safeDelete', async (orig) => ({
+  ...(await orig()),
+  decideSafeDelete: vi.fn(async () => 'silent'),
+}));
+vi.mock('../../refactoring/extractSuperclassCommand', () => ({
+  extractSuperclassCommand: vi.fn(async () => undefined),
+  insertSuperclassCommand: vi.fn(),
+}));
+vi.mock('../../refactoring/splitClassCommand', () => ({
+  splitClassCommand: vi.fn(async () => undefined),
+}));
 vi.mock('../../refactoring/changeSignatureCommand', () => ({
   beginChangeSignature: vi.fn(async () => false),
   changeSignatureCommand: vi.fn(),
@@ -19,6 +33,9 @@ import { ExplorerController } from '../../gemstoneExplorer';
 import { pushMethod } from '../../refactoring/pushMethodCommand';
 import { moveInstVar } from '../../refactoring/instVarStructureCommand';
 import { beginChangeSignature } from '../../refactoring/changeSignatureCommand';
+import { runInstVarRefactor } from '../../refactoring/instVarRefactorCommand';
+import { extractSuperclassCommand } from '../../refactoring/extractSuperclassCommand';
+import { splitClassCommand } from '../../refactoring/splitClassCommand';
 import * as queries from '../../browserQueries';
 import type { SessionManager, ActiveSession } from '../../sessionManager';
 import type { AssistantRefactoring } from '../../assistant/refactorings';
@@ -187,5 +204,97 @@ describe("opening the Jasper Assistant's refactorings as the Explorer's own", ()
         note: expect.stringMatching(/Jasper Assistant, in this class only\./),
       },
     );
+  });
+
+  it('renames a class variable under the name agreed in the chat', async () => {
+    const ctl = makeController();
+    const rename = vi.spyOn(ctl, 'renameClassVarNamed').mockResolvedValue(false);
+
+    await ctl.refactorForAssistant({
+      kind: 'renameClassVar',
+      target: ORDER_LINE,
+      name: 'Rate',
+      newName: 'TaxRate',
+    });
+
+    expect(rename).toHaveBeenCalledWith('OrderLine', 'Rate', 3, 'TaxRate');
+  });
+
+  it("adds an instance variable to the assistant's class, with accessors as agreed, asking nothing", async () => {
+    const ctl = makeController();
+    ctl.state.dictIndex = 1;
+
+    await ctl.refactorForAssistant({
+      kind: 'addInstVar',
+      target: ORDER_LINE,
+      name: 'discount',
+      accessors: true,
+    });
+
+    expect(vscode.window.showInputBox).not.toHaveBeenCalled();
+    expect(vscode.window.showQuickPick).not.toHaveBeenCalled();
+    expect(runInstVarRefactor).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: 'add',
+        className: 'OrderLine',
+        ivarName: 'discount',
+        dict: 3,
+        accessorSpecs: expect.any(Array),
+      }),
+    );
+  });
+
+  it('opens the removal of an instance variable as a preview, even one no method uses', async () => {
+    const ctl = makeController();
+    vi.spyOn(
+      ctl as unknown as { scanReferences: () => Promise<unknown> },
+      'scanReferences',
+    ).mockResolvedValue({ references: [], scanFailed: false, truncated: false });
+
+    await ctl.refactorForAssistant({ kind: 'removeInstVar', target: ORDER_LINE, name: 'note' });
+
+    expect(runInstVarRefactor).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: 'remove',
+        className: 'OrderLine',
+        ivarName: 'note',
+        dict: 3,
+        autoApply: false,
+      }),
+    );
+  });
+
+  it("extracts a superclass from the assistant's class with its name, siblings and members", async () => {
+    const ctl = makeController();
+    const hoist = { methods: ['total'], instVars: ['qty'] };
+
+    await ctl.refactorForAssistant({
+      kind: 'extractSuperclass',
+      target: ORDER_LINE,
+      newName: 'Line',
+      siblings: ['TaxLine'],
+      hoist,
+    });
+
+    expect(vi.mocked(extractSuperclassCommand).mock.calls[0]).toEqual([
+      expect.objectContaining({ className: 'OrderLine', dict: 3 }),
+      { newName: 'Line', siblings: ['TaxLine'], hoist },
+    ]);
+  });
+
+  it("splits the assistant's class, moving the instance variables named into the new class", async () => {
+    const ctl = makeController();
+
+    await ctl.refactorForAssistant({
+      kind: 'splitClass',
+      target: ORDER,
+      newName: 'Address',
+      instVars: ['street', 'city'],
+    });
+
+    expect(vi.mocked(splitClassCommand).mock.calls[0]).toEqual([
+      expect.objectContaining({ className: 'Order', dict: 4 }),
+      { newName: 'Address', instVars: ['street', 'city'] },
+    ]);
   });
 });

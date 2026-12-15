@@ -54,6 +54,7 @@ describe('tools', () => {
     const expected = [
       'abort',
       'add_dictionary',
+      'add_instance_variable_in_jasper',
       'change_method_signature_in_jasper',
       'commit',
       'compile_class_definition',
@@ -66,6 +67,7 @@ describe('tools', () => {
       'eval_python',
       'execute_code',
       'export_class_source',
+      'extract_superclass_in_jasper',
       'find_implementors',
       'find_references_to',
       'find_senders',
@@ -84,13 +86,16 @@ describe('tools', () => {
       'push_methods_in_jasper',
       'refresh',
       'remove_dictionary',
+      'remove_instance_variable_in_jasper',
       'rename_class_in_jasper',
+      'rename_class_variable_in_jasper',
       'rename_instance_variable_in_jasper',
       'rename_method_in_jasper',
       'run_test_class',
       'run_test_method',
       'search_method_source',
       'set_class_comment',
+      'split_class_in_jasper',
       'status',
       'undo_last_change_in_jasper',
     ];
@@ -99,13 +104,18 @@ describe('tools', () => {
 
   describe("refactorings, which need Jasper's preview in VS Code", () => {
     it.each([
+      'add_instance_variable_in_jasper',
       'change_method_signature_in_jasper',
+      'extract_superclass_in_jasper',
       'move_instance_variable_in_jasper',
       'move_methods_in_jasper',
       'push_methods_in_jasper',
+      'remove_instance_variable_in_jasper',
       'rename_class_in_jasper',
+      'rename_class_variable_in_jasper',
       'rename_instance_variable_in_jasper',
       'rename_method_in_jasper',
+      'split_class_in_jasper',
       'undo_last_change_in_jasper',
     ])('%s says it needs Jasper open in VS Code, and leaves the stone alone', async (name) => {
       const tool = server.getTool(name)!;

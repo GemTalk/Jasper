@@ -5,6 +5,8 @@ vi.mock('../browserQueries', () => ({
   executeFetchString: vi.fn((_session: unknown, _code: string) => ''),
   queuedNbQueryExecutorUsing: vi.fn(),
   getMethodSource: vi.fn(() => ''),
+  getSiblingClassNames: vi.fn(() => []),
+  globalNameInUse: vi.fn(() => false),
   BrowserQueryError: class BrowserQueryError extends Error {},
 }));
 
@@ -58,7 +60,11 @@ describe('the refactoring tools both MCP servers list', () => {
 
     expect(REFACTORING_TOOLS.map((t) => t.name).filter((name) => !tools.has(name))).toEqual([]);
     expect(
-      [...tools.keys()].filter((name) => /^(rename|push|move|change|undo)_/.test(name)).sort(),
+      [...tools.keys()]
+        .filter((name) =>
+          /^(rename|push|move|change|undo|add_instance|remove_instance|extract|split)_/.test(name),
+        )
+        .sort(),
     ).toEqual(REFACTORING_TOOLS.map((t) => t.name).sort());
   });
 });
@@ -74,6 +80,10 @@ describe('what the assistant does when the user leaves out what a refactoring ne
       'change_method_signature_in_jasper',
       'the new signature, or what senders pass for a new argument',
     ],
+    ['rename_class_variable_in_jasper', 'the new name'],
+    ['add_instance_variable_in_jasper', 'its name'],
+    ['extract_superclass_in_jasper', "the new superclass's name"],
+    ['split_class_in_jasper', "the new class's name, or which instance variables move to it"],
   ])('%s tells the model to ask in the chat for %s rather than invent it', (tool, what) => {
     register(true);
 
@@ -84,13 +94,13 @@ describe('what the assistant does when the user leaves out what a refactoring ne
 
   it('the system prompt forbids reshaping classes by hand where a refactoring tool does it', () => {
     expect(SYSTEM_PROMPT).toContain(
-      'Never rename classes, rename, add to or move instance variables, or rename, re-sign or move methods, by compiling class definitions or methods yourself',
+      'Never rename classes or class variables, add, remove, rename or move instance variables, extract a superclass, split a class, or rename, re-sign or move methods, by compiling class definitions or methods yourself',
     );
   });
 
   it('the system prompt says to ask in the chat before refactoring with a missing name', () => {
     expect(SYSTEM_PROMPT).toContain(
-      'When the user has not said the new name, the new arguments, or where methods should move to, ask in the chat before calling the tool; never make one up.',
+      "When the user has not said the new name, the new arguments, the new class's name, or where methods should move to, ask in the chat before calling the tool; never make one up.",
     );
   });
 });
@@ -131,6 +141,17 @@ describe("the assistant's refactorings, which only ever open Jasper's own previe
         newSignature: [{ keyword: 'taxIn:', newArgument: 'aRegion', default: 'nil' }],
         scope: 'class',
       },
+    ],
+    [
+      'rename_class_variable_in_jasper',
+      { className: 'OrderLine', name: 'Rate', newName: 'TaxRate' },
+    ],
+    ['add_instance_variable_in_jasper', { className: 'OrderLine', name: 'discount' }],
+    ['remove_instance_variable_in_jasper', { className: 'OrderLine', name: 'note' }],
+    ['extract_superclass_in_jasper', { className: 'OrderLine', newName: 'Line' }],
+    [
+      'split_class_in_jasper',
+      { className: 'Order', instanceVariables: ['street'], newName: 'Address' },
     ],
   ])(
     '%s refuses, saying how to install it, when the stone has no refactoring engine',
@@ -412,5 +433,176 @@ describe('a class rename, a signature change and an undo the assistant asks for'
       expect(result.content[0].text).toBe('undo opened');
       expect(ui.undoLast).toHaveBeenCalledWith(7);
     }
+  });
+});
+
+/** As stoneFinds, and the engine's answers for a superclass extraction or a class split. */
+function stoneFindsForReshape(answers: { candidates?: object; decline?: string }): void {
+  vi.mocked(queries.executeFetchString).mockImplementation((_session, code: string) => {
+    if (code.includes('candidatesForClass:')) return JSON.stringify(answers.candidates ?? {});
+    if (
+      code.includes('GsExtractSuperclassRefactoring') ||
+      code.includes('GsSplitClassRefactoring')
+    ) {
+      return JSON.stringify({ decline: answers.decline ?? null, affectedCount: 1 });
+    }
+    return 'found\t2\tUserGlobals';
+  });
+}
+
+const LINE_CANDIDATES = {
+  decline: null,
+  methods: [
+    { selector: 'total', kind: 'identical', defaultChecked: true },
+    { selector: 'tax', kind: 'divergent', defaultChecked: false },
+  ],
+  instVars: [{ name: 'qty', kind: 'identical', defaultChecked: true }],
+};
+
+describe('the class-variable and class-reshaping refactorings the assistant asks for', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    stoneFinds();
+  });
+
+  it('opens a class-variable rename with the new name, after checking the class defines it', async () => {
+    const { tools, ui } = register(true);
+
+    await tools.get('rename_class_variable_in_jasper')!({
+      className: 'OrderLine',
+      name: 'Rate',
+      newName: ' TaxRate ',
+    });
+
+    expect(vi.mocked(queries.executeFetchString).mock.calls[0][1]).toContain('classVarNames');
+    expect(ui.startRefactoring).toHaveBeenCalledWith(
+      { kind: 'renameClassVar', target: ORDER_LINE, name: 'Rate', newName: 'TaxRate' },
+      7,
+    );
+  });
+
+  it('opens the addition of an instance variable, with accessors only when asked', async () => {
+    const { tools, ui } = register(true);
+
+    await tools.get('add_instance_variable_in_jasper')!({
+      className: 'OrderLine',
+      name: 'discount',
+    });
+    await tools.get('add_instance_variable_in_jasper')!({
+      className: 'OrderLine',
+      name: 'discount',
+      accessors: true,
+    });
+
+    expect(vi.mocked(ui.startRefactoring).mock.calls.map((c) => c[0])).toEqual([
+      { kind: 'addInstVar', target: ORDER_LINE, name: 'discount', accessors: false },
+      { kind: 'addInstVar', target: ORDER_LINE, name: 'discount', accessors: true },
+    ]);
+  });
+
+  it('refuses to add an instance variable whose name starts with a capital, before asking the stone', async () => {
+    const { tools, ui } = register(true);
+
+    const result = await tools.get('add_instance_variable_in_jasper')!({
+      className: 'OrderLine',
+      name: 'Discount',
+    });
+
+    expect(result.isError).toBe(true);
+    expect(queries.executeFetchString).not.toHaveBeenCalled();
+    expect(ui.startRefactoring).not.toHaveBeenCalled();
+  });
+
+  it('opens the removal of an instance variable the class defines', async () => {
+    const { tools, ui } = register(true);
+
+    await tools.get('remove_instance_variable_in_jasper')!({
+      className: 'OrderLine',
+      name: 'note',
+    });
+
+    expect(ui.startRefactoring).toHaveBeenCalledWith(
+      { kind: 'removeInstVar', target: ORDER_LINE, name: 'note' },
+      7,
+    );
+  });
+
+  it('opens a superclass extraction pulling up what Jasper offers by default, when no members are named', async () => {
+    stoneFindsForReshape({ candidates: LINE_CANDIDATES });
+    vi.mocked(queries.getSiblingClassNames).mockReturnValue(['TaxLine', 'GiftLine']);
+    const { tools, ui } = register(true);
+
+    await tools.get('extract_superclass_in_jasper')!({
+      className: 'OrderLine',
+      newName: 'Line',
+      siblings: ['TaxLine'],
+    });
+
+    expect(ui.startRefactoring).toHaveBeenCalledWith(
+      {
+        kind: 'extractSuperclass',
+        target: ORDER_LINE,
+        newName: 'Line',
+        siblings: ['TaxLine'],
+        hoist: { methods: ['total'], instVars: ['qty'] },
+      },
+      7,
+    );
+  });
+
+  it('names the siblings there are when asked to pull up a class that is not one', async () => {
+    vi.mocked(queries.getSiblingClassNames).mockReturnValue(['TaxLine']);
+    const { tools, ui } = register(true);
+
+    const result = await tools.get('extract_superclass_in_jasper')!({
+      className: 'OrderLine',
+      newName: 'Line',
+      siblings: ['Order'],
+    });
+
+    expect(result.content[0].text).toBe(
+      'Error: Order is not a sibling of OrderLine; its siblings are TaxLine.',
+    );
+    expect(ui.startRefactoring).not.toHaveBeenCalled();
+  });
+
+  it("refuses a new class name already in use, and passes on the engine's own refusal", async () => {
+    stoneFindsForReshape({ candidates: LINE_CANDIDATES });
+    vi.mocked(queries.globalNameInUse).mockReturnValueOnce(true);
+    const { tools, ui } = register(true);
+
+    const taken = await tools.get('extract_superclass_in_jasper')!({
+      className: 'OrderLine',
+      newName: 'Line',
+    });
+    stoneFindsForReshape({
+      candidates: { instVars: [{ name: 'street' }] },
+      decline: 'Cannot split.',
+    });
+    const declined = await tools.get('split_class_in_jasper')!({
+      className: 'OrderLine',
+      instanceVariables: ['street'],
+      newName: 'Address',
+    });
+
+    expect(taken.content[0].text).toBe('Error: The name Line is already in use. Choose another.');
+    expect(declined.content[0].text).toBe('Error: Cannot split.');
+    expect(ui.startRefactoring).not.toHaveBeenCalled();
+  });
+
+  it("opens a class split moving the class's own instance variables named into the new class", async () => {
+    stoneFindsForReshape({ candidates: { instVars: [{ name: 'street' }, { name: 'city' }] } });
+    const { tools, ui } = register(true);
+
+    await tools.get('split_class_in_jasper')!({
+      className: 'OrderLine',
+      instanceVariables: ['street', 'city'],
+      newName: 'Address',
+    });
+
+    expect(ui.startRefactoring).toHaveBeenCalledWith(
+      { kind: 'splitClass', target: ORDER_LINE, newName: 'Address', instVars: ['street', 'city'] },
+      7,
+    );
   });
 });

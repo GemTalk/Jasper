@@ -3670,43 +3670,55 @@ export class ExplorerController {
   // the engine — a row whose only reason to exist is hosting that "+" — while the
   // class row one line above offered the same add and routed it to the install prompt.
   async addInstVarOnClass(className: string): Promise<void> {
+    await this.addInstVarNamed(className, this.state.dictIndex);
+  }
+
+  /** The add-instance-variable flow for `className` in `dict`. The Jasper Assistant passes the
+   *  name and the accessors answer agreed in its chat, which are not asked for again. */
+  async addInstVarNamed(
+    className: string,
+    dict: number | string | undefined,
+    fromChat?: { name: string; accessors: boolean },
+  ): Promise<void> {
     const session = this.session();
     if (!session) return;
     if (!(await this.ensureRbSupport('Adding an instance variable'))) return;
-    const entered = await vscode.window.showInputBox({
-      title: 'Add Instance Variable',
-      prompt: `Add an instance variable to ${className}.`,
-      placeHolder: 'newVariableName',
-      // A FAST-FAIL only — the engine's isValidIvarName: is the authority and declines with a
-      // fuller message. Kept so a typo is caught in the box without a round trip, and kept in
-      // step with the engine: lowercase-or-underscore first, because a capitalised identifier
-      // in a method body reads as a global.
-      // Deliberately ASCII-only: the engine's `first isLowercase` also accepts non-ASCII lowercase
-      // letters (é, ä, …), so this regex is intentionally the stricter, conservative side — it may
-      // decline a rare Unicode-lowercase name the engine would accept, but never accepts one it
-      // would reject, so there is no data risk. Widen to a Unicode letter class if that ever bites.
-      validateInput: (v) => {
-        const t = v.trim();
-        if (t.length === 0) return 'Enter a name.';
-        return /^[a-z_][A-Za-z0-9_]*$/.test(t)
-          ? undefined
-          : 'Must start with a lowercase letter or underscore, then letters, digits, or underscores.';
-      },
-    });
+    const entered =
+      fromChat?.name ??
+      (await vscode.window.showInputBox({
+        title: 'Add Instance Variable',
+        prompt: `Add an instance variable to ${className}.`,
+        placeHolder: 'newVariableName',
+        // A FAST-FAIL only — the engine's isValidIvarName: is the authority and declines with a
+        // fuller message. Kept so a typo is caught in the box without a round trip, and kept in
+        // step with the engine: lowercase-or-underscore first, because a capitalised identifier
+        // in a method body reads as a global.
+        // Deliberately ASCII-only: the engine's `first isLowercase` also accepts non-ASCII lowercase
+        // letters (é, ä, …), so this regex is intentionally the stricter, conservative side — it may
+        // decline a rare Unicode-lowercase name the engine would accept, but never accepts one it
+        // would reject, so there is no data risk. Widen to a Unicode letter class if that ever bites.
+        validateInput: (v) => {
+          const t = v.trim();
+          if (t.length === 0) return 'Enter a name.';
+          return /^[a-z_][A-Za-z0-9_]*$/.test(t)
+            ? undefined
+            : 'Must start with a lowercase letter or underscore, then letters, digits, or underscores.';
+        },
+      }));
     if (entered === undefined) return;
     const name = entered.trim();
     if (name.length === 0) return;
     // Ask the accessors question up front so the add feels atomic — escaping it
     // cancels the whole operation (nothing added) rather than leaving the variable
     // added with the question half-answered.
-    const wantAccessors = await this.askAddAccessors(name);
+    const wantAccessors = fromChat?.accessors ?? (await this.askAddAccessors(name));
     if (wantAccessors === undefined) return;
     const outcome = await runInstVarRefactor({
       session,
       op: 'add',
       className,
       ivarName: name,
-      dict: this.state.dictIndex,
+      dict,
       // Accessors are compiled by the engine IN THE SAME transaction as the reshape, so
       // they commit or abort atomically with the instance-variable add (not a separate
       // fire-and-forget step after a possible commit).
@@ -4005,21 +4017,27 @@ export class ExplorerController {
   // nothing can break) and is announced afterwards, while one that IS accessed raises a
   // confirmation naming the accessors and then opens the will-not-recompile preview.
   async removeInstVar(item: IvarItem): Promise<void> {
+    await this.removeInstVarNamed(item.className, item.ivarName, this.state.dictIndex);
+  }
+
+  /** The remove-instance-variable flow, addressed by name. Asked for by the Jasper Assistant, it
+   *  always opens the preview: an unused variable would otherwise go without one, and the
+   *  assistant only ever opens a refactoring for the user to apply. */
+  async removeInstVarNamed(
+    className: string,
+    ivarName: string,
+    dict: number | string | undefined,
+    forAssistant = false,
+  ): Promise<void> {
     const session = this.session();
     if (!session) return;
 
-    const scan = await this.scanReferences(`Finding methods that use ${item.ivarName}…`, (env) =>
-      queries.methodsAccessingInstVar(
-        session,
-        item.className,
-        item.ivarName,
-        this.state.dictIndex,
-        env,
-      ),
+    const scan = await this.scanReferences(`Finding methods that use ${ivarName}…`, (env) =>
+      queries.methodsAccessingInstVar(session, className, ivarName, dict, env),
     );
     const target: SafeDeleteTarget = {
       kind: 'instance variable',
-      label: `${item.ivarName} from ${item.className}`,
+      label: `${ivarName} from ${className}`,
       references: scan.references,
       scanFailed: scan.scanFailed,
       truncated: scan.truncated,
@@ -4031,14 +4049,14 @@ export class ExplorerController {
     const outcome = await runInstVarRefactor({
       session,
       op: 'remove',
-      className: item.className,
-      ivarName: item.ivarName,
-      dict: this.state.dictIndex,
-      autoApply: decision === 'silent',
+      className,
+      ivarName,
+      dict,
+      autoApply: decision === 'silent' && !forAssistant,
     });
     if (!outcome) return;
     this.claimNextEditorActivation();
-    await this.refreshAfterClassReshape(item.className);
+    await this.refreshAfterClassReshape(className);
     // Only when the panel really was skipped: the engine can send an autoApply request to
     // the panel after all, and that removal was not unasked.
     if (outcome.autoApplied) announceSilentDelete(target);
@@ -5200,10 +5218,13 @@ export class ExplorerController {
     // The node's own dictionary, not the selection (see insertSuperclass).
     const dict = item instanceof HierarchyItem ? item.dictRef : this.state.dictIndex;
     const outcome = await extractSuperclassCommand({ session, className: item.className, dict });
-    if (outcome) {
-      this.claimNextEditorActivation();
-      await this.refreshAfterClassReshape(outcome.newClass);
-    }
+    if (outcome) await this.afterNewClass(outcome.newClass);
+  }
+
+  /** After a reshape that created `newClass`: show it. */
+  private async afterNewClass(newClass: string): Promise<void> {
+    this.claimNextEditorActivation();
+    await this.refreshAfterClassReshape(newClass);
   }
 
   // V8 Split Class: extract a chosen set of this class's own instance variables (and the methods
@@ -5216,10 +5237,7 @@ export class ExplorerController {
     // The node's own dictionary, not the selection (see insertSuperclass).
     const dict = item instanceof HierarchyItem ? item.dictRef : this.state.dictIndex;
     const outcome = await splitClassCommand({ session, className: item.className, dict });
-    if (outcome) {
-      this.claimNextEditorActivation();
-      await this.refreshAfterClassReshape(outcome.newClass);
-    }
+    if (outcome) await this.afterNewClass(outcome.newClass);
   }
 
   // Rename this class variable across its defining class and every subclass — both
@@ -5232,14 +5250,16 @@ export class ExplorerController {
   }
 
   // The rename-class-variable flow, addressed by NAME rather than a tree row so
-  // both entry points share it: the Explorer's class-var-row pencil (above) and
-  // the source editor's Refactor… code action (renameClassVarAtCursorCommand).
+  // every entry point shares it: the Explorer's class-var-row pencil (above), the
+  // source editor's Refactor… code action (renameClassVarAtCursorCommand), and the
+  // Jasper Assistant, which passes the new name agreed in its chat.
   // Answers true when the rename was APPLIED (so an editor-triggered caller knows
   // to reload the method source), false on any cancel/decline path.
   async renameClassVarNamed(
     className: string,
     classVarName: string,
     dict: number | string | undefined,
+    newNameFromChat?: string,
   ): Promise<boolean> {
     const session = this.session();
     if (!session) return false;
@@ -5258,13 +5278,15 @@ export class ExplorerController {
           .then(undefined, () => {});
     };
 
-    const entered = await vscode.window.showInputBox({
-      title: 'Rename Class Variable',
-      prompt: `Rename '${oldName}' in ${className} (and its subclasses).`,
-      value: oldName,
-      valueSelection: [0, oldName.length],
-      validateInput: (v) => validateNewClassVarName(v, oldName),
-    });
+    const entered =
+      newNameFromChat ??
+      (await vscode.window.showInputBox({
+        title: 'Rename Class Variable',
+        prompt: `Rename '${oldName}' in ${className} (and its subclasses).`,
+        value: oldName,
+        valueSelection: [0, oldName.length],
+        validateInput: (v) => validateNewClassVarName(v, oldName),
+      }));
     if (entered === undefined) {
       reselect();
       return false;
@@ -6855,12 +6877,6 @@ export class ExplorerController {
     });
   }
 
-  /** Take the user to a class the Jasper Assistant names (typically one it just created): expand
-   *  the Dictionaries, Class Categories, Classes and Methods panes, land on the class in its own
-   *  category, and open its definition. Answers an error message, or undefined on success.
-   *
-   *  The deliberate exception to the cascade rule (revealCascade): the user asked the assistant to
-   *  show them the class, so opening the panes is the point, as in revealCategoryByPath. */
   /** Open a refactoring the Jasper Assistant asked for, as the Explorer's own command opens it,
    *  with the assistant's choices filled in. Settles when the user has applied or left it. */
   async refactorForAssistant(r: AssistantRefactoring): Promise<void> {
@@ -6877,6 +6893,38 @@ export class ExplorerController {
       case 'renameInstVar':
         await this.renameInstVarNamed(className, r.name, dictIndex, r.newName);
         return;
+      case 'renameClassVar':
+        await this.renameClassVarNamed(className, r.name, dictIndex, r.newName);
+        return;
+      case 'addInstVar':
+        await this.addInstVarNamed(className, dictIndex, {
+          name: r.name,
+          accessors: r.accessors,
+        });
+        return;
+      case 'removeInstVar':
+        await this.removeInstVarNamed(className, r.name, dictIndex, true);
+        return;
+      case 'extractSuperclass': {
+        const session = this.session();
+        if (!session) return;
+        const outcome = await extractSuperclassCommand(
+          { session, className, dict: dictIndex },
+          { newName: r.newName, siblings: r.siblings, hoist: r.hoist },
+        );
+        if (outcome) await this.afterNewClass(outcome.newClass);
+        return;
+      }
+      case 'splitClass': {
+        const session = this.session();
+        if (!session) return;
+        const outcome = await splitClassCommand(
+          { session, className, dict: dictIndex },
+          { newName: r.newName, instVars: r.instVars },
+        );
+        if (outcome) await this.afterNewClass(outcome.newClass);
+        return;
+      }
       case 'renameClass':
         await this.renameClassNamed(className, dictIndex, {
           newName: r.newName,
@@ -6933,6 +6981,12 @@ export class ExplorerController {
     }
   }
 
+  /** Take the user to a class the Jasper Assistant names (typically one it just created): expand
+   *  the Dictionaries, Class Categories, Classes and Methods panes, land on the class in its own
+   *  category, and open its definition. Answers an error message, or undefined on success.
+   *
+   *  The deliberate exception to the cascade rule (revealCascade): the user asked the assistant to
+   *  show them the class, so opening the panes is the point, as in revealCategoryByPath. */
   async showClassForAssistant(className: string, dictName?: string): Promise<string | undefined> {
     const session = this.session();
     if (!session) return 'No GemStone session is selected.';

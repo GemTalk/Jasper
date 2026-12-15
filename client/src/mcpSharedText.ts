@@ -42,8 +42,16 @@ ws contents`;
  */
 export const REFACTORING_TOOLS: ReadonlyArray<{ name: string; does: string }> = [
   {
+    name: 'add_instance_variable_in_jasper',
+    does: 'Add an instance variable to a class, optionally with accessors.',
+  },
+  {
     name: 'change_method_signature_in_jasper',
     does: "Change a method's signature: rename keywords, reorder, add or remove arguments.",
+  },
+  {
+    name: 'extract_superclass_in_jasper',
+    does: 'Insert a new superclass above a class and chosen siblings, pulling shared members up.',
   },
   {
     name: 'move_instance_variable_in_jasper',
@@ -57,12 +65,24 @@ export const REFACTORING_TOOLS: ReadonlyArray<{ name: string; does: string }> = 
     name: 'push_methods_in_jasper',
     does: "Push methods up to their class's superclass, or down into its subclasses.",
   },
+  {
+    name: 'remove_instance_variable_in_jasper',
+    does: 'Remove an instance variable from the class that defines it.',
+  },
   { name: 'rename_class_in_jasper', does: 'Rename a class and every reference to it.' },
+  {
+    name: 'rename_class_variable_in_jasper',
+    does: 'Rename a class variable and every method that uses it.',
+  },
   {
     name: 'rename_instance_variable_in_jasper',
     does: 'Rename an instance variable and every method that uses it.',
   },
   { name: 'rename_method_in_jasper', does: 'Rename a method: its implementors and every sender.' },
+  {
+    name: 'split_class_in_jasper',
+    does: "Move some of a class's instance variables, and the methods using them, to a new class.",
+  },
   {
     name: 'undo_last_change_in_jasper',
     does: "Undo the last edit or refactoring, with Jasper's own Undo.",

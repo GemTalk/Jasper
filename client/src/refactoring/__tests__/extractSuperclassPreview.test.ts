@@ -125,7 +125,7 @@ describe('extract-superclass parsers', () => {
     expect(r.failed).toEqual([]);
   });
 
-  it('labels the new-superclass row and a hoisted method', () => {
+  it('labels the new superclass, each pulled-up method, and each copy it replaces', () => {
     const add: ExtractSuperChange = {
       id: '1',
       kind: 'classAdd',
@@ -140,6 +140,13 @@ describe('extract-superclass parsers', () => {
     const hoisted: ExtractSuperChange = { ...add, id: '2', kind: 'methodAdd', selector: 'eat' };
 
     expect(extractSuperChangeLabel(add)).toContain('new superclass');
-    expect(extractSuperChangeLabel(hoisted)).toContain('hoisted up');
+    const removed: ExtractSuperChange = {
+      ...hoisted,
+      id: '3',
+      kind: 'methodRemove',
+      className: 'Dog',
+    };
+    expect(extractSuperChangeLabel(hoisted)).toBe('Pet>>eat — pulled up');
+    expect(extractSuperChangeLabel(removed)).toBe('Dog>>eat — removed, now inherited');
   });
 });

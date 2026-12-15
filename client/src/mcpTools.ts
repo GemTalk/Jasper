@@ -77,10 +77,31 @@ import {
   newInstVarNameProblem,
   newSelectorProblem,
   newClassNameProblem,
+  newClassVarNameProblem,
+  newComponentClassNameProblem,
+  newInstVarProblem,
+  hoistFor,
   signatureRowsFor,
+  splitInstVarsFor,
 } from './assistant/refactorings';
 import { analyzeChangeSignature } from './refactoring/queries/previewChangeSignature';
 import { parseAnalysis as parseSignatureAnalysis } from './refactoring/changeSignaturePreview';
+import {
+  analyzeExtractSuperclass,
+  candidatesForExtractSuperclass,
+} from './refactoring/queries/previewExtractSuperclass';
+import {
+  parseAnalysis as parseExtractAnalysis,
+  parseCandidates as parseExtractCandidates,
+} from './refactoring/extractSuperclassPreview';
+import {
+  analyzeSplitClass,
+  candidatesForSplitClass,
+} from './refactoring/queries/previewSplitClass';
+import {
+  parseAnalysis as parseSplitAnalysis,
+  parseCandidates as parseSplitCandidates,
+} from './refactoring/splitClassPreview';
 
 /** More classes than this, and a class list with methods leaves out where reading starts. */
 const MAX_CLASSES_NOTED = 20;
@@ -2265,6 +2286,230 @@ export function registerMcpTools(
             },
             session,
           );
+        })(),
+    );
+
+    const DICTIONARY = z
+      .string()
+      .min(1)
+      .optional()
+      .describe('Its symbol dictionary, when the class name may be defined in more than one');
+    /** Answers a stone query the way the Explorer's async executors do, on this session. */
+    const askStone = (session: ActiveSession) => async (_label: string, code: string) =>
+      executeString(session, code);
+    /** Refuses a name for a class the refactoring creates: badly formed, or already in use. */
+    const checkNewClassName = (session: ActiveSession, name: string): void => {
+      const problem = newComponentClassNameProblem(name);
+      if (problem) throw new Error(problem);
+      if (queries.globalNameInUse(session, name.trim())) {
+        throw new Error(`The name ${name.trim()} is already in use. Choose another.`);
+      }
+    };
+
+    server.tool(
+      'rename_class_variable_in_jasper',
+      'Rename a class variable in the class that defines it, its subclasses, and every method ' +
+        "that uses it, on both sides. Jasper opens its own rename's preview, under your new " +
+        'name, for the user to check and apply; you never apply it yourself. ' +
+        askForMissing('the new name'),
+      {
+        className: z.string().min(1).describe('The class that defines it, e.g. "Order"'),
+        dictionary: DICTIONARY,
+        name: z.string().min(1).describe('The class variable now, e.g. "Rate"'),
+        newName: z.string().min(1).describe('Its new name, e.g. "TaxRate"'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const problem = newClassVarNameProblem(args.name, args.newName);
+          if (problem) throw new Error(problem);
+          const session = refactoringSession();
+          const target = refactoringClass(
+            session,
+            args.className,
+            { kind: 'classVar', name: args.name },
+            args.dictionary,
+          );
+          return await openRefactoring(
+            { kind: 'renameClassVar', target, name: args.name, newName: args.newName.trim() },
+            session,
+          );
+        })(),
+    );
+
+    server.tool(
+      'add_instance_variable_in_jasper',
+      'Add an instance variable to a class, optionally with a getter and setter. Jasper opens ' +
+        'its own preview of the new class version for the user to check and apply; you never ' +
+        'apply it yourself. ' +
+        askForMissing('its name'),
+      {
+        className: z.string().min(1).describe('The class to add it to, e.g. "OrderLine"'),
+        dictionary: DICTIONARY,
+        name: z.string().min(1).describe('The new instance variable, e.g. "discount"'),
+        accessors: z
+          .boolean()
+          .optional()
+          .describe('True to add a getter and setter with it, when the user asks for them'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const problem = newInstVarProblem(args.name);
+          if (problem) throw new Error(problem);
+          const session = refactoringSession();
+          const name = args.name.trim();
+          const target = refactoringClass(
+            session,
+            args.className,
+            { kind: 'newInstVar', name },
+            args.dictionary,
+          );
+          return await openRefactoring(
+            { kind: 'addInstVar', target, name, accessors: args.accessors === true },
+            session,
+          );
+        })(),
+    );
+
+    server.tool(
+      'remove_instance_variable_in_jasper',
+      'Remove an instance variable from the class that defines it. When methods use it, Jasper ' +
+        'first asks the user, naming them, then opens its own preview, which lists the methods ' +
+        'that will no longer compile and are dropped; the user checks and applies it; you never ' +
+        'apply it yourself.',
+      {
+        className: z.string().min(1).describe('The class that defines it, e.g. "OrderLine"'),
+        dictionary: DICTIONARY,
+        name: z.string().min(1).describe('The instance variable, e.g. "note"'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = refactoringSession();
+          const target = refactoringClass(
+            session,
+            args.className,
+            { kind: 'instVar', name: args.name },
+            args.dictionary,
+          );
+          return await openRefactoring({ kind: 'removeInstVar', target, name: args.name }, session);
+        })(),
+    );
+
+    server.tool(
+      'extract_superclass_in_jasper',
+      'Insert a new superclass above a class, and optionally above some of its siblings (classes ' +
+        'with the same superclass), pulling shared methods and instance variables up into it. ' +
+        "Name no members to pull up what Jasper's own extraction offers by default: the methods " +
+        'and instance variables they share unchanged. Jasper opens its own preview for the user ' +
+        'to check and apply; you never apply it yourself. ' +
+        askForMissing("the new superclass's name"),
+      {
+        className: z.string().min(1).describe('The class to extract it from, e.g. "OrderLine"'),
+        dictionary: DICTIONARY,
+        newName: z.string().min(1).describe('The new superclass, e.g. "Line"'),
+        siblings: z
+          .array(z.string().min(1))
+          .optional()
+          .describe('Siblings that move under the new superclass too'),
+        methods: z
+          .array(z.string().min(1))
+          .optional()
+          .describe('Instance-side selectors to pull up'),
+        instanceVariables: z
+          .array(z.string().min(1))
+          .optional()
+          .describe('Instance variables to pull up'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = refactoringSession();
+          const target = refactoringClass(
+            session,
+            args.className,
+            { kind: 'class' },
+            args.dictionary,
+          );
+          const newName = args.newName.trim();
+          checkNewClassName(session, newName);
+          const siblings = [...new Set(args.siblings ?? [])];
+          const known = queries.getSiblingClassNames(session, target.className, target.dictIndex);
+          const stranger = siblings.find((s) => !known.includes(s));
+          if (stranger) {
+            throw new Error(
+              `${stranger} is not a sibling of ${target.className}; ` +
+                (known.length ? `its siblings are ${known.join(', ')}.` : 'it has none.'),
+            );
+          }
+          const candidates = parseExtractCandidates(
+            await candidatesForExtractSuperclass(
+              askStone(session),
+              target.className,
+              siblings,
+              target.dictIndex,
+            ),
+          );
+          if (candidates.decline) throw new Error(candidates.decline);
+          const hoist = hoistFor(candidates, args.methods, args.instanceVariables);
+          if ('error' in hoist) throw new Error(hoist.error);
+          const analysis = parseExtractAnalysis(
+            await analyzeExtractSuperclass(
+              askStone(session),
+              target.className,
+              newName,
+              siblings,
+              hoist,
+              target.dictIndex,
+            ),
+          );
+          if (analysis.decline) throw new Error(analysis.decline);
+          return await openRefactoring(
+            { kind: 'extractSuperclass', target, newName, siblings, hoist },
+            session,
+          );
+        })(),
+    );
+
+    server.tool(
+      'split_class_in_jasper',
+      'Split a class: move some of its own instance variables, and the methods that use them, ' +
+        'into a new class it holds an instance of and delegates to. Jasper opens its own ' +
+        'preview for the user to check and apply; you never apply it yourself. ' +
+        askForMissing("the new class's name, or which instance variables move to it"),
+      {
+        className: z.string().min(1).describe('The class to split, e.g. "Person"'),
+        dictionary: DICTIONARY,
+        instanceVariables: z
+          .array(z.string().min(1))
+          .min(1)
+          .describe('Its own instance variables that move to the new class'),
+        newName: z.string().min(1).describe('The new class, e.g. "Address"'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = refactoringSession();
+          const target = refactoringClass(
+            session,
+            args.className,
+            { kind: 'class' },
+            args.dictionary,
+          );
+          const newName = args.newName.trim();
+          checkNewClassName(session, newName);
+          const own = parseSplitCandidates(
+            await candidatesForSplitClass(askStone(session), target.className, target.dictIndex),
+          ).instVars.map((v) => v.name);
+          const instVars = splitInstVarsFor(target.className, own, args.instanceVariables);
+          if ('error' in instVars) throw new Error(instVars.error);
+          const analysis = parseSplitAnalysis(
+            await analyzeSplitClass(
+              askStone(session),
+              target.className,
+              newName,
+              instVars,
+              target.dictIndex,
+            ),
+          );
+          if (analysis.decline) throw new Error(analysis.decline);
+          return await openRefactoring({ kind: 'splitClass', target, newName, instVars }, session);
         })(),
     );
 

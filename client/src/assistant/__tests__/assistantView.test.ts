@@ -119,6 +119,11 @@ describe('the banner under a result shown in Jasper', () => {
     'push_methods_in_jasper',
     'move_methods_in_jasper',
     'move_instance_variable_in_jasper',
+    'rename_class_variable_in_jasper',
+    'add_instance_variable_in_jasper',
+    'remove_instance_variable_in_jasper',
+    'extract_superclass_in_jasper',
+    'split_class_in_jasper',
     'undo_last_change_in_jasper',
   ])('marks what %s opened in Jasper, under its card', (tool) => {
     mount();

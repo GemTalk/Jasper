@@ -202,6 +202,7 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
       }),
     );
   };
+  refusesRefactoring('add_instance_variable_in_jasper');
   refusesRefactoring('change_method_signature_in_jasper');
 
   server.tool(
@@ -488,6 +489,7 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
     },
   );
 
+  refusesRefactoring('extract_superclass_in_jasper');
   server.tool(
     'find_implementors',
     'Find all classes that implement a given selector. Returns up to 500 results. ' +
@@ -890,7 +892,9 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
     },
   );
 
+  refusesRefactoring('remove_instance_variable_in_jasper');
   refusesRefactoring('rename_class_in_jasper');
+  refusesRefactoring('rename_class_variable_in_jasper');
   refusesRefactoring('rename_instance_variable_in_jasper');
   refusesRefactoring('rename_method_in_jasper');
 
@@ -990,6 +994,7 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
     },
   );
 
+  refusesRefactoring('split_class_in_jasper');
   server.tool(
     'status',
     'Report information about the current GemStone session: user, stone, transaction state, ' +

@@ -21,7 +21,7 @@ describe('checking the class an assistant refactoring names (integration)', () =
 
   beforeEach(() => {
     exec(`| base sub |
-base := Object subclass: 'JasperRefactorBase' instVarNames: #(qty) classVars: #() classInstVars: #()
+base := Object subclass: 'JasperRefactorBase' instVarNames: #(qty) classVars: #(Rate) classInstVars: #()
   poolDictionaries: #() inDictionary: UserGlobals options: #().
 sub := base subclass: 'JasperRefactorSub' instVarNames: #(price) classVars: #() classInstVars: #()
   poolDictionaries: #() inDictionary: UserGlobals options: #().
@@ -72,10 +72,36 @@ base class compileMethod: 'make ^ self new' dictionaries: System myUserProfile s
 
     expect(instVar('JasperRefactorSub', 'price')).not.toHaveProperty('error');
     expect(instVar('JasperRefactorSub', 'qty')).toEqual({
-      error: 'qty is inherited by JasperRefactorSub: rename it in the class that defines it.',
+      error: 'qty is defined by JasperRefactorBase, not JasperRefactorSub.',
     });
     expect(instVar('JasperRefactorBase', 'nope')).toEqual({
       error: 'JasperRefactorBase has no instance variable nope.',
+    });
+  });
+
+  it('accepts a class variable the class defines, and refuses an inherited or unknown one', () => {
+    const classVar = (className: string, name: string) =>
+      findRefactoringTarget(exec, className, { kind: 'classVar', name });
+
+    expect(classVar('JasperRefactorBase', 'Rate')).not.toHaveProperty('error');
+    expect(classVar('JasperRefactorSub', 'Rate')).toEqual({
+      error: 'Rate is defined by JasperRefactorBase, not JasperRefactorSub.',
+    });
+    expect(classVar('JasperRefactorBase', 'Nope')).toEqual({
+      error: 'JasperRefactorBase has no class variable Nope.',
+    });
+  });
+
+  it('accepts an instance variable to add only when the class has none by that name', () => {
+    const adding = (name: string) =>
+      findRefactoringTarget(exec, 'JasperRefactorSub', { kind: 'newInstVar', name });
+
+    expect(adding('discount')).not.toHaveProperty('error');
+    expect(adding('price')).toEqual({
+      error: 'JasperRefactorSub already has an instance variable price.',
+    });
+    expect(adding('qty')).toEqual({
+      error: 'JasperRefactorSub already has an instance variable qty, from JasperRefactorBase.',
     });
   });
 
