@@ -7,14 +7,18 @@ permissions:
 jobs:
   probe:
     runs-on: windows-latest
-    timeout-minutes: 25
-    name: old and new check, ${{ matrix.copy }}
+    timeout-minutes: 28
+    name: widened-${{ matrix.widen }} ${{ matrix.copy }}
     strategy:
       fail-fast: false
       matrix:
         load: [idle]
         trace: ['on']
-        copy: [1, 2, 3, 4, 5, 6]
+        widen: ['off']
+        copy: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        include:
+          - { load: idle, trace: 'on', widen: 'on', copy: 11 }
+          - { load: idle, trace: 'on', widen: 'on', copy: 12 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,6 +43,7 @@ jobs:
         env:
           LOAD: ${{ matrix.load }}
           TRACE: ${{ matrix.trace }}
+          WIDEN: ${{ matrix.widen }}
           JASPER_SKIP_SUPPLY_CHAIN_TEST: '1'
           MSYS_NO_PATHCONV: '1'
         run: |
@@ -48,8 +53,22 @@ jobs:
           if [ "$TRACE" = on ]; then tr -d '\r' < probe/trace-on.sh | wsl.exe -e sh; tr -d '\r' < probe/trace-hit.sh | wsl.exe -e sh -c 'cat > /tmp/p/trace-hit.sh'; fi
           if [ "$LOAD" = suite ]; then (while :; do npm test -w client > probe-out/suite.log 2>&1; tail -8 probe-out/suite.log; done) & fi
           if [ "$LOAD" = hogs ]; then for i in 1 2 3 4; do node -e 'for(;;);' & done; fi
+          if [ "$WIDEN" = on ]; then
+            cd client
+            try() { # name, runs
+              cp ../probe/$1.test.ts src/__tests__/rootPathOnWindows.test.ts; ok=0; bad=0
+              for i in $(seq $2); do
+                if npx vitest run --project default rootPathOnWindows -t 'wsl.localhost form' > out.log 2>&1
+                then ok=$((ok+1)); else bad=$((bad+1)); grep -aE 'AssertionError|Error:' out.log | sort -u | head -3; fi
+              done; echo "TEST $1 ok=$ok bad=$bad"
+            }
+            try old 10
+            tr -d '\r' < ../probe/widen.sh | wsl.exe -e sh
+            try old 40; try new 40; try old 10; try new 10
+            cd ..
+          fi
           pids=()
-          for w in 1 2 3 4; do node probe/worker.mjs $w 10 "$TRACE" & pids+=($!); done
+          for w in 1 2 3 4; do node probe/worker.mjs $w $([ "$WIDEN" = on ] && echo 3 || echo 12) "$TRACE" & pids+=($!); done
           wait "${pids[@]}"
           taskkill //F //IM node.exe > /dev/null 2>&1 || true
           exit 0
@@ -58,52 +77,3 @@ jobs:
         with:
           name: probe-${{ matrix.copy }}
           path: probe-out
-  fixed-test:
-    runs-on: windows-latest
-    timeout-minutes: 25
-    name: fixed test, ${{ matrix.what }} ${{ matrix.copy }}
-    strategy:
-      fail-fast: false
-      matrix:
-        what: [repeat]
-        copy: [1, 2, 3]
-        include:
-          - what: broken-product
-            copy: 1
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
-      - run: npm ci
-      - run: npm run compile
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: client/tmp/downloads
-          key: gemstone-server-download-linux-3.7.5
-          enableCrossOsArchive: true
-      - timeout-minutes: 5
-        uses: ./.github/actions/setup-gemstone-in-windows
-        with:
-          gemstone-version: 3.7.5
-      - name: Run the fixed tests
-        shell: bash
-        working-directory: client
-        env:
-          WHAT: ${{ matrix.what }}
-        run: |
-          if [ "$WHAT" = broken-product ]; then
-            sed -i 's#mkdir -p ${wslRoot} ${wslRoot}/locks#mkdir -p ${wslRoot}#' src/sysadminStorage.ts
-            git diff --stat -- src/sysadminStorage.ts
-            npx vitest run --project default rootPathOnWindows -t 'databases and installed versions' 2>&1 | tail -70
-            exit 0
-          fi
-          end=$((SECONDS + 720)); ok=0; bad=0
-          while [ $SECONDS -lt $end ]; do
-            if npx vitest run --project default rootPathOnWindows -t 'wsl.localhost form|chosen from Windows, at its Linux path|default folder when the setting|look for a drive folder' > out.log 2>&1
-            then ok=$((ok+1)); else bad=$((bad+1)); grep -aE 'FAIL|Error|expected' out.log | head -20; fi
-          done
-          echo "RESULT ok=$ok bad=$bad"; tail -12 out.log
