@@ -16,10 +16,10 @@ const clientServer = vi.hoisted(() => ({ port: 0 }));
 vi.mock('https', async () => {
   const realHttp = await vi.importActual<typeof import('http')>('http');
   return {
-    get: (url: string, onResponse: (res: http.IncomingMessage) => void) =>
-      realHttp.get(
+    get: (url: string, ...rest: unknown[]) =>
+      (realHttp.get as (...args: unknown[]) => http.ClientRequest)(
         url.replace(/^https:\/\/[^/]+/, `http://127.0.0.1:${clientServer.port}`),
-        onResponse,
+        ...rest,
       ),
   };
 });
