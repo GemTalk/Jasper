@@ -16,7 +16,11 @@ vi.mock('../../autoCommit/autoCommitRunner', () => ({
     run(),
   ),
 }));
-vi.mock('../../browserQueries', () => ({
+vi.mock('../../browserQueries', async (importOriginal) => ({
+  BrowserQueryError: (await importOriginal<typeof import('../../browserQueries')>())
+    .BrowserQueryError,
+  isBusyRefusal: (await importOriginal<typeof import('../../browserQueries')>()).isBusyRefusal,
+  quietly: vi.fn(<T>(query: () => T): T => query()),
   getDictionaryNames: vi.fn(() => ['UserGlobals', 'Globals', 'Published']),
   executeFetchString: vi.fn(() => ''),
   tonelCapability: vi.fn(() => ({ available: true, missing: [] })),
@@ -31,6 +35,7 @@ vi.mock('../../browserQueries', () => ({
 
 import * as vscode from 'vscode';
 import * as queries from '../../browserQueries';
+import { GCI_ERR_OP_IN_PROGRESS } from '../../gciConstants';
 import type { ActiveSession } from '../../sessionManager';
 import * as fs from 'fs';
 import { applyTonelClass, chooseTonelDictionary, fileInTonelUri } from '../tonelFileIn';
@@ -335,6 +340,28 @@ describe('applyTonelClass — what it must never do', () => {
     const outcome = applyTonelClass(SESSION, widget(), 'UserGlobals');
     expect(outcome.dictionary).toBe('UserGlobals');
     expect(outcome.className).toBe('Widget');
+  });
+});
+
+describe('fileInTonelUri — a run holds the session', () => {
+  beforeEach(() => {
+    vi.mocked(queries.tonelCapability).mockImplementation(() => {
+      throw new queries.BrowserQueryError('Session is busy', GCI_ERR_OP_IN_PROGRESS);
+    });
+  });
+
+  it("says the session was busy, not that the stone can't do Tonel", async () => {
+    const outcome = await fileInTonelUri(SESSION, '/tmp/Widget.class.st');
+
+    expect(outcome.errors).toHaveLength(1);
+    expect(outcome.errors[0].message).not.toContain('3.7.5');
+    expect(outcome.errors[0].message).toMatch(/busy/i);
+  });
+
+  it('asks without raising the busy notice once per file', async () => {
+    await fileInTonelUri(SESSION, '/tmp/Widget.class.st');
+
+    expect(queries.quietly).toHaveBeenCalled();
   });
 });
 

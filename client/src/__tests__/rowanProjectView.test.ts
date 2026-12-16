@@ -5,7 +5,7 @@ vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { __setWorkspaceFolders } from '../__mocks__/vscode';
+import { EventEmitter, __setWorkspaceFolders } from '../__mocks__/vscode';
 import {
   RowanProjectTreeProvider,
   RowanProjectPackageItem,
@@ -192,6 +192,35 @@ describe('RowanProjectTreeProvider', () => {
     const [row] = provider.getChildren(dependencyGroup(provider));
 
     expect(row.description).toBe('/work/SharedKit · loaded');
+  });
+
+  it('redraws when the connected database answers which projects it has', () => {
+    const answered = new EventEmitter<void>();
+    const provider = new RowanProjectTreeProvider({
+      loadedProjectNames: () => undefined,
+      onDidReadAgain: answered.event,
+    });
+    let redraws = 0;
+    provider.onDidChangeTreeData(() => redraws++);
+
+    answered.fire();
+
+    expect(redraws).toBe(1);
+  });
+
+  it('stops listening for answers once disposed', () => {
+    const answered = new EventEmitter<void>();
+    const provider = new RowanProjectTreeProvider({
+      loadedProjectNames: () => undefined,
+      onDidReadAgain: answered.event,
+    });
+    let redraws = 0;
+    provider.onDidChangeTreeData(() => redraws++);
+
+    provider.dispose();
+    answered.fire();
+
+    expect(redraws).toBe(0);
   });
 
   it('re-reads packages after refresh', () => {

@@ -5,9 +5,11 @@ import {
   buildMethodUri,
   parseMethodUri,
 } from './gemstoneFileSystemProvider';
+import { isBusyRefusal, quietly } from './browserQueries';
 import { debugTestMethodCode } from './queries/debugTestMethod';
 import { logInfo } from './gciLog';
 import { NbCancelledError, NbSessionBusyError, whenSessionFree } from './nbRunner';
+import { RetryWhenFree } from './retryWhenFree';
 import { ActiveSession, SessionManager } from './sessionManager';
 import * as sunit from './sunitQueries';
 
@@ -210,13 +212,19 @@ export class SunitTestController implements vscode.Disposable {
    * build `?dict=N` URIs that match the documents the editor actually opens. */
   private classDictIndex = new Map<string, number | undefined>();
 
+  /** What a run refused to list, listed again once it ends: the classes, and ids of class items. */
+  private classListRefused = false;
+  private refusedClasses = new Set<string>();
+  private retryWhenFree: RetryWhenFree;
+
   /** Last-known outcome per class/method. See SunitResult. */
   private results = new Map<string, SunitResult>();
   private resultsDirty = false;
 
   private _onDidChangeResults = new vscode.EventEmitter<void>();
   /**
-   * Fires when one or more stored results changed. Batched: a class run of
+   * Fires when one or more stored results changed, or the test classes were
+   * listed after a run refused them. Batched: a class run of
    * fourteen tests fires twice (all-running, then all-done), not twenty-eight
    * times, so a listening tree view refreshes twice too.
    */
@@ -232,6 +240,9 @@ export class SunitTestController implements vscode.Disposable {
     private debugExecutor?: SunitDebugExecutor,
   ) {
     this.controller = vscode.tests.createTestController('gemstone-sunit', 'GemStone SUnit Tests');
+    this.retryWhenFree = new RetryWhenFree(sessionManager, {
+      retry: (id) => void this.listRefusedAgain(id),
+    });
 
     this.controller.resolveHandler = async (item) => {
       if (!item) {
@@ -278,6 +289,7 @@ export class SunitTestController implements vscode.Disposable {
   }
 
   dispose(): void {
+    this.retryWhenFree.dispose();
     this.controller.dispose();
     this._onDidChangeResults.dispose();
     for (const d of this.disposables) d.dispose();
@@ -312,8 +324,9 @@ export class SunitTestController implements vscode.Disposable {
    *
    * Answers false when there is nothing to reveal (not a test class, or a
    * selector SUnit doesn't run), so the caller can say so instead of appearing
-   * to do nothing. A method's row is listed on demand: the class's methods are
-   * discovered lazily, and revealing one is exactly a reason to have it.
+   * to do nothing. A run that refused the lookup answers true: the busy notice
+   * has said why nothing showed. A method's row is listed on demand: the class's
+   * methods are discovered lazily, and revealing one is exactly a reason to have it.
    */
   async revealInTestExplorer(
     dictName: string,
@@ -323,11 +336,14 @@ export class SunitTestController implements vscode.Disposable {
     const session = this.sessionManager.getSelectedSession();
     if (!session) return false;
     const classItem = this.controller.items.get(makeClassId(session.id, dictName, className));
-    if (!classItem) return false;
+    if (!classItem) return this.classListRefused;
 
     let target: vscode.TestItem = classItem;
     if (selector !== undefined) {
-      if (classItem.children.size === 0) await this.resolveTestMethods(classItem);
+      if (classItem.children.size === 0) {
+        await this.resolveTestMethods(classItem);
+        if (this.refusedClasses.has(classItem.id)) return true;
+      }
       const child = classItem.children.get(makeMethodId(session.id, dictName, className, selector));
       if (!child) return false;
       target = child;
@@ -405,7 +421,29 @@ export class SunitTestController implements vscode.Disposable {
     this.classDictIndex.clear();
     this.classTestCount.clear();
     this.itemUris.clear();
+    this.classListRefused = false;
+    this.refusedClasses.clear();
+    this.retryWhenFree.forgetAll();
     this.controller.items.replace([]);
+  }
+
+  // discoverTests and resolveTestMethods make their query before their first await,
+  // so the query runs quietly.
+  private async listRefusedAgain(sessionId: number): Promise<void> {
+    // Another session's refusals were dropped when the selection changed.
+    if (this.sessionManager.getSelectedSession()?.id !== sessionId) return;
+    if (this.classListRefused) {
+      this.classListRefused = false;
+      if (!(await quietly(() => this.discoverTests()))) return;
+      // The Explorer marks test classes from this list, and redraws on this event.
+      this._onDidChangeResults.fire();
+    }
+    const refused = [...this.refusedClasses];
+    this.refusedClasses.clear();
+    for (const id of refused) {
+      const classItem = this.controller.items.get(id);
+      if (classItem?.children.size === 0) void quietly(() => this.resolveTestMethods(classItem));
+    }
   }
 
   // ── Result store ───────────────────────────────────────────
@@ -522,7 +560,8 @@ export class SunitTestController implements vscode.Disposable {
     kind: SunitRunKind = 'run',
   ): Promise<void> {
     if (!this.requireSession()) return;
-    await this.discoverTests();
+    // Not listed: the user has been told why, and "No tests found" would be wrong.
+    if (!(await this.discoverTests())) return;
     const classItems: TestItem[] = this.itemsForClasses(dictName, classNames);
 
     await this.runTestItems(classItems, kind, classNames.join(', '));
@@ -571,9 +610,9 @@ export class SunitTestController implements vscode.Disposable {
 
   /**
    * The class item for a named class, with its methods resolved — discovering
-   * first if it isn't known yet. Reports to the user and answers undefined when
-   * the class isn't a test class, so every named entry point above fails the
-   * same way.
+   * first if it isn't known yet. Answers undefined when the class isn't a test
+   * class, or its tests can't be listed, after the user has been told which, so
+   * every named entry point above fails the same way.
    *
    * The method list is re-read from the stone on EVERY named run, not just when
    * it is empty. Writing a test and immediately running it is the ordinary loop,
@@ -591,9 +630,10 @@ export class SunitTestController implements vscode.Disposable {
   ): Promise<TestItem | undefined> {
     if (!this.requireSession()) return undefined;
 
+    // Not listed: the user has been told why, and "not a test class" would be wrong.
     let classItem = this.findClassItem(dictName, className);
     if (!classItem) {
-      await this.discoverTests();
+      if (!(await this.discoverTests())) return undefined;
       classItem = this.findClassItem(dictName, className);
     }
 
@@ -602,7 +642,7 @@ export class SunitTestController implements vscode.Disposable {
       return undefined;
     }
 
-    await this.resolveTestMethods(classItem);
+    if (!(await this.resolveTestMethods(classItem))) return undefined;
 
     return classItem;
   }
@@ -635,9 +675,10 @@ export class SunitTestController implements vscode.Disposable {
 
   // ── Discovery ──────────────────────────────────────────────
 
-  private async discoverTests(): Promise<void> {
+  /** Whether the classes were listed. */
+  private async discoverTests(): Promise<boolean> {
     const session = this.sessionManager.getSelectedSession();
-    if (!session) return;
+    if (!session) return false;
 
     try {
       const classes = sunit.discoverTestClasses(session);
@@ -689,15 +730,27 @@ export class SunitTestController implements vscode.Disposable {
       // reload discovers with the editor sitting there — and replacing the
       // items just dropped whatever item its gutter icon was drawn from.
       await this.ensureTestsForDocument(vscode.window.activeTextEditor?.document.uri);
+      return true;
     } catch (e: unknown) {
+      if (isBusyRefusal(e)) {
+        // Not a failure: the busy notice has said what holds the session. A list
+        // already shown is still right, so only an empty one is listed again.
+        if (this.controller.items.size === 0) {
+          this.classListRefused = true;
+          this.retryWhenFree.refused(session.id);
+        }
+        return false;
+      }
       const msg = e instanceof Error ? e.message : String(e);
       vscode.window.showErrorMessage(`SUnit discovery failed: ${msg}`);
+      return false;
     }
   }
 
-  private async resolveTestMethods(classItem: vscode.TestItem): Promise<void> {
+  /** Whether the class's methods were listed. */
+  private async resolveTestMethods(classItem: vscode.TestItem): Promise<boolean> {
     const session = this.sessionManager.getSelectedSession();
-    if (!session) return;
+    if (!session) return false;
 
     // dictName and className come from the class item's own id, so the
     // methods are discovered from the exact class the user is looking at (not
@@ -728,9 +781,18 @@ export class SunitTestController implements vscode.Disposable {
       }
 
       classItem.children.replace(children);
+      classItem.error = undefined;
+      return true;
     } catch (e: unknown) {
+      if (isBusyRefusal(e)) {
+        // Not a failure: the busy notice has said what holds the session.
+        this.refusedClasses.add(classItem.id);
+        this.retryWhenFree.refused(session.id);
+        return false;
+      }
       const msg = e instanceof Error ? e.message : String(e);
       classItem.error = new vscode.MarkdownString(`Discovery failed: ${msg}`);
+      return false;
     }
   }
 

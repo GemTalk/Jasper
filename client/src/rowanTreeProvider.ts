@@ -6,6 +6,7 @@ import { isRowanProjectRoot } from './rowanProject';
 import { findRowanLoadSpecs } from './rowanLoad';
 import { ActiveSession } from './sessionManager';
 import {
+  isBusyRefusal,
   listRowanProjects,
   diffRowanProject,
   getGemCacheKB,
@@ -14,6 +15,7 @@ import {
   RowanDiffOp,
 } from './browserQueries';
 import { loadedProjectUri, changeUri } from './rowanDecorations';
+import { RetryWhenFree } from './retryWhenFree';
 
 // The "Rowan" sidebar view. Rowan is a package manager, so the view is about
 // state and operations, not code navigation (that's the System Browser's job).
@@ -27,6 +29,7 @@ import { loadedProjectUri, changeUri } from './rowanDecorations';
 /** How the provider reaches the current session; narrow for testability. */
 export interface RowanSessionSource {
   getSession(): ActiveSession | null;
+  onDidFreeSession: vscode.Event<number>;
 }
 
 export type RowanSection = 'repositories' | 'loaded' | 'changes';
@@ -239,10 +242,42 @@ export class RowanTreeProvider implements vscode.TreeDataProvider<RowanTreeNode>
     | { state: 'error'; message: string }
     | null = null;
 
+  // A run's refusal is kept like any answer until the run ends; then everything is asked again.
+  private readonly refusals: RetryWhenFree;
+  private _onDidReadAgain = new vscode.EventEmitter<void>();
+  /** Fires once a run that refused a query has ended and everything has been asked again. */
+  readonly onDidReadAgain = this._onDidReadAgain.event;
+
   constructor(
     private readonly registry: RowanRepoRegistry,
     private readonly sessions: RowanSessionSource,
-  ) {}
+  ) {
+    this.refusals = new RetryWhenFree(
+      {
+        onDidFreeSession: sessions.onDidFreeSession,
+        getSession: (id) => {
+          const session = sessions.getSession();
+          return session?.id === id ? session : undefined;
+        },
+      },
+      {
+        retry: () => {
+          this.refresh();
+          this._onDidReadAgain.fire();
+        },
+      },
+    );
+  }
+
+  dispose(): void {
+    this.refusals.dispose();
+    this._onDidChangeTreeData.dispose();
+    this._onDidReadAgain.dispose();
+  }
+
+  private noteIfRefused(session: ActiveSession, e: unknown): void {
+    if (isBusyRefusal(e)) this.refusals.refused(session.id);
+  }
 
   // Diffs computed this refresh cycle, keyed by project name.
   private diffCache = new Map<string, RowanDiff>();
@@ -331,6 +366,7 @@ export class RowanTreeProvider implements vscode.TreeDataProvider<RowanTreeNode>
       try {
         diff = diffRowanProject(session, projectName);
       } catch (e: unknown) {
+        this.noteIfRefused(session, e);
         diff = { ok: false, error: e instanceof Error ? e.message : String(e), operations: [] };
       }
       this.diffCache.set(projectName, diff);
@@ -433,6 +469,7 @@ export class RowanTreeProvider implements vscode.TreeDataProvider<RowanTreeNode>
         const { available, projects } = listRowanProjects(session);
         this.loadedQuery = { state: 'ok', available, projects };
       } catch (e: unknown) {
+        this.noteIfRefused(session, e);
         this.loadedQuery = { state: 'error', message: e instanceof Error ? e.message : String(e) };
       }
     }
@@ -490,7 +527,8 @@ export class RowanTreeProvider implements vscode.TreeDataProvider<RowanTreeNode>
     }
     try {
       this.gemCacheKB = getGemCacheKB(session) ?? null;
-    } catch {
+    } catch (e: unknown) {
+      this.noteIfRefused(session, e);
       this.gemCacheKB = null;
     }
     return this.gemCacheKB ?? undefined;
