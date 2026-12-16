@@ -82,6 +82,7 @@ import {
   newInstVarProblem,
   hoistFor,
   signatureRowsFor,
+  moveDestinationsFor,
   splitInstVarsFor,
 } from './assistant/refactorings';
 import { analyzeChangeSignature } from './refactoring/queries/previewChangeSignature';
@@ -446,7 +447,7 @@ export function registerMcpTools(
         actions: z
           .array(
             z.object({
-              tool: z.string().describe('The tool to call, e.g. delete_class'),
+              tool: z.string().describe('The tool to call, e.g. remove_dictionary'),
               arguments: z
                 .record(z.string(), z.unknown())
                 .describe('Its arguments, exactly as the call will pass them'),
@@ -809,8 +810,8 @@ export function registerMcpTools(
   server.tool(
     'find_starting_points',
     'Find where reading a class starts: the methods no other method of the class sends to self, ' +
-      'so another class or a user calls them. Answers each as `Class>>selector`. Use it after ' +
-      'you create a class, and when the user asks where to start reading one.',
+      'so another class or a user calls them. Answers each as `Class>>selector`. Use it when ' +
+      'the user asks where to start reading a class.',
     {
       className: z.string().min(1).describe('The class name, e.g. "OrderLine"'),
       dictionary: z
@@ -2189,9 +2190,23 @@ export function registerMcpTools(
             { kind: 'instVar', name: args.name },
             args.dictionary,
           );
-          const destinations = args.to.map((className) =>
-            refactoringClass(session, className, { kind: 'class' }),
+          // Through the class's own lineage, as the Explorer's picker offers them.
+          const lineage =
+            args.direction === 'up'
+              ? queries
+                  .getClassHierarchy(session, target.className, target.dictIndex)
+                  .filter((e) => e.kind === 'superclass')
+                  .reverse()
+              : queries.getClassDescendantNames(session, target.className, target.dictIndex);
+          const destinations = moveDestinationsFor(
+            args.direction,
+            target.className,
+            args.to,
+            lineage.flatMap(({ className, dictIndex, dictName }) =>
+              dictIndex !== undefined && dictIndex > 0 ? [{ className, dictIndex, dictName }] : [],
+            ),
           );
+          if ('error' in destinations) throw new Error(destinations.error);
           return await openRefactoring(
             {
               kind: 'moveInstVar',

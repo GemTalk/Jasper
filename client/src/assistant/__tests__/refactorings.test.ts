@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  moveDestinationsFor,
   type AssistantRefactoring,
   describeRefactoring,
   hoistFor,
@@ -379,5 +380,33 @@ describe('what the assistant is told about the class-variable and class-reshapin
     ];
 
     expect(cases.map(([r]) => describeRefactoring(r))).toEqual(cases.map(([, words]) => words));
+  });
+});
+
+describe('where an instance variable can move to', () => {
+  const at = (className: string, dictIndex = 1) => ({
+    className,
+    dictIndex,
+    dictName: `D${dictIndex}`,
+  });
+  const ancestors = [at('Line', 2), at('Object')];
+
+  it("takes each destination from the class's own lineage, with its dictionary", () => {
+    expect(moveDestinationsFor('up', 'OrderLine', ['Line'], ancestors)).toEqual([at('Line', 2)]);
+  });
+
+  it('refuses a class outside the lineage, naming the ones that are in it', () => {
+    expect(moveDestinationsFor('up', 'OrderLine', ['Order'], ancestors)).toEqual({
+      error: 'Order is not a superclass of OrderLine; its superclasses are Line and Object.',
+    });
+    expect(moveDestinationsFor('down', 'OrderLine', ['Order'], [at('RushLine')])).toEqual({
+      error: 'Order is not a subclass of OrderLine; its subclasses are RushLine.',
+    });
+  });
+
+  it('says so when there is nowhere to move it', () => {
+    expect(moveDestinationsFor('down', 'OrderLine', ['RushLine'], [])).toEqual({
+      error: 'OrderLine has no subclasses to move it down to.',
+    });
   });
 });

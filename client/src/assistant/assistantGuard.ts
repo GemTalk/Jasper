@@ -1,6 +1,7 @@
 // What the Jasper Assistant may do to the user's session only with the user's approval:
-// commit, abort, remove a dictionary, or run code that commits or aborts. (It deletes classes
-// and methods only by proposing it, for the user to apply.) The model reads text it
+// commit, abort, remove a dictionary, or run code that commits or aborts. (The tools that compile
+// or delete classes and methods directly are withheld from it: see PROPOSED_INSTEAD in
+// mcpTools.ts. Code it runs with execute_code is not checked for that.) The model reads text it
 // doesn't control (method source, class comments, printed objects), and a system-prompt
 // rule alone can be talked past, so Jasper asks the user itself.
 

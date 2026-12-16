@@ -203,13 +203,8 @@ import {
 } from './completionSetting';
 import { promptComment, openCodeWorkspace, openExampleWorkspace, openWorkspace } from './workspace';
 import { HeldDisplay } from './assistant/heldDisplay';
+import { assistantActions } from './assistant/assistantActions';
 import { showWhatApplyCreated } from './assistant/afterApply';
-import {
-  NOTHING_TO_UNDO,
-  describeRefactoring,
-  refactoringReply,
-  undoReply,
-} from './assistant/refactorings';
 import {
   AnswerData,
   AnswerStore,
@@ -4232,6 +4227,14 @@ export function activate(context: vscode.ExtensionContext) {
       },
     });
     const whenAnswered = 'when your answer is finished';
+    const assistantActs = assistantActions({
+      selectedSessionId: () => sessionManager.getSelectedSession()?.id,
+      held: heldDisplay,
+      whenAnswered,
+      run: (command, ...args) => vscode.commands.executeCommand(command, ...args),
+      showError: (message) => void vscode.window.showErrorMessage(message),
+      peekUndo: (sessionId) => peekUndoEntry(sessionId),
+    });
     const mcpUi: McpUiHooks = {
       showRegexSearch: async (pattern) => {
         const outcome = await omniSearch.showRegexSearch(pattern);
@@ -4391,53 +4394,9 @@ export function activate(context: vscode.ExtensionContext) {
           return `Showing ${what} ${inTab}.`;
         }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
       },
-      startRefactoring: async (refactoring, sessionId) => {
-        // The Explorer's refactorings run on the selected session; the classes were found in
-        // `sessionId`, so the two must be one.
-        if (sessionManager.getSelectedSession()?.id !== sessionId) {
-          throw new Error(
-            'The session the assistant works in is not the one selected in Jasper, so Jasper ' +
-              'cannot open the refactoring. Ask the user to select it.',
-          );
-        }
-        return await heldDisplay.show(
-          async () => {
-            // Not awaited: it settles only when the user applies or closes the preview.
-            vscode.commands
-              .executeCommand('gemstone.explorer.refactorForAssistant', refactoring)
-              .then(undefined, (e: unknown) => {
-                const message = e instanceof Error ? e.message : String(e);
-                void vscode.window.showErrorMessage(
-                  `Could not open ${describeRefactoring(refactoring)}: ${message}`,
-                );
-              });
-            return refactoringReply(refactoring);
-          },
-          refactoringReply(refactoring, whenAnswered),
-        );
-      },
-      undoLast: async (sessionId) => {
-        // Jasper's Undo works on the selected session.
-        if (sessionManager.getSelectedSession()?.id !== sessionId) {
-          throw new Error(
-            'The session the assistant works in is not the one selected in Jasper, so Jasper ' +
-              'cannot undo in it. Ask the user to select it.',
-          );
-        }
-        const entry = peekUndoEntry(sessionId);
-        if (!entry) return NOTHING_TO_UNDO;
-        return await heldDisplay.show(
-          async () => {
-            // Not awaited: it settles only when the user applies, confirms or closes it.
-            vscode.commands.executeCommand('gemstone.undoLast').then(undefined, (e: unknown) => {
-              const message = e instanceof Error ? e.message : String(e);
-              void vscode.window.showErrorMessage(`Could not undo: ${message}`);
-            });
-            return undoReply(entry);
-          },
-          undoReply(entry, whenAnswered),
-        );
-      },
+      startRefactoring: (refactoring, sessionId) =>
+        assistantActs.startRefactoring(refactoring, sessionId),
+      undoLast: (sessionId) => assistantActs.undoLast(sessionId),
       showClass: async (className, dictName) => {
         const where = `${className} in the GemStone Explorer, with its definition open`;
         return await heldDisplay.show(async () => {

@@ -8047,12 +8047,6 @@ export class ExplorerController {
     );
   }
 
-  /**
-   * File a class under a different class category. A category is a LABEL on the class
-   * (`Class>>category:`), so nothing is recompiled and no binding moves. Recorded per class,
-   * sharing the shape a class-category rename uses (#434). Committed only if the session
-   * auto-commits.
-   */
   /** Select the class category the user just named, after its class was revealed. `revealClass`
    *  by default does NOT pin the pane to a revealed class's own category -- doing that after a
    *  rename made the rest of the dictionary look like it had vanished -- but this is not an
@@ -8081,6 +8075,12 @@ export class ExplorerController {
     if (category !== undefined) await this.selectNamedCategory(category);
   }
 
+  /**
+   * File a class under a different class category. A category is a LABEL on the class
+   * (`Class>>category:`), so nothing is recompiled and no binding moves. Recorded per class,
+   * sharing the shape a class-category rename uses (#434). Committed only if the session
+   * auto-commits.
+   */
   async moveClassToCategory(item?: ClassItem | HierarchyItem): Promise<void> {
     const session = this.session();
     if (!session) return;

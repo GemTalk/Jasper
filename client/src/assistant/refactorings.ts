@@ -188,6 +188,35 @@ export function hoistFor(
   return { methods: [...new Set(methods ?? [])], instVars: [...new Set(instVars ?? [])] };
 }
 
+/** The classes an instance variable of `className` moves to, each taken from `lineage` (its
+ *  superclasses for up, its subclasses for down) so it carries the dictionary of the class that
+ *  is really in the hierarchy, not of another class sharing its name; or why it can't. */
+export function moveDestinationsFor(
+  direction: 'up' | 'down',
+  className: string,
+  wanted: readonly string[],
+  lineage: readonly FoundClass[],
+): FoundClass[] | { error: string } {
+  const kin = direction === 'up' ? 'superclass' : 'subclass';
+  const kins = direction === 'up' ? 'superclasses' : 'subclasses';
+  if (lineage.length === 0) {
+    return { error: `${className} has no ${kins} to move it ${direction} to.` };
+  }
+  const found: FoundClass[] = [];
+  for (const name of wanted) {
+    const hit = lineage.find((c) => c.className === name);
+    if (!hit) {
+      return {
+        error:
+          `${name} is not a ${kin} of ${className}; its ${kins} are ` +
+          `${andList(lineage.map((c) => c.className))}.`,
+      };
+    }
+    found.push(hit);
+  }
+  return found;
+}
+
 /** The instance variables a split of `className` extracts, each once, or why it can't. */
 export function splitInstVarsFor(
   className: string,

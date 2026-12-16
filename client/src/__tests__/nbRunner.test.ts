@@ -3466,7 +3466,7 @@ describe('a call a VS Code cancellation token can stop', () => {
   });
 });
 
-describe('runNbCall — the GCI log names every run', () => {
+describe('the GCI log names every non-blocking run, from its start to its end', () => {
   const logged = (): string => vi.mocked(logInfo).mock.calls.flat().join('\n');
 
   it('logs when a run starts, when the gem answers it and when it ends, by its label', async () => {

@@ -7,6 +7,8 @@ vi.mock('../browserQueries', () => ({
   getMethodSource: vi.fn(() => ''),
   getSiblingClassNames: vi.fn(() => []),
   globalNameInUse: vi.fn(() => false),
+  getClassHierarchy: vi.fn(() => []),
+  getClassDescendantNames: vi.fn(() => []),
   BrowserQueryError: class BrowserQueryError extends Error {},
 }));
 
@@ -296,8 +298,14 @@ describe("the assistant's refactorings, which only ever open Jasper's own previe
     );
   });
 
-  it('moves an instance variable to the classes named, after finding each, in the session it read', async () => {
+  it('moves an instance variable to the subclasses named, each as its own lineage has it', async () => {
     const { tools, ui } = register(true);
+    const below = (className: string) => ({ ...ORDER_LINE, className, parentName: 'OrderLine' });
+    vi.mocked(queries.getClassDescendantNames).mockReturnValue([
+      below('TaxLine'),
+      below('GiftLine'),
+      below('RushLine'),
+    ]);
 
     await tools.get('move_instance_variable_in_jasper')!({
       direction: 'down',
@@ -307,7 +315,7 @@ describe("the assistant's refactorings, which only ever open Jasper's own previe
     });
 
     const calls = vi.mocked(queries.executeFetchString).mock.calls.map((c) => c[1]);
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(1);
     expect(calls[0]).toContain("#'qty'");
     expect(ui.startRefactoring).toHaveBeenCalledWith(
       {
@@ -321,6 +329,26 @@ describe("the assistant's refactorings, which only ever open Jasper's own previe
         ],
       },
       7,
+    );
+  });
+
+  it("refuses a destination outside the class's lineage, naming the classes that are in it", async () => {
+    const { tools, ui } = register(true);
+    vi.mocked(queries.getClassHierarchy).mockReturnValue([
+      { kind: 'superclass', className: 'Object', dictIndex: 1, dictName: 'Globals' },
+      { kind: 'superclass', className: 'Line', dictIndex: 2, dictName: 'UserGlobals' },
+    ] as ReturnType<typeof queries.getClassHierarchy>);
+
+    const result = await tools.get('move_instance_variable_in_jasper')!({
+      direction: 'up',
+      className: 'OrderLine',
+      name: 'qty',
+      to: ['Order'],
+    });
+
+    expect(ui.startRefactoring).not.toHaveBeenCalled();
+    expect(result.content[0].text).toContain(
+      'Order is not a superclass of OrderLine; its superclasses are Line and Object.',
     );
   });
 });

@@ -20,7 +20,7 @@
  * exists — it reads what is open so the abort can ask the stone which of them survived.
  */
 import * as vscode from 'vscode';
-import { MethodUriRef, parseMethodUri } from '../gemstoneFileSystemProvider';
+import { MethodUriRef, parseMethodUri, parseUri } from '../gemstoneFileSystemProvider';
 import { logInfo } from '../gciLog';
 import { MethodSlot } from './undoTypes';
 
@@ -59,7 +59,10 @@ async function announceGemstoneFilesChanged(uris: vscode.Uri[]): Promise<void> {
  * wrong costs a closed tab on a method that still exists; refusing to close would instead
  * leave the stale tab this function exists to remove, in the common case.
  */
-function sameDictionary(slotDict: number | string | undefined, ref: MethodUriRef): boolean {
+function sameDictionary(
+  slotDict: number | string | undefined,
+  ref: Pick<MethodUriRef, 'dictName' | 'dictIndex'>,
+): boolean {
   if (slotDict === undefined) return true;
   if (typeof slotDict === 'string') return slotDict === ref.dictName;
   return ref.dictIndex === undefined || ref.dictIndex === slotDict;
@@ -99,42 +102,56 @@ export async function closeEditorsForRemovedMethods(
   removed: MethodSlot[],
 ): Promise<void> {
   if (removed.length === 0) return;
-  await closeMethodEditors(sessionId, (ref) =>
-    removed.some(
-      (slot) =>
-        slot.className === ref.className &&
-        slot.selector === ref.selector &&
-        slot.isMeta === ref.isMeta &&
-        slot.environmentId === ref.environmentId &&
-        sameDictionary(slot.dict, ref),
-    ),
-  );
+  await closeEditors((uri) => {
+    const ref = parseMethodUri(uri);
+    const gone =
+      ref?.sessionId === sessionId &&
+      removed.some(
+        (slot) =>
+          slot.className === ref.className &&
+          slot.selector === ref.selector &&
+          slot.isMeta === ref.isMeta &&
+          slot.environmentId === ref.environmentId &&
+          sameDictionary(slot.dict, ref),
+      );
+    return gone ? `${ref.className}>>${ref.selector}` : undefined;
+  });
 }
 
-/** Close the editors showing any method of the removed classes, both sides, for the same reason
- *  and with the same rules as {@link closeEditorsForRemovedMethods}. */
+/** Close the editors showing the removed classes: each method, on both sides, the definition
+ *  and the comment, for the same reason and with the same rules as
+ *  {@link closeEditorsForRemovedMethods}. Saving the definition would define the class again. */
 export async function closeEditorsForRemovedClasses(
   sessionId: number,
   removed: { className: string; dict: number | string }[],
 ): Promise<void> {
   if (removed.length === 0) return;
-  await closeMethodEditors(sessionId, (ref) =>
-    removed.some((c) => c.className === ref.className && sameDictionary(c.dict, ref)),
-  );
+  await closeEditors((uri) => {
+    let ref: { sessionId: number; className: string; dictName: string; dictIndex?: number };
+    try {
+      const parsed = parseUri(uri);
+      if (parsed.kind === 'new-class') return undefined;
+      ref = parsed;
+    } catch {
+      return undefined;
+    }
+    const gone =
+      ref.sessionId === sessionId &&
+      removed.some((c) => c.className === ref.className && sameDictionary(c.dict, ref));
+    return gone ? ref.className : undefined;
+  });
 }
 
-async function closeMethodEditors(
-  sessionId: number,
-  gone: (ref: MethodUriRef) => boolean,
-): Promise<void> {
+/** Close every clean `gemstone:` tab that `gone` names (answers what it shows, for the log). */
+async function closeEditors(gone: (uri: vscode.Uri) => string | undefined): Promise<void> {
   const closing: Thenable<unknown>[] = [];
   for (const group of vscode.window.tabGroups.all) {
     for (const tab of group.tabs) {
       if (!(tab.input instanceof vscode.TabInputText)) continue;
-      if (tab.isDirty) continue;
-      const ref = parseMethodUri(tab.input.uri);
-      if (!ref || ref.sessionId !== sessionId || !gone(ref)) continue;
-      logInfo(`closing the editor for the removed ${ref.className}>>${ref.selector}`);
+      if (tab.isDirty || tab.input.uri.scheme !== 'gemstone') continue;
+      const what = gone(tab.input.uri);
+      if (what === undefined) continue;
+      logInfo(`closing the editor for the removed ${what}`);
       closing.push(vscode.window.tabGroups.close(tab));
     }
   }
