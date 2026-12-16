@@ -38,6 +38,14 @@ function token(): vscode.CancellationToken {
   return new CancellationTokenSource().token as unknown as vscode.CancellationToken;
 }
 
+/**
+ * Throws unless `folder`, a path inside WSL written as sh reads it, is there. By exit code:
+ * WSL now and then loses what a short command printed and still reports success (#1090).
+ */
+function expectWslFolder(folder: string): void {
+  wslExecSync(`test -d ${folder}`);
+}
+
 describe.runIf(onWindowsWithWsl)(
   'the GemStone folder on Windows, against the real file system and WSL',
   () => {
@@ -207,7 +215,7 @@ describe.runIf(onWindowsWithWsl)(
         addDatabase(storage);
 
         expect(storage.getWslRootPath()).toBe(wslDir);
-        expect(wslExecSync(`test -d '${wslDir}/locks' && echo yes`).trim()).toBe('yes');
+        expectWslFolder(`'${wslDir}/locks'`);
         expect(storage.getDatabases().map((d) => d.config.stoneName)).toEqual(['probe']);
       });
 
@@ -264,7 +272,7 @@ describe.runIf(onWindowsWithWsl)(
         invalidateWslCache();
 
         expect(answer).toBe(`${wslDriveRoot()}c/`);
-        expect(wslExecSync(`test -d '${wslDriveRoot()}c' && echo yes`).trim()).toBe('yes');
+        expectWslFolder(`'${wslDriveRoot()}c'`);
       });
 
       it('live in a WSL folder given in its \\\\wsl.localhost form, at its Linux path', () => {
@@ -275,7 +283,7 @@ describe.runIf(onWindowsWithWsl)(
         storage.ensureRootPath();
 
         expect(storage.getWslRootPath()).toBe(wslDir);
-        expect(wslExecSync(`test -d '${wslDir}/locks' && echo yes`).trim()).toBe('yes');
+        expectWslFolder(`'${wslDir}/locks'`);
       });
 
       it('go in the default folder when the setting is empty, as do the login files', () => {
@@ -286,7 +294,7 @@ describe.runIf(onWindowsWithWsl)(
         storage.ensureNativeRootPath();
 
         expect(storage.getWslRootPath()).toBe(`${wslHome}/Documents/GemStone`);
-        expect(wslExecSync(`test -d ~/Documents/GemStone/locks && echo yes`).trim()).toBe('yes');
+        expectWslFolder('~/Documents/GemStone/locks');
         expect(fs.statSync(path.join(os.homedir(), 'Documents', 'GemStone')).isDirectory()).toBe(
           true,
         );
