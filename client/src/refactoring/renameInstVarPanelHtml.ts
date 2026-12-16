@@ -9,6 +9,7 @@
 import { RenameChange, changeLabel, isStructuralChange } from './renameInstVarPreview';
 import { lineDiff, DiffLine } from '../lineDiff';
 import { SYMBOLS } from '../symbolGuide/symbolGuide';
+import { kernelTag } from './kernelTag';
 
 function escapeHtml(s: string): string {
   return s
@@ -32,6 +33,8 @@ export interface PreviewCard {
   id: string;
   label: string;
   badge?: { text: string; dashed?: boolean };
+  /** The dictionary of the class it changes: a kernel class (in Globals) is tagged. */
+  dictName?: string | null;
   /** Why the change is made, under its label. */
   note?: string;
   oldSource: string;
@@ -72,7 +75,7 @@ export function renderPreviewCard(card: PreviewCard): string {
         ? `<span class="label"><button class="open-entity linkish" title="Open ${label}">${label}</button></span>`
         : `<span class="label">${label}</span>`
     }
-    ${badge}${openDiff}
+    ${badge}${kernelTag(card.dictName)}${openDiff}
     <button class="toggle" title="Show/hide diff" aria-expanded="false">${SYMBOLS.collapsed.glyph}</button>
   </div>${note}
   <pre class="diff hidden">${diff}</pre>
@@ -89,6 +92,7 @@ function renderCard(change: RenameChange): string {
         : change.category
           ? { text: change.category }
           : undefined,
+    dictName: change.dictName,
     oldSource: change.oldSource,
     newSource: change.newSource,
     // A structural change is checked and DISABLED so it can't be deselected; see

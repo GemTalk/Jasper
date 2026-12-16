@@ -261,10 +261,10 @@ export function extractSuperChangeLabel(change: ExtractSuperChange): string {
     return `${change.className} (new superclass)`;
   }
   if (change.kind === 'methodAdd') {
-    return `${change.className}${side}>>${change.selector ?? '?'} — hoisted up`;
+    return `${change.className}${side}>>${change.selector ?? '?'} — pulled up`;
   }
   if (change.kind === 'methodRemove') {
-    return `${change.className}${side}>>${change.selector ?? '?'} — hoisted away`;
+    return `${change.className}${side}>>${change.selector ?? '?'} — removed, now inherited`;
   }
   if (change.kind === 'classReparent') {
     return `${change.className} (recompiled)`;

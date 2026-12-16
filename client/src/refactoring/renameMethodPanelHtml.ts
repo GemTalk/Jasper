@@ -21,6 +21,7 @@ import {
 } from './renameMethodPreview';
 import { lineDiff, DiffLine } from '../lineDiff';
 import { SYMBOLS } from '../symbolGuide/symbolGuide';
+import { kernelTag } from './kernelTag';
 
 function escapeHtml(s: string): string {
   return s
@@ -65,7 +66,7 @@ function renderCard(change: MethodRenameChange): string {
   <div class="change-head">
     ${cb}
     <span class="label">${labelHtml}</span>
-    ${badge}
+    ${badge}${kernelTag(change.dictName)}
     <button class="toggle" title="Show/hide diff" aria-expanded="false">${SYMBOLS.collapsed.glyph}</button>
   </div>
   <pre class="diff hidden">${diff}</pre>

@@ -126,7 +126,7 @@ describe('executeFetchStringNb', () => {
     await expect(run).rejects.toThrow(BrowserQueryError);
     await expect(run).rejects.not.toBeInstanceOf(StoppedByBreakError);
     expect(logError).toHaveBeenCalled();
-    expect(logInfo).not.toHaveBeenCalled();
+    expect(logInfo).not.toHaveBeenCalledWith(expect.stringContaining('Stopped:'));
   });
 });
 

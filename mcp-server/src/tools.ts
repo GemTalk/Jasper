@@ -2,7 +2,12 @@
 // out-of-extension counterpart to client/src/mcpTools.ts, wrapping its own GCI
 // session (mcpSession.ts) for AI tool calls.
 // Full design: docs/mcp-server.md
-import { REFRESH_TOOL_DESCRIPTION, SESSION_STATUS_CODE } from '../../client/src/mcpSharedText';
+import {
+  REFACTORING_NEEDS_VS_CODE,
+  REFACTORING_TOOLS,
+  REFRESH_TOOL_DESCRIPTION,
+  SESSION_STATUS_CODE,
+} from '../../client/src/mcpSharedText';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { McpSession } from './mcpSession';
@@ -183,6 +188,22 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
       }
     },
   );
+
+  const refusesRefactoring = (name: string): void => {
+    const tool = REFACTORING_TOOLS.find((t) => t.name === name)!;
+    server.tool(
+      tool.name,
+      `${tool.does} Works only with Jasper open in VS Code, where the user applies it; here it ` +
+        'only says so.',
+      {},
+      async () => ({
+        content: [{ type: 'text' as const, text: `Error: ${REFACTORING_NEEDS_VS_CODE}` }],
+        isError: true,
+      }),
+    );
+  };
+  refusesRefactoring('add_instance_variable_in_jasper');
+  refusesRefactoring('change_method_signature_in_jasper');
 
   server.tool(
     'commit',
@@ -468,6 +489,7 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
     },
   );
 
+  refusesRefactoring('extract_superclass_in_jasper');
   server.tool(
     'find_implementors',
     'Find all classes that implement a given selector. Returns up to 500 results. ' +
@@ -836,6 +858,10 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
     },
   );
 
+  refusesRefactoring('move_instance_variable_in_jasper');
+  refusesRefactoring('move_methods_in_jasper');
+  refusesRefactoring('push_methods_in_jasper');
+
   server.tool('refresh', REFRESH_TOOL_DESCRIPTION, {}, async () => {
     try {
       const result = session.executeFetchString(VIEW_REFRESH_CODE);
@@ -865,6 +891,12 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
       }
     },
   );
+
+  refusesRefactoring('remove_instance_variable_in_jasper');
+  refusesRefactoring('rename_class_in_jasper');
+  refusesRefactoring('rename_class_variable_in_jasper');
+  refusesRefactoring('rename_instance_variable_in_jasper');
+  refusesRefactoring('rename_method_in_jasper');
 
   server.tool(
     'run_test_class',
@@ -962,6 +994,7 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
     },
   );
 
+  refusesRefactoring('split_class_in_jasper');
   server.tool(
     'status',
     'Report information about the current GemStone session: user, stone, transaction state, ' +
@@ -992,4 +1025,6 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
       }
     },
   );
+
+  refusesRefactoring('undo_last_change_in_jasper');
 }

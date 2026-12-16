@@ -167,6 +167,40 @@ describe('extract superclass command', () => {
     expect(hoist).toEqual({ methods: ['eat'], instVars: ['name'] });
   });
 
+  it("opens the Assistant's extraction without analysing it again, since its tool already did", async () => {
+    vi.mocked(queries.startExtractSuperclassPreview).mockResolvedValue(startJson());
+    vi.mocked(showExtractSuperclassPanel).mockResolvedValue({ applied: 4, failed: [] });
+
+    const outcome = await extractSuperclassCommand(ctx(), {
+      newName: 'Pet',
+      siblings: ['Cat'],
+      hoist: { methods: ['eat'], instVars: [] },
+    });
+
+    expect(outcome).toEqual({ newClass: 'Pet', applied: 4 });
+    expect(queries.analyzeExtractSuperclass).not.toHaveBeenCalled();
+  });
+
+  it("refuses the Assistant's extraction when the stone no longer allows it", async () => {
+    vi.mocked(queries.startExtractSuperclassPreview).mockResolvedValue(
+      startJson({
+        outOfScope: { decline: 'Cannot extract superclass: Pet is in use.', note: null },
+      }),
+    );
+
+    const outcome = await extractSuperclassCommand(ctx(), {
+      newName: 'Pet',
+      siblings: [],
+      hoist: { methods: [], instVars: [] },
+    });
+
+    expect(outcome).toBeUndefined();
+    expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(
+      expect.stringContaining('Pet is in use'),
+    );
+    expect(showExtractSuperclassPanel).not.toHaveBeenCalled();
+  });
+
   it('saves dirty gemstone method editors before classifying, leaving other buffers alone', async () => {
     const dirtyMethod = vi.fn(async () => true);
     const cleanMethod = vi.fn(async () => true);

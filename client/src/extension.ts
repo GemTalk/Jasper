@@ -151,7 +151,7 @@ import { FS_CHANGED_COMMAND, SEARCH_RESYNC_COMMAND } from './undo/afterUndo';
 import { resyncEditorsAfterAbort } from './afterAbort';
 import { GlobalsBrowser } from './globalsBrowser/globalsBrowser';
 import { BasicInspector } from './basicInspector/basicInspector';
-import { clearUndoStack, onUndoStackChanged, recordAsOne } from './undo/undoStack';
+import { clearUndoStack, onUndoStackChanged, peekUndoEntry, recordAsOne } from './undo/undoStack';
 import {
   AUTO_COMMIT_NEEDS_AUTO_BEGIN,
   autoCommitBlockedByMode,
@@ -203,6 +203,8 @@ import {
 } from './completionSetting';
 import { promptComment, openCodeWorkspace, openExampleWorkspace, openWorkspace } from './workspace';
 import { HeldDisplay } from './assistant/heldDisplay';
+import { assistantActions } from './assistant/assistantActions';
+import { showWhatApplyCreated } from './assistant/afterApply';
 import {
   AnswerData,
   AnswerStore,
@@ -227,7 +229,7 @@ import { fetchObjectHeaderAsync } from './basicInspector/queries/basicInspectorQ
 import { INSPECTED_PRINT_LIMIT } from './assistant/queries/objectFromCode';
 import { scanExecutor } from './assistant/queries/scanExecutor';
 import { highlightsReply } from './assistant/highlightPlaces';
-import { proposalApplyDeps, rereadWhenFree } from './assistant/proposalApply';
+import { proposalApplyDeps, rereadWhenFree, whileFree } from './assistant/proposalApply';
 import { rereadProposal } from './assistant/queries/proposalSources';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
 import { openScratchNotebook } from './scratchNotebook';
@@ -337,7 +339,12 @@ import {
   proxyScriptPath,
   writeClaudeDesktopMcpConfig,
 } from './mcpSocketServer';
-import { AssistantPanel, AssistantPanelDeps, AskAbout } from './assistant/assistantPanel';
+import {
+  AssistantPanel,
+  AssistantPanelDeps,
+  AskAbout,
+  showsResultsInJasper,
+} from './assistant/assistantPanel';
 import {
   ASK_ABOUT_COMMAND,
   EDIT_PROMPT_COMMAND,
@@ -4058,6 +4065,37 @@ export function activate(context: vscode.ExtensionContext) {
         return session && describeSession(session);
       },
       openRow: (row) => omniSearch.openAnswerRow(row),
+      afterApply: async (sessionId, p, applied) => {
+        const session = proposalSession(sessionId);
+        await showWhatApplyCreated(
+          (code) => queries.executeFetchString(session, code),
+          {
+            ...mcpUi,
+            whenFree: (read) => whileFree(session, read),
+            showsResults: () => showsResultsInJasper(context.globalState),
+            refreshExplorer: () => void vscode.commands.executeCommand('gemstone.explorer.refresh'),
+            revealMovedClass: async (className, dictName, category) => {
+              await vscode.commands.executeCommand(
+                'gemstone.explorer.revealMovedClass',
+                className,
+                dictName,
+                category,
+              );
+            },
+            revealMethod: async (className, selector, isMeta, dictName) => {
+              await vscode.commands.executeCommand(
+                'gemstone.explorer.revealMethodByName',
+                className,
+                selector,
+                isMeta,
+                dictName,
+              );
+            },
+          },
+          p,
+          applied,
+        );
+      },
     });
     proposals.register(context);
     const codeHighlights = new CodeHighlights();
@@ -4196,6 +4234,14 @@ export function activate(context: vscode.ExtensionContext) {
       },
     });
     const whenAnswered = 'when your answer is finished';
+    const assistantActs = assistantActions({
+      selectedSessionId: () => sessionManager.getSelectedSession()?.id,
+      held: heldDisplay,
+      whenAnswered,
+      run: (command, ...args) => vscode.commands.executeCommand(command, ...args),
+      showError: (message) => void vscode.window.showErrorMessage(message),
+      peekUndo: (sessionId) => peekUndoEntry(sessionId),
+    });
     const mcpUi: McpUiHooks = {
       showRegexSearch: async (pattern) => {
         const outcome = await omniSearch.showRegexSearch(pattern);
@@ -4355,6 +4401,9 @@ export function activate(context: vscode.ExtensionContext) {
           return `Showing ${what} ${inTab}.`;
         }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
       },
+      startRefactoring: (refactoring, sessionId) =>
+        assistantActs.startRefactoring(refactoring, sessionId),
+      undoLast: (sessionId) => assistantActs.undoLast(sessionId),
       showClass: async (className, dictName) => {
         const where = `${className} in the GemStone Explorer, with its definition open`;
         return await heldDisplay.show(async () => {
@@ -4450,9 +4499,17 @@ export function activate(context: vscode.ExtensionContext) {
       maxMethods: () =>
         readOmniConfig(vscode.workspace.getConfiguration('gemstone.omniSearch')).maxServerScan,
     };
+    // The Explorer shows the selected session: a class or method an MCP tool deleted there has to
+    // drop out of its panes, as one deleted in the Explorer does.
+    const refreshExplorerAfterMcpDelete = (sessionId: number) => {
+      if (sessionManager.getSelectedSession()?.id === sessionId) {
+        void vscode.commands.executeCommand('gemstone.explorer.refresh');
+      }
+    };
     const mcpSocketServer = new McpSocketServer({
       getSession: () => sessionManager.getSelectedSession(),
       onTransactionStateMayHaveMoved: (id) => sessionManager.refreshTransactionState(id),
+      onCodeChanged: refreshExplorerAfterMcpDelete,
       ui: mcpUi,
       getSessionLabel: () => {
         const session = sessionManager.getSelectedSession();
@@ -4462,11 +4519,12 @@ export function activate(context: vscode.ExtensionContext) {
       workspaceName: vscode.workspace.name,
       workspaceFile: vscode.workspace.workspaceFile?.fsPath,
     });
-    // The Assistant's own connection, where what commits or deletes waits for approval:
-    // see assistant/assistantGuard.ts.
+    // The Assistant's own connection, where what commits or aborts waits for approval
+    // (assistant/assistantGuard.ts) and code is changed or deleted only by proposing it.
     const assistantMcpServer = new McpSocketServer({
       getSession: () => sessionManager.getSelectedSession(),
       onTransactionStateMayHaveMoved: (id) => sessionManager.refreshTransactionState(id),
+      onCodeChanged: refreshExplorerAfterMcpDelete,
       ui: mcpUi,
       socketPath: assistantSocketPath(),
       assistant: { askApproval: (items) => AssistantPanel.askApproval(items) },
@@ -4582,6 +4640,7 @@ export function activate(context: vscode.ExtensionContext) {
       httpServer = new McpHttpServer({
         getSession: () => sessionManager.getSelectedSession(),
         onTransactionStateMayHaveMoved: (id) => sessionManager.refreshTransactionState(id),
+        onCodeChanged: refreshExplorerAfterMcpDelete,
         ui: mcpUi,
         port: httpPort,
         tls: { cert: tls.cert, key: tls.key },

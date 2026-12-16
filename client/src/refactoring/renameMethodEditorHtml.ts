@@ -13,6 +13,7 @@
  */
 import { selectorParts, isKeywordSelector } from './renameMethodPreview';
 import { SYMBOLS } from '../symbolGuide/symbolGuide';
+import type { RenameMethodScope } from './queries/previewRenameMethod';
 
 function escapeHtml(s: string): string {
   return s
@@ -29,9 +30,26 @@ export interface MethodEditorHtmlOptions {
   argNames: string[];
   /** When set, offer a "This dictionary (name)" scope option. */
   dictName?: string;
+  /** Someone else's suggestion (the Jasper Assistant's), shown filled in for the user to check. */
+  suggested?: SuggestedRename;
   nonce: string;
   script: string;
 }
+
+/** A new selector, with the same number of parts as the old one, and the scope to rename in. */
+export interface SuggestedRename {
+  parts: string[];
+  scope: RenameMethodScope['kind'];
+  /** Who suggested it, and why that scope, shown above the rows. */
+  note: string;
+}
+
+const SCOPE_OPTIONS: Array<{ kind: RenameMethodScope['kind']; label: string }> = [
+  { kind: 'hierarchy', label: 'Class &amp; hierarchy' },
+  { kind: 'class', label: 'This class only' },
+  { kind: 'dictionary', label: '' },
+  { kind: 'wholeSystem', label: 'Whole system' },
+];
 
 function renderRow(
   part: string,
@@ -61,17 +79,26 @@ function renderRow(
 
 /** Build the editor's HTML. Pure (no vscode) so it unit-tests directly. */
 export function renderMethodEditorHtml(opts: MethodEditorHtmlOptions): string {
-  const { className, oldSelector, isMeta, argNames, dictName, nonce, script } = opts;
-  const parts = selectorParts(oldSelector);
+  const { className, oldSelector, isMeta, argNames, dictName, suggested, nonce, script } = opts;
+  const oldParts = selectorParts(oldSelector);
+  const parts =
+    suggested && suggested.parts.length === oldParts.length ? suggested.parts : oldParts;
   const keyword = isKeywordSelector(oldSelector);
   const reorderable = parts.length > 1;
   const rows = parts
     .map((p, i) => renderRow(p, argNames[i], i < argNames.length ? i + 1 : undefined, reorderable))
     .join('\n');
   const side = isMeta ? ' class' : '';
-  const dictOption = dictName
-    ? `<option value="dictionary">This dictionary (${escapeHtml(dictName)})</option>`
-    : '';
+  const chosen = suggested?.scope === 'dictionary' && !dictName ? 'hierarchy' : suggested?.scope;
+  const scopeOptions = SCOPE_OPTIONS.filter((o) => o.kind !== 'dictionary' || dictName)
+    .map((o) => {
+      const label =
+        o.kind === 'dictionary' ? `This dictionary (${escapeHtml(dictName ?? '')})` : o.label;
+      const selected = o.kind === (chosen ?? 'hierarchy') ? ' selected' : '';
+      return `<option value="${o.kind}"${selected}>${label}</option>`;
+    })
+    .join('\n        ');
+  const note = suggested ? `<p class="suggested">${escapeHtml(suggested.note)}</p>` : '';
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -160,6 +187,11 @@ export function renderMethodEditorHtml(opts: MethodEditorHtmlOptions): string {
       border-radius: 2px; padding: 3px 6px;
       font-family: var(--vscode-font-family); font-size: var(--vscode-font-size);
     }
+    .suggested {
+      margin: 0 0 12px; padding: 8px 10px;
+      border-left: 3px solid var(--vscode-textLink-foreground);
+      background: var(--vscode-textBlockQuote-background, rgba(127,127,127,0.08));
+    }
     .error { color: var(--vscode-errorForeground); min-height: 1.2em; margin-top: 8px; }
   </style>
 </head>
@@ -172,6 +204,7 @@ export function renderMethodEditorHtml(opts: MethodEditorHtmlOptions): string {
     </div>
   </header>
   <div class="body">
+    ${note}
     <p class="hint">${
       keyword
         ? `Edit each keyword part in place. Use ${SYMBOLS.moveUp.glyph}/${SYMBOLS.moveDown.glyph} to reorder — the argument moves with its keyword, so reordering rows reorders the arguments at every call site.`
@@ -184,10 +217,7 @@ ${rows}
     <div class="scope">
       <label for="scope">Scope:</label>
       <select id="scope">
-        <option value="hierarchy" selected>Class &amp; hierarchy</option>
-        <option value="class">This class only</option>
-        ${dictOption}
-        <option value="wholeSystem">Whole system</option>
+        ${scopeOptions}
       </select>
     </div>
     <div class="error" id="error"></div>

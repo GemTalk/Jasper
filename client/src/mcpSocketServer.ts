@@ -70,6 +70,8 @@ export interface McpSocketServerOptions {
    *  context keys are not left describing the session as it was before Claude
    *  committed or aborted it. */
   onTransactionStateMayHaveMoved?: (sessionId: number) => void;
+  /** A tool deleted classes or methods in that session; see registerMcpTools. */
+  onCodeChanged?: (sessionId: number) => void;
   /** Backs the tools that show results in Jasper's views; see registerMcpTools. */
   ui?: McpUiHooks;
   /**
@@ -255,6 +257,7 @@ export class McpSocketServer {
       this.options.onTransactionStateMayHaveMoved,
       this.options.ui,
       this.options.assistant,
+      this.options.onCodeChanged,
     );
 
     const transport = new StdioServerTransport(socket, socket);

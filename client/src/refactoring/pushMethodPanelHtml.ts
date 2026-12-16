@@ -32,6 +32,7 @@ import {
   renderRelocationPanelHtml,
 } from './methodRelocationPanelHtml';
 import { SYMBOLS } from '../symbolGuide/symbolGuide';
+import { kernelTag } from './kernelTag';
 
 /** Push-specific CSS appended to the shared style block: the warning row + banner styling
  *  and the disabled-checkbox cursor override. */
@@ -86,7 +87,7 @@ function renderCard(change: PushChange): string {
   <div class="change-head">
     ${cb}
     <span class="label">${label}</span>
-    ${badge}
+    ${badge}${kernelTag(change.dictName)}
     <button class="toggle" title="Show/hide diff" aria-expanded="false">${SYMBOLS.collapsed.glyph}</button>
   </div>
   ${warn}

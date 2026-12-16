@@ -9,6 +9,8 @@
  * plumbing lives in renameClassEditor.ts and the DOM behaviour (live validation,
  * host round-trip for a name-collision, OK/Cancel) in renameClassEditorView.js.
  */
+import type { RenameClassScope } from './queries/previewRenameClass';
+
 function escapeHtml(s: string): string {
   return s
     .replace(/&/g, '&amp;')
@@ -17,20 +19,46 @@ function escapeHtml(s: string): string {
     .replace(/"/g, '&quot;');
 }
 
+/** A new name and a scope someone else chose, which the editor opens on. */
+export interface SuggestedClassRename {
+  newName: string;
+  scope: RenameClassScope['kind'];
+  /** Who suggested it, and why that scope, shown above the name. */
+  note: string;
+}
+
 export interface ClassEditorHtmlOptions {
   oldName: string;
   /** When set, offer a "This dictionary (name)" scope option. */
   dictName?: string;
+  suggested?: SuggestedClassRename;
   nonce: string;
   script: string;
 }
 
+const SCOPE_OPTIONS: Array<{ kind: RenameClassScope['kind']; label: string }> = [
+  { kind: 'wholeSystem', label: 'Whole system' },
+  { kind: 'hierarchy', label: 'Class &amp; hierarchy' },
+  { kind: 'class', label: 'This class only' },
+  { kind: 'dictionary', label: '' },
+];
+
 /** Build the editor's HTML. Pure (no vscode) so it unit-tests directly. */
 export function renderClassEditorHtml(opts: ClassEditorHtmlOptions): string {
-  const { oldName, dictName, nonce, script } = opts;
-  const dictOption = dictName
-    ? `<option value="dictionary">This dictionary (${escapeHtml(dictName)})</option>`
-    : '';
+  const { oldName, dictName, suggested, nonce, script } = opts;
+  // A suggested dictionary scope needs the dictionary the option names.
+  const chosen =
+    suggested?.scope === 'dictionary' && !dictName
+      ? 'wholeSystem'
+      : (suggested?.scope ?? 'wholeSystem');
+  const scopeOptions = SCOPE_OPTIONS.filter((o) => o.kind !== 'dictionary' || dictName)
+    .map((o) => {
+      const label =
+        o.kind === 'dictionary' ? `This dictionary (${escapeHtml(dictName!)})` : o.label;
+      return `<option value="${o.kind}"${o.kind === chosen ? ' selected' : ''}>${label}</option>`;
+    })
+    .join('\n        ');
+  const note = suggested ? `<p class="suggested">${escapeHtml(suggested.note)}</p>` : '';
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -91,6 +119,11 @@ export function renderClassEditorHtml(opts: ClassEditorHtmlOptions): string {
       border-radius: 2px; padding: 3px 6px;
       font-family: var(--vscode-font-family); font-size: var(--vscode-font-size);
     }
+    .suggested {
+      margin: 0 0 12px; padding: 8px 10px;
+      border-left: 3px solid var(--vscode-textLink-foreground);
+      background: var(--vscode-textBlockQuote-background, rgba(127,127,127,0.08));
+    }
     .error { color: var(--vscode-errorForeground); min-height: 1.2em; margin-top: 10px; }
     fieldset.options {
       margin: 16px 0 0; padding: 8px 12px 12px;
@@ -113,18 +146,16 @@ export function renderClassEditorHtml(opts: ClassEditorHtmlOptions): string {
     </div>
   </header>
   <div class="body">
+    ${note}
     <p class="hint">Enter the new class name. The rename updates references across the chosen scope, re-parents every subclass, brings all methods forward, and adds a new class version — without committing.</p>
     <div class="field">
       <label for="name">New name</label>
-      <input id="name" value="${escapeHtml(oldName)}" spellcheck="false" autocomplete="off" aria-label="New class name">
+      <input id="name" value="${escapeHtml(suggested?.newName ?? oldName)}" spellcheck="false" autocomplete="off" aria-label="New class name">
     </div>
     <div class="scope">
       <label for="scope">Reference scope:</label>
       <select id="scope">
-        <option value="wholeSystem" selected>Whole system</option>
-        <option value="hierarchy">Class &amp; hierarchy</option>
-        <option value="class">This class only</option>
-        ${dictOption}
+        ${scopeOptions}
       </select>
     </div>
     <fieldset class="options">

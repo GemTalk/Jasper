@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
-import { renderMethodEditorHtml } from '../renameMethodEditorHtml';
+import { renderMethodEditorHtml, type SuggestedRename } from '../renameMethodEditorHtml';
 
 // Evaluate renameMethodEditorView.js in jsdom so it registers the global
 // RenameMethodEditor, exactly as the webview does when it injects the file.
@@ -27,13 +27,19 @@ function api(): EditorApi {
   return (globalThis as unknown as { RenameMethodEditor: EditorApi }).RenameMethodEditor;
 }
 
-function mount(oldSelector: string, argNames: string[], dictName?: string) {
+function mount(
+  oldSelector: string,
+  argNames: string[],
+  dictName?: string,
+  suggested?: SuggestedRename,
+) {
   const html = renderMethodEditorHtml({
     className: 'Foo',
     oldSelector,
     isMeta: false,
     argNames,
     dictName,
+    suggested,
     nonce: 'test',
     script: '',
   });
@@ -108,5 +114,40 @@ describe('keyword-part editor', () => {
     input.dispatchEvent(new Event('input'));
 
     expect((document.getElementById('ok') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("opens on someone else's suggested selector and scope, saying who suggested it and why", () => {
+    const { vscode } = mount('copyFrom:to:', ['start', 'stop'], 'UserGlobals', {
+      parts: ['sliceFrom:', 'to:'],
+      scope: 'wholeSystem',
+      note: 'Suggested by the Jasper Assistant. Senders are everywhere.',
+    });
+
+    expect(document.getElementById('sel')?.textContent).toBe('sliceFrom:to:');
+    expect(document.querySelector('.suggested')?.textContent).toContain('Senders are everywhere.');
+    (document.getElementById('ok') as HTMLButtonElement).click();
+    expect(vscode.postMessage).toHaveBeenCalledWith({
+      command: 'ok',
+      parts: ['sliceFrom:', 'to:'],
+      originalIndices: [1, 2],
+      scope: { kind: 'wholeSystem' },
+    });
+  });
+
+  it('falls back to the class and its hierarchy when the suggested dictionary scope is not offered', () => {
+    mount('size', [], undefined, { parts: ['count'], scope: 'dictionary', note: 'n' });
+
+    expect((document.getElementById('scope') as HTMLSelectElement).value).toBe('hierarchy');
+    expect(document.querySelector('option[value="dictionary"]')).toBeNull();
+  });
+
+  it('keeps the old selector when a suggestion has the wrong number of parts', () => {
+    const { handle } = mount('copyFrom:to:', ['start', 'stop'], undefined, {
+      parts: ['x:'],
+      scope: 'class',
+      note: 'n',
+    });
+
+    expect(handle.parts()).toEqual(['copyFrom:', 'to:']);
   });
 });

@@ -3204,11 +3204,11 @@ validateHoistInstVars
 	supAll := environment allInstVarNamesOf: sharedParent.
 	hoistInstVars do: [:v |
 		(own includes: v) ifFalse: [
-			^decline := 'Cannot hoist instance variable ', v, ': it is not declared in ', anchorClass name asString, '.'].
+			^decline := 'Cannot pull up instance variable ', v, ': it is not declared in ', anchorClass name asString, '.'].
 		(supAll includes: v) ifTrue: [
-			^decline := 'Cannot hoist instance variable ', v, ': ', sharedParent name asString, ' already defines it.'].
+			^decline := 'Cannot pull up instance variable ', v, ': ', sharedParent name asString, ' already defines it.'].
 		(self descendantDeclaring: v) ifNotNil: [:owner |
-			^decline := 'Cannot hoist instance variable ', v, ': ', owner name asString, ' already declares it.']]
+			^decline := 'Cannot pull up instance variable ', v, ': ', owner name asString, ' already declares it.']]
 %
 
 category: 'private - analysis'
@@ -3234,7 +3234,7 @@ validateHoistMethods
 	visible := self visibleIvarSymbolsWith: hoistInstVars.
 	hoistMethods do: [:sel |
 		(anchorClass includesSelector: sel) ifFalse: [
-			^decline := 'Cannot hoist #', sel asString, ': it is not defined in ', anchorClass name asString, '.'].
+			^decline := 'Cannot pull up #', sel asString, ': it is not defined in ', anchorClass name asString, '.'].
 		(self hoistabilityReasonFor: sel visibleIvars: visible) ifNotNil: [:reason |
 			^decline := reason]]
 %
@@ -3262,14 +3262,14 @@ hoistabilityReasonFor: aSelector visibleIvars: visibleSet
 	 superclass. Mirrors push-up's checks."
 	| src tree accessed missing sharedBelow refNames badShared |
 	src := self sourceOf: aSelector in: anchorClass.
-	src isNil ifTrue: [^'Cannot hoist #', aSelector asString, ': it is not defined in ', anchorClass name asString, '.'].
+	src isNil ifTrue: [^'Cannot pull up #', aSelector asString, ': it is not defined in ', anchorClass name asString, '.'].
 	tree := [RBParser parseMethod: src] on: Error do: [:e | nil].
 	(tree notNil and: [self tree: tree referencesName: 'super']) ifTrue: [
-		^'Cannot hoist #', aSelector asString, ': it sends super, whose meaning depends on the class''s superclass.'].
+		^'Cannot pull up #', aSelector asString, ': it sends super, whose meaning depends on the class''s superclass.'].
 	accessed := [(anchorClass compiledMethodAt: aSelector environmentId: 0 otherwise: nil) instVarsAccessed] on: Error do: [:e | #()].
 	missing := accessed reject: [:v | visibleSet includes: v asSymbol].
 	missing isEmpty ifFalse: [
-		^'Cannot hoist #', aSelector asString, ': it uses instance variable(s) not available on the new superclass (',
+		^'Cannot pull up #', aSelector asString, ': it uses instance variable(s) not available on the new superclass (',
 			(self commaList: (missing collect: [:v | v asString])), ').'].
 	sharedBelow := self sharedVarsBelowParent.
 	sharedBelow isEmpty ifFalse: [
@@ -3277,7 +3277,7 @@ hoistabilityReasonFor: aSelector visibleIvars: visibleSet
 		tree ifNotNil: [tree nodesDo: [:n | n isVariable ifTrue: [refNames add: n name asSymbol]]].
 		badShared := sharedBelow select: [:v | refNames includes: v].
 		badShared isEmpty ifFalse: [
-			^'Cannot hoist #', aSelector asString, ': it uses class/pool variable(s) not defined on the new superclass (',
+			^'Cannot pull up #', aSelector asString, ': it uses class/pool variable(s) not defined on the new superclass (',
 				(self commaList: ((badShared asSortedCollection: [:a :b | a <= b]) asArray collect: [:v | v asString])), ').']].
 	^nil
 %

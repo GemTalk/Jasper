@@ -38,13 +38,62 @@ export type ProposedChange =
       oldSource: string;
       newSource: string;
       why?: string;
+    }
+  | {
+      kind: 'classComment';
+      className: string;
+      dictName: string;
+      /** The comment the class stores now: empty for none, and for a class not there yet. */
+      oldSource: string;
+      newSource: string;
+      why?: string;
+    }
+  | {
+      kind: 'deleteClass';
+      className: string;
+      dictName: string;
+      /** Its definition, as for a class definition. */
+      oldSource: string;
+      why?: string;
+    }
+  | {
+      /** Into another dictionary, another class category, or both. */
+      kind: 'moveClass';
+      className: string;
+      /** The dictionary it is in now. */
+      dictName: string;
+      toDictName?: string;
+      toCategory?: string;
+      /** Its definition now, and as it reads once moved: only the definition's dictionary and
+       *  category differ. Shown, never applied as source: moving a class keeps the same class. */
+      oldSource: string;
+      newSource: string;
+      why?: string;
     };
+
+/** The changes to a class as a whole, rather than to one of its methods. */
+export type ClassChange = Extract<
+  ProposedChange,
+  { kind: 'classDefinition' | 'classComment' | 'deleteClass' | 'moveClass' }
+>;
+
+export function isClassChange(c: ProposedChange): c is ClassChange {
+  return (
+    c.kind === 'classDefinition' ||
+    c.kind === 'classComment' ||
+    c.kind === 'deleteClass' ||
+    c.kind === 'moveClass'
+  );
+}
 
 export interface Proposal {
   title: string;
   /** Why the changes are made, in a sentence or two. */
   reason?: string;
   changes: ProposedChange[];
+  /** For a proposal that creates classes: expressions using one of them, opened in a Workspace
+   *  once it is applied, as show_example_in_workspace takes them. */
+  example?: { className: string; code: string };
 }
 
 /** The most changes one proposal holds. */
@@ -65,28 +114,42 @@ export function selectorOfSource(source: string): string | undefined {
   return unary ? unary[1] : undefined;
 }
 
-/** `Class>>selector`, `Class class>>selector`, or `Class (class definition)`. */
+/** `Class>>selector`, `Class class>>selector`, `Class (class definition)`, `Class (class
+ *  comment)`, or `Class (class)` for the class as a whole. */
 export function changeName(c: ProposedChange): string {
   if (c.kind === 'classDefinition') return `${c.className} (class definition)`;
+  if (c.kind === 'classComment') return `${c.className} (class comment)`;
+  if (c.kind === 'deleteClass' || c.kind === 'moveClass') return `${c.className} (class)`;
   return `${c.className}${c.isMeta ? ' class' : ''}>>${c.selector}`;
 }
 
 export function changeNewSource(c: ProposedChange): string {
-  return c.kind === 'deleteMethod' ? '' : c.newSource;
+  return c.kind === 'deleteMethod' || c.kind === 'deleteClass' ? '' : c.newSource;
 }
 
 /** What the change does, in a word or two, for its badge. */
 export function changeAction(c: ProposedChange): string {
   if (c.kind === 'deleteMethod') return 'delete';
+  if (c.kind === 'deleteClass') return 'delete class';
+  if (c.kind === 'moveClass') return 'move class';
+  if (c.kind === 'classComment') return c.oldSource ? 'comment' : 'new comment';
   if (c.kind === 'classDefinition') return c.oldSource ? 'class definition' : 'new class';
   return c.oldSource ? 'changed' : 'new method';
 }
 
 /** The order changes are applied in: class definitions first, so a method that uses a new
- *  instance variable compiles; then methods; deletions last, so a method a change still
- *  calls is not gone before the change that stops calling it. */
+ *  instance variable compiles; then class comments and methods; deletions last, so a method a change still
+ *  calls is not gone before the change that stops calling it, and a class last of all, after
+ *  the changes that stop using it. */
 export function applyOrder(changes: readonly ProposedChange[]): number[] {
-  const rank = { classDefinition: 0, method: 1, deleteMethod: 2 };
+  const rank = {
+    classDefinition: 0,
+    classComment: 1,
+    method: 2,
+    deleteMethod: 3,
+    moveClass: 4,
+    deleteClass: 5,
+  };
   return changes
     .map((c, i) => ({ i, r: rank[c.kind] }))
     .sort((a, b) => a.r - b.r || a.i - b.i)
@@ -97,7 +160,7 @@ export function applyOrder(changes: readonly ProposedChange[]): number[] {
  *  there yet, or no longer. */
 export function changeOpens(c: ProposedChange): TableRow['opens'] {
   if (!c.oldSource) return undefined;
-  if (c.kind === 'classDefinition') {
+  if (isClassChange(c)) {
     return {
       kind: 'class',
       entry: { dictIndex: 0, dictName: c.dictName, className: c.className },
@@ -176,7 +239,8 @@ export function proposalCards(
       badge: { text: changeAction(c), dashed: c.kind !== 'method' },
       oldSource: c.oldSource,
       newSource: changeNewSource(c),
-      openDiff: true,
+      // A class goes, or moves, as it is: there is no source of it to edit first.
+      openDiff: c.kind !== 'deleteClass' && c.kind !== 'moveClass',
     };
   });
 }

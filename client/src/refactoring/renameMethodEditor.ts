@@ -10,7 +10,7 @@
  */
 import * as vscode from 'vscode';
 import * as crypto from 'crypto';
-import { renderMethodEditorHtml } from './renameMethodEditorHtml';
+import { renderMethodEditorHtml, type SuggestedRename } from './renameMethodEditorHtml';
 import { RenameMethodScope } from './queries/previewRenameMethod';
 import { readWebviewScript } from '../webviewAssets';
 
@@ -32,6 +32,7 @@ export interface RenameMethodEditorOptions {
   argNames: string[];
   /** The current dictionary's name; enables a "This dictionary" scope option. */
   dictName?: string;
+  suggested?: SuggestedRename;
 }
 
 /** Show the keyword-part editor; resolve with the edit, or undefined if cancelled. */
