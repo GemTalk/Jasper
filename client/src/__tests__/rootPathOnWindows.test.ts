@@ -1,11 +1,28 @@
-import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 import * as fs from 'fs';
+import * as http from 'http';
 import * as os from 'os';
 import * as path from 'path';
 import { execFileSync } from 'child_process';
+import type { AddressInfo } from 'net';
 
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 vi.mock('../sysadminChannel', () => ({ appendSysadmin: vi.fn(), showSysadmin: vi.fn() }));
+
+const clientServer = vi.hoisted(() => ({ port: 0 }));
+
+// Downloads go to a server in this process: GemTalk's real 27 MB client now and
+// then takes over two minutes to reach a CI runner.
+vi.mock('https', async () => {
+  const realHttp = await vi.importActual<typeof import('http')>('http');
+  return {
+    get: (url: string, onResponse: (res: http.IncomingMessage) => void) =>
+      realHttp.get(
+        url.replace(/^https:\/\/[^/]+/, `http://127.0.0.1:${clientServer.port}`),
+        onResponse,
+      ),
+  };
+});
 
 import type * as vscode from 'vscode';
 import { __setConfig, __resetConfig, CancellationTokenSource } from '../__mocks__/vscode';
@@ -22,9 +39,10 @@ import { wslExistsSync, wslReaddirSync, wslWriteFileSync } from '../wslFs';
 
 /**
  * The GemStone folder on a real Windows machine, through the real WSL: the
- * CI Windows legs provision a distro (setup-gemstone-in-windows), and nothing
- * here is mocked below `vscode`. The unit tests fake Windows on Linux, which
- * cannot show what Windows' own file system or wsl.exe do with these paths.
+ * CI Windows legs provision a distro (setup-gemstone-in-windows), and only
+ * `vscode` and GemTalk's download server are stand-ins. The unit tests fake
+ * Windows on Linux, which cannot show what Windows' own file system or wsl.exe
+ * do with these paths.
  *
  * VS Code's UNC allowlist is the one thing not reproduced: plain Node reaches
  * \\wsl$ freely. So a WSL folder for the login files is checked to be refused
@@ -32,10 +50,32 @@ import { wslExistsSync, wslReaddirSync, wslWriteFileSync } from '../wslFs';
  */
 const onWindowsWithWsl = process.platform === 'win32' && getWslInfo().available;
 
-const CLIENT_VERSION = '3.7.5';
-
 function token(): vscode.CancellationToken {
   return new CancellationTokenSource().token as unknown as vscode.CancellationToken;
+}
+
+/** Serve a small client zip for `version`, laid out like GemTalk's, at the path GemTalk's is at. */
+async function serveClient(version: string): Promise<void> {
+  const name = `GemStone64BitClient${version}-x86.Windows_NT`;
+  const source = fs.mkdtempSync(path.join(os.tmpdir(), 'jasper-client-'));
+  onTestFinished(() => fs.rmSync(source, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(source, name, 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(source, name, 'bin', `libgcits-${version}-64.dll`), 'a client DLL');
+  // Windows' own tar, the one Jasper unpacks with; -a makes a zip from the name.
+  execFileSync('tar', ['-a', '-cf', path.join(source, 'client.zip'), '-C', source, name]);
+  const zip = fs.readFileSync(path.join(source, 'client.zip'));
+
+  const server = http.createServer((req, res) => {
+    const found = req.url === `/pub/GemStone64/${version}/${name}.zip`;
+    res.writeHead(found ? 200 : 404, { 'content-length': found ? zip.length : 0 });
+    res.end(found ? zip : undefined);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  onTestFinished(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  clientServer.port = (server.address() as AddressInfo).port;
 }
 
 describe.runIf(onWindowsWithWsl)(
@@ -63,6 +103,8 @@ describe.runIf(onWindowsWithWsl)(
       wslExecSync(`rm -rf '${wslDir}'`);
     });
 
+    // Each test that asks for a client names its own version: Jasper makes a second
+    // request for a version wait on the first, so a stuck one would fail the rest.
     describe('the files a login needs', () => {
       it('refuses a folder inside WSL before downloading anything', async () => {
         __setConfig('gemstone', 'rootPath', `\\\\wsl$\\${distro}${wslDir.replace(/\//g, '\\')}`);
@@ -72,11 +114,7 @@ describe.runIf(onWindowsWithWsl)(
           'downloadFile',
         );
 
-        const attempt = manager.downloadAndExtractClient(
-          CLIENT_VERSION,
-          { report: vi.fn() },
-          token(),
-        );
+        const attempt = manager.downloadAndExtractClient('3.7.2', { report: vi.fn() }, token());
 
         await expect(attempt).rejects.toThrow(RootPathError);
         await expect(attempt).rejects.toThrow(/inside WSL/);
@@ -85,26 +123,29 @@ describe.runIf(onWindowsWithWsl)(
       });
 
       it('download into a Windows folder and are found there', async () => {
+        const version = '3.7.5';
+        await serveClient(version);
         const root = path.join(winDir, 'GemStone');
         __setConfig('gemstone', 'rootPath', root);
         const storage = new SysadminStorage();
 
         await new VersionManager(storage).downloadAndExtractClient(
-          CLIENT_VERSION,
+          version,
           { report: vi.fn() },
           token(),
         );
 
-        const dll = storage.getClientGciPath(CLIENT_VERSION);
+        const dll = storage.getClientGciPath(version);
         expect(dll).toBe(
           path.join(
             root,
-            `GemStone64BitClient${CLIENT_VERSION}-x86.Windows_NT`,
+            `GemStone64BitClient${version}-x86.Windows_NT`,
             'bin',
-            `libgcits-${CLIENT_VERSION}-64.dll`,
+            `libgcits-${version}-64.dll`,
           ),
         );
-        expect(fs.statSync(dll!).size).toBeGreaterThan(0);
+        expect(fs.readFileSync(dll!, 'utf-8')).toBe('a client DLL');
+        // The first tar run on a fresh Windows CI runner has taken 27 s; later ones, 20 ms.
       }, 120_000);
 
       it('read ~ as the Windows home', () => {
@@ -126,11 +167,7 @@ describe.runIf(onWindowsWithWsl)(
         );
 
         const started = Date.now();
-        const attempt = manager.downloadAndExtractClient(
-          CLIENT_VERSION,
-          { report: vi.fn() },
-          token(),
-        );
+        const attempt = manager.downloadAndExtractClient('3.7.6', { report: vi.fn() }, token());
 
         await expect(attempt).rejects.toThrow(RootPathError);
         await expect(attempt).rejects.toThrow(/gemstone\.rootPath/);
