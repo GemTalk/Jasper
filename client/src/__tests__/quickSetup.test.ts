@@ -549,6 +549,71 @@ describe('runQuickSetup', () => {
     );
   });
 
+  describe('the finished message connects in one click', () => {
+    function storageKeeping(initial: object[]): LoginStorage {
+      const logins = [...initial];
+      return {
+        getLogins: vi.fn(() => logins),
+        saveLogin: vi.fn(async (l: object) => {
+          logins.push(l);
+        }),
+        setGciLibraryPath: vi.fn(async () => {}),
+      } as unknown as LoginStorage;
+    }
+
+    beforeEach(() => {
+      mockShowQuickPick.mockResolvedValue({
+        label: '3.7.4',
+        version: makeVersion({ extracted: true }),
+      });
+    });
+
+    it('logs in with the new login when Connect is clicked', async () => {
+      vi.mocked(vscode.window.showInformationMessage).mockResolvedValue('Connect' as never);
+      const deps = makeDeps({ loginStorage: storageKeeping([]) });
+
+      await runQuickSetup(deps);
+
+      expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(
+        expect.stringContaining('Quick Setup complete'),
+        'Connect',
+      );
+      expect(vscode.commands.executeCommand).toHaveBeenCalledWith('gemstone.login', {
+        login: expect.objectContaining({ stone: 'gs64stone', gs_user: 'DataCurator' }),
+      });
+    });
+
+    it('logs in with the login already kept for that stone, not a copy', async () => {
+      vi.mocked(vscode.window.showInformationMessage).mockResolvedValue('Connect' as never);
+      const existing = {
+        label: 'Mine',
+        gem_host: 'localhost',
+        stone: 'gs64stone',
+        gs_user: 'DataCurator',
+        netldi: 'gs64ldi',
+      };
+      const deps = makeDeps({ loginStorage: storageKeeping([existing]) });
+
+      await runQuickSetup(deps);
+
+      expect(vscode.commands.executeCommand).toHaveBeenCalledWith('gemstone.login', {
+        login: existing,
+      });
+    });
+
+    it('does not log in when the message is dismissed', async () => {
+      vi.mocked(vscode.window.showInformationMessage).mockResolvedValue(undefined);
+      const deps = makeDeps({ loginStorage: storageKeeping([]) });
+
+      await runQuickSetup(deps);
+
+      expect(vscode.commands.executeCommand).not.toHaveBeenCalledWith(
+        'gemstone.login',
+        expect.anything(),
+      );
+    });
+  });
+
   // ── Windows client download ──────────────────────────────
 
   it('installs Windows client and sets GCI library on Windows', async () => {

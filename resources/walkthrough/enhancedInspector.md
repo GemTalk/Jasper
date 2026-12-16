@@ -3,8 +3,10 @@
 Jasper has three recommended server-side supports that aren't part of a stock GemStone
 image, so each is installed once per stone:
 
-- **Enhanced Inspector** — replaces the plain list of instance variables with
-  rich, object-specific views. Requires **GemStone 3.7.5 or later**.
+- **Enhanced Inspector** — a second inspector with rich, object-specific views.
+  Requires **GemStone 3.7.5 or later**. Installing it doesn't change what Inspect It
+  opens: run **GemStone: Switch to Enhanced Inspector**, or set
+  `gemstone.inspector.preferred` to `auto`, to use it.
 - **Refactoring engine** — server-side refactorings (starting with rename
   instance variable), previewed before they recompile. Loads on **any supported
   release (3.6.2+)**.

@@ -54,7 +54,7 @@ To install, manage, and run a GemStone server locally:
 7. Click **Create Login** on the database to generate a login configuration.
 8. Click **Login** to connect and start developing.
 
-Alternatively, run **Quick Setup** (offered in the Databases section when you have no database yet) to do all of the above in one step.
+Alternatively, run **Quick Setup** (offered in the Databases section when you have no database yet) to do all of the above in one step. Its finished message has a **Connect** button that logs you in with the login it made.
 
 ## Windows usage
 
@@ -630,6 +630,7 @@ The Smalltalk formatter has eleven knobs under `gemstoneSmalltalk.formatter.*` (
 | `gemstone.classSync.readOnlyMirror`    | true                   | Write exported `.gs` mirror files as read-only; turn off to speed up syncing on slow or network filesystems                                                                                        |
 | `gemstone.displayItMode`               | `overlay`              | How Display It shows its result: `overlay` (non-destructive annotation) or `insert` (into the document)                                                                                            |
 | `gemstone.autoCompletion.enabled`      | true                   | Offer autocomplete suggestions in GemStone editors; turn off to stop them, VS Code's word suggestions there, and the stone queries behind them                                                     |
+| `gemstone.workspace.helpText`          | true                   | Start each new workspace with the chords and two sample expressions; turn off to open it empty                                                                                                     |
 | `gemstone.maxEnvironment`              | 0                      | Method environments to display in browser                                                                                                                                                          |
 | `gemstone.inspector.preferred`         | `basic`                | Which Inspector **Inspect It** opens: `basic` (the tabbed Inspector everywhere, whatever the session has installed), or `auto` for the Enhanced Inspector where the session has its server support |
 | `gemstone.inspector.loadAllPageLimit`  | 50                     | Pages one **Load all** click reads in the Inspector before stopping (a page is 100 rows, 400 bytes on the Bytes tab), so the default reads 5,000 rows a click                                      |

@@ -14,4 +14,9 @@ for someone else.
 
 Cells run in the active session, like Display It. The notebook's kernel label,
 top right, names the session. Notebooks are ordinary `.ipynb` files, so you can
-save one and open it again later.
+save one and open it again later. VS Code opens them itself: you don't need the
+Jupyter extension.
+
+Each cell runs on its own, so a variable declared in one cell (`| x |`) is gone in
+the next. To keep a value between cells, store it in the session, for example
+`UserGlobals at: #x put: 42`, and read it back with `UserGlobals at: #x`.
