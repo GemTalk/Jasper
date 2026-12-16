@@ -19,6 +19,7 @@
     'show_call_graph_in_jasper',
     'propose_changes_in_jasper',
     'highlight_code_in_jasper',
+    'mark_frames_in_jasper',
     'inspect_in_jasper',
     'show_references_in_jasper',
     'show_path_to_root_in_jasper',
@@ -57,6 +58,7 @@
     show_call_graph_in_jasper: () => 'callGraph',
     propose_changes_in_jasper: () => 'changes',
     highlight_code_in_jasper: () => 'highlights',
+    mark_frames_in_jasper: () => 'frames',
     inspect_in_jasper: () => 'object',
     show_references_in_jasper: () => 'references',
     show_path_to_root_in_jasper: () => 'rootPath',
@@ -97,7 +99,7 @@
     '- Every list and chart remembers the prompt that made it. Its **Prompt** button shows it in full, with **Copy**, and **Edit in Assistant**, which puts it back in this box to change and send again. A Workspace the assistant opens starts with the prompt as a comment.',
     '- A regular-expression search opens in GemStone Search instead.',
     '- A blue card under the answer names each list and its size.',
-    '- On that card, **Show Answer As** shows the list another way: **List**, **By Class**, **By Hierarchy** (each class under its superclass), **Steps**, **Table**, **Bar Chart**, **Line Chart**, **Flame Graph**, **Timeline**, **Reference Graph**, **Path to Root**, **Highlights**, **Inspector**, or **Text in Chat** to write it out here. The pressed button is the way its tab shows it now; click it to bring that tab up. **More…** offers the ways that fit it less well. When Jasper does not have what one needs (steps from a list of classes alone), it asks the assistant to do its best.',
+    '- On that card, **Show Answer As** shows the list another way: **List**, **By Class**, **By Hierarchy** (each class under its superclass), **Steps**, **Table**, **Bar Chart**, **Line Chart**, **Flame Graph**, **Timeline**, **Reference Graph**, **Path to Root**, **Highlights**, **Debugger Frames**, **Inspector**, or **Text in Chat** to write it out here. The pressed button is the way its tab shows it now; click it to bring that tab up. **More…** offers the ways that fit it less well. When Jasper does not have what one needs (steps from a list of classes alone), it asks the assistant to do its best.',
     '- Lists, charts, the Explorer and example Workspaces change when the answer is finished, all at once. A regular-expression search shows straight away.',
     '- A class you ask to see opens in the GemStone Explorer with its definition.',
     '- New classes the assistant proposes appear once you apply them: one opens in the GemStone Explorer, with its methods listed in Assistant Results; several are listed in Assistant Results, each with its methods under it. Then the example the assistant wrote opens in a Workspace, with a note at its top if Jasper found something wrong with it. An Apply that creates no class shows the class it moved in the Explorer, in its new dictionary and under its new class category, or else selects the first method it added or changed.',
@@ -113,6 +115,9 @@
     '- Ask where in a method something happens ("show me the code in testAddAll that adds to the collection") and the method opens with that code outlined, its note at the end of the line and on hover. Its tab is marked ' +
       JasperSymbols.assistantHighlightedTab +
       ", and a line above the method says what the highlights show. **Next**, **Previous** and **Clear** there, or the buttons in the editor's title bar, step through them and clear them; editing the method clears them too. Something wrong that the assistant has no fix for also gets a squiggle and a row in the **Problems** panel.",
+    '- When your code stops in the Debugger, ask why ("why did this stop?", "where did the nil come from?"). The assistant reads the stack and marks the frames that explain it, each with a ' +
+      JasperSymbols.assistantMarkedFrame +
+      ' and a note under it. **Next**, above the stack, walks them. The marks are its opinion and can be wrong: **Clear** takes them all away, and right-click a frame for **Dismiss Assistant Mark**. They also go when you step or resume; until then, **Debugger Frames** on the card marks them again.',
     '- Ask to rename a method, an instance variable, a class variable or a class, to change a method\'s arguments, to push or move methods, to add, remove or move an instance variable, to extract a superclass, or to split a class ("rename OrderLine>>total to sum", "add a currency: argument to Order>>total", "push OrderLine>>tax up", "split the address fields out of Person into Address") and Jasper opens its own refactoring, as the Explorer does, with the assistant\'s choices filled in. A rename or a signature change opens with the assistant\'s choice and the scope it chose, and why; change either, then preview. You see every change before you apply it; the assistant never applies a refactoring itself. Refactoring needs Jasper\'s server support installed in the stone.',
     '- Ask to undo what was just done ("undo that") and Jasper undoes the newest change in your session as its own Undo does: a refactoring shows what it reverses for you to apply, anything else asks you first.',
     '- Ask about one object ("what is in UserGlobals at: #Config?", "show me the first order") and it opens in the Inspector you chose in Jasper\'s settings, where you can click into its slots and elements. **Text in Chat** and **Table** on its card list what it holds.',
@@ -516,12 +521,14 @@
       // so does a tool that stored nothing to show again.
       const found =
         (!named || /\d+ (versions?|parameters?)/.test(text)) &&
-        !/nothing was (shown|highlighted)/i.test(text);
+        !/nothing was (shown|highlighted|marked)/i.test(text);
       if (menu && title && found) {
         // "Will show 40 classes… when your answer is finished" stops being true once it is, so the
         // card names the list and its size instead.
         const count =
-          /(\d+) (classes|methods|steps|rows|samples|places|versions?|parameters?)/.exec(text);
+          /(\d+) (classes|methods|steps|rows|samples|places|frames?|versions?|parameters?)/.exec(
+            text,
+          );
         banner.classList.add('answer-card');
         banner.innerHTML =
           '<span>' +

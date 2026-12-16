@@ -9,9 +9,17 @@ import {
   type SymbolEntry,
 } from './symbolGuide';
 
-/** `var(--vscode-…)` for a VS Code theme colour id such as `charts.blue`. */
+/**
+ * `var(--vscode-…)` for a VS Code theme colour id such as `charts.blue`.
+ *
+ * A panel gets its colours with only the first dot of the id made a dash, so a longer id such as
+ * `jasper.assistantHighlight.border` keeps its other dots, escaped here. The fully dashed name VS
+ * Code uses for its own window is the fallback, should panels ever get that one.
+ */
 export function themeColorVar(id: string): string {
-  return `var(--vscode-${id.replace(/\./g, '-')})`;
+  const dashed = `--vscode-${id.replace(/\./g, '-')}`;
+  const inPanel = `--vscode-${id.replace('.', '-').replace(/\./g, '\\.')}`;
+  return inPanel === dashed ? `var(${dashed})` : `var(${inPanel}, var(${dashed}))`;
 }
 
 /**
@@ -114,7 +122,7 @@ export const SAMPLE_CSS = `
   .outlined { outline: 1px solid var(--vscode-focusBorder); padding: 0 4px; }
   .square::before { content: ''; display: inline-block; width: 8px; height: 8px; background: var(--vscode-charts-blue); }
   .step { background: ${STEP_LINES_BACKGROUND}; padding: 0 4px; }
-  .assistant-highlight { background: var(--vscode-jasper-assistantHighlight-background); border: 1px solid var(--vscode-jasper-assistantHighlight-border); border-left-width: 3px; border-radius: 2px; padding: 0 4px; }
+  .assistant-highlight { background: ${themeColorVar('jasper.assistantHighlight.background')}; border: 1px solid ${themeColorVar('jasper.assistantHighlight.border')}; border-left-width: 3px; border-radius: 2px; padding: 0 4px; }
   .busy-field { display: inline-block; width: 9em; height: 1.4em; border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); background: ${SEARCH_BUSY_BACKGROUND}; }
 `;
 

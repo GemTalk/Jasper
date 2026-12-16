@@ -60,6 +60,8 @@ import {
   referrers,
   rootPathReply,
 } from './assistant/queries/referrers';
+import { LISTED_VALUE_CHARS, type FrameMark } from './debugger/frameMarks';
+import { DEFAULT_MAX_FIELD_CHARS } from './queries/dumpPayload';
 import { fetchObjectHeaderAsync } from './basicInspector/queries/basicInspectorQueries';
 import type { FoundReferences, FoundRootPath } from './assistant/answerFormats';
 import { PROPOSAL_LIMIT, Proposal } from './assistant/proposedChanges';
@@ -147,6 +149,15 @@ export interface McpUiHooks {
     method: MethodSearchResult,
     source: string,
     highlights: LocatedHighlight[],
+    sessionId: number,
+  ): Promise<string>;
+  /** The stack a Debugger on session `sessionId` is stopped at, or one of its frames. */
+  readDebuggerStack(sessionId: number, stack?: string, frame?: number): Promise<string>;
+  /** Frames of that stack marked in the Debugger, each with its note. */
+  markDebuggerFrames(
+    title: string,
+    stack: string,
+    marks: FrameMark[],
     sessionId: number,
   ): Promise<string>;
   /** What points at one object, as a graph in a tab of its own. */
@@ -1670,6 +1681,61 @@ export function registerMcpTools(
           return (
             (await ui.showCodeHighlights(args.title, method, source, found, session.id)) + notFound
           );
+        })(),
+    );
+
+    server.tool(
+      'read_debugger_stack',
+      "Read the stack of the process stopped in Jasper's Debugger: the error it stopped with, and " +
+        'each frame with its number, method, receiver, arguments and temporaries, each value cut ' +
+        `to ${LISTED_VALUE_CHARS} characters. Use it ` +
+        'when the user asks why their code stopped or failed, or anything about the Debugger, its ' +
+        'stack or a frame. With `frame`, read that one frame: its instance variables too, up to ' +
+        `${DEFAULT_MAX_FIELD_CHARS} characters of each value, and its source with the line it is ` +
+        'stopped on marked. A value ending in ... was cut. Read the frames ' +
+        'you need before saying what went wrong. The answer starts with the id of the stack, ' +
+        'which mark_frames_in_jasper needs; it changes each time the user steps or resumes.',
+      {
+        frame: z.number().int().min(1).optional().describe('One frame to read, by its number'),
+        stack: z
+          .string()
+          .optional()
+          .describe('The stack id to read from; the Debugger used last when left out'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          return await ui.readDebuggerStack(session.id, args.stack, args.frame);
+        })(),
+    );
+
+    server.tool(
+      'mark_frames_in_jasper',
+      "Mark the frames that matter in the stack of Jasper's Debugger, each with a note under it. " +
+        'Use it after read_debugger_stack whenever your answer is about particular frames: where ' +
+        'the error shows up, where the bad value came from, which frame is worth looking at. ' +
+        'Mark only the few frames that explain it, not every frame. The marks replace any you ' +
+        'made before; the user can clear them. Afterwards answer in a sentence or two; do not ' +
+        'repeat the notes.',
+      {
+        title: z.string().min(1).describe('What the marks show, e.g. "Why the total is nil"'),
+        stack: z.string().min(1).describe('The stack id read_debugger_stack gave'),
+        frames: z
+          .array(
+            z.object({
+              frame: z.number().int().min(1).describe("The frame's number in that stack"),
+              note: z.string().min(1).describe('Why this frame matters, under 80 characters'),
+            }),
+          )
+          .min(1)
+          .max(20),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          return await ui.markDebuggerFrames(args.title, args.stack, args.frames, session.id);
         })(),
     );
 

@@ -77,6 +77,7 @@ const GUI_TOOLS = [
   'mcp__jasper__profile_in_jasper',
   'mcp__jasper__show_call_graph_in_jasper',
   'mcp__jasper__highlight_code_in_jasper',
+  'mcp__jasper__mark_frames_in_jasper',
   'mcp__jasper__inspect_in_jasper',
   'mcp__jasper__show_references_in_jasper',
   'mcp__jasper__show_path_to_root_in_jasper',
@@ -102,6 +103,7 @@ When the user asks about stone or gem configuration settings, open them with sho
 When the user asks how something works or where something happens, trace the real sends and show them with show_trail_in_search, titled for example "How an order is priced", one note per step.
 When the user asks about call chains (what calls a method, what it ends up calling, how one method reaches another), follow the real sends and show them with show_call_graph_in_jasper rather than drawing arrows in chat.
 When the user asks to see, find or point out things inside one method (its strings, comments or sends, where something happens in it, which code in it does something), or you find a problem in a method with no fix to propose, show them in the method with highlight_code_in_jasper, quoting the code exactly, rather than listing them in chat.
+When the user asks why their code stopped or failed, or about the Debugger or its stack, read it with read_debugger_stack, reading the source of the frames that matter with frame, and mark the few frames that explain it with mark_frames_in_jasper. Say what you are sure of from the stack and what is a guess.
 When the user asks about one object (what is in it, what its slots hold, what a global or variable refers to), open it with inspect_in_jasper rather than listing its slots in chat.
 When the user asks what refers to or holds on to an object, show it with show_references_in_jasper rather than writing your own scan.
 When the user asks why an object is alive, what keeps it from being garbage collected, or how it is reached, show it with show_path_to_root_in_jasper.
@@ -355,10 +357,10 @@ export class AssistantPanel {
         return;
       case 'revealResults': {
         // A chart, and proposed changes, open in an editor tab of their own; a tab the user
-        // closed is drawn again. Highlights are shown again in their method's editor, and an
-        // object in a new Inspector.
+        // closed is drawn again. Highlights are shown again in their method's editor, marked
+        // frames in their Debugger, and an object in a new Inspector.
         const tab = msg.format;
-        if ((tab === 'highlights' || tab === 'inspector') && msg.title) {
+        if ((tab === 'highlights' || tab === 'frames' || tab === 'inspector') && msg.title) {
           return await this.showAnswerAs(msg.title, tab);
         }
         if (msg.title && tab && (CHART_FORMATS.includes(tab) || tab === 'changes')) {

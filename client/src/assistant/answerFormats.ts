@@ -6,6 +6,7 @@ import { ClassChain, hierarchyTree } from './queries/hierarchy';
 import { Profile, ProfileNode, profileNodeName } from './queries/profileFromCode';
 import { CallGraph, callTree } from './queries/callGraph';
 import { LocatedHighlight, linesLabel } from './highlightPlaces';
+import type { MarkedFrame } from '../debugger/frameMarks';
 import { aClass, type InspectedObject } from './queries/objectFromCode';
 import {
   holdsPhrase,
@@ -50,6 +51,15 @@ export type AnswerData =
       /** The source the highlights were found in, for Text in Chat. */
       source: string;
       highlights: readonly LocatedHighlight[];
+    }
+  | {
+      kind: 'frames';
+      title: string;
+      /** The stop the frames are of (frameMarks.ts): Show Answer As marks them again only while
+       *  the Debugger is still there. */
+      sessionId: number;
+      stopId: string;
+      frames: readonly MarkedFrame[];
     }
   // The session the object was read from and is held in, which Show Answer As opens it in again.
   | ({ kind: 'object'; title: string; sessionId: number } & InspectedObject)
@@ -139,6 +149,7 @@ export type AnswerFormat =
   | 'rootPath'
   | 'changes'
   | 'highlights'
+  | 'frames'
   | 'inspector'
   | 'historyPanel'
   | 'configPanel'
@@ -159,6 +170,7 @@ export const FORMAT_LABELS: Record<AnswerFormat, string> = {
   rootPath: 'Path to Root',
   changes: 'Proposed Changes',
   highlights: 'Highlights',
+  frames: 'Debugger Frames',
   inspector: 'Inspector',
   historyPanel: 'Method History',
   configPanel: 'Configuration',
@@ -182,6 +194,8 @@ export const FORMAT_USES: Record<AnswerFormat, string> = {
   rootPath: 'Why an object is alive: the chain of objects from a root that holds it.',
   changes: 'Proposed code changes as diffs, to review and apply.',
   highlights: 'Code in a method marked where it matters, with a note on each.',
+  frames:
+    "Frames marked in the Debugger's stack, with a note on each, while it is still stopped there.",
   inspector: "One object in Jasper's Inspector: click into its slots and elements.",
   historyPanel: "A method's earlier versions, to compare or put one back.",
   configPanel: "The stone's and gem's configuration parameters and their values.",
@@ -234,6 +248,7 @@ export type AnswerKind =
   | 'rootPath'
   | 'changes'
   | 'highlights'
+  | 'frames'
   | 'object'
   | 'methodHistory'
   | 'configuration';
@@ -268,6 +283,7 @@ export const SUGGESTED_FORMATS: Record<AnswerKind, AnswerFormat[]> = {
   rootPath: ['rootPath', 'table', 'text'],
   changes: ['changes', 'table', 'text'],
   highlights: ['highlights', 'text', 'table'],
+  frames: ['frames', 'text', 'table'],
   object: ['inspector', 'text', 'table'],
   methodHistory: ['historyPanel', 'text', 'table'],
   configuration: ['configPanel', 'table', 'text'],
@@ -305,6 +321,8 @@ export function needsAssistant(data: AnswerData, format: AnswerFormat): boolean 
     const panel = data.kind === 'table' ? data.panel?.kind : undefined;
     return panel !== (format === 'historyPanel' ? 'methodHistory' : 'configuration');
   }
+  // Frames name code that may be in no dictionary, so they open nothing a list could show.
+  if (data.kind === 'frames') return !['frames', 'table', 'text'].includes(format);
   if (format === 'barChart') return answerBars(data) === undefined;
   if (format === 'lineChart') return answerLine(data) === undefined;
   if (format === 'timeline') return answerTimeline(data) === undefined;
@@ -314,6 +332,7 @@ export function needsAssistant(data: AnswerData, format: AnswerFormat): boolean 
   if (format === 'rootPath') return data.kind !== 'rootPath';
   if (format === 'changes') return data.kind !== 'changes';
   if (format === 'highlights') return data.kind !== 'highlights';
+  if (format === 'frames') return true;
   if (format === 'inspector') return data.kind !== 'object';
   const wantsMethods = format === 'trail' || format === 'byClass';
   if (data.kind === 'table') {
@@ -353,6 +372,9 @@ const HOW_TO_SHOW: Partial<Record<AnswerFormat, string>> = {
   highlights:
     'as highlights with highlight_code_in_jasper: the code in one of these methods that answers ' +
     'the question it came from, each piece with a note',
+  frames:
+    'as marked frames with mark_frames_in_jasper: read the stack of the open Debugger with ' +
+    'read_debugger_stack, and mark the frames that help answer the question it came from',
   referenceGraph:
     'as a reference graph with show_references_in_jasper: what points at the one object these ' +
     'are about that the question it came from asks about',
@@ -368,9 +390,11 @@ const HOW_TO_SHOW: Partial<Record<AnswerFormat, string>> = {
 export function showAsContext(data: AnswerData, format: AnswerFormat): string {
   const classes = answerClasses(data).map((c) => c.className);
   const names =
-    classes.length === 0 && data.kind === 'table'
-      ? data.rows.map((r) => r.cells[0] ?? '')
-      : classes;
+    data.kind === 'frames'
+      ? data.frames.map((f) => f.label)
+      : classes.length === 0 && data.kind === 'table'
+        ? data.rows.map((r) => r.cells[0] ?? '')
+        : classes;
   const listed =
     names.slice(0, 100).join(', ') + (names.length > 100 ? `, and ${names.length - 100} more` : '');
   return (
@@ -431,7 +455,12 @@ export function answerMethods(data: AnswerData): {
     return { methods: data.methods.map((g) => g.method), notes };
   }
   if (data.kind === 'highlights') return { methods: [data.method] };
-  if (data.kind === 'object' || data.kind === 'references' || data.kind === 'rootPath') {
+  if (
+    data.kind === 'object' ||
+    data.kind === 'references' ||
+    data.kind === 'rootPath' ||
+    data.kind === 'frames'
+  ) {
     return { methods: [] };
   }
   if (data.kind === 'trail') {
@@ -561,6 +590,12 @@ export function answerTable(data: AnswerData): { columns: string[]; rows: TableR
         cells: [h.lines.map(linesLabel).join(', '), h.code, h.note ?? '', h.problem ? 'Yes' : ''],
         opens: { kind: 'method', method: data.method },
       })),
+    };
+  }
+  if (data.kind === 'frames') {
+    return {
+      columns: ['Frame', 'Method', 'Stopped at', 'Note'],
+      rows: data.frames.map((f) => ({ cells: [String(f.frame), f.label, f.position, f.note] })),
     };
   }
   if (data.kind === 'trail') {
@@ -1272,6 +1307,9 @@ export function answerText(data: AnswerData): string {
       }
       lines.push('');
     }
+  } else if (data.kind === 'frames') {
+    lines.push("From the top of the Debugger's stack down:", '');
+    for (const f of data.frames) lines.push(`- **Frame ${f.frame}**, ${f.label}: ${f.note}`);
   } else if (data.kind === 'trail') {
     data.steps.forEach((s, i) => {
       const indent = '   '.repeat(s.depth ?? 0);

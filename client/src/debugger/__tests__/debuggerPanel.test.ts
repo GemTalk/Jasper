@@ -215,7 +215,7 @@ import { OOP_NIL } from '../../gciConstants';
 import { fakeActiveSession } from '../../__tests__/fakeActiveSession';
 import { resumeOnWorker } from '../conditionalBreakpoints';
 import { buildMethodUri, parseUri } from '../../gemstoneFileSystemProvider';
-import { NbCancelledError, stoppedRunHolds } from '../../nbRunner';
+import { NbCancelledError, NbSessionBusyError, stoppedRunHolds } from '../../nbRunner';
 import { autoCommitAfterWrite } from '../../autoCommit/autoCommitRunner';
 import {
   _resetAutoCommitStateForTests,
@@ -1656,6 +1656,106 @@ describe('DebuggerPanel', () => {
       sendReady(panel);
 
       expect(initPayload(panel).stack).toEqual([]);
+    });
+  });
+
+  describe('frames the Jasper Assistant marks', () => {
+    const MARKS = {
+      title: 'Why the total is nil',
+      marks: [
+        { frame: 1, note: 'the error appears here' },
+        { frame: 2, note: 'total was never set' },
+      ],
+    };
+    const currentStop = (dbg: DebuggerPanel) => (dbg as unknown as { stopId: string }).stopId;
+    function openMarked() {
+      const dbg = DebuggerPanel.create(session, GS_PROCESS, ERROR_MSG);
+      const panel = lastPanel();
+      sendReady(panel);
+      DebuggerPanel.showMarks(1, currentStop(dbg), MARKS);
+      return { dbg, panel };
+    }
+
+    it('are drawn in the Debugger, brought into view without taking the keyboard', () => {
+      const { panel } = openMarked();
+
+      expect(lastPosted(panel, 'marks')).toMatchObject({ marks: MARKS, reveal: true });
+      expect(panel.reveal).toHaveBeenCalledWith(undefined, true);
+    });
+
+    it('are drawn in the colours of the Assistant, under the names VS Code gives a panel', () => {
+      const { panel } = openMarked();
+
+      const html = panel.webview.html;
+      expect(html).toMatch(/\.frame\.marked \{[^}]*--vscode-jasper-assistantHighlight\\\.border/);
+      expect(html).toMatch(/\.mark-note \{[^}]*--vscode-jasper-assistantHighlight\\\.background/);
+    });
+
+    it('all go when the user clears them', () => {
+      const { panel } = openMarked();
+
+      sendMessage(panel, { command: 'clearMarks' });
+
+      expect(lastPosted(panel, 'marks')!.marks).toBeUndefined();
+    });
+
+    it('go one at a time when the user dismisses one, and the last takes the bar with it', () => {
+      const { panel } = openMarked();
+
+      sendMessage(panel, { command: 'dismissMark', level: 1 });
+      const afterOne = lastPosted(panel, 'marks');
+      sendMessage(panel, { command: 'dismissMark', level: 2 });
+
+      expect(afterOne!.marks).toEqual({ title: MARKS.title, marks: [MARKS.marks[1]] });
+      expect(lastPosted(panel, 'marks')!.marks).toBeUndefined();
+    });
+
+    it('can be shown again after the user clears them', () => {
+      const { dbg, panel } = openMarked();
+      sendMessage(panel, { command: 'clearMarks' });
+
+      DebuggerPanel.showMarks(1, currentStop(dbg), MARKS);
+
+      expect(lastPosted(panel, 'marks')!.marks).toEqual(MARKS);
+    });
+
+    it('stay when the page loads again at the same stop', () => {
+      const { panel } = openMarked();
+
+      sendReady(panel);
+
+      expect(lastPosted(panel, 'init')!.marks).toEqual(MARKS);
+    });
+
+    it('go when the user steps, and cannot be drawn on the stack that follows', async () => {
+      const { dbg, panel } = openMarked();
+      const readAt = currentStop(dbg);
+
+      sendMessage(panel, { command: 'stepOver', level: 1 });
+      await vi.waitFor(() => expect(posted(panel, 'init')).toHaveLength(2));
+
+      expect(lastPosted(panel, 'init')!.marks).toBeUndefined();
+      expect(() => DebuggerPanel.showMarks(1, readAt, MARKS)).toThrow('moved on');
+    });
+
+    it('are refused once the Debugger has closed', () => {
+      const { dbg, panel } = openMarked();
+
+      closePanel(panel);
+
+      expect(() => DebuggerPanel.showMarks(1, currentStop(dbg), MARKS)).toThrow('No Debugger');
+    });
+
+    it('name only frames that are in the stack', () => {
+      const { dbg } = openMarked();
+
+      const { found, missing } = DebuggerPanel.resolveMarks(1, currentStop(dbg), [
+        { frame: 1, note: 'here' },
+        { frame: 99, note: 'nowhere' },
+      ]);
+
+      expect(found.map((f) => f.frame)).toEqual([1]);
+      expect(missing).toEqual([99]);
     });
   });
 
@@ -4419,7 +4519,7 @@ describe('DebuggerPanel', () => {
       expect(lastPosted(panel, 'init').errorMessage).toMatch(/native code/i);
     });
 
-    it('guides the user (no dispose, no refresh) when a step hits an unhandled halt (error 6011)', async () => {
+    it("keeps the same stack, with each frame's own variables, and says to terminate when a step hits an unhandled halt (error 6011)", async () => {
       // Stepping OVER an unhandled halt drives the signal to _uncontinuableError
       // (rtErrUncontinuable = 6011). The process is dead-ended: don't refresh into
       // that machinery wall — keep the pre-step stack and steer to Terminate.
@@ -4429,14 +4529,33 @@ describe('DebuggerPanel', () => {
         errorMessage: 'a UncontinuableError occurred (error 6011), reason:rtErrUncontinuable',
       });
       const panel = openPanel();
-      vi.mocked(debug.getStackDepth).mockClear(); // refresh() re-walks the stack via fetchStack
+      const shown = lastPosted(panel, 'init').stack;
+      const info = vi.mocked(debug.getFrameInfo).getMockImplementation()!;
+      vi.mocked(debug.getStackDepth).mockImplementationOnce(() => 7);
+      vi.mocked(debug.getFrameInfo).mockImplementationOnce((s, p, level) => info(s, p, level - 2));
       sendMessage(panel, { command: 'stepOver', level: 1 });
       await tick();
 
       expect(panel.dispose).not.toHaveBeenCalled();
       expect(lastPosted(panel, 'init').errorMessage).toMatch(/uncontinuable/i);
       expect(lastPosted(panel, 'init').errorMessage).toMatch(/Terminate/i);
-      expect(debug.getStackDepth).not.toHaveBeenCalled(); // did NOT refresh into the new stack
+      expect(lastPosted(panel, 'init').stack).toEqual(shown);
+      vi.mocked(debug.fetchFrameVariables).mockClear();
+      sendMessage(panel, { command: 'selectFrame', level: 1 });
+      expect(vi.mocked(debug.fetchFrameVariables).mock.calls[0][2]).toBe(3);
+    });
+
+    it('leaves the stack alone and says why when the session is too busy to step', async () => {
+      const panel = openPanel();
+      const inits = posted(panel, 'init').length;
+      vi.mocked(debug.stepOverNb).mockRejectedValueOnce(new NbSessionBusyError('Still running.'));
+
+      sendMessage(panel, { command: 'stepOver', level: 1 });
+      await tick();
+
+      expect(posted(panel, 'init')).toHaveLength(inits);
+      expect(lastPosted(panel, 'flash').text).toBe('Step did not start. Still running.');
+      expect(lastPosted(panel, 'busy').on).toBe(false);
     });
 
     it('once uncontinuable (6011), refuses a later Resume and Step with NO further GCI call (no growing message)', async () => {

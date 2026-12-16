@@ -91,7 +91,11 @@ describe('a reopened assistant panel', () => {
 });
 
 describe('the banner under a result shown in Jasper', () => {
-  function showResult(tool: string, input: Record<string, unknown> = {}): HTMLButtonElement | null {
+  function showResult(
+    tool: string,
+    input: Record<string, unknown> = {},
+    reply = 'Showing 3.',
+  ): HTMLButtonElement | null {
     post({
       command: 'event',
       event: {
@@ -105,7 +109,7 @@ describe('the banner under a result shown in Jasper', () => {
       command: 'event',
       event: {
         type: 'user',
-        message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'Showing 3.' }] },
+        message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: reply }] },
       },
     });
     return document.querySelector<HTMLButtonElement>('.gui-result button');
@@ -164,6 +168,24 @@ describe('the banner under a result shown in Jasper', () => {
 
     const pressed = document.querySelector('.show-as button[aria-pressed="true"]');
     expect(pressed!.textContent).toBe('Timeline');
+  });
+
+  it('offers Show Answer As for marked frames, saying how many', () => {
+    mount();
+    post({
+      command: 'answerFormats',
+      menu: { frames: { suggested: [{ id: 'frames', label: 'Debugger Frames' }], more: [] } },
+    });
+
+    showResult(
+      'mark_frames_in_jasper',
+      { title: 'Why nil' },
+      "Will mark 2 frames in the Debugger's stack, when your answer is finished.",
+    );
+
+    const card = document.querySelector('.answer-card')!;
+    expect(card.querySelector('[aria-pressed="true"]')!.textContent).toBe('Debugger Frames');
+    expect(card.querySelector('.count')!.textContent).toBe('2 frames');
   });
 
   it('offers Show Answer As for highlighted code, with Highlights pressed', () => {

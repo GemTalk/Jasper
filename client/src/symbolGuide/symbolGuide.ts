@@ -535,6 +535,13 @@ export const SYMBOLS = {
     meaning: 'The frame level; 1 is the top.',
     sample: { text: '2', className: 'dim' },
   },
+  assistantMarkedFrame: {
+    where: 'a frame, and above the stack',
+    glyph: '✦',
+    color: 'jasper.assistantHighlight.border',
+    meaning:
+      "A frame the Jasper Assistant pointed out, with its note. It is the Assistant's opinion, and can be wrong: Clear, above the stack, takes every mark away; right-click a frame to dismiss one.",
+  },
   unnamedTemporary: {
     where: 'a variable',
     meaning: 'A temporary with no name.',
@@ -991,6 +998,7 @@ export const SYMBOL_AREAS: readonly SymbolArea[] = [
     'unreadableFrame',
     'framePosition',
     'frameLevel',
+    'assistantMarkedFrame',
     'unnamedTemporary',
     'receiverVariable',
     'variableOop',

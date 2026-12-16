@@ -100,6 +100,8 @@ interface Refs {
   evalClear?: HTMLElement;
   evalbar?: HTMLElement;
   frameEvalItem?: HTMLElement;
+  dismissMarkItem?: HTMLElement;
+  marksBar?: HTMLElement;
   main?: HTMLElement;
   splitter?: HTMLElement;
   varMenu?: HTMLElement;
@@ -148,9 +150,9 @@ function setup(
     <div id="flash" style="display:none;"></div>
     <div id="error"></div>
     <div id="dnuBar"></div>
-    <div class="main"><ul id="stack"></ul><div id="variables"></div></div>
+    <div class="main"><div id="marksBar" style="display:none;"></div><ul id="stack"></ul><div id="variables"></div></div>
     ${evaluatePaneHtml()}
-    <div id="ctxmenu"><div id="copyFrameItem">Copy Frame</div><div id="browseFrameItem" style="display:none;">Browse</div><div id="homeFrameItem" style="display:none;">Go to home method</div><div id="frameImplItem" style="display:none;">Implement in receiver</div><div id="frameEvalItem">Evaluate in this frame</div></div>
+    <div id="ctxmenu"><div id="copyFrameItem">Copy Frame</div><div id="browseFrameItem" style="display:none;">Browse</div><div id="homeFrameItem" style="display:none;">Go to home method</div><div id="frameImplItem" style="display:none;">Implement in receiver</div><div id="frameEvalItem">Evaluate in this frame</div><div id="dismissMarkItem" style="display:none;">Dismiss Assistant Mark</div></div>
     <div id="varctxmenu"><div id="varInspectItem">Inspect</div></div>
     <div id="busyOverlay" class="busy-overlay" style="display:none;"><div class="busy-box"><div class="busy-spinner"></div><button id="busyCancel" style="display:none;">Cancel</button></div></div>`;
   document.body.classList.remove('busy');
@@ -182,6 +184,8 @@ function setup(
     evalClear: document.getElementById('evalClear')!,
     evalbar: document.getElementById('evalbar')!,
     frameEvalItem: document.getElementById('frameEvalItem')!,
+    dismissMarkItem: document.getElementById('dismissMarkItem')!,
+    marksBar: document.getElementById('marksBar')!,
     varMenu: document.getElementById('varctxmenu')!,
     varInspectItem: document.getElementById('varInspectItem')!,
     busyOverlay: document.getElementById('busyOverlay')!,
@@ -323,6 +327,13 @@ describe('DebuggerView.init — right-click copy popup', () => {
     api().showMenu(refs.menu, 0, 0);
     window.dispatchEvent(new Event('scroll'));
     expect(refs.menu.classList.contains('show')).toBe(false);
+  });
+
+  it('scrolling the menu itself, when it is too tall to show whole, keeps it open', () => {
+    const { refs } = setup();
+    api().showMenu(refs.menu, 0, 0);
+    refs.menu.dispatchEvent(new Event('scroll'));
+    expect(refs.menu.classList.contains('show')).toBe(true);
   });
 
   it('a right-click outside any frame does not open the menu', () => {
@@ -1861,5 +1872,161 @@ describe('DebuggerView init — DNU button wiring', () => {
     );
     const btn = refs.dnuBar!.querySelector('button.dnu-btn') as HTMLButtonElement;
     expect(btn.textContent).toContain('Create #foo:'); // DNU wins; Implement not rendered
+  });
+});
+
+describe('frames the Jasper Assistant marked', () => {
+  const MARKS = {
+    title: 'Why the total is nil',
+    marks: [
+      { frame: 1, note: 'the error appears here' },
+      { frame: 3, note: '<b>total</b> was never set' },
+    ],
+  };
+  const send = (data: unknown) => window.dispatchEvent(new MessageEvent('message', { data }));
+  function marked() {
+    const opened = setup();
+    send({ command: 'marks', marks: MARKS, reveal: true });
+    return opened;
+  }
+  const button = (refs: Refs, text: string) =>
+    [...refs.marksBar!.querySelectorAll('button')].find((b) => b.textContent === text)!;
+  const notes = (refs: Refs) =>
+    [...refs.list.querySelectorAll('.mark-note')].map((n) => n.textContent);
+
+  it('carry their notes as the opinion of the Assistant, with the other frames left plain', () => {
+    const { refs } = marked();
+
+    expect(frame(refs, 1).querySelector('.mark-note')!.textContent).toContain(
+      'Assistant: the error appears here',
+    );
+    expect(frame(refs, 2).classList.contains('marked')).toBe(false);
+    expect(refs.list.querySelectorAll('.frame')).toHaveLength(3);
+  });
+
+  it('show a note as text, never as markup', () => {
+    const { refs } = marked();
+
+    expect(frame(refs, 3).querySelector('b')).toBeNull();
+  });
+
+  it('are named above the stack, with how many there are', () => {
+    const { refs } = marked();
+
+    expect(refs.marksBar!.style.display).toBe('');
+    expect(refs.marksBar!.textContent).toContain('Why the total is nil (2 frames)');
+  });
+
+  it('leave the selected frame as it was', () => {
+    const { ctrl } = marked();
+
+    expect(ctrl.selectedLevel()).toBe(1);
+  });
+
+  it('are walked with Next, round from the last to the first', () => {
+    const { refs, ctrl } = marked();
+
+    button(refs, 'Next').click();
+    const second = ctrl.selectedLevel();
+    button(refs, 'Next').click();
+
+    expect(second).toBe(3);
+    expect(ctrl.selectedLevel()).toBe(1);
+  });
+
+  it('can all be cleared', () => {
+    const { refs, vscode } = marked();
+
+    button(refs, 'Clear').click();
+    send({ command: 'marks' });
+
+    expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'clearMarks' });
+    expect(notes(refs)).toEqual([]);
+    expect(refs.list.querySelector('.marked')).toBeNull();
+    expect(refs.marksBar!.style.display).toBe('none');
+  });
+
+  it('can be dismissed one at a time from the menu of a marked frame only', () => {
+    const { refs, vscode } = marked();
+    const rightClick = (level: number) =>
+      frame(refs, level).dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+      );
+
+    rightClick(2);
+    const onPlainFrame = refs.dismissMarkItem!.style.display;
+    rightClick(3);
+    const onMarkedFrame = refs.dismissMarkItem!.style.display;
+    refs.dismissMarkItem!.click();
+
+    expect(onPlainFrame).toBe('none');
+    expect(onMarkedFrame).toBe('');
+    expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'dismissMark', level: 3 });
+  });
+
+  it('replace the ones marked before', () => {
+    const { refs } = marked();
+
+    send({ command: 'marks', marks: { title: 'Again', marks: [{ frame: 2, note: 'look here' }] } });
+
+    expect(notes(refs)).toHaveLength(1);
+    expect(frame(refs, 2).classList.contains('marked')).toBe(true);
+  });
+
+  it('go when a new stack arrives without any', () => {
+    const { refs } = marked();
+
+    send({ command: 'init', errorMessage: '', stack: STACK });
+
+    expect(notes(refs)).toEqual([]);
+    expect(refs.marksBar!.style.display).toBe('none');
+  });
+
+  it('do not hide the progress of an operation still running', () => {
+    vi.useFakeTimers();
+    try {
+      const { refs } = setup();
+      (refs.toolbar.querySelector('[data-cmd="resume"]') as HTMLElement).click();
+      vi.advanceTimersByTime(1000);
+
+      send({ command: 'marks', marks: MARKS });
+
+      expect(document.body.classList.contains('busy')).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('a right-click menu near the edge of the Debugger', () => {
+  function openAt(x: number, y: number, size: { width: number; height: number }): HTMLElement {
+    document.body.innerHTML = '<div id="menu"></div>';
+    const menu = document.getElementById('menu')!;
+    Object.defineProperty(menu, 'offsetWidth', { value: size.width });
+    Object.defineProperty(menu, 'offsetHeight', { value: size.height });
+    api().showMenu(menu, x, y);
+    return menu;
+  }
+
+  it('moves up and left until every item can be reached', () => {
+    const menu = openAt(window.innerWidth - 10, window.innerHeight - 10, {
+      width: 180,
+      height: 140,
+    });
+
+    expect(parseFloat(menu.style.left) + 180).toBeLessThanOrEqual(window.innerWidth);
+    expect(parseFloat(menu.style.top) + 140).toBeLessThanOrEqual(window.innerHeight);
+  });
+
+  it('opens at the pointer when there is room', () => {
+    const menu = openAt(20, 30, { width: 180, height: 140 });
+
+    expect([menu.style.left, menu.style.top]).toEqual(['20px', '30px']);
+  });
+
+  it('starts at the top when the Debugger is shorter than the menu', () => {
+    const menu = openAt(20, 30, { width: 180, height: window.innerHeight + 50 });
+
+    expect(menu.style.top).toBe('0px');
   });
 });

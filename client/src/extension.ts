@@ -229,6 +229,7 @@ import { fetchObjectHeaderAsync } from './basicInspector/queries/basicInspectorQ
 import { INSPECTED_PRINT_LIMIT } from './assistant/queries/objectFromCode';
 import { scanExecutor } from './assistant/queries/scanExecutor';
 import { highlightsReply } from './assistant/highlightPlaces';
+import { assistantCodeExecutor } from './assistant/queries/scanExecutor';
 import { proposalApplyDeps, rereadWhenFree, whileFree } from './assistant/proposalApply';
 import { rereadProposal } from './assistant/queries/proposalSources';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
@@ -4124,6 +4125,11 @@ export function activate(context: vscode.ExtensionContext) {
         omniSearch.openAnswerRow({ cells: [], opens: { kind: 'method', method } }),
       );
     };
+    const showFrames = (data: Extract<AnswerData, { kind: 'frames' }>) =>
+      DebuggerPanel.showMarks(data.sessionId, data.stopId, {
+        title: data.title,
+        marks: data.frames,
+      });
     proposalPanels = proposals;
     // The object is held in the session it came from (objectFromCode.ts), so its OOP is still
     // that object there, and means nothing in any other.
@@ -4201,6 +4207,7 @@ export function activate(context: vscode.ExtensionContext) {
         if (format === 'highlights' && data.kind === 'highlights') {
           return await showHighlights(data);
         }
+        if (format === 'frames' && data.kind === 'frames') return showFrames(data);
         if (format === 'changes' && data.kind === 'changes') {
           return proposals.show(
             rereadProposal(
@@ -4355,6 +4362,26 @@ export function activate(context: vscode.ExtensionContext) {
           await showHighlights(data);
           return `Highlighting ${what}:\n${listed}`;
         }, `Will highlight ${what}, ${whenAnswered}:\n${listed}`);
+      },
+      readDebuggerStack: async (sessionId, stopId, frame) => {
+        const session = sessionManager.getSession(sessionId);
+        if (!session) throw new Error('That session has logged out.');
+        return await DebuggerPanel.readForAssistant(sessionId, assistantCodeExecutor(session), {
+          stopId,
+          frame,
+        });
+      },
+      markDebuggerFrames: async (title, stopId, marks, sessionId) => {
+        const { found, missing } = DebuggerPanel.resolveMarks(sessionId, stopId, marks);
+        const notThere = missing.length ? ` Not in the stack: frame ${missing.join(', ')}.` : '';
+        if (found.length === 0) return `Nothing was marked.${notThere}`;
+        const data: AnswerData = { kind: 'frames', title, sessionId, stopId, frames: found };
+        answers.remember(data, heldDisplay.question);
+        const what = `${found.length} ${found.length === 1 ? 'frame' : 'frames'} in the Debugger's stack`;
+        return await heldDisplay.show(async () => {
+          showFrames(data);
+          return `Marked ${what}.${notThere}`;
+        }, `Will mark ${what}, ${whenAnswered}.${notThere}`);
       },
       showReferences: async (title, found) => {
         const data: AnswerData = { kind: 'references', title, ...found };

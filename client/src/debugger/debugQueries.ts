@@ -862,6 +862,19 @@ export function parseStackDump(data: string): StackDumpRow[] {
  * fetch returns [] (the dump then shows headings without variables).
  */
 export function fetchStackDump(session: ActiveSession, gsProcess: bigint): StackDumpRow[] {
+  try {
+    return parseStackDump(executeAndFetchString(session, stackDumpCode(gsProcess)));
+  } catch {
+    return [];
+  }
+}
+
+/** The doit behind {@link fetchStackDump}, for {@link parseStackDump} to read. `throughLevel`
+ *  stops it at that frame, and `maxFieldChars` caps each value sooner. */
+export function stackDumpCode(
+  gsProcess: bigint,
+  { throughLevel, maxFieldChars }: { throughLevel?: number; maxFieldChars?: number } = {},
+): string {
   // self of each row is built server-side; names/printStrings are escaped (\\ \t
   // \n \r) so the tab/newline framing is safe, and printStrings are capped so one
   // huge object can't blow the payload. `_frameContentsAt:` layout matches
@@ -876,10 +889,10 @@ export function fetchStackDump(session: ActiveSession, gsProcess: bigint): Stack
   // Every frame's contents are read ONCE into `frames` up front: resolving a
   // block frame's `self` walks out to its home activation, and re-sending
   // `_frameContentsAt:` inside that walk would make the whole dump quadratic.
-  const code = `| proc out ${DUMP_PAYLOAD_TEMPS} row depth frames homeFrameOf frameSelfOf |
+  return `| proc out ${DUMP_PAYLOAD_TEMPS} row depth frames homeFrameOf frameSelfOf |
 proc := Object _objectForOop: ${gsProcess}.
 out := WriteStream on: String new.
-${dumpPayloadPrelude()}row := [:lvl :grp :nm :obj |
+${dumpPayloadPrelude(maxFieldChars)}row := [:lvl :grp :nm :obj |
   out nextPutAll: lvl printString; nextPutAll: tab;
       nextPutAll: grp; nextPutAll: tab;
       nextPutAll: (esc value: nm); nextPutAll: tab;
@@ -890,7 +903,7 @@ frames := Array new: depth.
 1 to: depth do: [:lvl |
   frames at: lvl put: ([proc _frameContentsAt: lvl] on: Error do: [:e | nil]) ].
 ${FRAME_SELF_SMALLTALK}
-1 to: depth do: [:lvl |
+1 to: ${throughLevel === undefined ? 'depth' : `(depth min: ${throughLevel})`} do: [:lvl |
   [ | arr slf names |
     arr := frames at: lvl.
     slf := (frameSelfOf value: [:j | frames at: j] value: lvl value: arr value: depth)
@@ -909,13 +922,6 @@ ${FRAME_SELF_SMALLTALK}
               value: nm value: (arr at: 10 + i) ] ] ]
   ] on: Error do: [:e | ] ].
 out contents`;
-
-  try {
-    const data = executeAndFetchString(session, code);
-    return parseStackDump(data);
-  } catch {
-    return [];
-  }
 }
 
 /** One variable of a single frame (receiver / instVar / arg-temp / stack-temp). */
@@ -996,7 +1002,18 @@ export function fetchFrameVariables(
   gsProcess: bigint,
   serverLevel: number,
 ): FrameVarRow[] {
-  const code = `| proc out ${DUMP_PAYLOAD_TEMPS} row arr slf names depth hArr hNames homeFrameOf frameSelfOf |
+  try {
+    return parseFrameVars(
+      executeAndFetchString(session, frameVariablesCode(gsProcess, serverLevel)),
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** The doit behind {@link fetchFrameVariables}, for {@link parseFrameVars} to read. */
+export function frameVariablesCode(gsProcess: bigint, serverLevel: number): string {
+  return `| proc out ${DUMP_PAYLOAD_TEMPS} row arr slf names depth hArr hNames homeFrameOf frameSelfOf |
 proc := Object _objectForOop: ${gsProcess}.
 out := WriteStream on: String new.
 ${dumpPayloadPrelude()}row := [:grp :nm :obj :idx |
@@ -1040,13 +1057,6 @@ ${FRAME_SELF_SMALLTALK}
             row value: 'homeargtemps' value: nm value: (hArr at: 10 + i) value: 0 ] ] ] ] ]
 ] on: Error do: [:e | ].
 out contents`;
-
-  try {
-    const data = executeAndFetchString(session, code);
-    return parseFrameVars(data);
-  } catch {
-    return [];
-  }
 }
 
 /**

@@ -221,6 +221,21 @@ describe('Show Answer As, in the chat panel', () => {
     expect(opened.deps.selectAnswerTab).not.toHaveBeenCalled();
   });
 
+  it('marks the frames of an answer in the Debugger again from its card', async () => {
+    const frames: AnswerData = {
+      kind: 'frames',
+      title: 'Why nil',
+      sessionId: 1,
+      stopId: '7',
+      frames: [{ frame: 1, note: 'here', label: 'Order>>#tax', position: '' }],
+    };
+    opened.deps.answers.remember(frames);
+
+    await opened.send({ command: 'revealResults', title: 'Why nil', format: 'frames' });
+
+    await vi.waitFor(() => expect(opened.deps.showAnswerAs).toHaveBeenCalledWith(frames, 'frames'));
+  });
+
   it("highlights an answer's code again from its card, in the method's editor", async () => {
     await opened.send({
       command: 'revealResults',

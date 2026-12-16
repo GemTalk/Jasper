@@ -16,6 +16,7 @@ import {
   defaultFormat,
   formatMenu,
   needsAssistant,
+  showAsContext,
   TEXT_TABLE_ROWS,
   REFERENCE_GRAPH_LIMIT,
   ROOT_PATH_FOLD_AT,
@@ -67,9 +68,9 @@ describe('the formats an answer is offered in', () => {
     const counts = Object.values(ordinary).map((m) => m.suggested.length + m.more.length);
     const menu = formatMenu();
 
-    expect(new Set(counts)).toEqual(new Set([16]));
+    expect(new Set(counts)).toEqual(new Set([17]));
     expect([methodHistory, configuration].map((m) => m.suggested.length + m.more.length)).toEqual([
-      17, 17,
+      18, 18,
     ]);
     expect(menu.methods.more.map((f) => f.label)).toEqual([
       'Steps',
@@ -83,6 +84,7 @@ describe('the formats an answer is offered in', () => {
       'Path to Root',
       'Proposed Changes',
       'Highlights',
+      'Debugger Frames',
       'Inspector',
     ]);
   });
@@ -1294,5 +1296,42 @@ describe('why an object is alive', () => {
     );
     expect(text).toContain('3. **Set:** a Set, which holds Order as an element');
     expect(text).toContain('4. **Order:** a Order');
+  });
+});
+
+describe('frames marked in the Debugger', () => {
+  const frames: AnswerData = {
+    kind: 'frames',
+    title: 'Why the total is nil',
+    sessionId: 1,
+    stopId: '7',
+    frames: [
+      { frame: 1, note: 'the error appears here', label: 'Order>>#tax', position: '@2 line 3' },
+      { frame: 4, note: 'total was never set', label: 'Executed Code', position: '' },
+    ],
+  };
+
+  it('show first in the Debugger, then offer Text in Chat and Table', () => {
+    const offered = formatMenu().frames.suggested.map((f) => f.label);
+
+    expect(defaultFormat(frames)).toBe('frames');
+    expect(offered).toEqual(['Debugger Frames', 'Text in Chat', 'Table']);
+  });
+
+  it('are written in the chat and in a table with their numbers and notes', () => {
+    expect(answerText(frames)).toContain('- **Frame 4**, Executed Code: total was never set');
+    expect(answerTable(frames).rows[0].cells).toEqual([
+      '1',
+      'Order>>#tax',
+      '@2 line 3',
+      'the error appears here',
+    ]);
+  });
+
+  it('need the assistant for any other format, which is told their methods', () => {
+    expect(needsAssistant(frames, 'text')).toBe(false);
+    expect(needsAssistant(frames, 'list')).toBe(true);
+    expect(needsAssistant(methods, 'frames')).toBe(true);
+    expect(showAsContext(frames, 'callGraph')).toContain('Order>>#tax, Executed Code');
   });
 });

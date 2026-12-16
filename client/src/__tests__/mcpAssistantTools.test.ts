@@ -56,6 +56,8 @@ function fakeUi(): McpUiHooks {
     showCallGraph: vi.fn(async () => 'graph shown.'),
     showCodeHighlights: vi.fn(async () => 'highlights shown.'),
     showObject: vi.fn(async () => 'object shown.'),
+    readDebuggerStack: vi.fn(async () => 'stack: 7'),
+    markDebuggerFrames: vi.fn(async () => 'frames marked.'),
     showReferences: vi.fn(async () => 'references shown.'),
     showRootPath: vi.fn(async () => 'path shown.'),
     afterScan: vi.fn(async () => {}),
@@ -86,6 +88,8 @@ const TRAIL = /found doWithIndex:/;
 const method = (cls: string, sel: string) => `UserGlobals\t${cls}\t0\t${sel}\taccessing\t0`;
 
 const UI_TOOLS = [
+  'read_debugger_stack',
+  'mark_frames_in_jasper',
   'highlight_code_in_jasper',
   'inspect_in_jasper',
   'show_references_in_jasper',
@@ -450,6 +454,48 @@ describe("the assistant's tools that show answers in Jasper", () => {
 
     expect(schema.safeParse(args(100)).success).toBe(true);
     expect(schema.safeParse(args(101)).success).toBe(false);
+  });
+
+  it("read the Debugger's stack of the selected session, or one frame of it", async () => {
+    const ui = fakeUi();
+    const tools = register(ui);
+
+    const whole = await tools.get('read_debugger_stack')!({});
+    await tools.get('read_debugger_stack')!({ stack: '7', frame: 3 });
+
+    expect(whole.content[0].text).toBe('stack: 7');
+    expect(vi.mocked(ui.readDebuggerStack).mock.calls).toEqual([
+      [1, undefined, undefined],
+      [1, '7', 3],
+    ]);
+  });
+
+  it('mark frames in the stack they were read from', async () => {
+    const ui = fakeUi();
+    const frames = [{ frame: 4, note: 'total was never set' }];
+
+    await register(ui).get('mark_frames_in_jasper')!({ title: 'Why nil', stack: '7', frames });
+
+    expect(ui.markDebuggerFrames).toHaveBeenCalledWith('Why nil', '7', frames, 1);
+  });
+
+  it("say why when the Debugger's stack cannot be read or marked", async () => {
+    const ui = fakeUi();
+    vi.mocked(ui.readDebuggerStack).mockRejectedValue(new Error('No Debugger is open'));
+    vi.mocked(ui.markDebuggerFrames).mockRejectedValue(new Error('The Debugger has moved on'));
+    const tools = register(ui);
+
+    const read = await tools.get('read_debugger_stack')!({});
+    const marked = await tools.get('mark_frames_in_jasper')!({
+      title: 'Why nil',
+      stack: '7',
+      frames: [{ frame: 1, note: 'here' }],
+    });
+
+    expect(read).toMatchObject({ isError: true });
+    expect(read.content[0].text).toContain('No Debugger is open');
+    expect(marked).toMatchObject({ isError: true });
+    expect(marked.content[0].text).toContain('The Debugger has moved on');
   });
 
   it('highlight nothing in a method that does not exist, or when none of the quotes is in it', async () => {
