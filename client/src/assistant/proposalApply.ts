@@ -14,7 +14,7 @@ import { closeEditorsForRemovedClasses, closeEditorsForRemovedMethods } from '..
 import { UndoCollector, claimSave, collectInto } from '../undo/undoStack';
 import { SESSION_BUSY_MESSAGE } from '../gciLibraryError';
 import { RETRY_AFTER_FREE_MS } from '../retryWhenFree';
-import { ApplyDeps, Proposal, ProposedChange, changeName, isClassChange } from './proposedChanges';
+import { ApplyDeps, Proposal, changeName, isClassChange } from './proposedChanges';
 import {
   classOop,
   currentSourceOf,
@@ -65,7 +65,10 @@ async function whenFree(session: ActiveSession, deadline: number): Promise<boole
  * was busy: a refused step changed nothing. Saving a class definition sets the Explorer reading
  * the class again, so the change after it can arrive while those reads hold the session.
  */
-async function whileFree<T>(session: ActiveSession, step: () => PromiseLike<T> | T): Promise<T> {
+export async function whileFree<T>(
+  session: ActiveSession,
+  step: () => PromiseLike<T> | T,
+): Promise<T> {
   const deadline = Date.now() + BUSY_WAIT_MS;
   let guesses = 0;
   for (;;) {
@@ -210,8 +213,18 @@ export function proposalApplyDeps(
         return;
       }
       if (c.kind === 'moveClass') {
-        await free(() => collectInto(collector, () => moveClass(session, c)));
-        return;
+        // Two steps, each retried on its own: a retried category must not move the class again.
+        const { toDictName, toCategory } = c;
+        const dict = toDictName
+          ? await free(() => collectInto(collector, () => moveToDictionary(session, c, toDictName)))
+          : c.dictName;
+        if (toCategory === undefined) return;
+        const filed = await free(() =>
+          collectInto(collector, () => moveToCategory(session, c.className, toCategory, dict)),
+        );
+        if (filed.startsWith('Recategorized:')) return;
+        if (!toDictName) throw new Error(filed);
+        return `Moved ${c.className} to ${toDictName}, but could not file it under '${toCategory}': ${filed}`;
       }
       const before = c.oldSource
         ? await free(() => classOop(execute, c.className, c.dictName))
@@ -250,35 +263,53 @@ export function proposalApplyDeps(
   };
 }
 
-/** Move a class as the Explorer's Move to Dictionary and Move to Category do, each step recorded
- *  for Undo the way theirs is. Throws with what went wrong. */
-function moveClass(
+/** Move a class to another dictionary as the Explorer's Move to Dictionary does, recorded for
+ *  Undo the way its move is. Answers the index of the dictionary it is now in. */
+function moveToDictionary(
   session: ActiveSession,
-  c: Extract<ProposedChange, { kind: 'moveClass' }>,
-): void {
-  let dict: number | string = c.dictName;
-  if (c.toDictName) {
-    const names = queries.getDictionaryNames(session);
-    const from = names.indexOf(c.dictName) + 1;
-    const to = names.indexOf(c.toDictName) + 1;
-    if (!from || !to)
-      throw new Error(`${from ? c.toDictName : c.dictName} is not on the symbol list.`);
-    const recording = beginClassEdit(session, [
-      { dict: from, className: c.className },
-      { dict: to, className: c.className },
-    ]);
-    const moved = queries.moveClass(session, from, to, c.className);
-    if (!moved.startsWith('Moved class:')) {
-      recording?.abandon();
-      throw new Error(moved);
-    }
-    recording?.commit(`Move class ${c.className} to ${c.toDictName}`);
-    dict = to;
+  c: { className: string; dictName: string },
+  toDictName: string,
+): number {
+  const names = queries.getDictionaryNames(session);
+  const from = names.indexOf(c.dictName) + 1;
+  const to = names.indexOf(toDictName) + 1;
+  if (!from || !to) throw new Error(`${from ? toDictName : c.dictName} is not on the symbol list.`);
+  const recording = beginClassEdit(session, [
+    { dict: from, className: c.className },
+    { dict: to, className: c.className },
+  ]);
+  const moved = abandonIfThrown(recording, () => queries.moveClass(session, from, to, c.className));
+  if (!moved.startsWith('Moved class:')) {
+    recording?.abandon();
+    throw new Error(moved);
   }
-  if (c.toCategory !== undefined) {
-    const recording = beginClassCategoryEdit(session, dict);
-    const filed = queries.recategorizeClass(session, c.className, c.toCategory, dict);
-    if (!filed.startsWith('Recategorized:')) throw new Error(filed);
-    recording?.commit(`Move class ${c.className} to category ${c.toCategory}`);
+  recording?.commit(`Move class ${c.className} to ${toDictName}`);
+  return to;
+}
+
+/** File a class under another category as the Explorer's Move to Category does, recorded for
+ *  Undo the way its move is. Answers GemStone's reply. */
+function moveToCategory(
+  session: ActiveSession,
+  className: string,
+  category: string,
+  dict: number | string,
+): string {
+  const recording = beginClassCategoryEdit(session, dict);
+  const filed = queries.recategorizeClass(session, className, category, dict);
+  if (filed.startsWith('Recategorized:')) {
+    recording?.commit(`Move class ${className} to category ${category}`);
+  }
+  return filed;
+}
+
+/** `step`'s answer; if it throws, `recording` is abandoned first, letting go of the stash keys
+ *  it pinned. */
+function abandonIfThrown<T>(recording: { abandon(): void } | undefined, step: () => T): T {
+  try {
+    return step();
+  } catch (e: unknown) {
+    recording?.abandon();
+    throw e;
   }
 }

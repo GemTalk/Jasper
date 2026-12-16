@@ -175,23 +175,28 @@ async function runExtractSuperclass(
   newName: string,
   siblings: string[],
   hoist: HoistSets,
+  analysed = false,
 ): Promise<ExtractSuperResult | undefined> {
   const { session, className, dict } = ctx;
 
-  let analysis;
-  try {
-    analysis = parseAnalysis(
-      await queries.analyzeExtractSuperclass(session, className, newName, siblings, hoist, dict),
-    );
-  } catch (e: unknown) {
-    void vscode.window.showErrorMessage(
-      `Pre-flight failed: ${e instanceof Error ? e.message : String(e)}`,
-    );
-    return undefined;
-  }
-  if (analysis.decline) {
-    refuse(analysis.decline);
-    return undefined;
+  // `analysed`: the Assistant's tool has just run this analysis. Skipping it here loses nothing,
+  // since starting the preview answers the same decline, refused below.
+  if (!analysed) {
+    let analysis;
+    try {
+      analysis = parseAnalysis(
+        await queries.analyzeExtractSuperclass(session, className, newName, siblings, hoist, dict),
+      );
+    } catch (e: unknown) {
+      void vscode.window.showErrorMessage(
+        `Pre-flight failed: ${e instanceof Error ? e.message : String(e)}`,
+      );
+      return undefined;
+    }
+    if (analysis.decline) {
+      refuse(analysis.decline);
+      return undefined;
+    }
   }
 
   const token = `esup_${Date.now()}_${Math.random().toString(36).slice(2)}`;
@@ -327,8 +332,8 @@ export async function insertSuperclassCommand(
   );
 }
 
-/** What the Jasper Assistant agreed in its chat, which the extraction does not ask for again;
- *  its tool has already checked each against the stone. */
+/** What the Jasper Assistant agreed in its chat, which the extraction does not ask for or
+ *  analyse again; its tool has already checked each against the stone. */
 export interface SuggestedExtraction {
   newName: string;
   siblings: string[];
@@ -350,6 +355,7 @@ export async function extractSuperclassCommand(
       fromChat.newName,
       fromChat.siblings,
       fromChat.hoist,
+      true,
     );
   }
 

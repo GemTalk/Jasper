@@ -229,7 +229,7 @@ import { fetchObjectHeaderAsync } from './basicInspector/queries/basicInspectorQ
 import { INSPECTED_PRINT_LIMIT } from './assistant/queries/objectFromCode';
 import { scanExecutor } from './assistant/queries/scanExecutor';
 import { highlightsReply } from './assistant/highlightPlaces';
-import { proposalApplyDeps, rereadWhenFree } from './assistant/proposalApply';
+import { proposalApplyDeps, rereadWhenFree, whileFree } from './assistant/proposalApply';
 import { rereadProposal } from './assistant/queries/proposalSources';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
 import { openScratchNotebook } from './scratchNotebook';
@@ -339,7 +339,12 @@ import {
   proxyScriptPath,
   writeClaudeDesktopMcpConfig,
 } from './mcpSocketServer';
-import { AssistantPanel, AssistantPanelDeps, AskAbout } from './assistant/assistantPanel';
+import {
+  AssistantPanel,
+  AssistantPanelDeps,
+  AskAbout,
+  showsResultsInJasper,
+} from './assistant/assistantPanel';
 import {
   ASK_ABOUT_COMMAND,
   EDIT_PROMPT_COMMAND,
@@ -4066,6 +4071,8 @@ export function activate(context: vscode.ExtensionContext) {
           (code) => queries.executeFetchString(session, code),
           {
             ...mcpUi,
+            whenFree: (read) => whileFree(session, read),
+            showsResults: () => showsResultsInJasper(context.globalState),
             refreshExplorer: () => void vscode.commands.executeCommand('gemstone.explorer.refresh'),
             revealMovedClass: async (className, dictName, category) => {
               await vscode.commands.executeCommand(

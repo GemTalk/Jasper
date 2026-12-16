@@ -320,8 +320,8 @@ const PROPOSED_INSTEAD = new Set([
 ]);
 
 /** `server` with every tool that commits, aborts or removes a dictionary, or runs code that
- *  commits or aborts, waiting for the user's approval: given ahead through ask_user_approval, or asked
- *  for there and then. */
+ *  commits, aborts, compiles or deletes code, waiting for the user's approval: given ahead
+ *  through ask_user_approval, or asked for there and then. */
 function guardedForAssistant(
   server: ReturnType<typeof withMcpErrorMap>,
   askApproval: AskApproval,
@@ -441,7 +441,7 @@ export function registerMcpTools(
       ASK_APPROVAL_TOOL,
       'Ask the user, in one question, to allow every action of the request that needs their ' +
         'approval: commit, abort, remove_dictionary, and code that ' +
-        'commits or aborts. Then make each allowed call with exactly the arguments given here; ' +
+        'commits, aborts, compiles or deletes code. Then make each allowed call with exactly the arguments given here; ' +
         'a call not asked about here is asked about on its own when it runs.',
       {
         actions: z

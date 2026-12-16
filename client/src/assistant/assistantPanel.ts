@@ -51,6 +51,13 @@ import {
 const assistantViewJs = readWebviewScript('assistantView.js', 'assistant');
 
 const GUI_UPDATES_KEY = 'jasper.assistant.guiUpdates';
+
+/** Whether the user has "Show results in Jasper" ticked: it is, until they untick it. */
+export function showsResultsInJasper(memento: {
+  get<T>(key: string, defaultValue: T): T;
+}): boolean {
+  return memento.get<boolean>(GUI_UPDATES_KEY, true);
+}
 // The tools that change what Jasper shows. Turning GUI updates off withholds them from Claude
 // rather than telling it not to call them: on --resume Claude Code reuses the system prompt it
 // recorded first, so a prompt change would not reach a running conversation.
@@ -82,7 +89,7 @@ const GUI_TOOLS = [
 export const SYSTEM_PROMPT = `You are the Jasper Assistant, running inside Jasper, a VS Code IDE for GemStone/S Smalltalk.
 The user is a GemStone developer. Your tools (mcp__jasper__*) act on their live, logged-in GemStone session.
 Answer by using the tools rather than from memory whenever the question is about their code or data.
-Committing, aborting, removing a dictionary, and running code that commits or aborts each need the user's approval, which Jasper asks for. When a request needs more than one of them, first call ask_user_approval once with all of them, then make the allowed calls with exactly those arguments. Do only what was allowed.
+Committing, aborting, removing a dictionary, and running code that commits, aborts, compiles or deletes code each need the user's approval, which Jasper asks for. When a request needs more than one of them, first call ask_user_approval once with all of them, then make the allowed calls with exactly those arguments. Do only what was allowed.
 When the answer is a set of methods or classes and one of your tools can show them in Jasper, use it and answer in a sentence or two instead of listing them.
 When you create a class, give it a classComment change in the same proposal that says what it is for and what its instance variables hold. Give a method a comment only when its name does not say what it does.
 Write a method as \`Class>>selector\` or \`Class class>>selector\`, in backticks: the user can click it to open the method.
@@ -510,7 +517,7 @@ export class AssistantPanel {
   }
 
   private guiUpdates(): boolean {
-    return this.deps.memento.get<boolean>(GUI_UPDATES_KEY, true);
+    return showsResultsInJasper(this.deps.memento);
   }
 
   /** Send `text` to Claude; `question` is what the user typed, for Assistant Results. */

@@ -31,6 +31,10 @@ export type AfterApplyHooks = Pick<
     isMeta: boolean,
     dictName: string,
   ): Promise<void>;
+  /** Whether the user has "Show results in Jasper" ticked in the Assistant. */
+  showsResults(): boolean;
+  /** `read` run once the session is free, and again if a busy session refused it. */
+  whenFree<T>(read: () => T): Promise<T>;
 };
 
 /** The classes `applied` created: definitions of classes that were not there before. */
@@ -49,7 +53,8 @@ export function createdClasses(
  * list each with its methods; then the proposal's example in a Workspace, checked now that its
  * classes exist, with what is wrong with it said at its top. When it created no class, show the
  * class it moved, or else select the first method it added or changed. After a deletion or a
- * move, read the Explorer again first.
+ * move, read the Explorer again first; that is all it does when the user has turned off
+ * "Show results in Jasper".
  */
 export async function showWhatApplyCreated(
   execute: QueryExecutor,
@@ -65,6 +70,7 @@ export async function showWhatApplyCreated(
   ) {
     ui.refreshExplorer();
   }
+  if (!ui.showsResults()) return;
   const created = createdClasses(applied);
   if (created.length === 0) {
     const moved = applied.find((c) => c.kind === 'moveClass');
@@ -82,17 +88,24 @@ export async function showWhatApplyCreated(
     }
     return;
   }
-  const classes = classesFromCode(
-    execute,
-    `{ ${created.map((c) => classLookupExpr(c.className, c.dictName)).join('. ')} }`,
-  );
-  const { methods } = methodsFromCode(execute, classMethodsCode(classes), ui.maxMethods());
-  methods.sort(compareMethods);
-  const notes = new Map<string, MethodNote>();
-  for (const c of classes) {
-    const found = startingPoints(execute, c.className, c.dictName);
-    if (found) for (const [k, v] of startingPointNotes(found)) notes.set(k, v);
-  }
+  const example = proposal.example;
+  const checksExample = example && created.some((c) => c.className === example.className);
+  // Every read before anything is shown, so a retried read cannot show a class twice.
+  const { classes, methods, notes, problems } = await ui.whenFree(() => {
+    const classes = classesFromCode(
+      execute,
+      `{ ${created.map((c) => classLookupExpr(c.className, c.dictName)).join('. ')} }`,
+    );
+    const { methods } = methodsFromCode(execute, classMethodsCode(classes), ui.maxMethods());
+    methods.sort(compareMethods);
+    const notes = new Map<string, MethodNote>();
+    for (const c of classes) {
+      const found = startingPoints(execute, c.className, c.dictName);
+      if (found) for (const [k, v] of startingPointNotes(found)) notes.set(k, v);
+    }
+    const problems = checksExample ? checkExample(execute, example.code) : [];
+    return { classes, methods, notes, problems };
+  });
   if (classes.length === 1) {
     const [only] = classes;
     await ui.showClass(only.className, only.dictName);
@@ -102,9 +115,7 @@ export async function showWhatApplyCreated(
   } else if (classes.length > 1) {
     await ui.showClassList(`Classes created for ${proposal.title}`, classes, methods, notes);
   }
-  const example = proposal.example;
-  if (!example || !created.some((c) => c.className === example.className)) return;
-  const problems = checkExample(execute, example.code);
+  if (!checksExample) return;
   const warning = problems.length
     ? `"Jasper found problems in this example: ${problems.join(' ').replace(/"/g, '""')}"\n\n`
     : '';

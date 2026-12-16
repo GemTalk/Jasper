@@ -8,7 +8,7 @@
  *   2. List the source's own instance variables (candidatesForSplitClass). If none, say so.
  *   3. Multi-select which ivars to extract.
  *   4. Prompt for the new component class's name (a capitalised identifier).
- *   (The Jasper Assistant passes both, checked by its tool, and skips steps 2–4.)
+ *   (The Jasper Assistant passes both, checked by its tool, and skips steps 2–4 and the pre-flight.)
  *   5. Pre-flight (analyzeSplitClass): a decline blocks the panel; otherwise open the preview.
  *   6. Paginated preview → apply (server-side, all-or-nothing, never commits).
  *
@@ -95,7 +95,7 @@ export async function splitClassCommand(
   if (!chosen) return undefined;
   const newName = fromChat?.newName ?? (await promptNewClassName(className));
   if (!newName) return undefined;
-  return await runSplit(ctx, chosen, newName);
+  return await runSplit(ctx, chosen, newName, fromChat !== undefined);
 }
 
 /** The instance variables the user picks to extract, or undefined after saying why there are none. */
@@ -146,6 +146,7 @@ async function runSplit(
   ctx: SplitClassContext,
   chosen: string[],
   newName: string,
+  analysed = false,
 ): Promise<SplitClassResult | undefined> {
   const { session, className, dict } = ctx;
 
@@ -153,21 +154,24 @@ async function runSplit(
   // edits first — otherwise a dirty editor's method would move at its stale saved version.
   if (!(await flushDirtyMethodBuffers())) return undefined;
 
-  // 4. Pre-flight.
-  let analysis;
-  try {
-    analysis = parseAnalysis(
-      await queries.analyzeSplitClass(session, className, newName, chosen, dict),
-    );
-  } catch (e: unknown) {
-    void vscode.window.showErrorMessage(
-      `Pre-flight failed: ${e instanceof Error ? e.message : String(e)}`,
-    );
-    return undefined;
-  }
-  if (analysis.decline) {
-    refuse(analysis.decline);
-    return undefined;
+  // 4. Pre-flight, unless the Assistant's tool has just run it: starting the preview answers the
+  // same decline, refused below.
+  if (!analysed) {
+    let analysis;
+    try {
+      analysis = parseAnalysis(
+        await queries.analyzeSplitClass(session, className, newName, chosen, dict),
+      );
+    } catch (e: unknown) {
+      void vscode.window.showErrorMessage(
+        `Pre-flight failed: ${e instanceof Error ? e.message : String(e)}`,
+      );
+      return undefined;
+    }
+    if (analysis.decline) {
+      refuse(analysis.decline);
+      return undefined;
+    }
   }
 
   // 5. Paginated preview + apply.

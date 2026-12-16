@@ -17,6 +17,7 @@ import { proposalApplyDeps } from '../proposalApply';
 import { applyChanges, outcomeText } from '../proposedChanges';
 import { readClassMove, readProposal, type ChangeSpec } from '../queries/proposalSources';
 import { showWhatApplyCreated, type AfterApplyHooks } from '../afterApply';
+import type { QueryExecutor } from '../../queries/types';
 import { recordAsOne, clearUndoStack, peekUndoEntry } from '../../undo/undoStack';
 import { undoLastCommand } from '../../undo/undoLastCommand';
 
@@ -296,8 +297,25 @@ describe('applying proposed changes that reshape a class (integration)', () => {
           shown.push(`method ${className}${isMeta ? ' class' : ''}>>${selector}`);
         },
         maxMethods: () => 200,
+        showsResults: () => showsResults,
+        whenFree: async (read) => {
+          free = true;
+          try {
+            return read();
+          } finally {
+            free = false;
+          }
+        },
       };
-      return { shown, ui };
+      let free = false;
+      let showsResults = true;
+      // Fails a read made outside `whenFree`, as a busy session would refuse it.
+      const readWhenFree: QueryExecutor = (code) => {
+        if (!free) throw new Error('the session is busy');
+        return exec(code);
+      };
+      const hideResults = () => (showsResults = false);
+      return { shown, ui, readWhenFree, hideResults };
     };
     const applyAll = async (specs: ChangeSpec[], example?: { className: string; code: string }) => {
       const proposal = { ...propose(specs), ...(example ? { example } : {}) };
@@ -330,6 +348,25 @@ describe('applying proposed changes that reshape a class (integration)', () => {
       ]);
     });
 
+    it('reads what Apply created only once the session is free, so a busy session waits', async () => {
+      const { shown, ui, readWhenFree } = recordingUi();
+      const { proposal, applied } = await applyAll(
+        [
+          { kind: 'classDefinition', definition: newDefinition },
+          { kind: 'method', className: NEW, category: 'accessing', source: 'qty\n\t^qty' },
+        ],
+        { className: NEW, code: `${NEW} new qty` },
+      );
+
+      await showWhatApplyCreated(readWhenFree, ui, proposal, applied);
+
+      expect(shown).toEqual([
+        `class ${NEW}`,
+        `Methods created in ${NEW}: qty`,
+        `example ${NEW}: ${NEW} new qty`,
+      ]);
+    });
+
     it('lists several created classes, and says what is wrong with an example at its top', async () => {
       const { shown, ui } = recordingUi();
       const { proposal, applied } = await applyAll(
@@ -349,6 +386,36 @@ describe('applying proposed changes that reshape a class (integration)', () => {
       expect(shown[1]).toMatch(
         new RegExp(`^example ${NEW}: "Jasper found problems in this example: .*jfpNoSuchMessage`),
       );
+    });
+
+    it('opens nothing after an Apply when the user has turned off results in Jasper', async () => {
+      const { shown, ui, hideResults } = recordingUi();
+      hideResults();
+      const { proposal, applied } = await applyAll(
+        [
+          { kind: 'classDefinition', definition: newDefinition },
+          { kind: 'method', className: NEW, category: 'accessing', source: 'qty\n\t^qty' },
+        ],
+        { className: NEW, code: `${NEW} new qty` },
+      );
+
+      await showWhatApplyCreated(exec, ui, proposal, applied);
+
+      expect(shown).toEqual([]);
+    });
+
+    it('still refreshes the Explorer after a deletion when the user has turned off results in Jasper', async () => {
+      defineOrder();
+      const { shown, ui, hideResults } = recordingUi();
+      hideResults();
+      const { proposal, applied } = await applyAll([
+        { kind: 'deleteMethod', className: CLS, selector: 'withTax' },
+        { kind: 'method', className: CLS, category: 'accessing', source: 'rate\n\t^0' },
+      ]);
+
+      await showWhatApplyCreated(exec, ui, proposal, applied);
+
+      expect(shown).toEqual(['refresh']);
     });
 
     it('selects the method an Apply changed when it created no class', async () => {
@@ -560,6 +627,7 @@ describe('applying proposed changes that reshape a class (integration)', () => {
         readClassMove(exec, { className: 'NoSuchClassJfp', toDictionary: DICT }),
         readClassMove(exec, { className: CLS, toDictionary: DICT }),
         readClassMove(exec, { className: CLS }),
+        readClassMove(exec, { className: CLS, toDictionary: DICT, toCategory: ' ' }),
       ].map((r) => ('problem' in r ? r.problem : ''));
 
       expect(problems).toEqual([
@@ -567,6 +635,7 @@ describe('applying proposed changes that reshape a class (integration)', () => {
         'There is no class NoSuchClassJfp.',
         `${CLS} is already in ${DICT}.`,
         'Say where to move it: a dictionary, a class category, or both.',
+        'Name the class category to move it to, or leave it out.',
       ]);
     });
   });

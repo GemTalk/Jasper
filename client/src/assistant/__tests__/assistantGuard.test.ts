@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { approvalNeededFor, Approvals, callKey, commitSentBy } from '../assistantGuard';
+import {
+  approvalNeededFor,
+  Approvals,
+  callKey,
+  codeChangeSentBy,
+  commitSentBy,
+} from '../assistantGuard';
 
 describe('code that commits or aborts', () => {
   it.each([
@@ -24,6 +30,38 @@ describe('code that commits or aborts', () => {
     "Transcript show: 'Transaction committed'",
   ])('is not seen in %s', (code) => {
     expect(commitSentBy(code)).toBeUndefined();
+  });
+});
+
+describe('code that compiles or deletes code', () => {
+  it.each([
+    ["Order compileMethod: 'total ^0' category: 'x'", 'compileMethod:'],
+    ["Order compile: 'total ^0'", 'compile:'],
+    ['Order compileAccessingMethodsFor: #(qty)', 'compileAccessingMethodsFor:'],
+    ["Object subclass: 'Order' instVarNames: #() classVars: #()", 'subclass:'],
+    ["Object byteSubclass: 'Blob' classVars: #()", 'byteSubclass:'],
+    ['Order removeSelector: #total', 'removeSelector:'],
+    ['Order class removeAllMethods', 'removeAllMethods'],
+    ["Order removeCategory: 'old'", 'removeCategory:'],
+    ['UserGlobals removeKey: #Order', 'removeKey:'],
+    ['Order perform: #compile: with: src', 'compile:'],
+    ['Order.removeSelector_(#total)', 'removeSelector_'],
+    ['Order class compileMissingAccessingMethods', 'compileMissingAccessingMethods'],
+  ])('is seen in %s', (code, selector) => {
+    expect(codeChangeSentBy(code)).toBe(selector);
+  });
+
+  it.each([
+    'Order compiledMethodAt: #total',
+    'Order subclasses size',
+    'Order selectors',
+    'Order sourceCodeAt: #total',
+    'Order isSubclassOf: Object',
+    'myDictionary removeKey: #total',
+    "Transcript show: 'compile it, then removeSelector: it'",
+    '"Order removeSelector: #total" 3 + 4',
+  ])('is not seen in %s', (code) => {
+    expect(codeChangeSentBy(code)).toBeUndefined();
   });
 });
 
@@ -55,8 +93,19 @@ describe('what the Jasper Assistant needs approval for', () => {
     }
   });
 
-  it('needs none for code that does not commit', () => {
-    expect(approvalNeededFor('execute_code', { code: '3 + 4' })).toBeUndefined();
+  it('shows the code of a tool that would compile or delete code', () => {
+    const code = 'Order removeSelector: #total';
+
+    const item = approvalNeededFor('execute_code', { code });
+
+    expect(item).toEqual({
+      summary: 'Run code that compiles or deletes code (it sends removeSelector:)',
+      code,
+    });
+  });
+
+  it('needs none for code that neither commits nor changes code', () => {
+    expect(approvalNeededFor('execute_code', { code: 'Order selectors size' })).toBeUndefined();
   });
 });
 

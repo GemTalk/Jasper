@@ -1,9 +1,9 @@
 // What the Jasper Assistant may do to the user's session only with the user's approval:
-// commit, abort, remove a dictionary, or run code that commits or aborts. (The tools that compile
-// or delete classes and methods directly are withheld from it: see PROPOSED_INSTEAD in
-// mcpTools.ts. Code it runs with execute_code is not checked for that.) The model reads text it
-// doesn't control (method source, class comments, printed objects), and a system-prompt
-// rule alone can be talked past, so Jasper asks the user itself.
+// commit, abort, remove a dictionary, or run code that commits, aborts, compiles or deletes code.
+// (The tools that compile or delete classes and methods are withheld from it, so it proposes
+// such changes instead: see PROPOSED_INSTEAD in mcpTools.ts.) The model reads text it doesn't
+// control (method source, class comments, printed objects), and a system-prompt rule alone can
+// be talked past, so Jasper asks the user itself.
 
 /** One action the user is asked to allow, in plain words, with the code when it runs some. */
 export interface ApprovalItem {
@@ -60,6 +60,25 @@ export function commitSentBy(code: string): string | undefined {
   return undefined;
 }
 
+/** The first selector `code` sends that compiles or deletes code, ignoring Smalltalk comments
+ *  and strings: compiling a method or defining a class, removing methods or a category, or
+ *  removing a key from a symbol dictionary (a class, say). Like commitSentBy, it catches a model
+ *  that was told to change code, not one set on hiding it. A Python spelling (remove_selector)
+ *  matches too. */
+export function codeChangeSentBy(code: string): string | undefined {
+  // Strings too: a method's source is passed as one, and a printed message may name a selector.
+  const uncommented = code.replace(/"[^"]*"|'(?:[^']|'')*'/g, ' ');
+  const tokens = uncommented.match(/[A-Za-z_][A-Za-z0-9_]*:?/g) ?? [];
+  for (const [i, token] of tokens.entries()) {
+    const plain = token.replace(/[_:]/g, '').toLowerCase();
+    if (/^compile(?!d)/.test(plain)) return token;
+    if (/^(byte|indexable)?subclass$/.test(plain) && /[:_]$/.test(token)) return token;
+    if (/^remove(selector|allmethods|category)$/.test(plain)) return token;
+    if (plain === 'removekey' && /Globals$|^Published$/.test(tokens[i - 1] ?? '')) return token;
+  }
+  return undefined;
+}
+
 const text = (v: unknown) => (typeof v === 'string' ? v : String(v ?? ''));
 
 /** What the user must allow before this tool call runs, or undefined when it needs nothing. */
@@ -76,10 +95,14 @@ export function approvalNeededFor(
       return { summary: `Remove dictionary ${text(args.dictionaryName)}` };
   }
   const code = codeRunBy(tool, args);
-  const selector = code === undefined ? undefined : commitSentBy(code);
-  return selector
-    ? { summary: `Run code that commits or aborts (it sends ${selector})`, code }
-    : undefined;
+  if (code === undefined) return undefined;
+  const commits = commitSentBy(code);
+  if (commits) return { summary: `Run code that commits or aborts (it sends ${commits})`, code };
+  const changes = codeChangeSentBy(code);
+  if (changes) {
+    return { summary: `Run code that compiles or deletes code (it sends ${changes})`, code };
+  }
+  return undefined;
 }
 
 /** A tool call, as the key of an approval given ahead of it (keys sorted, so the order the

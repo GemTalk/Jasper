@@ -403,6 +403,9 @@ export function readClassMove(
   const { className } = spec;
   const toDict = spec.toDictionary?.trim() || undefined;
   const toCategory = spec.toCategory?.trim();
+  if (toCategory === '') {
+    return { problem: 'Name the class category to move it to, or leave it out.' };
+  }
   if (!toDict && toCategory === undefined) {
     return { problem: 'Say where to move it: a dictionary, a class category, or both.' };
   }
