@@ -17,7 +17,7 @@ const modes = {
   // output, then 50 ms before the command ends
   lingers: { cmd: `echo yes; sleep 0.05`, status: 0, out: 'yes\n' },
 };
-const others = Object.keys(modes).filter((m) => m !== 'text');
+const others = ['codeThere', 'codeMissing'];
 const tally = {};
 const hits = [];
 for (let i = 0; Date.now() < end; i++) {
@@ -37,8 +37,8 @@ for (let i = 0; Date.now() < end; i++) {
     const hit = { at: new Date().toISOString(), id, name, ms: Date.now() - started, status, code, out, err: err.replace(/\0/g, '').slice(0, 300) };
     for (let k = 0; k < 5 && !hit.ran; k++) { try { hit.ran = wsl(`grep '^${id} ' ${ran} || echo NOT-RUN; sleep 0.1`).trim(); } catch (e) { hit.ranError = String(e.message).slice(0, 200); } }
     if (traced === 'on' && /^w/.test(hit.ran ?? '')) {
-      const [, pid, ppid] = hit.ran.split(' ');
-      try { hit.trace = wsl(`grep -E -- '-(${pid}|${ppid}) ' /sys/kernel/tracing/trace | tail -80; sleep 0.2`); } catch (e) { hit.trace = 'none: ' + String(e.message).slice(0, 200); }
+      const pid = hit.ran.split(' ')[1];
+      try { hit.trace = execFileSync('wsl.exe', ['-e', 'sh', '/tmp/p/trace-hit.sh', pid], { encoding: 'utf-8' }); } catch (e) { hit.trace = 'none: ' + String(e.message).slice(0, 200); }
     }
     hits.push(hit);
     console.log('HIT ' + JSON.stringify({ ...hit, trace: undefined }));

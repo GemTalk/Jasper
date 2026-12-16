@@ -8,12 +8,13 @@ jobs:
   probe:
     runs-on: windows-latest
     timeout-minutes: 25
-    name: ${{ matrix.load }} trace-${{ matrix.trace }}
+    name: old and new check, ${{ matrix.copy }}
     strategy:
       fail-fast: false
       matrix:
-        load: [suite, hogs, idle]
-        trace: ['off', 'on']
+        load: [idle]
+        trace: ['on']
+        copy: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,7 +45,7 @@ jobs:
           wsl.exe --version | tr -d '\0'
           mkdir -p probe-out
           wsl.exe -e mkdir -p /tmp/p/root/locks
-          if [ "$TRACE" = on ]; then tr -d '\r' < probe/trace-on.sh | wsl.exe -e sh; fi
+          if [ "$TRACE" = on ]; then tr -d '\r' < probe/trace-on.sh | wsl.exe -e sh; tr -d '\r' < probe/trace-hit.sh | wsl.exe -e sh -c 'cat > /tmp/p/trace-hit.sh'; fi
           if [ "$LOAD" = suite ]; then (while :; do npm test -w client > probe-out/suite.log 2>&1; tail -8 probe-out/suite.log; done) & fi
           if [ "$LOAD" = hogs ]; then for i in 1 2 3 4; do node -e 'for(;;);' & done; fi
           pids=()
@@ -55,5 +56,54 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: probe-${{ matrix.load }}-${{ matrix.trace }}
+          name: probe-${{ matrix.copy }}
           path: probe-out
+  fixed-test:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    name: fixed test, ${{ matrix.what }} ${{ matrix.copy }}
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [repeat]
+        copy: [1, 2, 3]
+        include:
+          - what: broken-product
+            copy: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run compile
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: client/tmp/downloads
+          key: gemstone-server-download-linux-3.7.5
+          enableCrossOsArchive: true
+      - timeout-minutes: 5
+        uses: ./.github/actions/setup-gemstone-in-windows
+        with:
+          gemstone-version: 3.7.5
+      - name: Run the fixed tests
+        shell: bash
+        working-directory: client
+        env:
+          WHAT: ${{ matrix.what }}
+        run: |
+          if [ "$WHAT" = broken-product ]; then
+            sed -i 's#mkdir -p ${wslRoot} ${wslRoot}/locks#mkdir -p ${wslRoot}#' src/sysadminStorage.ts
+            git diff --stat -- src/sysadminStorage.ts
+            npx vitest run --project default rootPathOnWindows -t 'databases and installed versions' 2>&1 | tail -70
+            exit 0
+          fi
+          end=$((SECONDS + 720)); ok=0; bad=0
+          while [ $SECONDS -lt $end ]; do
+            if npx vitest run --project default rootPathOnWindows -t 'wsl.localhost form|chosen from Windows, at its Linux path|default folder when the setting|look for a drive folder' > out.log 2>&1
+            then ok=$((ok+1)); else bad=$((bad+1)); grep -aE 'FAIL|Error|expected' out.log | head -20; fi
+          done
+          echo "RESULT ok=$ok bad=$bad"; tail -12 out.log
