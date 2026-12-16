@@ -35,10 +35,9 @@ describe.runIf(onWindowsWithWsl)('values handed to WSL on Windows arrive unchang
     fs.rmSync(winMarker, { force: true });
   });
 
+  /** By exit code, which throws: WSL now and then loses what a short command printed (#1090). */
   function nothingElseRan(): void {
-    expect(wslExecSync(`test -e "$HOME"/${wslMarkerName} && echo ran || echo clean`).trim()).toBe(
-      'clean',
-    );
+    wslExecSync(`test ! -e "$HOME"/${wslMarkerName}`);
     expect(fs.existsSync(winMarker)).toBe(false);
   }
 
@@ -53,7 +52,7 @@ describe.runIf(onWindowsWithWsl)('values handed to WSL on Windows arrive unchang
     wslExecSync(`mkdir -p ${shellQuote(wslDir)}`);
     const parent = path.posix.dirname(wslDir);
     expect(wslExecSync(`ls -A ${shellQuote(parent)}`).trim()).toBe(path.posix.basename(wslDir));
-    expect(await wslExec(`test -d ${shellQuote(wslDir)} && echo yes`)).toBe('yes\n');
+    await wslExec(`test -d ${shellQuote(wslDir)}`);
     nothingElseRan();
   });
 });
