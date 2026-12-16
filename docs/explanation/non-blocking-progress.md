@@ -3,9 +3,19 @@
 [Non-blocking GemStone calls](non-blocking-gemstone-calls.md) is the hand-off of this work as it
 stood on 2026-11-13, kept as written at
 [`48f11032`](https://github.com/GemTalk/Jasper/blob/48f1103213c44a5edede4cfc7d15c60bb79df3c2/docs/explanation/non-blocking-gemstone-calls.md).
-Read it first: its design principles, contention categories and verified GCI facts still apply.
+Read it first: its design principles, contention categories and verified GCI facts still apply,
+except the fact corrected [below](#facts-corrected-since-the-hand-off).
 This page records what has moved since; read its "Where it stands" and "Remaining work" together
 with the tables below.
+
+## Facts corrected since the hand-off
+
+**N17 is wrong: a call that GemStone refuses can still crash the process.** GemStone takes the session
+for a call on another thread before it refuses it. Polling for or reading a non-blocking result in
+that instant crashes or fails with error 2203, depending on the GemStone version
+([evidence](https://github.com/GemTalk/Jasper/issues/1089#issuecomment-7782335215)). So a worker call
+and a non-blocking call must never overlap, not even to be refused. `ActiveSession` refuses the
+second one itself, without calling GemStone (#1091). Don't remove that check.
 
 ## Already non-blocking at the hand-off
 

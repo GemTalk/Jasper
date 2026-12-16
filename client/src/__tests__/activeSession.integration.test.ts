@@ -3,7 +3,13 @@ import { describe, it, expect, onTestFinished, vi } from 'vitest';
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 
 import type { ActiveSession } from '../activeSession';
-import { OOP_CLASS_UTF8, OOP_ILLEGAL, OOP_NIL, GS_ERR_HALT } from '../gciConstants';
+import {
+  GCI_ERR_OP_IN_PROGRESS,
+  GS_ERR_HALT,
+  OOP_CLASS_UTF8,
+  OOP_ILLEGAL,
+  OOP_NIL,
+} from '../gciConstants';
 import { pollNbResultReady, runNbCall } from '../nbRunner';
 import { testActiveSession } from './testActiveSession';
 import { useIntegrationTest } from './useIntegrationTest';
@@ -398,34 +404,38 @@ describe('whether a session is busy (integration)', () => {
     expect(collect).toThrow('would crash the GCI library');
   });
 
-  // The send on the other thread is collected against in the same tick it
-  // starts, so it still counts. Whether GemStone then refuses it or runs it
-  // after the collect depends on when its thread gets there, so the test
-  // doesn't assert either.
-  it('collects a non-blocking result that was outstanding when a send on another thread started', async () => {
+  // The session turns the send away itself. Sent on to GemStone, it could hold the session for the
+  // instant it takes to be refused, which fails this collect or crashes the process (#1089).
+  it('collects a non-blocking result after refusing a send on another thread', async () => {
     const transient = transientSession();
     const delay = delayOn(transient, 300);
     startNonBlocking(transient, '3 + 4');
     await resultReady(transient);
-    void waitBeforeLogout(transient.GciTsPerformAsync(delay, OOP_ILLEGAL, 'wait', [], 0, 0));
+    const send = waitBeforeLogout(
+      transient.GciTsPerformAsync(delay, OOP_ILLEGAL, 'wait', [], 0, 0),
+    );
 
     const { result, err } = transient.GciTsNbResult();
 
     expect(err.number, err.message).toBe(0);
     expect(transient.GciTsOopToI64(result).value).toBe(7n);
+    expect((await send).err.number).toBe(GCI_ERR_OP_IN_PROGRESS);
   });
 
-  it('polls for a non-blocking result that was outstanding when a send on another thread started', async () => {
+  it('polls for a non-blocking result after refusing a send on another thread', async () => {
     const transient = transientSession();
     const delay = delayOn(transient, 300);
     startNonBlocking(transient, '3 + 4');
     await resultReady(transient);
-    void waitBeforeLogout(transient.GciTsPerformAsync(delay, OOP_ILLEGAL, 'wait', [], 0, 0));
+    const send = waitBeforeLogout(
+      transient.GciTsPerformAsync(delay, OOP_ILLEGAL, 'wait', [], 0, 0),
+    );
 
     const { result, err } = pollNbResultReady(transient);
 
     expect(err.number, err.message).toBe(0);
     expect(result).toBe(1);
+    expect((await send).err.number).toBe(GCI_ERR_OP_IN_PROGRESS);
   });
 
   it('polls for and collects a non-blocking result again once a call on another thread finishes', async () => {
