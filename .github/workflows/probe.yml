@@ -1,0 +1,59 @@
+name: Issue 1090 probe
+on:
+  push:
+    branches: ['eric/wip/issue1090-probe*']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    name: ${{ matrix.load }} trace-${{ matrix.trace }}
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [suite, hogs, idle]
+        trace: ['off', 'on']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run compile
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: client/tmp/downloads
+          key: gemstone-server-download-linux-3.7.5
+          enableCrossOsArchive: true
+      - timeout-minutes: 5
+        uses: ./.github/actions/setup-gemstone-in-windows
+        with:
+          gemstone-version: 3.7.5
+      - name: Probe
+        shell: bash
+        env:
+          LOAD: ${{ matrix.load }}
+          TRACE: ${{ matrix.trace }}
+          JASPER_SKIP_SUPPLY_CHAIN_TEST: '1'
+          MSYS_NO_PATHCONV: '1'
+        run: |
+          wsl.exe --version | tr -d '\0'
+          mkdir -p probe-out
+          wsl.exe -e mkdir -p /tmp/p/root/locks
+          if [ "$TRACE" = on ]; then tr -d '\r' < probe/trace-on.sh | wsl.exe -e sh; fi
+          if [ "$LOAD" = suite ]; then (while :; do npm test -w client > probe-out/suite.log 2>&1; tail -8 probe-out/suite.log; done) & fi
+          if [ "$LOAD" = hogs ]; then for i in 1 2 3 4; do node -e 'for(;;);' & done; fi
+          pids=()
+          for w in 1 2 3 4; do node probe/worker.mjs $w 10 "$TRACE" & pids+=($!); done
+          wait "${pids[@]}"
+          taskkill //F //IM node.exe > /dev/null 2>&1 || true
+          exit 0
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: probe-${{ matrix.load }}-${{ matrix.trace }}
+          path: probe-out
