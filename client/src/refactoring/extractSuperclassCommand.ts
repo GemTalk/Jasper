@@ -8,6 +8,7 @@
  *      name the new superclass, then pick which common members to hoist (identical members
  *      pre-checked; divergent/partial opt-in; unhoistable not offered), and insert the new parent
  *      hoisting the chosen members.
+ *      The Jasper Assistant passes all three choices, checked by its tool, and skips the prompts.
  *
  * The apply creates new class versions server-side and never commits (existing instances keep
  * their prior version) — the user commits explicitly. Returns the new class name on success so
@@ -174,23 +175,28 @@ async function runExtractSuperclass(
   newName: string,
   siblings: string[],
   hoist: HoistSets,
+  analysed = false,
 ): Promise<ExtractSuperResult | undefined> {
   const { session, className, dict } = ctx;
 
-  let analysis;
-  try {
-    analysis = parseAnalysis(
-      await queries.analyzeExtractSuperclass(session, className, newName, siblings, hoist, dict),
-    );
-  } catch (e: unknown) {
-    void vscode.window.showErrorMessage(
-      `Pre-flight failed: ${e instanceof Error ? e.message : String(e)}`,
-    );
-    return undefined;
-  }
-  if (analysis.decline) {
-    refuse(analysis.decline);
-    return undefined;
+  // `analysed`: the Assistant's tool has just run this analysis. Skipping it here loses nothing,
+  // since starting the preview answers the same decline, refused below.
+  if (!analysed) {
+    let analysis;
+    try {
+      analysis = parseAnalysis(
+        await queries.analyzeExtractSuperclass(session, className, newName, siblings, hoist, dict),
+      );
+    } catch (e: unknown) {
+      void vscode.window.showErrorMessage(
+        `Pre-flight failed: ${e instanceof Error ? e.message : String(e)}`,
+      );
+      return undefined;
+    }
+    if (analysis.decline) {
+      refuse(analysis.decline);
+      return undefined;
+    }
   }
 
   const token = `esup_${Date.now()}_${Math.random().toString(36).slice(2)}`;
@@ -326,12 +332,32 @@ export async function insertSuperclassCommand(
   );
 }
 
+/** What the Jasper Assistant agreed in its chat, which the extraction does not ask for or
+ *  analyse again; its tool has already checked each against the stone. */
+export interface SuggestedExtraction {
+  newName: string;
+  siblings: string[];
+  hoist: HoistSets;
+}
+
 /** V7: extract a common superclass above the anchor and chosen siblings, hoisting chosen members. */
 export async function extractSuperclassCommand(
   ctx: ExtractSuperContext,
+  fromChat?: SuggestedExtraction,
 ): Promise<ExtractSuperResult | undefined> {
   logInfo(`[extractSuperclass] ${ctx.className}`);
   if (!(await ensureRbSupport(ctx.session, 'Extracting a superclass'))) return undefined;
+  if (fromChat) {
+    if (!(await flushDirtyMethodBuffers())) return undefined;
+    return await runExtractSuperclass(
+      ctx,
+      extractHeading(ctx, fromChat.newName, fromChat.siblings),
+      fromChat.newName,
+      fromChat.siblings,
+      fromChat.hoist,
+      true,
+    );
+  }
 
   // 1. Which siblings to pull up too? (opt-in — none pre-picked). Skip if the anchor is an only child.
   let siblings: string[] = [];
@@ -389,12 +415,16 @@ export async function extractSuperclassCommand(
     }
   }
 
-  const where = siblings.length > 0 ? ` (with ${siblings.join(', ')})` : '';
   return await runExtractSuperclass(
     ctx,
-    `Extract superclass '${newName}' from ${qualifiedClassName(ctx.className, dictionaryNameFor(ctx.session, ctx.dict))}${where}`,
+    extractHeading(ctx, newName, siblings),
     newName,
     siblings,
     hoist,
   );
+}
+
+function extractHeading(ctx: ExtractSuperContext, newName: string, siblings: string[]): string {
+  const where = siblings.length > 0 ? ` (with ${siblings.join(', ')})` : '';
+  return `Extract superclass '${newName}' from ${qualifiedClassName(ctx.className, dictionaryNameFor(ctx.session, ctx.dict))}${where}`;
 }

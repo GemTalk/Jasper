@@ -37,6 +37,7 @@ import {
   AssistantPanel,
   AssistantPanelDeps,
   SYSTEM_PROMPT,
+  showsResultsInJasper,
 } from '../assistantPanel';
 import { AnswerData, AnswerStore } from '../answerFormats';
 import { HeldDisplay } from '../heldDisplay';
@@ -121,6 +122,19 @@ function open() {
     vi.mocked(panel.webview.postMessage).mock.calls.map((c: unknown[]) => c[0] as Msg);
   return { deps, panel, send: (m: Msg) => handler(m), posted };
 }
+
+describe('Show results in Jasper', () => {
+  it('is on until the user turns it off, and stays off once they have', () => {
+    const stored = new Map<string, unknown>();
+    const memento = { get: <T>(k: string, d: T) => (stored.has(k) ? stored.get(k) : d) as T };
+    const before = showsResultsInJasper(memento);
+
+    stored.set('jasper.assistant.guiUpdates', false);
+
+    expect(before).toBe(true);
+    expect(showsResultsInJasper(memento)).toBe(false);
+  });
+});
 
 describe('Show Answer As, in the chat panel', () => {
   let opened: ReturnType<typeof open>;

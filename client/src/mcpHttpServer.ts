@@ -23,6 +23,8 @@ export interface McpHttpServerOptions {
    *  context keys are not left describing the session as it was before Claude
    *  committed or aborted it. */
   onTransactionStateMayHaveMoved?: (sessionId: number) => void;
+  /** A tool deleted classes or methods in that session; see registerMcpTools. */
+  onCodeChanged?: (sessionId: number) => void;
   /** Backs the tools that show results in Jasper's views; see registerMcpTools. */
   ui?: McpUiHooks;
   /** Port to bind on 127.0.0.1. Stable across restarts so the URL pasted
@@ -81,6 +83,8 @@ export class McpHttpServer {
           this.options.getSession,
           this.options.onTransactionStateMayHaveMoved,
           this.options.ui,
+          undefined,
+          this.options.onCodeChanged,
         );
         res.on('close', () => {
           transports.delete(transport.sessionId);

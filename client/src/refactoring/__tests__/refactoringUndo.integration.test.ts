@@ -770,6 +770,41 @@ cs addClassDefinitionEditInDictionary: nil className: 'Object' oldSource: 'a' ne
     expect(exec(`(${CLS} compiledMethodAt: #undoBalance) sourceString`)).toContain('balance');
   }, 60_000);
 
+  it('reverses a renamed class variable, in the methods that use it too', async (ctx) => {
+    requireServerPluginFeature(pluginFeatures.refactoring, ctx, session());
+    q.compileClassDefinition(
+      session(),
+      `Object subclass: '${CLS}' instVarNames: #() classVars: #(UndoRate) ` +
+        'classInstVars: #() poolDictionaries: #() inDictionary: UserGlobals',
+    );
+    q.compileMethod(session(), CLS, false, 'accessing', 'undoRate\n\t^ UndoRate');
+    q.compileMethod(session(), CLS, true, 'accessing', 'undoRateToo\n\t^ UndoRate');
+    clearRefactoringUndo((code) => exec(code));
+    exec(`(GsRenameClassVariableRefactoring class: ${CLS} renameClassVar: 'UndoRate' to: 'UndoTaxRate')
+      applyDeselected: #()`);
+    expect(exec(`(${CLS} compiledMethodAt: #undoRate) sourceString`)).toContain('UndoTaxRate');
+
+    recordReverseRename(
+      (code) => exec(code),
+      'classVarRename',
+      CLS,
+      'UndoTaxRate',
+      'UndoRate',
+      `Rename class variable UndoRate to UndoTaxRate in ${CLS}`,
+      'GsRenameClassVariableRefactoring',
+    );
+    const undone = await undoEverything();
+
+    expect(undone.failed).toHaveLength(0);
+    expect(exec(`(${CLS} classVarNames collect: [:e | e asString]) printString`)).toContain(
+      "'UndoRate'",
+    );
+    expect(exec(`(${CLS} compiledMethodAt: #undoRate) sourceString`)).toContain('^ UndoRate');
+    expect(exec(`(${CLS} class compiledMethodAt: #undoRateToo) sourceString`)).toContain(
+      '^ UndoRate',
+    );
+  }, 60_000);
+
   it('refuses, with a reason, when the old name has been taken by something else', async (ctx) => {
     requireServerPluginFeature(pluginFeatures.refactoring, ctx, session());
     defineFixture();

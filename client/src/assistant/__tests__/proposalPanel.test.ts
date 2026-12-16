@@ -10,7 +10,12 @@ import {
   proposalSessionGone,
 } from '../proposalPanel';
 import type { UndoEntry } from '../../undo/undoTypes';
-import type { ApplyDeps, Proposal, ProposedChange } from '../proposedChanges';
+import {
+  changeNewSource,
+  type ApplyDeps,
+  type Proposal,
+  type ProposedChange,
+} from '../proposedChanges';
 import { notifyUndoable } from '../../undo/undoableToast';
 import { UNDO_COMMAND } from '../../undo/undoUi';
 import { collectInto } from '../../undo/undoStack';
@@ -56,6 +61,7 @@ describe('the proposed changes tab', () => {
   let openRow: ReturnType<typeof vi.fn<(row: unknown) => Promise<void>>>;
   let applyAsOne: ReturnType<typeof vi.fn>;
   let sessionName: ReturnType<typeof vi.fn<(sessionId: number) => string | undefined>>;
+  let afterApply: ReturnType<typeof vi.fn<ProposalPanelDeps['afterApply']>>;
   const applied: UndoEntry = { kind: 'group', id: 9, sessionId: 1, label: 'Apply', entries: [] };
 
   beforeEach(() => {
@@ -66,7 +72,7 @@ describe('the proposed changes tab', () => {
       ...p,
       changes: p.changes.map((c) => ({
         ...c,
-        oldSource: c.kind === 'deleteMethod' ? '' : c.newSource,
+        oldSource: changeNewSource(c),
       })),
     }));
     openRow = vi.fn(async () => {});
@@ -79,11 +85,13 @@ describe('the proposed changes tab', () => {
       ) => ({ result: await apply(deps), undo: applied }),
     );
     sessionName = vi.fn((sessionId: number) => `Session ${sessionId} · DataCurator`);
+    afterApply = vi.fn(async () => {});
     panels = new ProposalPanels({
       applyAsOne: applyAsOne as ProposalPanelDeps['applyAsOne'],
       reread,
       sessionName,
       openRow,
+      afterApply,
     });
     panels.register({ subscriptions: [] } as unknown as vscode.ExtensionContext);
   });
@@ -150,7 +158,7 @@ describe('the proposed changes tab', () => {
     });
   });
 
-  it('applies the ticked changes and keeps the tab, showing them applied and nothing to tick', async () => {
+  it('applies the ticked changes and closes the tab once nothing is left to apply', async () => {
     panels.show(proposal, 1);
     const { panel, send } = lastPanel();
 
@@ -163,13 +171,30 @@ describe('the proposed changes tab', () => {
       'Applied all 2 changes.',
       'Undo',
     );
-    expect(panel.dispose).not.toHaveBeenCalled();
+    expect(panel.dispose).toHaveBeenCalled();
     expect(panel.webview.html.match(/[a-z ]+: applied/g)).toEqual([
       'changed: applied',
       'new method: applied',
     ]);
     expect(panel.webview.html).not.toContain('class="sel"');
     expect(panel.webview.html).toContain('Everything here is in the stone.');
+  });
+
+  /** The stone after applying only the first change. */
+  const firstApplied = async (_sessionId: number, p: Proposal) => ({
+    ...p,
+    changes: p.changes.map((c, i) => (i === 0 ? { ...c, oldSource: changeNewSource(c) } : c)),
+  });
+
+  it('keeps the tab after applying some of the changes, for the rest', async () => {
+    panels.show(proposal, 1);
+    const { panel, send } = lastPanel();
+    reread.mockImplementationOnce(firstApplied);
+
+    await send({ command: 'apply', ids: ['0'] });
+
+    expect(panel.dispose).not.toHaveBeenCalled();
+    expect(panel.webview.html).toContain('changed: applied');
   });
 
   it('says everything is in the stone once all is applied, even where the stone words it differently', async () => {
@@ -186,6 +211,15 @@ describe('the proposed changes tab', () => {
     await send({ command: 'apply', ids: ['0', '1'] });
 
     expect(panel.webview.html).toContain('Everything here is in the stone.');
+  });
+
+  it('hands what Apply applied, and in which session, to what Jasper shows afterwards', async () => {
+    panels.show(proposal, 1);
+    const { send } = lastPanel();
+
+    await send({ command: 'apply', ids: ['1'] });
+
+    expect(afterApply).toHaveBeenCalledWith(1, proposal, [proposal.changes[1]]);
   });
 
   it('records Apply as one undo entry named after the proposal', async () => {
@@ -381,7 +415,8 @@ describe('the proposed changes tab', () => {
   it('offers changes to apply again once an abort took them back, in a tab left open', async () => {
     panels.show(proposal, 1);
     const { panel, send } = lastPanel();
-    await send({ command: 'apply', ids: ['0', '1'] });
+    reread.mockImplementationOnce(firstApplied);
+    await send({ command: 'apply', ids: ['0'] });
     reread.mockImplementationOnce(async (_sessionId: number, p: Proposal) => ({
       ...p,
       changes: proposal.changes,

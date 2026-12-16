@@ -3,6 +3,18 @@ vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 vi.mock('../../browserQueries', () => ({
   defaultQueryExecutorUsing: () => execute,
   deleteMethod: vi.fn(() => 'Deleted: Order class>>old'),
+  getDictionaryNames: vi.fn(() => ['UserGlobals', 'Sales']),
+  moveClass: vi.fn(() => 'Moved class: Order'),
+  recategorizeClass: vi.fn(() => 'Recategorized: Order'),
+}));
+vi.mock('../../undo/recordClassEdit', () => ({
+  beginClassDeletion: vi.fn(),
+  beginClassEdit: vi.fn(() => recording('Move class Order to Sales')),
+}));
+vi.mock('../../undo/recordClassCategoryEdit', () => ({
+  beginClassCategoryEdit: vi.fn(() => ({
+    commit: () => pushUndoEntry({ ...deletion, label: 'Move class Order to category Billing' }),
+  })),
 }));
 vi.mock('../../undo/recordMethodEdit', () => ({
   beginMethodDeletion: vi.fn(() => ({ commit: () => pushUndoEntry(deletion) })),
@@ -32,6 +44,12 @@ const deletion: NewUndoEntry = {
   after: [],
 };
 let collector: UndoCollector;
+/** A recording that pushes an entry labelled `label` when committed, and notes an abandon. */
+const recording = (label: string) => ({
+  commit: () => pushUndoEntry({ ...deletion, label }),
+  abandon: vi.fn(() => abandoned.push(label)),
+});
+let abandoned: string[] = [];
 
 let execute = vi.fn((_code: string) => '');
 const writeFile = vi.fn(async (_uri: vscode.Uri, _bytes: Uint8Array) => {});
@@ -50,6 +68,16 @@ const method: ProposedChange = {
   newSource: 'tax\n\t^tax',
 };
 
+const move: ProposedChange = {
+  kind: 'moveClass',
+  className: 'Order',
+  dictName: 'UserGlobals',
+  toDictName: 'Sales',
+  toCategory: 'Billing',
+  oldSource: '',
+  newSource: '',
+};
+
 describe("applying a proposed change through Jasper's own save", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -58,6 +86,7 @@ describe("applying a proposed change through Jasper's own save", () => {
     execute = vi.fn((_code: string) => '');
     resetUndoStacks();
     collector = { sessionId: 3, entries: [] };
+    abandoned = [];
     (vscode.workspace as unknown as { fs: unknown }).fs = { writeFile };
   });
 
@@ -97,6 +126,52 @@ describe("applying a proposed change through Jasper's own save", () => {
       'Not found: old',
     );
     expect(queries.deleteMethod).toHaveBeenCalledWith(session, 'Order', true, 'old', 'UserGlobals');
+  });
+
+  it('moves a class to another dictionary and category, each recorded as part of the Apply', async () => {
+    await proposalApplyDeps(session, collector).apply(move, '');
+
+    expect(collector.entries.map((e) => e.label)).toEqual([
+      'Move class Order to Sales',
+      'Move class Order to category Billing',
+    ]);
+  });
+
+  it('says a class moved to its new dictionary when GemStone refuses its new category', async () => {
+    vi.mocked(queries.recategorizeClass).mockReturnValueOnce('Not a class: Order');
+
+    const note = await proposalApplyDeps(session, collector).apply(move, '');
+
+    expect(note).toBe(
+      "Moved Order to Sales, but could not file it under 'Billing': Not a class: Order",
+    );
+    expect(collector.entries.map((e) => e.label)).toEqual(['Move class Order to Sales']);
+  });
+
+  it('records nothing for a move that failed partway, and lets go of its recording', async () => {
+    vi.mocked(queries.moveClass).mockImplementationOnce(() => {
+      throw new Error('lost the session');
+    });
+
+    await expect(proposalApplyDeps(session, collector).apply(move, '')).rejects.toThrow(
+      'lost the session',
+    );
+    expect(abandoned).toEqual(['Move class Order to Sales']);
+    expect(collector.entries).toEqual([]);
+  });
+
+  it('moves a class to its new dictionary only once when the busy session refuses its new category', async () => {
+    vi.mocked(queries.recategorizeClass).mockImplementationOnce(() => {
+      throw new Error(SESSION_BUSY_MESSAGE);
+    });
+
+    await proposalApplyDeps(session, collector).apply(move, '');
+
+    expect(queries.moveClass).toHaveBeenCalledTimes(1);
+    expect(collector.entries.map((e) => e.label)).toEqual([
+      'Move class Order to Sales',
+      'Move class Order to category Billing',
+    ]);
   });
 
   it('records a deletion as part of the Apply, not on the stack', async () => {

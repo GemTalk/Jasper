@@ -132,9 +132,12 @@ import {
   buildSelector,
   permutationFromOriginalIndices,
   parseArgNames,
+  selectorParts,
 } from './refactoring/renameMethodPreview';
 import { PREVIEW_PAGE_BYTES } from './refactoring/queries/previewRenameMethod';
 import { showRenameMethodEditor } from './refactoring/renameMethodEditor';
+import type { SuggestedRename } from './refactoring/renameMethodEditorHtml';
+import { type AssistantRefactoring, SCOPE_WORDS } from './assistant/refactorings';
 import { showRenameMethodPanel } from './refactoring/renameMethodPanel';
 import { beginChangeSignature, changeSignatureCommand } from './refactoring/changeSignatureCommand';
 import { moveInstVar as moveInstVarFlow } from './refactoring/instVarStructureCommand';
@@ -153,6 +156,7 @@ import {
   validateNewClassName,
 } from './refactoring/renameClassPreview';
 import { showRenameClassEditor } from './refactoring/renameClassEditor';
+import type { SuggestedClassRename } from './refactoring/renameClassEditorHtml';
 import { showRenameClassPanel } from './refactoring/renameClassPanel';
 import {
   parseStartPreview as parseStartClassVarPreview,
@@ -1275,6 +1279,18 @@ async function mapUnlessBusyAsync<K, V>(read: () => Promise<Map<K, V>>): Promise
 interface DictSelection {
   entries: queries.ClassCategoryEntry[];
   metadata: ClassRowMetadata;
+}
+
+/** What a refactoring editor says above the assistant's suggestion. */
+function suggestionNote(
+  scope: keyof typeof SCOPE_WORDS,
+  why: string | undefined,
+  what: 'name' | 'signature',
+): string {
+  return (
+    `Suggested by the Jasper Assistant, in ${SCOPE_WORDS[scope]}.${why ? ` ${why}` : ''} ` +
+    `Change the ${what} or the scope if you like, then preview.`
+  );
 }
 
 export class ExplorerController {
@@ -3654,43 +3670,55 @@ export class ExplorerController {
   // the engine — a row whose only reason to exist is hosting that "+" — while the
   // class row one line above offered the same add and routed it to the install prompt.
   async addInstVarOnClass(className: string): Promise<void> {
+    await this.addInstVarNamed(className, this.state.dictIndex);
+  }
+
+  /** The add-instance-variable flow for `className` in `dict`. The Jasper Assistant passes the
+   *  name and the accessors answer agreed in its chat, which are not asked for again. */
+  async addInstVarNamed(
+    className: string,
+    dict: number | string | undefined,
+    fromChat?: { name: string; accessors: boolean },
+  ): Promise<void> {
     const session = this.session();
     if (!session) return;
     if (!(await this.ensureRbSupport('Adding an instance variable'))) return;
-    const entered = await vscode.window.showInputBox({
-      title: 'Add Instance Variable',
-      prompt: `Add an instance variable to ${className}.`,
-      placeHolder: 'newVariableName',
-      // A FAST-FAIL only — the engine's isValidIvarName: is the authority and declines with a
-      // fuller message. Kept so a typo is caught in the box without a round trip, and kept in
-      // step with the engine: lowercase-or-underscore first, because a capitalised identifier
-      // in a method body reads as a global.
-      // Deliberately ASCII-only: the engine's `first isLowercase` also accepts non-ASCII lowercase
-      // letters (é, ä, …), so this regex is intentionally the stricter, conservative side — it may
-      // decline a rare Unicode-lowercase name the engine would accept, but never accepts one it
-      // would reject, so there is no data risk. Widen to a Unicode letter class if that ever bites.
-      validateInput: (v) => {
-        const t = v.trim();
-        if (t.length === 0) return 'Enter a name.';
-        return /^[a-z_][A-Za-z0-9_]*$/.test(t)
-          ? undefined
-          : 'Must start with a lowercase letter or underscore, then letters, digits, or underscores.';
-      },
-    });
+    const entered =
+      fromChat?.name ??
+      (await vscode.window.showInputBox({
+        title: 'Add Instance Variable',
+        prompt: `Add an instance variable to ${className}.`,
+        placeHolder: 'newVariableName',
+        // A FAST-FAIL only — the engine's isValidIvarName: is the authority and declines with a
+        // fuller message. Kept so a typo is caught in the box without a round trip, and kept in
+        // step with the engine: lowercase-or-underscore first, because a capitalised identifier
+        // in a method body reads as a global.
+        // Deliberately ASCII-only: the engine's `first isLowercase` also accepts non-ASCII lowercase
+        // letters (é, ä, …), so this regex is intentionally the stricter, conservative side — it may
+        // decline a rare Unicode-lowercase name the engine would accept, but never accepts one it
+        // would reject, so there is no data risk. Widen to a Unicode letter class if that ever bites.
+        validateInput: (v) => {
+          const t = v.trim();
+          if (t.length === 0) return 'Enter a name.';
+          return /^[a-z_][A-Za-z0-9_]*$/.test(t)
+            ? undefined
+            : 'Must start with a lowercase letter or underscore, then letters, digits, or underscores.';
+        },
+      }));
     if (entered === undefined) return;
     const name = entered.trim();
     if (name.length === 0) return;
     // Ask the accessors question up front so the add feels atomic — escaping it
     // cancels the whole operation (nothing added) rather than leaving the variable
     // added with the question half-answered.
-    const wantAccessors = await this.askAddAccessors(name);
+    const wantAccessors = fromChat?.accessors ?? (await this.askAddAccessors(name));
     if (wantAccessors === undefined) return;
     const outcome = await runInstVarRefactor({
       session,
       op: 'add',
       className,
       ivarName: name,
-      dict: this.state.dictIndex,
+      dict,
       // Accessors are compiled by the engine IN THE SAME transaction as the reshape, so
       // they commit or abort atomically with the instance-variable add (not a separate
       // fire-and-forget step after a possible commit).
@@ -3989,21 +4017,27 @@ export class ExplorerController {
   // nothing can break) and is announced afterwards, while one that IS accessed raises a
   // confirmation naming the accessors and then opens the will-not-recompile preview.
   async removeInstVar(item: IvarItem): Promise<void> {
+    await this.removeInstVarNamed(item.className, item.ivarName, this.state.dictIndex);
+  }
+
+  /** The remove-instance-variable flow, addressed by name. Asked for by the Jasper Assistant, it
+   *  always opens the preview: an unused variable would otherwise go without one, and the
+   *  assistant only ever opens a refactoring for the user to apply. */
+  async removeInstVarNamed(
+    className: string,
+    ivarName: string,
+    dict: number | string | undefined,
+    forAssistant = false,
+  ): Promise<void> {
     const session = this.session();
     if (!session) return;
 
-    const scan = await this.scanReferences(`Finding methods that use ${item.ivarName}…`, (env) =>
-      queries.methodsAccessingInstVar(
-        session,
-        item.className,
-        item.ivarName,
-        this.state.dictIndex,
-        env,
-      ),
+    const scan = await this.scanReferences(`Finding methods that use ${ivarName}…`, (env) =>
+      queries.methodsAccessingInstVar(session, className, ivarName, dict, env),
     );
     const target: SafeDeleteTarget = {
       kind: 'instance variable',
-      label: `${item.ivarName} from ${item.className}`,
+      label: `${ivarName} from ${className}`,
       references: scan.references,
       scanFailed: scan.scanFailed,
       truncated: scan.truncated,
@@ -4015,14 +4049,14 @@ export class ExplorerController {
     const outcome = await runInstVarRefactor({
       session,
       op: 'remove',
-      className: item.className,
-      ivarName: item.ivarName,
-      dict: this.state.dictIndex,
-      autoApply: decision === 'silent',
+      className,
+      ivarName,
+      dict,
+      autoApply: decision === 'silent' && !forAssistant,
     });
     if (!outcome) return;
     this.claimNextEditorActivation();
-    await this.refreshAfterClassReshape(item.className);
+    await this.refreshAfterClassReshape(className);
     // Only when the panel really was skipped: the engine can send an autoApply request to
     // the panel after all, and that removal was not unasked.
     if (outcome.autoApplied) announceSilentDelete(target);
@@ -4122,25 +4156,44 @@ export class ExplorerController {
 
     const targets = await this.pickInstVarMoveTargets(session, item, direction);
     if (!targets || targets.length === 0) return;
-
-    const applied = await moveInstVarFlow(
-      session,
-      direction,
+    await this.moveInstVarTo(
       item.className,
       item.ivarName,
+      direction,
       targets,
       this.state.dictIndex,
     );
+  }
+
+  /** The move-instance-variable flow once its destinations are known: from the Explorer's
+   *  picker above, or named by the Jasper Assistant. */
+  async moveInstVarTo(
+    className: string,
+    ivarName: string,
+    direction: 'up' | 'down',
+    targets: MoveTarget[],
+    dictIndex: number | undefined,
+  ): Promise<void> {
+    const session = this.session();
+    if (!session) return;
+    const applied = await moveInstVarFlow(
+      session,
+      direction,
+      className,
+      ivarName,
+      targets,
+      dictIndex,
+    );
     if (!applied) return;
     this.claimNextEditorActivation();
-    await this.refreshAfterClassReshape(item.className);
+    await this.refreshAfterClassReshape(className);
     // Select the moved variable on its first destination. Best-effort: reveal rejects if the
     // row isn't in the rebuilt tree, which we ignore.
     const target = targets[0]?.className;
     if (target) {
       const { ivarsCanMoveDown } = await this.classRow(target);
       this.views?.klass
-        .reveal(new IvarItem(target, item.ivarName, ivarsCanMoveDown), {
+        .reveal(new IvarItem(target, ivarName, ivarsCanMoveDown), {
           select: true,
           focus: true,
         })
@@ -4218,14 +4271,16 @@ export class ExplorerController {
   }
 
   // The rename-instance-variable flow, addressed by NAME rather than a tree row so
-  // both entry points share it: the Explorer's ivar-row pencil (above) and the
-  // source editor's Refactor… code action (renameInstVarAtCursorCommand). Answers
-  // true when the rename was APPLIED (so an editor-triggered caller knows to
+  // every entry point shares it: the Explorer's ivar-row pencil (above), the
+  // source editor's Refactor… code action (renameInstVarAtCursorCommand), and the
+  // Jasper Assistant (refactorForAssistant), which passes the new name agreed in its chat.
+  // Answers true when the rename was APPLIED (so an editor-triggered caller knows to
   // reload the method source), false on any cancel/decline path.
   async renameInstVarNamed(
     className: string,
     ivarName: string,
     dict: number | string | undefined,
+    newNameFromChat?: string,
   ): Promise<boolean> {
     const session = this.session();
     if (!session) return false;
@@ -4235,13 +4290,17 @@ export class ExplorerController {
     if (!(await this.ensureRbSupport('Renaming an instance variable'))) return false;
 
     const oldName = ivarName;
-    const entered = await vscode.window.showInputBox({
-      title: 'Rename Instance Variable',
-      prompt: `Rename '${oldName}' in ${className} (and its subclasses).`,
-      value: oldName,
-      valueSelection: [0, oldName.length],
-      validateInput: (v) => validateNewIvarName(v, oldName),
-    });
+    // A name the user agreed in the Assistant's chat is not asked for again; the tool has
+    // already checked it.
+    const entered =
+      newNameFromChat ??
+      (await vscode.window.showInputBox({
+        title: 'Rename Instance Variable',
+        prompt: `Rename '${oldName}' in ${className} (and its subclasses).`,
+        value: oldName,
+        valueSelection: [0, oldName.length],
+        validateInput: (v) => validateNewIvarName(v, oldName),
+      }));
     if (entered === undefined) return false;
     const newName = entered.trim();
     if (newName === oldName) return false;
@@ -4525,16 +4584,18 @@ export class ExplorerController {
     );
   }
 
-  // The rename-method flow, addressed by NAME rather than a tree row so both
-  // entry points share it: the Explorer's method-row pencil (above) and the
-  // source editor's Refactor… code action (renameMethodAtCursorCommand). Answers
-  // true when the rename was APPLIED, false on any cancel/decline path.
+  // The rename-method flow, addressed by NAME rather than a tree row so every
+  // entry point shares it: the Explorer's method-row pencil (above), the source
+  // editor's Refactor… code action (renameMethodAtCursorCommand), and the Jasper
+  // Assistant (refactorForAssistant), which passes the selector and scope it
+  // suggests. Answers true when the rename was APPLIED, false on any cancel/decline path.
   async renameMethodNamed(
     className: string,
     selector: string,
     isMeta: boolean,
     dictIndex: number | undefined,
     dictName: string | undefined,
+    suggested?: SuggestedRename,
   ): Promise<boolean> {
     const session = this.session();
     if (!session) return false;
@@ -4560,6 +4621,7 @@ export class ExplorerController {
       isMeta,
       argNames,
       dictName,
+      suggested,
     });
     if (!edit) return false;
 
@@ -4693,33 +4755,46 @@ export class ExplorerController {
   // (or we lack the dict context), just reload the source list so the removed row vanishes.
   async pushMethod(item: MethodItem, direction: PushDirection): Promise<void> {
     const className = this.state.className;
+    if (!className) return;
+    await this.pushMethodsNamed(
+      className,
+      [item.info.selector],
+      item.isMeta,
+      direction,
+      this.state.dictName,
+      this.state.dictIndex,
+    );
+  }
+
+  /** The push flow addressed by name, for the Explorer's method row and the Jasper Assistant. */
+  async pushMethodsNamed(
+    className: string,
+    selectors: string[],
+    isMeta: boolean,
+    direction: PushDirection,
+    dictName: string | undefined,
+    dictIndex: number | undefined,
+  ): Promise<void> {
     const session = this.session();
-    if (!className || !session) return;
+    if (!session) return;
     const outcome = await pushMethod({
       session,
       direction,
       sourceClass: className,
-      selectors: [item.info.selector],
-      isMeta: item.isMeta,
-      dict: this.state.dictIndex ?? this.state.dictName,
+      selectors,
+      isMeta,
+      dict: dictIndex ?? dictName,
     });
     if (!outcome) return;
-    const { dictName, dictIndex } = this.state;
     // The source method(s) moved away; an editor still open on the source is now stale and
     // would yank the navigator back to the source via syncToEditor, clobbering the reveal.
     // Close those (only where the source truly lost the method) BEFORE revealing.
     if (dictName !== undefined) {
-      await this.closeStaleSourceMethodEditors(
-        session,
-        dictName,
-        className,
-        outcome.moved,
-        item.isMeta,
-      );
+      await this.closeStaleSourceMethodEditors(session, dictName, className, outcome.moved, isMeta);
     }
     if (outcome.revealClass && dictName !== undefined && dictIndex !== undefined) {
       await this.revealClass(dictName, dictIndex, outcome.revealClass, {
-        revealMethod: { selector: item.info.selector, isMeta: item.isMeta },
+        revealMethod: { selector: outcome.moved[0] ?? selectors[0], isMeta },
       });
       return;
     }
@@ -4931,9 +5006,14 @@ export class ExplorerController {
 
   /** Rename the class `oldName` across the image, resolving it through `dictArg`
    *  (a 1-based SymbolList index, a dictionary name, or undefined to resolve across the whole
-   *  symbol list). Shared by the Explorer class-row / hierarchy pencil and the method
-   *  editor's Rename… when the cursor is on a class reference. */
-  async renameClassNamed(oldName: string, dictArg: number | string | undefined): Promise<void> {
+   *  symbol list). Shared by the Explorer class-row / hierarchy pencil, the method
+   *  editor's Rename… when the cursor is on a class reference, and the Jasper Assistant,
+   *  which passes the name and scope it suggests for the editor to open on. */
+  async renameClassNamed(
+    oldName: string,
+    dictArg: number | string | undefined,
+    suggested?: SuggestedClassRename,
+  ): Promise<void> {
     const session = this.session();
     if (!session) return;
     if (!(await this.ensureRbSupport('Renaming a class'))) return;
@@ -4974,8 +5054,9 @@ export class ExplorerController {
 
     // The class is filed back into its OWN dictionary, so that is what a collision is measured
     // against -- `scopeDictName` is where it lives, resolved above.
-    const edit = await showRenameClassEditor({ oldName, dictName: scopeDictName }, (newName) =>
-      this.validateRenameTarget(newName, oldName, dictArg ?? scopeDictName),
+    const edit = await showRenameClassEditor(
+      { oldName, dictName: scopeDictName, suggested },
+      (newName) => this.validateRenameTarget(newName, oldName, dictArg ?? scopeDictName),
     );
     if (!edit) return;
     const { newName, scope, options } = edit;
@@ -5137,10 +5218,13 @@ export class ExplorerController {
     // The node's own dictionary, not the selection (see insertSuperclass).
     const dict = item instanceof HierarchyItem ? item.dictRef : this.state.dictIndex;
     const outcome = await extractSuperclassCommand({ session, className: item.className, dict });
-    if (outcome) {
-      this.claimNextEditorActivation();
-      await this.refreshAfterClassReshape(outcome.newClass);
-    }
+    if (outcome) await this.afterNewClass(outcome.newClass);
+  }
+
+  /** After a reshape that created `newClass`: show it. */
+  private async afterNewClass(newClass: string): Promise<void> {
+    this.claimNextEditorActivation();
+    await this.refreshAfterClassReshape(newClass);
   }
 
   // V8 Split Class: extract a chosen set of this class's own instance variables (and the methods
@@ -5153,10 +5237,7 @@ export class ExplorerController {
     // The node's own dictionary, not the selection (see insertSuperclass).
     const dict = item instanceof HierarchyItem ? item.dictRef : this.state.dictIndex;
     const outcome = await splitClassCommand({ session, className: item.className, dict });
-    if (outcome) {
-      this.claimNextEditorActivation();
-      await this.refreshAfterClassReshape(outcome.newClass);
-    }
+    if (outcome) await this.afterNewClass(outcome.newClass);
   }
 
   // Rename this class variable across its defining class and every subclass — both
@@ -5169,14 +5250,16 @@ export class ExplorerController {
   }
 
   // The rename-class-variable flow, addressed by NAME rather than a tree row so
-  // both entry points share it: the Explorer's class-var-row pencil (above) and
-  // the source editor's Refactor… code action (renameClassVarAtCursorCommand).
+  // every entry point shares it: the Explorer's class-var-row pencil (above), the
+  // source editor's Refactor… code action (renameClassVarAtCursorCommand), and the
+  // Jasper Assistant, which passes the new name agreed in its chat.
   // Answers true when the rename was APPLIED (so an editor-triggered caller knows
   // to reload the method source), false on any cancel/decline path.
   async renameClassVarNamed(
     className: string,
     classVarName: string,
     dict: number | string | undefined,
+    newNameFromChat?: string,
   ): Promise<boolean> {
     const session = this.session();
     if (!session) return false;
@@ -5195,13 +5278,15 @@ export class ExplorerController {
           .then(undefined, () => {});
     };
 
-    const entered = await vscode.window.showInputBox({
-      title: 'Rename Class Variable',
-      prompt: `Rename '${oldName}' in ${className} (and its subclasses).`,
-      value: oldName,
-      valueSelection: [0, oldName.length],
-      validateInput: (v) => validateNewClassVarName(v, oldName),
-    });
+    const entered =
+      newNameFromChat ??
+      (await vscode.window.showInputBox({
+        title: 'Rename Class Variable',
+        prompt: `Rename '${oldName}' in ${className} (and its subclasses).`,
+        value: oldName,
+        valueSelection: [0, oldName.length],
+        validateInput: (v) => validateNewClassVarName(v, oldName),
+      }));
     if (entered === undefined) {
       reselect();
       return false;
@@ -6792,6 +6877,110 @@ export class ExplorerController {
     });
   }
 
+  /** Open a refactoring the Jasper Assistant asked for, as the Explorer's own command opens it,
+   *  with the assistant's choices filled in. Settles when the user has applied or left it. */
+  async refactorForAssistant(r: AssistantRefactoring): Promise<void> {
+    const { className, dictName, dictIndex } = r.target;
+    switch (r.kind) {
+      case 'renameMethod': {
+        await this.renameMethodNamed(className, r.selector, r.isMeta, dictIndex, dictName, {
+          parts: selectorParts(r.newSelector),
+          scope: r.scope,
+          note: suggestionNote(r.scope, r.why, 'name'),
+        });
+        return;
+      }
+      case 'renameInstVar':
+        await this.renameInstVarNamed(className, r.name, dictIndex, r.newName);
+        return;
+      case 'renameClassVar':
+        await this.renameClassVarNamed(className, r.name, dictIndex, r.newName);
+        return;
+      case 'addInstVar':
+        await this.addInstVarNamed(className, dictIndex, {
+          name: r.name,
+          accessors: r.accessors,
+        });
+        return;
+      case 'removeInstVar':
+        await this.removeInstVarNamed(className, r.name, dictIndex, true);
+        return;
+      case 'extractSuperclass': {
+        const session = this.session();
+        if (!session) return;
+        const outcome = await extractSuperclassCommand(
+          { session, className, dict: dictIndex },
+          { newName: r.newName, siblings: r.siblings, hoist: r.hoist },
+        );
+        if (outcome) await this.afterNewClass(outcome.newClass);
+        return;
+      }
+      case 'splitClass': {
+        const session = this.session();
+        if (!session) return;
+        const outcome = await splitClassCommand(
+          { session, className, dict: dictIndex },
+          { newName: r.newName, instVars: r.instVars },
+        );
+        if (outcome) await this.afterNewClass(outcome.newClass);
+        return;
+      }
+      case 'renameClass':
+        await this.renameClassNamed(className, dictIndex, {
+          newName: r.newName,
+          scope: r.scope,
+          note: suggestionNote(r.scope, r.why, 'name'),
+        });
+        return;
+      case 'changeSignature': {
+        const session = this.session();
+        if (!session) return;
+        await beginChangeSignature(
+          { className, selector: r.selector, isMeta: r.isMeta, dictIndex, dictName },
+          { session, onApplied: (o, n) => this.refreshAfterSignatureChange(o, n) },
+          { rows: r.rows, scope: r.scope, note: suggestionNote(r.scope, r.why, 'signature') },
+        );
+        return;
+      }
+      case 'pushMethods':
+        await this.pushMethodsNamed(
+          className,
+          r.selectors,
+          r.isMeta,
+          r.direction,
+          dictName,
+          dictIndex,
+        );
+        return;
+      case 'moveInstVar':
+        await this.moveInstVarTo(className, r.name, r.direction, r.destinations, dictIndex);
+        return;
+      case 'moveMethods': {
+        const session = this.session();
+        if (!session) return;
+        const payloads = r.selectors.map((selector) => ({
+          selector,
+          isMeta: r.isMeta,
+          category: '',
+          className,
+          dictName,
+          dictIndex,
+        }));
+        const flipSide =
+          r.destination.className === className && r.destination.dictIndex === dictIndex;
+        await this.runMoveToClass(
+          session,
+          payloads,
+          r.destination.className,
+          r.destination.dictName,
+          r.destination.dictIndex,
+          flipSide,
+        );
+        return;
+      }
+    }
+  }
+
   /** Take the user to a class the Jasper Assistant names (typically one it just created): expand
    *  the Dictionaries, Class Categories, Classes and Methods panes, land on the class in its own
    *  category, and open its definition. Answers an error message, or undefined on success.
@@ -7858,6 +8047,34 @@ export class ExplorerController {
     );
   }
 
+  /** Select the class category the user just named, after its class was revealed. `revealClass`
+   *  by default does NOT pin the pane to a revealed class's own category -- doing that after a
+   *  rename made the rest of the dictionary look like it had vanished -- but this is not an
+   *  incidental reveal: the user chose this category by name, so highlighting it is the answer to
+   *  what they asked for. The class stays selected, since it is inside the category selected. */
+  private async selectNamedCategory(category: string): Promise<void> {
+    const segment = category.split('-').pop() ?? category;
+    const catItem = new ClassCategoryItem(segment, category, false);
+    this.selectClassCategory(catItem);
+    this.categoryProvider.refresh();
+    try {
+      await this.views?.category.reveal(catItem, { select: true, expand: true });
+    } catch {
+      /* a category row that is not in the rebuilt tree just leaves the pane as it is */
+    }
+  }
+
+  /** Show a class the Jasper Assistant's proposal just moved: in the dictionary it is in now,
+   *  and under `category` when the move filed it there, as the Explorer's own moves leave it. */
+  async revealMovedClass(className: string, dictName: string, category?: string): Promise<void> {
+    const session = this.session();
+    if (!session) return;
+    const dictIndex = queries.getDictionaryNames(session).indexOf(dictName) + 1;
+    if (dictIndex === 0) return;
+    await this.revealClass(dictName, dictIndex, className);
+    if (category !== undefined) await this.selectNamedCategory(category);
+  }
+
   /**
    * File a class under a different class category. A category is a LABEL on the class
    * (`Class>>category:`), so nothing is recompiled and no binding moves. Recorded per class,
@@ -7910,20 +8127,7 @@ export class ExplorerController {
     // now hide it.
     await this.revealClass(dictName, dictIndex, className);
 
-    // Then select the category the user just named. `revealClass` by default does NOT pin the
-    // pane to a revealed class's own category -- doing that after a rename made the rest of the
-    // dictionary look like it had vanished -- but this is not an incidental reveal: the user
-    // chose this category by name, so highlighting it is the answer to what they asked for. The
-    // class stays selected, since it is inside the category being selected.
-    const segment = picked.split('-').pop() ?? picked;
-    const catItem = new ClassCategoryItem(segment, picked, false);
-    this.selectClassCategory(catItem);
-    this.categoryProvider.refresh();
-    try {
-      await this.views?.category.reveal(catItem, { select: true, expand: true });
-    } catch {
-      /* a category row that is not in the rebuilt tree just leaves the pane as it is */
-    }
+    await this.selectNamedCategory(picked);
 
     notifyUndoable(
       `Filed ${className} under '${picked}'`,
@@ -10298,12 +10502,21 @@ export function registerGemStoneExplorer(
       'gemstone.explorer.showClassForAssistant',
       (className: string, dictName?: string) => ctl.showClassForAssistant(className, dictName),
     ),
+    vscode.commands.registerCommand(
+      'gemstone.explorer.refactorForAssistant',
+      (r: AssistantRefactoring) => ctl.refactorForAssistant(r),
+    ),
     // The Jasper Assistant's "show me that method's history": answers an error message, or
     // undefined.
     vscode.commands.registerCommand(
       'gemstone.explorer.showMethodHistoryForAssistant',
       (className: string, selector: string, isMeta: boolean, dictName?: string) =>
         ctl.showMethodHistoryForAssistant(className, selector, isMeta, dictName),
+    ),
+    vscode.commands.registerCommand(
+      'gemstone.explorer.revealMovedClass',
+      (className: string, dictName: string, category?: string) =>
+        ctl.revealMovedClass(className, dictName, category),
     ),
     // Reveal+select a method row by class + selector (used by Undo, #434).
     vscode.commands.registerCommand(

@@ -162,6 +162,16 @@ describe('split class command', () => {
     expect(extractIvars).toEqual(['street', 'city']);
   });
 
+  it("opens the Assistant's split without analysing it again, since its tool already did", async () => {
+    vi.mocked(queries.startSplitClassPreview).mockResolvedValue(startJson());
+    vi.mocked(showSplitClassPanel).mockResolvedValue({ applied: 6, failed: [] });
+
+    const outcome = await splitClassCommand(ctx(), { newName: 'Address', instVars: ['street'] });
+
+    expect(outcome).toEqual({ newClass: 'Address', applied: 6 });
+    expect(queries.analyzeSplitClass).not.toHaveBeenCalled();
+  });
+
   it('refuses an analysis decline and never opens the panel', async () => {
     vi.mocked(queries.candidatesForSplitClass).mockResolvedValue(candidatesJson());
     vi.mocked(vscode.window.showQuickPick).mockResolvedValue(['street'] as never);

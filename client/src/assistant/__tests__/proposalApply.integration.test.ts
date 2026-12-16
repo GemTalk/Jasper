@@ -15,7 +15,9 @@ import type { ActiveSession, SessionManager } from '../../sessionManager';
 import { GemStoneFileSystemProvider, buildNewMethodUri } from '../../gemstoneFileSystemProvider';
 import { proposalApplyDeps } from '../proposalApply';
 import { applyChanges, outcomeText } from '../proposedChanges';
-import { readProposal, type ChangeSpec } from '../queries/proposalSources';
+import { readClassMove, readProposal, type ChangeSpec } from '../queries/proposalSources';
+import { showWhatApplyCreated, type AfterApplyHooks } from '../afterApply';
+import type { QueryExecutor } from '../../queries/types';
 import { recordAsOne, clearUndoStack, peekUndoEntry } from '../../undo/undoStack';
 import { undoLastCommand } from '../../undo/undoLastCommand';
 
@@ -242,6 +244,399 @@ describe('applying proposed changes that reshape a class (integration)', () => {
       expect(ask(`${CLS} new m0`)).toBe('0');
       expect(ask('JfpApplyOther new userMade')).toBe('42');
       expect(peekUndoEntry(session.id)?.label).toContain('userMade');
+    });
+  });
+
+  describe('creating classes', () => {
+    const NEW = 'JfpApplyNewLine';
+    const newDefinition =
+      `Object subclass: '${NEW}' instVarNames: #(qty) classVars: #() ` +
+      `classInstVars: #() poolDictionaries: #() inDictionary: ${DICT}`;
+
+    it('creates a class with its comment and methods, and Undo takes all of it away', async () => {
+      clearUndoStack(session.id);
+
+      const { text } = await apply([
+        { kind: 'classDefinition', definition: newDefinition },
+        { kind: 'classComment', className: NEW, comment: 'One line of an order.' },
+        { kind: 'method', className: NEW, category: 'accessing', source: 'qty\n\t^qty' },
+      ]);
+
+      expect(text).toBe('Applied all 3 changes.');
+      expect(ask(`${NEW} comment`)).toBe("'One line of an order.'");
+      expect(ask(`${NEW} new respondsTo: #qty`)).toBe('true');
+
+      await undoLastCommand({ getSelectedSession: () => session } as unknown as SessionManager);
+
+      expect(ask(`${DICT} includesKey: #${NEW}`)).toBe('false');
+    });
+
+    /** UI hooks that record what they were asked to show. */
+    const recordingUi = () => {
+      const shown: string[] = [];
+      const ui: AfterApplyHooks = {
+        showClass: async (name) => (shown.push(`class ${name}`), ''),
+        showClassList: async (title, classes, methods) => (
+          shown.push(
+            `${title}: ${classes.map((c) => c.className).join(', ')}; ${methods?.length} methods`,
+          ),
+          ''
+        ),
+        showMethodList: async (title, methods) => (
+          shown.push(`${title}: ${methods.map((m) => m.selector).join(', ')}`),
+          ''
+        ),
+        showExample: async (className, code) => (shown.push(`example ${className}: ${code}`), ''),
+        refreshExplorer: () => shown.push('refresh'),
+        revealMovedClass: async (className, dictName, category) => {
+          shown.push(
+            `moved ${className} to ${dictName}${category === undefined ? '' : ` under ${category}`}`,
+          );
+        },
+        revealMethod: async (className, selector, isMeta) => {
+          shown.push(`method ${className}${isMeta ? ' class' : ''}>>${selector}`);
+        },
+        maxMethods: () => 200,
+        showsResults: () => showsResults,
+        whenFree: async (read) => {
+          free = true;
+          try {
+            return read();
+          } finally {
+            free = false;
+          }
+        },
+      };
+      let free = false;
+      let showsResults = true;
+      // Fails a read made outside `whenFree`, as a busy session would refuse it.
+      const readWhenFree: QueryExecutor = (code) => {
+        if (!free) throw new Error('the session is busy');
+        return exec(code);
+      };
+      const hideResults = () => (showsResults = false);
+      return { shown, ui, readWhenFree, hideResults };
+    };
+    const applyAll = async (specs: ChangeSpec[], example?: { className: string; code: string }) => {
+      const proposal = { ...propose(specs), ...(example ? { example } : {}) };
+      const { result } = await recordAsOne(session.id, 'Apply', (c) =>
+        applyChanges(
+          proposal,
+          proposal.changes.map((_, i) => i),
+          proposalApplyDeps(session, c, proposal),
+        ),
+      );
+      return { proposal, applied: result.applied };
+    };
+
+    it('shows one created class in the Explorer, its methods, and its example', async () => {
+      const { shown, ui } = recordingUi();
+      const { proposal, applied } = await applyAll(
+        [
+          { kind: 'classDefinition', definition: newDefinition },
+          { kind: 'method', className: NEW, category: 'accessing', source: 'qty\n\t^qty' },
+        ],
+        { className: NEW, code: `"Display It: nil"\n${NEW} new qty` },
+      );
+
+      await showWhatApplyCreated(exec, ui, proposal, applied);
+
+      expect(shown).toEqual([
+        `class ${NEW}`,
+        `Methods created in ${NEW}: qty`,
+        `example ${NEW}: "Display It: nil"\n${NEW} new qty`,
+      ]);
+    });
+
+    it('reads what Apply created only once the session is free, so a busy session waits', async () => {
+      const { shown, ui, readWhenFree } = recordingUi();
+      const { proposal, applied } = await applyAll(
+        [
+          { kind: 'classDefinition', definition: newDefinition },
+          { kind: 'method', className: NEW, category: 'accessing', source: 'qty\n\t^qty' },
+        ],
+        { className: NEW, code: `${NEW} new qty` },
+      );
+
+      await showWhatApplyCreated(readWhenFree, ui, proposal, applied);
+
+      expect(shown).toEqual([
+        `class ${NEW}`,
+        `Methods created in ${NEW}: qty`,
+        `example ${NEW}: ${NEW} new qty`,
+      ]);
+    });
+
+    it('lists several created classes, and says what is wrong with an example at its top', async () => {
+      const { shown, ui } = recordingUi();
+      const { proposal, applied } = await applyAll(
+        [
+          { kind: 'classDefinition', definition: newDefinition },
+          {
+            kind: 'classDefinition',
+            definition: newDefinition.replace(`'${NEW}'`, `'${NEW}Rush'`),
+          },
+        ],
+        { className: NEW, code: `${NEW} new jfpNoSuchMessage` },
+      );
+
+      await showWhatApplyCreated(exec, ui, proposal, applied);
+
+      expect(shown[0]).toBe(`Classes created for Drop the rate: ${NEW}, ${NEW}Rush; 0 methods`);
+      expect(shown[1]).toMatch(
+        new RegExp(`^example ${NEW}: "Jasper found problems in this example: .*jfpNoSuchMessage`),
+      );
+    });
+
+    it('opens nothing after an Apply when the user has turned off results in Jasper', async () => {
+      const { shown, ui, hideResults } = recordingUi();
+      hideResults();
+      const { proposal, applied } = await applyAll(
+        [
+          { kind: 'classDefinition', definition: newDefinition },
+          { kind: 'method', className: NEW, category: 'accessing', source: 'qty\n\t^qty' },
+        ],
+        { className: NEW, code: `${NEW} new qty` },
+      );
+
+      await showWhatApplyCreated(exec, ui, proposal, applied);
+
+      expect(shown).toEqual([]);
+    });
+
+    it('still refreshes the Explorer after a deletion when the user has turned off results in Jasper', async () => {
+      defineOrder();
+      const { shown, ui, hideResults } = recordingUi();
+      hideResults();
+      const { proposal, applied } = await applyAll([
+        { kind: 'deleteMethod', className: CLS, selector: 'withTax' },
+        { kind: 'method', className: CLS, category: 'accessing', source: 'rate\n\t^0' },
+      ]);
+
+      await showWhatApplyCreated(exec, ui, proposal, applied);
+
+      expect(shown).toEqual(['refresh']);
+    });
+
+    it('selects the method an Apply changed when it created no class', async () => {
+      defineOrder();
+      const { shown, ui } = recordingUi();
+      const { proposal, applied } = await applyAll([
+        { kind: 'deleteMethod', className: CLS, selector: 'withTax' },
+        { kind: 'method', className: CLS, category: 'accessing', source: 'rate\n\t^0' },
+      ]);
+
+      await showWhatApplyCreated(exec, ui, proposal, applied);
+
+      expect(shown).toEqual(['refresh', `method ${CLS}>>rate`]);
+    });
+
+    it('shows a moved class in its new dictionary, under its new category when it has one', async () => {
+      defineOrder();
+      q.addDictionary(session, 'JfpMoveTo');
+      const { shown, ui } = recordingUi();
+      const read = readClassMove(exec, {
+        className: CLS,
+        toDictionary: 'JfpMoveTo',
+        toCategory: 'Sales',
+      });
+      if (!('proposal' in read)) throw new Error(read.problem);
+      const { result } = await recordAsOne(session.id, 'Apply', (c) =>
+        applyChanges(read.proposal, [0], proposalApplyDeps(session, c, read.proposal)),
+      );
+
+      await showWhatApplyCreated(exec, ui, read.proposal, result.applied);
+
+      expect(shown).toEqual(['refresh', `moved ${CLS} to JfpMoveTo under Sales`]);
+    });
+
+    it('only refreshes the Explorer after an Apply that only deleted', async () => {
+      defineOrder();
+      const { shown, ui } = recordingUi();
+      const { proposal, applied } = await applyAll([
+        { kind: 'deleteMethod', className: CLS, selector: 'withTax' },
+      ]);
+
+      await showWhatApplyCreated(exec, ui, proposal, applied);
+
+      expect(shown).toEqual(['refresh']);
+    });
+
+    it("changes an existing class's comment, and Undo puts the old one back", async () => {
+      clearUndoStack(session.id);
+      defineOrder();
+      q.setClassComment(session, CLS, 'Old words.', DICT);
+
+      const { text } = await apply([
+        { kind: 'classComment', className: CLS, comment: 'New words.' },
+      ]);
+      const changed = ask(`${CLS} comment`);
+      await undoLastCommand({ getSelectedSession: () => session } as unknown as SessionManager);
+
+      expect(text).toBe('Applied the change.');
+      expect(changed).toBe("'New words.'");
+      expect(ask(`${CLS} comment`)).toBe("'Old words.'");
+    });
+
+    it('will not comment a class that is not there and that the proposal does not define', () => {
+      const { problems } = readProposal(exec, 'Comment', undefined, [
+        { kind: 'classComment', className: 'JfpNoSuchClass', comment: 'x' },
+      ]);
+
+      expect(problems).toEqual([
+        'the comment of JfpNoSuchClass, since there is no class JfpNoSuchClass',
+      ]);
+    });
+  });
+
+  describe('the editors of deleted code', () => {
+    const openTabs = (...uris: string[]) => {
+      const tabs = uris.map((u) => ({
+        input: new vscode.TabInputText(vscode.Uri.parse(u)),
+        isDirty: false,
+      }));
+      Object.defineProperty(vscode.window.tabGroups, 'all', {
+        value: [{ viewColumn: 1, tabs }],
+        writable: true,
+      });
+      vi.mocked(vscode.window.tabGroups.close).mockResolvedValue(true);
+      return tabs;
+    };
+    const closed = () =>
+      vi
+        .mocked(vscode.window.tabGroups.close)
+        .mock.calls.map(([t]) =>
+          String((t as unknown as { input: vscode.TabInputText }).input.uri),
+        );
+    const tabOf = (cls: string, selector: string) =>
+      `gemstone://${session.id}/${DICT}/${cls}/instance/accessing/${selector}`;
+
+    it("closes a deleted method's editor, and leaves the others open", async () => {
+      defineOrder();
+      openTabs(tabOf(CLS, 'rate'), tabOf(CLS, 'total'));
+
+      await apply([{ kind: 'deleteMethod', className: CLS, selector: 'rate' }]);
+
+      expect(closed()).toEqual([tabOf(CLS, 'rate')]);
+    });
+
+    it("closes the editors of a deleted class's methods", async () => {
+      defineOrder();
+      openTabs(tabOf(SUB, 'urgent'), tabOf(CLS, 'total'));
+
+      await apply([{ kind: 'deleteClass', className: SUB }]);
+
+      expect(closed()).toEqual([tabOf(SUB, 'urgent')]);
+    });
+  });
+
+  describe('deleting and moving a class', () => {
+    const undo = () =>
+      undoLastCommand({ getSelectedSession: () => session } as unknown as SessionManager);
+    const applyMove = async (spec: Parameters<typeof readClassMove>[1]) => {
+      const read = readClassMove(exec, spec);
+      if (!('proposal' in read)) throw new Error(read.problem);
+      const { result } = await recordAsOne(session.id, 'Apply', (c) =>
+        applyChanges(read.proposal, [0], proposalApplyDeps(session, c, read.proposal)),
+      );
+      return outcomeText(result);
+    };
+
+    it('deletes a class with its subclasses, and Undo puts back the very same classes', async () => {
+      clearUndoStack(session.id);
+      defineOrder();
+      const before = ask(`${CLS} asOop`);
+
+      const { text } = await apply([
+        { kind: 'deleteClass', className: SUB },
+        { kind: 'deleteClass', className: CLS },
+      ]);
+
+      expect(text).toBe('Applied all 2 changes.');
+      expect(ask(`${DICT} includesKey: #${CLS}`)).toBe('false');
+      expect(ask(`${DICT} includesKey: #${SUB}`)).toBe('false');
+
+      await undo();
+
+      expect(ask(`${CLS} asOop`)).toBe(before);
+      expect(ask(`${SUB} superclass == ${CLS}`)).toBe('true');
+      expect(ask(`${SUB} new urgent`)).toBe('true');
+    });
+
+    it('will not delete a class and leave its subclass behind', () => {
+      defineOrder();
+
+      const { proposal, problems } = readProposal(exec, 'Drop it', undefined, [
+        { kind: 'deleteClass', className: CLS },
+      ]);
+
+      expect(proposal.changes).toEqual([]);
+      expect(problems).toEqual([
+        `the deletion of class ${CLS}, whose subclass ${SUB} would be left behind: delete it too, or keep it`,
+      ]);
+    });
+
+    it('moves a class to another dictionary and category, and Undo puts it back', async () => {
+      clearUndoStack(session.id);
+      defineOrder();
+      q.recategorizeClass(session, CLS, 'Orders', DICT);
+      q.addDictionary(session, 'JfpMoveTo');
+      const before = ask(`${CLS} asOop`);
+
+      const text = await applyMove({
+        className: CLS,
+        toDictionary: 'JfpMoveTo',
+        toCategory: 'Sales',
+      });
+
+      expect(text).toBe('Applied the change.');
+      expect(ask(`${DICT} includesKey: #${CLS}`)).toBe('false');
+      expect(ask(`(JfpMoveTo at: #${CLS}) asOop`)).toBe(before);
+      expect(ask(`(JfpMoveTo at: #${CLS}) category`)).toBe("'Sales'");
+
+      await undo();
+
+      expect(ask(`(${DICT} at: #${CLS}) asOop`)).toBe(before);
+      expect(ask(`JfpMoveTo includesKey: #${CLS}`)).toBe('false');
+      expect(ask(`${CLS} category`)).toBe("'Orders'");
+    });
+
+    it('shows a move as the definition naming its new dictionary and category', () => {
+      defineOrder();
+      q.addDictionary(session, 'JfpMoveTo');
+
+      const read = readClassMove(exec, {
+        className: CLS,
+        toDictionary: 'JfpMoveTo',
+        toCategory: 'Sales',
+      });
+
+      const change = 'proposal' in read ? read.proposal.changes[0] : undefined;
+      expect(change?.kind === 'moveClass' && change.newSource).toContain('inDictionary: JfpMoveTo');
+      expect(change?.kind === 'moveClass' && change.newSource).toContain("category: 'Sales'");
+      expect('proposal' in read && read.proposal.title).toBe(
+        `Move class ${CLS} to JfpMoveTo, under 'Sales'`,
+      );
+    });
+
+    it('says why a move cannot be made', () => {
+      defineOrder();
+
+      const problems = [
+        readClassMove(exec, { className: CLS, toDictionary: 'NoSuchDictJfp' }),
+        readClassMove(exec, { className: 'NoSuchClassJfp', toDictionary: DICT }),
+        readClassMove(exec, { className: CLS, toDictionary: DICT }),
+        readClassMove(exec, { className: CLS }),
+        readClassMove(exec, { className: CLS, toDictionary: DICT, toCategory: ' ' }),
+      ].map((r) => ('problem' in r ? r.problem : ''));
+
+      expect(problems).toEqual([
+        'There is no dictionary NoSuchDictJfp.',
+        'There is no class NoSuchClassJfp.',
+        `${CLS} is already in ${DICT}.`,
+        'Say where to move it: a dictionary, a class category, or both.',
+        'Name the class category to move it to, or leave it out.',
+      ]);
     });
   });
 });

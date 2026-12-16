@@ -125,16 +125,36 @@ export function gemstoneDocumentLanguage(uri: vscode.Uri): string {
   return isMethodSourceUri(uri) ? METHOD_LANGUAGE : SMALLTALK_LANGUAGE;
 }
 
+/** Language changes under way, by document URI. */
+const changingLanguage = new Map<string, Promise<vscode.TextDocument>>();
+
 /**
  * `doc` under its `gemstoneDocumentLanguage`, changing it only when it differs. Changing a
  * document's language makes VS Code close and reopen it, and rebuild any editor showing it, so a
  * document that already has the right language is left alone.
+ *
+ * A change already under way for the same document is joined, not repeated. VS Code makes the
+ * change by taking a reference to the document and releasing it at once; when nothing else holds
+ * the document (a Go to Definition preview has let go of it), that reference reads it afresh as
+ * plain text, which reports it opened again. Starting another change then would repeat this
+ * forever, re-reading the document from the stone each time.
  */
 export async function withGemstoneLanguage(doc: vscode.TextDocument): Promise<vscode.TextDocument> {
   const language = gemstoneDocumentLanguage(doc.uri);
-  return doc.languageId === language
-    ? doc
-    : await vscode.languages.setTextDocumentLanguage(doc, language);
+  if (doc.languageId === language) return doc;
+  const key = doc.uri.toString();
+  const underWay = changingLanguage.get(key);
+  if (underWay) return await underWay;
+  // Recorded before VS Code is asked, so an open reported while asking already finds it.
+  const change = Promise.resolve().then(() =>
+    vscode.languages.setTextDocumentLanguage(doc, language),
+  );
+  changingLanguage.set(key, change);
+  try {
+    return await change;
+  } finally {
+    changingLanguage.delete(key);
+  }
 }
 
 /**

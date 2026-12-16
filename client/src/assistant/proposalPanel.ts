@@ -11,6 +11,7 @@ import {
   ApplyDeps,
   ApplyOutcome,
   Proposal,
+  ProposedChange,
   applyChanges,
   changeName,
   changeNewSource,
@@ -52,6 +53,9 @@ export interface ProposalPanelDeps {
   sessionName(sessionId: number): string | undefined;
   /** Opens a method or class as the answer's tables do. */
   openRow(row: TableRow): Promise<void>;
+  /** Shows what Apply created or changed in session `sessionId` (see afterApply.ts). Told every
+   *  Apply that applied anything. */
+  afterApply(sessionId: number, p: Proposal, applied: ProposedChange[]): Promise<void>;
 }
 
 interface OpenProposal {
@@ -299,6 +303,19 @@ export class ProposalPanels implements vscode.FileSystemProvider {
     // nothing to press.
     await this.reread(entry);
     this.draw(entry);
+    // Done with, as a refactoring's preview is once applied. Shown again from its answer's card,
+    // it still marks what was applied, and offers it again after an undo or an abort.
+    if (proposalCards(entry.proposal, entry.applied).every((c) => c.done)) entry.panel?.dispose();
+    if (outcome.applied.length === 0) return;
+    try {
+      await this.deps.afterApply(sessionId, proposal, outcome.applied);
+    } catch (e: unknown) {
+      void vscode.window.showWarningMessage(
+        `The changes were applied, but Jasper could not show what they created: ${
+          e instanceof Error ? e.message : String(e)
+        }`,
+      );
+    }
   }
 
   private async openEntity(p: Proposal, at: number): Promise<void> {

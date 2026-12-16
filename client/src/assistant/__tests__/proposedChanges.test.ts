@@ -38,6 +38,20 @@ const deletion: ProposedChange = {
   category: 'deprecated',
   oldSource: 'old\n\t^nil',
 };
+const classDeletion: ProposedChange = {
+  kind: 'deleteClass',
+  className: 'OldOrder',
+  dictName: 'UserGlobals',
+  oldSource: "Object subclass: 'OldOrder'",
+};
+const move: ProposedChange = {
+  kind: 'moveClass',
+  className: 'Order',
+  dictName: 'UserGlobals',
+  toDictName: 'Sales',
+  oldSource: "Object subclass: 'Order' inDictionary: UserGlobals",
+  newSource: "Object subclass: 'Order' inDictionary: Sales",
+};
 const proposal: Proposal = {
   title: 'Add tax to orders',
   changes: [
@@ -55,7 +69,7 @@ function stone(now = (c: ProposedChange) => c.oldSource): ApplyDeps & { applied:
     applied,
     currentSource: async (c) => now(c),
     apply: vi.fn(async (c: ProposedChange, text: string) => {
-      applied.push(`${c.kind === 'classDefinition' ? c.className : c.selector}: ${text}`);
+      applied.push(`${'selector' in c ? c.selector : c.className}: ${text}`);
     }),
   };
 }
@@ -76,6 +90,59 @@ describe("reading a method's selector from its source", () => {
 describe('the order proposed changes are applied in', () => {
   it('puts class definitions first and deletions last, keeping the order within each', () => {
     expect(applyOrder(proposal.changes)).toEqual([2, 0, 3, 1]);
+  });
+});
+
+describe('deleting and moving a class in a proposal', () => {
+  it('moves a class after the methods change, and deletes a class last of all', () => {
+    const changes = [classDeletion, move, deletion, method('total', 'total\n\t^1', 'total')];
+
+    expect(applyOrder(changes)).toEqual([3, 2, 1, 0]);
+  });
+
+  it('shows a class deletion and a move as a definition going away or changing, neither editable', () => {
+    const cards = proposalCards({ title: 't', changes: [classDeletion, move] });
+
+    expect(
+      cards.map((c) => [c.label, c.badge?.text, c.oldSource, c.newSource, !!c.openDiff, c.opens]),
+    ).toEqual([
+      [
+        'Order (class)',
+        'move class',
+        move.oldSource,
+        "Object subclass: 'Order' inDictionary: Sales",
+        false,
+        true,
+      ],
+      ['OldOrder (class)', 'delete class', classDeletion.oldSource, '', false, true],
+    ]);
+  });
+});
+
+describe('class comments in a proposal', () => {
+  const comment: ProposedChange = {
+    kind: 'classComment',
+    className: 'Order',
+    dictName: 'UserGlobals',
+    oldSource: '',
+    newSource: 'An order and its lines.',
+  };
+
+  it('sets a class comment after its class is defined and before its methods', () => {
+    const changes = [method('total', '', 'total'), comment, definition];
+
+    expect(applyOrder(changes)).toEqual([2, 1, 0]);
+  });
+
+  it('shows a comment as text the user can edit before applying', () => {
+    const [card] = proposalCards({ title: 't', changes: [comment] });
+
+    expect([card.label, card.badge?.text, card.newSource, card.openDiff]).toEqual([
+      'Order (class comment)',
+      'new comment',
+      'An order and its lines.',
+      true,
+    ]);
   });
 });
 

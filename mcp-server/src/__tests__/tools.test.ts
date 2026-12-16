@@ -1,5 +1,5 @@
 import { VIEW_REFRESH_CODE } from '../../../client/src/queries/transactionMode';
-import { SESSION_STATUS_CODE } from '../../../client/src/mcpSharedText';
+import { REFACTORING_NEEDS_VS_CODE, SESSION_STATUS_CODE } from '../../../client/src/mcpSharedText';
 import { WRITE_WRITE_ANSWER } from '../../../client/src/queries/__tests__/conflictFixtures';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { McpSession } from '../mcpSession';
@@ -54,6 +54,8 @@ describe('tools', () => {
     const expected = [
       'abort',
       'add_dictionary',
+      'add_instance_variable_in_jasper',
+      'change_method_signature_in_jasper',
       'commit',
       'compile_class_definition',
       'compile_method',
@@ -65,6 +67,7 @@ describe('tools', () => {
       'eval_python',
       'execute_code',
       'export_class_source',
+      'extract_superclass_in_jasper',
       'find_implementors',
       'find_references_to',
       'find_senders',
@@ -78,15 +81,52 @@ describe('tools', () => {
       'list_failing_tests',
       'list_methods',
       'list_test_classes',
+      'move_instance_variable_in_jasper',
+      'move_methods_in_jasper',
+      'push_methods_in_jasper',
       'refresh',
       'remove_dictionary',
+      'remove_instance_variable_in_jasper',
+      'rename_class_in_jasper',
+      'rename_class_variable_in_jasper',
+      'rename_instance_variable_in_jasper',
+      'rename_method_in_jasper',
       'run_test_class',
       'run_test_method',
       'search_method_source',
       'set_class_comment',
+      'split_class_in_jasper',
       'status',
+      'undo_last_change_in_jasper',
     ];
     expect(toolNames).toEqual(expected);
+  });
+
+  describe("refactorings, which need Jasper's preview in VS Code", () => {
+    it.each([
+      'add_instance_variable_in_jasper',
+      'change_method_signature_in_jasper',
+      'extract_superclass_in_jasper',
+      'move_instance_variable_in_jasper',
+      'move_methods_in_jasper',
+      'push_methods_in_jasper',
+      'remove_instance_variable_in_jasper',
+      'rename_class_in_jasper',
+      'rename_class_variable_in_jasper',
+      'rename_instance_variable_in_jasper',
+      'rename_method_in_jasper',
+      'split_class_in_jasper',
+      'undo_last_change_in_jasper',
+    ])('%s says it needs Jasper open in VS Code, and leaves the stone alone', async (name) => {
+      const tool = server.getTool(name)!;
+
+      const result = await tool.handler({ className: 'OrderLine', selectors: ['tax'] });
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toBe(`Error: ${REFACTORING_NEEDS_VS_CODE}`);
+      expect(session.executeFetchString).not.toHaveBeenCalled();
+      expect(tool.description).toContain('only with Jasper open in VS Code');
+    });
   });
 
   describe('execute_code', () => {

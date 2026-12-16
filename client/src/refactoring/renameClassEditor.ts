@@ -18,7 +18,7 @@
  */
 import * as vscode from 'vscode';
 import * as crypto from 'crypto';
-import { renderClassEditorHtml } from './renameClassEditorHtml';
+import { renderClassEditorHtml, type SuggestedClassRename } from './renameClassEditorHtml';
 import {
   RenameClassScope,
   RenameClassOptions,
@@ -56,6 +56,8 @@ export interface RenameClassEditorOptions {
   oldName: string;
   /** The current dictionary's name; enables a "This dictionary" scope option. */
   dictName?: string;
+  /** A new name and scope to open on instead of the old name and the whole system. */
+  suggested?: SuggestedClassRename;
 }
 
 /** Show the rename-class editor. `validate` returns an error string to show

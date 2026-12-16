@@ -15,7 +15,7 @@ vi.mock('../browserQueries', () => {
 
 import { z } from 'zod';
 import * as queries from '../browserQueries';
-import { McpUiHooks, registerMcpTools, timesItself } from '../mcpTools';
+import { AssistantConnection, McpUiHooks, registerMcpTools, timesItself } from '../mcpTools';
 import { fakeActiveSession } from './fakeActiveSession';
 
 type Handler = (
@@ -24,17 +24,22 @@ type Handler = (
 
 const transactionMayHaveMoved = vi.fn();
 
-function register(ui: McpUiHooks | undefined) {
+const descriptions = new Map<string, string>();
+
+function register(ui: McpUiHooks | undefined, assistant?: AssistantConnection) {
   const tools = new Map<string, Handler>();
   const server = {
-    tool: (name: string, _description: string, _schema: unknown, handler: Handler) =>
-      tools.set(name, handler),
+    tool: (name: string, description: string, _schema: unknown, handler: Handler) => {
+      descriptions.set(name, description);
+      tools.set(name, handler);
+    },
   };
   registerMcpTools(
     server as unknown as Parameters<typeof registerMcpTools>[0],
     () => fakeActiveSession({ id: 1, gci: {}, handle: {}, stoneVersion: '3.7.4' }),
     transactionMayHaveMoved,
     ui,
+    assistant,
   );
   return tools;
 }
@@ -59,6 +64,8 @@ function fakeUi(): McpUiHooks {
     showMethodHistory: vi.fn(async () => 'history shown'),
     showConfiguration: vi.fn(async () => 'configuration shown'),
     showExample: vi.fn(async () => 'example shown'),
+    startRefactoring: vi.fn(async () => 'refactoring opened'),
+    undoLast: vi.fn(async () => 'undo opened'),
     maxMethods: () => 200,
   };
 }
@@ -98,7 +105,31 @@ const UI_TOOLS = [
   'show_table_in_jasper',
   'show_timeline_in_jasper',
   'show_trail_in_search',
+  'rename_method_in_jasper',
+  'rename_instance_variable_in_jasper',
+  'push_methods_in_jasper',
+  'move_methods_in_jasper',
+  'move_class_in_jasper',
+  'move_instance_variable_in_jasper',
+  'rename_class_in_jasper',
+  'change_method_signature_in_jasper',
+  'rename_class_variable_in_jasper',
+  'add_instance_variable_in_jasper',
+  'remove_instance_variable_in_jasper',
+  'extract_superclass_in_jasper',
+  'split_class_in_jasper',
+  'undo_last_change_in_jasper',
 ];
+
+describe('what a hierarchy tab holds', () => {
+  it('the model is told to return the subclasses it talks about, so they appear in the tree', () => {
+    register(fakeUi());
+
+    expect(descriptions.get('show_hierarchy_in_search')).toContain(
+      'Return every class your answer names: when you mention the subclasses of the classes you show, return them too, or they appear only in the chat.',
+    );
+  });
+});
 
 describe("the assistant's tools that show answers in Jasper", () => {
   let ui: McpUiHooks;
@@ -531,6 +562,95 @@ describe("the assistant's tools that show answers in Jasper", () => {
     );
   });
 
+  it('propose a new class with its comment and an example of using it', async () => {
+    const F = '\u0001';
+    const R = '\u0002';
+    stoneAnswers([[/dictionaryAndSymbolOf/, [`0${F}${F}${F}`, `0${F}${F}${F}`].join(R)]]);
+
+    const result = await tools.get('propose_changes_in_jasper')!({
+      title: 'Order lines',
+      changes: [
+        {
+          kind: 'classDefinition',
+          definition: "Object subclass: 'Line' instVarNames: #(qty) inDictionary: UserGlobals",
+        },
+        { kind: 'classComment', className: 'Line', comment: 'One line of an order.' },
+      ],
+      example: { className: 'Line', code: '"Display It: a Line"\nLine new' },
+    });
+
+    const [proposal] = vi.mocked(ui.showProposal).mock.calls[0];
+    expect(
+      proposal.changes.map((c) => [c.kind, c.className, 'newSource' in c && c.newSource]),
+    ).toEqual([
+      ['classDefinition', 'Line', expect.stringContaining("subclass: 'Line'")],
+      ['classComment', 'Line', 'One line of an order.'],
+    ]);
+    expect(proposal.example).toEqual({ className: 'Line', code: '"Display It: a Line"\nLine new' });
+    expect(result.content[0].text).toBe('proposal shown.');
+  });
+
+  it('leave out an example of a class the proposal does not create, saying so', async () => {
+    const F = '\u0001';
+    stoneAnswers([[/dictionaryAndSymbolOf/, `2${F}UserGlobals${F}accessing${F}total\n\t^x`]]);
+
+    const result = await tools.get('propose_changes_in_jasper')!({
+      title: 'Fix',
+      changes: [{ kind: 'method', className: 'Order', source: 'total\n\t^x rounded' }],
+      example: { className: 'Order', code: 'Order new total' },
+    });
+
+    const [proposal] = vi.mocked(ui.showProposal).mock.calls[0];
+    expect(proposal.example).toBeUndefined();
+    expect(result.content[0].text).toBe(
+      'proposal shown. Left out: the example, since the changes do not create Order.',
+    );
+  });
+
+  it('show a class move as its definition before and after, for the user to apply', async () => {
+    const F = '\u0001';
+    stoneAnswers([
+      [
+        /dictionaryAndSymbolOf/,
+        `1${F}UserGlobals${F}Orders${F}Object subclass: 'Order'\n  inDictionary: UserGlobals`,
+      ],
+      [/each name = #'Sales'/, '1'],
+    ]);
+
+    await tools.get('move_class_in_jasper')!({
+      className: 'Order',
+      toDictionary: 'Sales',
+      toCategory: 'Selling',
+    });
+
+    const [proposal] = vi.mocked(ui.showProposal).mock.calls[0];
+    expect(proposal.title).toBe("Move class Order to Sales, under 'Selling'");
+    expect(proposal.changes[0]).toMatchObject({
+      kind: 'moveClass',
+      dictName: 'UserGlobals',
+      toDictName: 'Sales',
+      toCategory: 'Selling',
+      newSource: "Object subclass: 'Order'\n  inDictionary: Sales\n  category: 'Selling'\n",
+    });
+  });
+
+  it('show no class move that cannot be made, saying why', async () => {
+    const F = '\u0001';
+    stoneAnswers([
+      [/dictionaryAndSymbolOf/, `1${F}UserGlobals${F}${F}Object subclass: 'Order'`],
+      [/each name = #'Sales'/, '2'],
+    ]);
+
+    const result = await tools.get('move_class_in_jasper')!({
+      className: 'Order',
+      toDictionary: 'Sales',
+    });
+
+    expect(ui.showProposal).not.toHaveBeenCalled();
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('Sales already has something named Order.');
+  });
+
   it('show no call graph when no call joins two methods that exist', async () => {
     stoneAnswers([[TRAIL, '']]);
 
@@ -714,6 +834,19 @@ describe("the assistant's tools that show answers in Jasper", () => {
 
     expect(result.content[0].text).toContain('took no samples');
     expect(ui.showProfile).not.toHaveBeenCalled();
+  });
+});
+
+describe("the assistant's own connection", () => {
+  it('offers no tool that compiles or comments code without a preview', () => {
+    const tools = register(fakeUi(), { askApproval: async (items) => items.map(() => true) });
+
+    expect(
+      ['compile_method', 'compile_class_definition', 'set_class_comment'].filter((t) =>
+        tools.has(t),
+      ),
+    ).toEqual([]);
+    expect(tools.has('propose_changes_in_jasper')).toBe(true);
   });
 });
 

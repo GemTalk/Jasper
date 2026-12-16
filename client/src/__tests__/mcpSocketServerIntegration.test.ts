@@ -340,17 +340,22 @@ describe("the Jasper Assistant's own socket", () => {
     await server.dispose();
   });
 
-  it('asks the user before a delete, and refuses it when they say no', async () => {
+  it('offers no tool that creates, changes or deletes code without a preview', async () => {
     const { client, socket } = await connectClient(server.socketPath);
     try {
-      const result = await client.callTool({
-        name: 'delete_class',
-        arguments: { className: 'Order', dictionaryName: 'UserGlobals' },
-      });
+      const { tools } = await client.listTools();
+      const names = tools.map((t) => t.name);
 
-      expect(asked).toEqual([['Delete class Order from UserGlobals']]);
-      expect(result.isError).toBe(true);
-      expect(queries.deleteClass).not.toHaveBeenCalled();
+      for (const name of [
+        'compile_class_definition',
+        'compile_method',
+        'delete_class',
+        'delete_method',
+        'set_class_comment',
+      ]) {
+        expect(names).not.toContain(name);
+      }
+      expect(names).toContain('execute_code');
     } finally {
       await client.close();
       socket.destroy();

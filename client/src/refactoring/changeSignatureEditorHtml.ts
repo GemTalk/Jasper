@@ -17,7 +17,8 @@
  * remove, live selector preview, OK/Cancel) in the sibling
  * changeSignatureEditorView.js, read at runtime and injected under a nonce.
  */
-import { selectorParts, isKeywordSelector } from './changeSignaturePreview';
+import { selectorParts, isKeywordSelector, type SignatureRow } from './changeSignaturePreview';
+import type { ChangeSignatureScope } from './queries/previewChangeSignature';
 import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 function escapeHtml(s: string): string {
@@ -37,8 +38,17 @@ export interface SignatureEditorHtmlOptions {
   argNames: string[];
   /** When set, offer a "This dictionary (name)" scope option. */
   dictName?: string;
+  suggested?: SuggestedSignature;
   nonce: string;
   script: string;
+}
+
+/** A new signature and a scope someone else chose, which the editor opens on. */
+export interface SuggestedSignature {
+  rows: SignatureRow[];
+  scope: ChangeSignatureScope['kind'];
+  /** Who suggested it, and why that scope, shown above the rows. */
+  note: string;
 }
 
 const reorderControls = `<span class="reorder">
@@ -79,29 +89,60 @@ function renderReusedRow(
  *  Also the source of the argument-name and default inputs spliced into a unary row
  *  when a colon is typed into it, so the two paths cannot drift apart. */
 function addRowTemplate(): string {
-  return `<template id="addRowTemplate"><li class="kwrow" data-orig="0">
-    ${reorderControls}
-    <input class="part" value="arg:" spellcheck="false" aria-label="Selector part">
-    <span class="arrow">&rarr;</span>
-    <input class="argname" value="aValue" spellcheck="false" aria-label="New argument name">
-    <span class="default-label">default:</span>
-    <input class="defval" value="nil" spellcheck="false" aria-label="Default value at senders">
-    ${removeControl}
-  </li></template>`;
+  return `<template id="addRowTemplate">${renderNewRow('arg:', 'aValue', 'nil')}</template>`;
 }
+
+/** A new-parameter row: an editable keyword part, argument name and default value. */
+function renderNewRow(part: string, argName: string, defaultValue: string): string {
+  return `<li class="kwrow" data-orig="0">
+    ${reorderControls}
+    <input class="part" value="${escapeHtml(part)}" spellcheck="false" aria-label="Selector part">
+    <span class="arrow">&rarr;</span>
+    <input class="argname" value="${escapeHtml(argName)}" spellcheck="false" aria-label="New argument name">
+    <span class="default-label">default:</span>
+    <input class="defval" value="${escapeHtml(defaultValue)}" spellcheck="false" aria-label="Default value at senders">
+    ${removeControl}
+  </li>`;
+}
+
+function renderSuggestedRow(row: SignatureRow): string {
+  if (!row.hasArg) return renderReusedRow(row.part, undefined, 0);
+  return row.originalIndex === 0
+    ? renderNewRow(row.part, row.argName, row.defaultValue)
+    : renderReusedRow(row.part, row.argName, row.originalIndex);
+}
+
+const SCOPE_OPTIONS: Array<{ kind: ChangeSignatureScope['kind']; label: string }> = [
+  { kind: 'hierarchy', label: 'Class &amp; hierarchy' },
+  { kind: 'class', label: 'This class only' },
+  { kind: 'dictionary', label: '' },
+  { kind: 'wholeSystem', label: 'Whole system' },
+];
 
 /** Build the editor's HTML. Pure (no vscode) so it unit-tests directly. */
 export function renderSignatureEditorHtml(opts: SignatureEditorHtmlOptions): string {
-  const { className, oldSelector, isMeta, argNames, dictName, nonce, script } = opts;
+  const { className, oldSelector, isMeta, argNames, dictName, suggested, nonce, script } = opts;
   const parts = selectorParts(oldSelector);
   const keyword = isKeywordSelector(oldSelector);
-  const rows = parts
-    .map((p, i) => renderReusedRow(p, i < argNames.length ? argNames[i] : undefined, i + 1))
-    .join('\n');
+  const rows = suggested
+    ? suggested.rows.map(renderSuggestedRow).join('\n')
+    : parts
+        .map((p, i) => renderReusedRow(p, i < argNames.length ? argNames[i] : undefined, i + 1))
+        .join('\n');
   const side = isMeta ? ' class' : '';
-  const dictOption = dictName
-    ? `<option value="dictionary">This dictionary (${escapeHtml(dictName)})</option>`
-    : '';
+  // A suggested dictionary scope needs the dictionary the option names.
+  const chosen =
+    suggested?.scope === 'dictionary' && !dictName
+      ? 'hierarchy'
+      : (suggested?.scope ?? 'hierarchy');
+  const scopeOptions = SCOPE_OPTIONS.filter((o) => o.kind !== 'dictionary' || dictName)
+    .map((o) => {
+      const label =
+        o.kind === 'dictionary' ? `This dictionary (${escapeHtml(dictName!)})` : o.label;
+      return `<option value="${o.kind}"${o.kind === chosen ? ' selected' : ''}>${label}</option>`;
+    })
+    .join('\n        ');
+  const note = suggested ? `<p class="suggested">${escapeHtml(suggested.note)}</p>` : '';
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -208,6 +249,11 @@ export function renderSignatureEditorHtml(opts: SignatureEditorHtmlOptions): str
       border-radius: 2px; padding: 3px 6px;
       font-family: var(--vscode-font-family); font-size: var(--vscode-font-size);
     }
+    .suggested {
+      margin: 0 0 12px; padding: 8px 10px;
+      border-left: 3px solid var(--vscode-textLink-foreground);
+      background: var(--vscode-textBlockQuote-background, rgba(127,127,127,0.08));
+    }
     .error { color: var(--vscode-errorForeground); min-height: 1.2em; margin-top: 8px; }
   </style>
 </head>
@@ -220,6 +266,7 @@ export function renderSignatureEditorHtml(opts: SignatureEditorHtmlOptions): str
     </div>
   </header>
   <div class="body">
+    ${note}
     <p class="hint">${
       keyword
         ? `Edit each keyword part in place; use ${SYMBOLS.moveUp.glyph}${SYMBOLS.moveDown.glyph} to reorder (the argument moves with its keyword) and Remove to drop a parameter (it must be unused in the body). Add a parameter with the button below; each added parameter takes a default value spliced at every call site.`
@@ -233,10 +280,7 @@ ${rows}
     <div class="scope">
       <label for="scope">Scope:</label>
       <select id="scope">
-        <option value="hierarchy" selected>Class &amp; hierarchy</option>
-        <option value="class">This class only</option>
-        ${dictOption}
-        <option value="wholeSystem">Whole system</option>
+        ${scopeOptions}
       </select>
     </div>
     <div class="error" id="error"></div>

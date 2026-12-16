@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { approvalNeededFor, Approvals, callKey, commitSentBy } from '../assistantGuard';
+import {
+  approvalNeededFor,
+  Approvals,
+  callKey,
+  codeChangeSentBy,
+  commitSentBy,
+} from '../assistantGuard';
 
 describe('code that commits or aborts', () => {
   it.each([
@@ -27,21 +33,49 @@ describe('code that commits or aborts', () => {
   });
 });
 
+describe('code that compiles or deletes code', () => {
+  it.each([
+    ["Order compileMethod: 'total ^0' category: 'x'", 'compileMethod:'],
+    ["Order compile: 'total ^0'", 'compile:'],
+    ['Order compileAccessingMethodsFor: #(qty)', 'compileAccessingMethodsFor:'],
+    ["Object subclass: 'Order' instVarNames: #() classVars: #()", 'subclass:'],
+    ["Object byteSubclass: 'Blob' classVars: #()", 'byteSubclass:'],
+    ['Order removeSelector: #total', 'removeSelector:'],
+    ['Order class removeAllMethods', 'removeAllMethods'],
+    ["Order removeCategory: 'old'", 'removeCategory:'],
+    ['UserGlobals removeKey: #Order', 'removeKey:'],
+    ['Order perform: #compile: with: src', 'compile:'],
+    ['Order.removeSelector_(#total)', 'removeSelector_'],
+    ['Order class compileMissingAccessingMethods', 'compileMissingAccessingMethods'],
+  ])('is seen in %s', (code, selector) => {
+    expect(codeChangeSentBy(code)).toBe(selector);
+  });
+
+  it.each([
+    'Order compiledMethodAt: #total',
+    'Order subclasses size',
+    'Order selectors',
+    'Order sourceCodeAt: #total',
+    'Order isSubclassOf: Object',
+    'myDictionary removeKey: #total',
+    "Transcript show: 'compile it, then removeSelector: it'",
+    '"Order removeSelector: #total" 3 + 4',
+  ])('is not seen in %s', (code) => {
+    expect(codeChangeSentBy(code)).toBeUndefined();
+  });
+});
+
 describe('what the Jasper Assistant needs approval for', () => {
-  it('names each commit, abort and delete in plain words', () => {
+  it('names each commit, abort and dictionary removal in plain words', () => {
     expect(
       [
         approvalNeededFor('commit', {}),
         approvalNeededFor('abort', {}),
-        approvalNeededFor('delete_class', { className: 'Order', dictionaryName: 'UserGlobals' }),
-        approvalNeededFor('delete_method', { className: 'Order', isMeta: true, selector: 'new' }),
         approvalNeededFor('remove_dictionary', { dictionaryName: 'Scratch' }),
       ].map((item) => item?.summary),
     ).toEqual([
       'Commit the transaction',
       'Abort the transaction, discarding every uncommitted change',
-      'Delete class Order from UserGlobals',
-      'Delete method Order class>>new',
       'Remove dictionary Scratch',
     ]);
   });
@@ -50,7 +84,6 @@ describe('what the Jasper Assistant needs approval for', () => {
     for (const [tool, args] of [
       ['execute_code', { code: 'System commitTransaction' }],
       ['show_table_in_jasper', { title: 't', code: 'System commit. #()' }],
-      ['compile_class_definition', { source: "Object subclass: 'A'. System commitTransaction" }],
       ['eval_python', { source: 'System.commit_transaction()' }],
     ] as const) {
       const item = approvalNeededFor(tool, args);
@@ -60,18 +93,26 @@ describe('what the Jasper Assistant needs approval for', () => {
     }
   });
 
-  it('needs none for code that does not commit, or for compiling a method that does', () => {
-    expect(approvalNeededFor('execute_code', { code: '3 + 4' })).toBeUndefined();
-    expect(
-      approvalNeededFor('compile_method', { source: 'save\n  System commitTransaction' }),
-    ).toBeUndefined();
+  it('shows the code of a tool that would compile or delete code', () => {
+    const code = 'Order removeSelector: #total';
+
+    const item = approvalNeededFor('execute_code', { code });
+
+    expect(item).toEqual({
+      summary: 'Run code that compiles or deletes code (it sends removeSelector:)',
+      code,
+    });
+  });
+
+  it('needs none for code that neither commits nor changes code', () => {
+    expect(approvalNeededFor('execute_code', { code: 'Order selectors size' })).toBeUndefined();
   });
 });
 
 describe('approvals given ahead', () => {
   it('match a call whatever order its arguments are written in', () => {
-    expect(callKey('delete_class', { className: 'A', dictionaryName: 'D' })).toBe(
-      callKey('delete_class', { dictionaryName: 'D', className: 'A' }),
+    expect(callKey('remove_dictionary', { dictionaryName: 'D', force: true })).toBe(
+      callKey('remove_dictionary', { force: true, dictionaryName: 'D' }),
     );
   });
 

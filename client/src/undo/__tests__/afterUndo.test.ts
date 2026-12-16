@@ -2,7 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
 import * as vscode from 'vscode';
+import { buildClassCommentUri, buildClassDefinitionUri } from '../../gemstoneFileSystemProvider';
 import {
+  closeEditorsForRemovedClasses,
   closeEditorsForRemovedMethods,
   FS_CHANGED_COMMAND,
   refreshExplorer,
@@ -340,6 +342,34 @@ const slot = (over: Record<string, unknown> = {}) => ({
   selector: 'balance',
   environmentId: 0,
   ...over,
+});
+
+describe('closing the editors of a deleted class', () => {
+  beforeEach(() => {
+    openTabs();
+    vi.mocked(vscode.window.tabGroups.close).mockResolvedValue(true);
+  });
+
+  it("closes its methods', definition's and comment's editors, and no other class's", async () => {
+    const definition = methodTab(buildClassDefinitionUri(1, 'Globals', 'Account').toString());
+    const comment = methodTab(buildClassCommentUri(1, 'Globals', 'Account').toString());
+    const method = methodTab(METHOD);
+    const other = methodTab(buildClassDefinitionUri(1, 'Globals', 'Ledger').toString());
+    openTabs(definition, comment, method, other);
+
+    await closeEditorsForRemovedClasses(1, [{ className: 'Account', dict: 'Globals' }]);
+
+    const closed = vi.mocked(vscode.window.tabGroups.close).mock.calls.map(([t]) => t);
+    expect(closed).toEqual([definition, comment, method]);
+  });
+
+  it('leaves an editor with unsaved edits open', async () => {
+    openTabs(methodTab(buildClassDefinitionUri(1, 'Globals', 'Account').toString(), true));
+
+    await closeEditorsForRemovedClasses(1, [{ className: 'Account', dict: 'Globals' }]);
+
+    expect(vscode.window.tabGroups.close).not.toHaveBeenCalled();
+  });
 });
 
 describe('closeEditorsForRemovedMethods', () => {

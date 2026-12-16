@@ -15,6 +15,7 @@
  * Kept free of any `vscode` dependency so it unit-tests directly.
  */
 import { MoveChange, MoveOutOfScope, SkippedMethod, moveChangeLabel } from './moveMethodPreview';
+import { kernelTag } from './kernelTag';
 import {
   RelocationPanelHtmlOptions,
   escapeHtml,
@@ -38,7 +39,7 @@ function renderCard(change: MoveChange): string {
   <div class="change-head">
     ${cb}
     <span class="label">${label}</span>
-    ${badge}
+    ${badge}${kernelTag(change.dictName)}
     <button class="toggle" title="Show/hide diff" aria-expanded="false">${SYMBOLS.collapsed.glyph}</button>
   </div>
   <pre class="diff hidden">${diff}</pre>
