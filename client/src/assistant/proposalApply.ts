@@ -7,10 +7,14 @@ import {
   buildNewMethodUri,
 } from '../gemstoneFileSystemProvider';
 import { beginMethodDeletion } from '../undo/recordMethodEdit';
+import { beginClassDeletion, beginClassEdit } from '../undo/recordClassEdit';
+import { beginClassCategoryEdit } from '../undo/recordClassCategoryEdit';
+import { beginClassCommentEdit } from '../undo/recordClassComment';
+import { closeEditorsForRemovedClasses, closeEditorsForRemovedMethods } from '../undo/afterUndo';
 import { UndoCollector, claimSave, collectInto } from '../undo/undoStack';
 import { SESSION_BUSY_MESSAGE } from '../gciLibraryError';
 import { RETRY_AFTER_FREE_MS } from '../retryWhenFree';
-import { ApplyDeps, Proposal, changeName } from './proposedChanges';
+import { ApplyDeps, Proposal, ProposedChange, changeName, isClassChange } from './proposedChanges';
 import {
   classOop,
   currentSourceOf,
@@ -105,7 +109,7 @@ export function proposalApplyDeps(
   // dropped. The proposal's own fixes for them are read against the version they stayed on.
   const leftBehind = new Set<string>();
   const replaced = new Set(
-    (proposal?.changes ?? []).filter((c) => c.kind !== 'classDefinition').map(changeName),
+    (proposal?.changes ?? []).filter((c) => !isClassChange(c)).map(changeName),
   );
   // Each save is claimed, so its undo entry joins the Apply's and its notice waits for the
   // Apply's: a save the user makes meanwhile keeps its own.
@@ -122,7 +126,7 @@ export function proposalApplyDeps(
   const free = <T>(step: () => PromiseLike<T> | T) => whileFree(session, step);
   return {
     currentSource: (c) =>
-      c.kind !== 'classDefinition' && leftBehind.has(changeName(c))
+      !isClassChange(c) && leftBehind.has(changeName(c))
         ? Promise.resolve(c.oldSource)
         : free(() => currentSourceOf(execute, c)),
     apply: async (c, text) => {
@@ -159,6 +163,54 @@ export function proposalApplyDeps(
           }),
         );
         if (!answer.startsWith('Deleted:')) throw new Error(answer);
+        // Saving a gone method's tab would compile it straight back.
+        await closeEditorsForRemovedMethods(session.id, [
+          {
+            dict: c.dictName,
+            className: c.className,
+            isMeta: c.isMeta,
+            selector: c.selector,
+            environmentId: 0,
+          },
+        ]);
+        return;
+      }
+      if (c.kind === 'deleteClass') {
+        const answer = await free(() =>
+          collectInto(collector, () => {
+            // Recorded as the Explorer's removal is: the version stays held, so Undo binds the
+            // very same class again.
+            const recording = beginClassDeletion(session, [
+              { dict: c.dictName, className: c.className },
+            ]);
+            const deleted = queries.deleteClass(session, c.dictName, c.className);
+            if (deleted.startsWith('Deleted class:')) recording?.commit();
+            return deleted;
+          }),
+        );
+        if (!answer.startsWith('Deleted class:')) throw new Error(answer);
+        await closeEditorsForRemovedClasses(session.id, [
+          { className: c.className, dict: c.dictName },
+        ]);
+        return;
+      }
+      if (c.kind === 'classComment') {
+        const answer = await free(() =>
+          collectInto(collector, () => {
+            const recording = beginClassCommentEdit(session, {
+              dict: c.dictName,
+              className: c.className,
+            });
+            const set = queries.setClassComment(session, c.className, text, c.dictName);
+            if (set.startsWith('Comment set:')) recording?.commit(text);
+            return set;
+          }),
+        );
+        if (!answer.startsWith('Comment set:')) throw new Error(answer);
+        return;
+      }
+      if (c.kind === 'moveClass') {
+        await free(() => collectInto(collector, () => moveClass(session, c)));
         return;
       }
       const before = c.oldSource
@@ -196,4 +248,37 @@ export function proposalApplyDeps(
       return notes.join(' ') || undefined;
     },
   };
+}
+
+/** Move a class as the Explorer's Move to Dictionary and Move to Category do, each step recorded
+ *  for Undo the way theirs is. Throws with what went wrong. */
+function moveClass(
+  session: ActiveSession,
+  c: Extract<ProposedChange, { kind: 'moveClass' }>,
+): void {
+  let dict: number | string = c.dictName;
+  if (c.toDictName) {
+    const names = queries.getDictionaryNames(session);
+    const from = names.indexOf(c.dictName) + 1;
+    const to = names.indexOf(c.toDictName) + 1;
+    if (!from || !to)
+      throw new Error(`${from ? c.toDictName : c.dictName} is not on the symbol list.`);
+    const recording = beginClassEdit(session, [
+      { dict: from, className: c.className },
+      { dict: to, className: c.className },
+    ]);
+    const moved = queries.moveClass(session, from, to, c.className);
+    if (!moved.startsWith('Moved class:')) {
+      recording?.abandon();
+      throw new Error(moved);
+    }
+    recording?.commit(`Move class ${c.className} to ${c.toDictName}`);
+    dict = to;
+  }
+  if (c.toCategory !== undefined) {
+    const recording = beginClassCategoryEdit(session, dict);
+    const filed = queries.recategorizeClass(session, c.className, c.toCategory, dict);
+    if (!filed.startsWith('Recategorized:')) throw new Error(filed);
+    recording?.commit(`Move class ${c.className} to category ${c.toCategory}`);
+  }
 }

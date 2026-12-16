@@ -1130,18 +1130,22 @@ describe('registerMcpTools', () => {
       );
     });
 
-    it('deletes a class only once the user allows it', async () => {
+    it('removes a dictionary only once the user allows it', async () => {
       answer = () => [false];
 
-      const refused = await guarded.getTool('delete_class')!.handler({
-        className: 'Order',
-        dictionaryName: 'UserGlobals',
-      });
+      const refused = await guarded
+        .getTool('remove_dictionary')!
+        .handler({ dictionaryName: 'Scratch' });
 
-      expect(asked).toEqual([['Delete class Order from UserGlobals']]);
+      expect(asked).toEqual([['Remove dictionary Scratch']]);
       expect(refused.isError).toBe(true);
       expect(refused.content[0].text).toContain('did not allow');
-      expect(queries.deleteClass).not.toHaveBeenCalled();
+      expect(queries.removeDictionary).not.toHaveBeenCalled();
+    });
+
+    it('offers no tool that deletes a class or method: it deletes by proposing it', () => {
+      expect(guarded.getTool('delete_class')).toBeUndefined();
+      expect(guarded.getTool('delete_method')).toBeUndefined();
     });
 
     it('runs code that commits once the user allows it, showing them the code', async () => {
@@ -1158,30 +1162,23 @@ describe('registerMcpTools', () => {
 
       const reply = await guarded.getTool('ask_user_approval')!.handler({
         actions: [
-          { tool: 'delete_class', arguments: { className: 'A', dictionaryName: 'UserGlobals' } },
-          { tool: 'compile_method', arguments: { className: 'C', source: 'x ^1' } },
-          { tool: 'delete_class', arguments: { className: 'B', dictionaryName: 'UserGlobals' } },
+          { tool: 'remove_dictionary', arguments: { dictionaryName: 'A' } },
+          { tool: 'list_classes', arguments: { dictionaryName: 'UserGlobals' } },
+          { tool: 'remove_dictionary', arguments: { dictionaryName: 'B' } },
         ],
       });
       answer = () => [false];
-      await guarded
-        .getTool('delete_class')!
-        .handler({ dictionaryName: 'UserGlobals', className: 'A' });
-      const second = await guarded
-        .getTool('delete_class')!
-        .handler({ className: 'B', dictionaryName: 'UserGlobals' });
+      await guarded.getTool('remove_dictionary')!.handler({ dictionaryName: 'A' });
+      const second = await guarded.getTool('remove_dictionary')!.handler({ dictionaryName: 'B' });
 
-      expect(asked[0]).toEqual([
-        'Delete class A from UserGlobals',
-        'Delete class B from UserGlobals',
-      ]);
+      expect(asked[0]).toEqual(['Remove dictionary A', 'Remove dictionary B']);
       expect(reply.content[0].text).toBe(
-        'delete_class: allowed (Delete class A from UserGlobals)\n' +
-          'compile_method: needs no approval\n' +
-          'delete_class: not allowed (Delete class B from UserGlobals)',
+        'remove_dictionary: allowed (Remove dictionary A)\n' +
+          'list_classes: needs no approval\n' +
+          'remove_dictionary: not allowed (Remove dictionary B)',
       );
-      expect(vi.mocked(queries.deleteClass).mock.calls).toEqual([[session, 'UserGlobals', 'A']]);
-      expect(asked.slice(1)).toEqual([['Delete class B from UserGlobals']]);
+      expect(vi.mocked(queries.removeDictionary).mock.calls).toEqual([[session, 'A']]);
+      expect(asked.slice(1)).toEqual([['Remove dictionary B']]);
       expect(second.isError).toBe(true);
     });
 

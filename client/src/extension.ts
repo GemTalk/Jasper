@@ -203,6 +203,7 @@ import {
 } from './completionSetting';
 import { promptComment, openCodeWorkspace, openExampleWorkspace, openWorkspace } from './workspace';
 import { HeldDisplay } from './assistant/heldDisplay';
+import { showWhatApplyCreated } from './assistant/afterApply';
 import {
   NOTHING_TO_UNDO,
   describeRefactoring,
@@ -4064,6 +4065,35 @@ export function activate(context: vscode.ExtensionContext) {
         return session && describeSession(session);
       },
       openRow: (row) => omniSearch.openAnswerRow(row),
+      afterApply: async (sessionId, p, applied) => {
+        const session = proposalSession(sessionId);
+        await showWhatApplyCreated(
+          (code) => queries.executeFetchString(session, code),
+          {
+            ...mcpUi,
+            refreshExplorer: () => void vscode.commands.executeCommand('gemstone.explorer.refresh'),
+            revealMovedClass: async (className, dictName, category) => {
+              await vscode.commands.executeCommand(
+                'gemstone.explorer.revealMovedClass',
+                className,
+                dictName,
+                category,
+              );
+            },
+            revealMethod: async (className, selector, isMeta, dictName) => {
+              await vscode.commands.executeCommand(
+                'gemstone.explorer.revealMethodByName',
+                className,
+                selector,
+                isMeta,
+                dictName,
+              );
+            },
+          },
+          p,
+          applied,
+        );
+      },
     });
     proposals.register(context);
     const codeHighlights = new CodeHighlights();
@@ -4523,8 +4553,8 @@ export function activate(context: vscode.ExtensionContext) {
       workspaceName: vscode.workspace.name,
       workspaceFile: vscode.workspace.workspaceFile?.fsPath,
     });
-    // The Assistant's own connection, where what commits or deletes waits for approval:
-    // see assistant/assistantGuard.ts.
+    // The Assistant's own connection, where what commits or aborts waits for approval
+    // (assistant/assistantGuard.ts) and code is changed or deleted only by proposing it.
     const assistantMcpServer = new McpSocketServer({
       getSession: () => sessionManager.getSelectedSession(),
       onTransactionStateMayHaveMoved: (id) => sessionManager.refreshTransactionState(id),

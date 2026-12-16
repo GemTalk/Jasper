@@ -63,7 +63,7 @@ import {
 import { fetchObjectHeaderAsync } from './basicInspector/queries/basicInspectorQueries';
 import type { FoundReferences, FoundRootPath } from './assistant/answerFormats';
 import { PROPOSAL_LIMIT, Proposal } from './assistant/proposedChanges';
-import { ChangeSpec, readProposal } from './assistant/queries/proposalSources';
+import { ChangeSpec, readClassMove, readProposal } from './assistant/queries/proposalSources';
 import {
   CALL_GRAPH_LIMIT,
   CallGraph,
@@ -102,6 +102,12 @@ import {
   parseAnalysis as parseSplitAnalysis,
   parseCandidates as parseSplitCandidates,
 } from './refactoring/splitClassPreview';
+
+/** How the assistant writes an example of using a class. */
+const EXAMPLE_CODE =
+  'Write 2 to 4 expressions, separated by blank lines, each a one-line comment saying what to ' +
+  'do with it and what kind of object it answers (e.g. "Display It: a Dictionary"), then the ' +
+  'expression. Do not write the results themselves: the user sees the real ones.';
 
 /** More classes than this, and a class list with methods leaves out where reading starts. */
 const MAX_CLASSES_NOTED = 20;
@@ -301,8 +307,19 @@ export interface AssistantConnection {
   askApproval: AskApproval;
 }
 
-/** `server` with every tool that commits, aborts or deletes, or runs code that commits or
- *  aborts, waiting for the user's approval: given ahead through ask_user_approval, or asked
+/** The tools that change code with no preview, which the Jasper Assistant is not offered: it
+ *  adds, changes and deletes classes, methods and class comments with propose_changes_in_jasper,
+ *  for the user to review and apply. */
+const PROPOSED_INSTEAD = new Set([
+  'compile_class_definition',
+  'compile_method',
+  'delete_class',
+  'delete_method',
+  'set_class_comment',
+]);
+
+/** `server` with every tool that commits, aborts or removes a dictionary, or runs code that
+ *  commits or aborts, waiting for the user's approval: given ahead through ask_user_approval, or asked
  *  for there and then. */
 function guardedForAssistant(
   server: ReturnType<typeof withMcpErrorMap>,
@@ -311,6 +328,7 @@ function guardedForAssistant(
 ): ReturnType<typeof withMcpErrorMap> {
   return {
     tool(name: string, ...rest: unknown[]) {
+      if (PROPOSED_INSTEAD.has(name)) return undefined;
       const handler = rest.pop() as ToolHandler;
       const guarded: ToolHandler = async (args, extra) => {
         const given = args ?? {};
@@ -342,8 +360,9 @@ export function registerMcpTools(
    */
   onTransactionStateMayHaveMoved: (sessionId: number) => void = () => {},
   ui?: McpUiHooks,
-  /** The connection serves the Jasper Assistant: what commits, aborts or deletes waits for the
-   *  user's approval (assistant/assistantGuard.ts), and nothing is auto-committed. */
+  /** The connection serves the Jasper Assistant: what commits, aborts or removes a dictionary
+   *  waits for the user's approval (assistant/assistantGuard.ts), nothing is auto-committed, and
+   *  it changes code only by proposing it (PROPOSED_INSTEAD). */
   assistant?: AssistantConnection,
   /** Told which session's classes or methods a tool deleted, so Jasper's views stop showing
    *  them. Defaults to doing nothing. */
@@ -420,7 +439,7 @@ export function registerMcpTools(
     (errorMapped as unknown as McpServer).tool(
       ASK_APPROVAL_TOOL,
       'Ask the user, in one question, to allow every action of the request that needs their ' +
-        'approval: commit, abort, delete_class, delete_method, remove_dictionary, and code that ' +
+        'approval: commit, abort, remove_dictionary, and code that ' +
         'commits or aborts. Then make each allowed call with exactly the arguments given here; ' +
         'a call not asked about here is asked about on its own when it runs.',
       {
@@ -1144,8 +1163,8 @@ export function registerMcpTools(
         GUI_RESULT_GUIDANCE +
         ' `code` is Smalltalk run on the stone as the body of a block: it may declare temporaries, ' +
         'must not use ^, and its last expression must be a collection of classes (a metaclass ' +
-        'counts as its class). At most 5000 are shown. Pass withMethods for classes you just ' +
-        "created, so each class's methods are listed under it.",
+        'counts as its class). At most 5000 are shown. Pass withMethods to list each ' +
+        "class's methods under it.",
       {
         title: z.string().min(1).describe('What the list is, e.g. "Classes that implement size"'),
         code: z
@@ -1804,16 +1823,20 @@ export function registerMcpTools(
 
     server.tool(
       'propose_changes_in_jasper',
-      "Propose changes to the user's code for them to review and apply: changed or new " +
-        'methods, deleted methods, and changed or new class definitions. Jasper shows each as a ' +
-        'diff against what the stone has now, in a tab where the user ticks the changes they want ' +
-        'and applies them, or opens one in the diff editor to edit it first. Nothing is compiled ' +
-        'until the user applies it. Use it for a fix, or any change to code that already exists, ' +
-        'unless the user asked you to make the change yourself; then say in a sentence what the ' +
-        'changes do. Give a method its whole source, starting with its selector line; a class ' +
-        'definition as the subclass: message that defines it. Jasper applies class definitions ' +
-        'first, then methods, then deletions, and copies methods forward when a definition makes ' +
-        `a new version of a class. At most ${PROPOSAL_LIMIT} changes.`,
+      "Propose changes to the user's code for them to review and apply: new or changed " +
+        'methods and class definitions, class comments, and deleted methods and classes. It is ' +
+        'the only way you create, change or delete code, even when the user asks you to make ' +
+        'the change. Jasper shows each as a diff against what the stone has now, in a tab where ' +
+        'the user ticks the changes they want and applies them, or opens one in the diff editor ' +
+        'to edit it first. Nothing is compiled until the user applies it. Give a method its ' +
+        'whole source, starting with its selector line; a class definition as the subclass: ' +
+        'message that defines it. Deleting a class takes its subclasses too only when they are ' +
+        'proposed for deletion as well. When the changes create classes, give each a class ' +
+        'comment and pass an example: once the user applies them, Jasper shows the new classes ' +
+        'and opens the example in a Workspace, so do not show them yourself. Jasper applies ' +
+        'class definitions first, then comments and methods, then deletions, and copies methods ' +
+        'forward when a definition makes a new version of a class. Applying them is one Undo ' +
+        `for the user. At most ${PROPOSAL_LIMIT} changes.`,
       {
         title: z
           .string()
@@ -1826,11 +1849,17 @@ export function registerMcpTools(
         changes: z
           .array(
             z.object({
-              kind: z.enum(['method', 'deleteMethod', 'classDefinition']),
+              kind: z.enum([
+                'method',
+                'deleteMethod',
+                'classDefinition',
+                'classComment',
+                'deleteClass',
+              ]),
               className: z
                 .string()
                 .optional()
-                .describe('The class of a method or deleted method, e.g. "Order"'),
+                .describe('The class of a method, deletion or comment, e.g. "Order"'),
               classSide: z.boolean().optional().describe('True for a class-side method'),
               dictionary: z.string().optional().describe("The class's dictionary, if ambiguous"),
               source: z.string().optional().describe("A method's whole new source"),
@@ -1840,11 +1869,22 @@ export function registerMcpTools(
                 .string()
                 .optional()
                 .describe('A class definition, as subclass: message'),
+              comment: z
+                .string()
+                .optional()
+                .describe('A class comment: what the class is for, what its variables hold'),
               why: z.string().optional().describe('Why this change, under 80 characters'),
             }),
           )
           .min(1)
           .max(PROPOSAL_LIMIT),
+        example: z
+          .object({
+            className: z.string().min(1).describe('A class the changes create'),
+            code: z.string().min(1).describe(EXAMPLE_CODE),
+          })
+          .optional()
+          .describe('For changes that create classes: an example of using the one called first'),
       },
       async (args) =>
         await uiTool(async () => {
@@ -1857,7 +1897,26 @@ export function registerMcpTools(
               if (c.definition) specs.push({ kind: c.kind, definition: c.definition, why: c.why });
               else problems.push('a class definition with no definition');
             } else if (!c.className) {
-              problems.push(`a ${c.kind === 'method' ? 'method' : 'deletion'} that names no class`);
+              const what =
+                c.kind === 'method' ? 'method' : c.kind === 'classComment' ? 'comment' : 'deletion';
+              problems.push(`a ${what} that names no class`);
+            } else if (c.kind === 'classComment') {
+              if (c.comment === undefined) problems.push(`${c.className}: a comment with no text`);
+              else
+                specs.push({
+                  kind: 'classComment',
+                  className: c.className,
+                  dictionary: c.dictionary,
+                  comment: c.comment,
+                  why: c.why,
+                });
+            } else if (c.kind === 'deleteClass') {
+              specs.push({
+                kind: 'deleteClass',
+                className: c.className,
+                dictionary: c.dictionary,
+                why: c.why,
+              });
             } else if (c.kind === 'method' && c.source) {
               specs.push({ ...c, kind: 'method', className: c.className, source: c.source });
             } else if (c.kind === 'deleteMethod' && c.selector) {
@@ -1880,18 +1939,27 @@ export function registerMcpTools(
             specs,
           );
           problems.push(...read.problems);
+          const proposal: Proposal = read.proposal;
+          const example = args.example;
+          if (example) {
+            const creates = proposal.changes.some(
+              (c) =>
+                c.kind === 'classDefinition' && !c.oldSource && c.className === example.className,
+            );
+            if (creates) proposal.example = example;
+            else problems.push(`the example, since the changes do not create ${example.className}`);
+          }
           const leftOut = problems.length ? ` Left out: ${problems.join('; ')}.` : '';
-          if (read.proposal.changes.length === 0) return `Nothing was proposed.${leftOut}`;
-          return (await ui.showProposal(read.proposal, session.id)) + leftOut;
+          if (proposal.changes.length === 0) return `Nothing was proposed.${leftOut}`;
+          return (await ui.showProposal(proposal, session.id)) + leftOut;
         })(),
     );
 
     server.tool(
       'show_class_in_explorer',
       "Take the user to one class in Jasper's GemStone Explorer: its dictionary, class category, " +
-        'class and methods panes open on it, and its definition opens in an editor. Use it after ' +
-        'you create or redefine a class, and whenever the user asks to see or go to a class. ' +
-        'To show methods you created, follow it with show_methods_in_search.',
+        'class and methods panes open on it, and its definition opens in an editor. Use it ' +
+        'whenever the user asks to see or go to a class.',
       {
         className: z.string().min(1).describe('The class name, e.g. "OrderLine"'),
         dictionary: z
@@ -1925,6 +1993,11 @@ export function registerMcpTools(
       if ('error' in found) throw new Error(found.error);
       return found;
     };
+    const DICTIONARY = z
+      .string()
+      .min(1)
+      .optional()
+      .describe('Its symbol dictionary, when the class name may be defined in more than one');
     const askForMissing = (what: string) =>
       `When the user has not given ${what}, ask for it in the chat; never make one up.`;
     const openRefactoring = (refactoring: AssistantRefactoring, session: ActiveSession) =>
@@ -2053,6 +2126,34 @@ export function registerMcpTools(
             },
             session,
           );
+        })(),
+    );
+
+    server.tool(
+      'move_class_in_jasper',
+      'Move a class into another symbol dictionary, file it under another class category, or ' +
+        'both. Jasper shows the move as the class definition before and after, for the user to ' +
+        'check and apply; you never move it yourself. The class keeps its identity, methods and ' +
+        'instances. ' +
+        askForMissing('where to move it'),
+      {
+        className: z.string().min(1).describe('The class to move, e.g. "OrderLine"'),
+        dictionary: DICTIONARY,
+        toDictionary: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('The symbol dictionary to move it into'),
+        toCategory: z.string().optional().describe('The class category to file it under'),
+        why: z.string().optional().describe('Why, under 80 characters'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const read = readClassMove((code) => executeString(session, code), args);
+          if ('problem' in read) throw new Error(read.problem);
+          return await ui.showProposal(read.proposal, session.id);
         })(),
     );
 
@@ -2289,11 +2390,6 @@ export function registerMcpTools(
         })(),
     );
 
-    const DICTIONARY = z
-      .string()
-      .min(1)
-      .optional()
-      .describe('Its symbol dictionary, when the class name may be defined in more than one');
     /** Answers a stone query the way the Explorer's async executors do, on this session. */
     const askStone = (session: ActiveSession) => async (_label: string, code: string) =>
       executeString(session, code);
@@ -2580,12 +2676,10 @@ export function registerMcpTools(
     server.tool(
       'show_example_in_workspace',
       'Open a new Workspace in Jasper holding a short example of using a class, so the user can ' +
-        'try it with Display It and Inspect It. Use it after you create classes, once. Write 2 to 4 ' +
-        'expressions, separated by blank lines, each a one-line comment saying what to do with it ' +
-        'and what kind of object it answers (e.g. "Display It: a Dictionary"), then the ' +
-        'expression. Do not write the results themselves: the user sees the real ones. Jasper ' +
-        'compiles each expression without running it and refuses the example if one does not ' +
-        'compile or sends a message no class implements.',
+        'try it with Display It and Inspect It. Use it when the user asks for an example of a ' +
+        'class that exists; for classes you propose, pass the example with the proposal ' +
+        `instead. ${EXAMPLE_CODE} Jasper compiles each expression without running it and refuses ` +
+        'the example if one does not compile or sends a message no class implements.',
       {
         className: z.string().min(1).describe('The class the example uses, e.g. "OrderLine"'),
         code: z.string().min(1).describe('The expressions, separated by blank lines'),

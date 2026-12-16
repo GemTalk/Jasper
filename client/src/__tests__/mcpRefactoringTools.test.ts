@@ -62,7 +62,9 @@ describe('the refactoring tools both MCP servers list', () => {
     expect(
       [...tools.keys()]
         .filter((name) =>
-          /^(rename|push|move|change|undo|add_instance|remove_instance|extract|split)_/.test(name),
+          /^(rename|push|move_(methods|instance)|change|undo|add_instance|remove_instance|extract|split)_/.test(
+            name,
+          ),
         )
         .sort(),
     ).toEqual(REFACTORING_TOOLS.map((t) => t.name).sort());

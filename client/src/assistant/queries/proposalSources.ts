@@ -6,7 +6,7 @@ import {
   splitOutCategory,
   withCategoryLine,
 } from '../../classDefinitionText';
-import { Proposal, ProposedChange, selectorOfSource } from '../proposedChanges';
+import { Proposal, ProposedChange, isClassChange, selectorOfSource } from '../proposedChanges';
 
 /** What the stone holds for one change: the class's dictionary, the method's category, and the
  *  source the change would replace. `found` is false when the class is not there, or, for a
@@ -22,7 +22,8 @@ export interface CurrentSource {
 /** A change to look up: a method by its class, side and selector, or a class's definition. */
 export type SourceRef =
   | { kind: 'method'; className: string; isMeta: boolean; selector: string; dict?: string }
-  | { kind: 'classDefinition'; className: string; dict?: string };
+  | { kind: 'classDefinition'; className: string; dict?: string }
+  | { kind: 'classComment'; className: string; dict?: string };
 
 // Fields and records are split by control characters no source holds.
 const FIELD = '\u0001';
@@ -33,6 +34,14 @@ const RECORD = '\u0002';
 export function currentSourcesCode(refs: readonly SourceRef[]): string {
   const lookups = refs.map((r) => {
     const cls = `(${classLookupExpr(r.className, r.dict)})`;
+    if (r.kind === 'classComment') {
+      // The comment the class stores, never GemStone's placeholder for a class with none.
+      return `[:out | | c t | c := ${cls}.
+  c isNil ifTrue: [out nextPutAll: '0'; nextPut: f; nextPut: f; nextPut: f]
+   ifFalse: [t := [c _extraDictAt: #comment] on: Error do: [:e | nil].
+     out nextPutAll: '1'; nextPut: f; nextPutAll: (dictName value: c); nextPut: f; nextPut: f;
+       nextPutAll: (t ifNil: [''])]]`;
+    }
     if (r.kind === 'classDefinition') {
       return `[:out | | c | c := ${cls}.
   c isNil ifTrue: [out nextPutAll: '0'; nextPut: f; nextPut: f; nextPut: f]
@@ -71,7 +80,7 @@ export function currentSources(
     const isDefinition = ref.kind === 'classDefinition';
     return {
       classFound: state !== '0',
-      found: isDefinition ? state === '1' : state === '2',
+      found: isDefinition || ref.kind === 'classComment' ? state === '1' : state === '2',
       dictName,
       category: isDefinition ? '' : category,
       // The definition as Jasper's definition editor shows it, so the diff compares like with
@@ -141,11 +150,29 @@ export type ChangeSpec =
       selector: string;
       why?: string;
     }
-  | { kind: 'classDefinition'; definition: string; why?: string };
+  | { kind: 'classDefinition'; definition: string; why?: string }
+  | { kind: 'deleteClass'; className: string; dictionary?: string; why?: string }
+  | {
+      kind: 'classComment';
+      className: string;
+      dictionary?: string;
+      comment: string;
+      why?: string;
+    };
+
+/** Smalltalk answering the names of every class below `className`, one per line. */
+function subclassNamesCode(className: string, dict?: string): string {
+  return `| c out | c := ${classLookupExpr(className, dict)}. out := WriteStream on: String new.
+c isNil ifFalse: [c allSubclasses do: [:each | out nextPutAll: each name; lf]].
+out contents`;
+}
 
 /** The stone's side of a change: what reading it again compares against. */
 export function sourceRef(c: ProposedChange): SourceRef {
-  return c.kind === 'classDefinition'
+  if (c.kind === 'classComment') {
+    return { kind: 'classComment', className: c.className, dict: c.dictName || undefined };
+  }
+  return isClassChange(c)
     ? { kind: 'classDefinition', className: c.className, dict: c.dictName || undefined }
     : {
         kind: 'method',
@@ -171,6 +198,24 @@ export function readProposal(
   const problems: string[] = [];
   const kept: { spec: ChangeSpec; ref: SourceRef; className: string }[] = [];
   for (const spec of specs) {
+    if (spec.kind === 'classComment') {
+      const ref: SourceRef = {
+        kind: 'classComment',
+        className: spec.className,
+        dict: spec.dictionary,
+      };
+      kept.push({ spec, ref, className: spec.className });
+      continue;
+    }
+    if (spec.kind === 'deleteClass') {
+      const ref: SourceRef = {
+        kind: 'classDefinition',
+        className: spec.className,
+        dict: spec.dictionary,
+      };
+      kept.push({ spec, ref, className: spec.className });
+      continue;
+    }
     if (spec.kind === 'classDefinition') {
       const className = classNameFromDefinition(spec.definition);
       if (!className) problems.push('a class definition that names no class');
@@ -205,10 +250,56 @@ export function readProposal(
         : [],
     ),
   );
+  const deleted = new Set(
+    kept.flatMap((k) => (k.spec.kind === 'deleteClass' ? [k.className] : [])),
+  );
   const changes: ProposedChange[] = [];
   kept.forEach(({ spec, ref, className }, i) => {
     const found = now[i];
     const why = spec.why ? { why: spec.why } : {};
+    if (spec.kind === 'classComment') {
+      const dictName = found.classFound ? found.dictName : defined.get(className);
+      if (dictName === undefined) {
+        problems.push(`the comment of ${className}, since there is no class ${className}`);
+        return;
+      }
+      changes.push({
+        kind: 'classComment',
+        className,
+        dictName,
+        oldSource: found.found ? found.source : '',
+        newSource: spec.comment,
+        ...why,
+      });
+      return;
+    }
+    if (spec.kind === 'deleteClass') {
+      if (!found.found) {
+        problems.push(`the deletion of class ${className}, which does not exist`);
+        return;
+      }
+      // Deleting a class unbinds its name only: a subclass left behind would still be there,
+      // inheriting from a class nothing names, as the Explorer refuses to leave it.
+      const staying = execute(subclassNamesCode(className, spec.dictionary))
+        .split('\n')
+        .filter((name) => name && !deleted.has(name));
+      if (staying.length) {
+        const one = staying.length === 1;
+        problems.push(
+          `the deletion of class ${className}, whose ${one ? 'subclass' : 'subclasses'} ` +
+            `${staying.join(', ')} would be left behind: delete ${one ? 'it' : 'them'} too, or keep it`,
+        );
+        return;
+      }
+      changes.push({
+        kind: 'deleteClass',
+        className,
+        dictName: found.dictName,
+        oldSource: found.source,
+        ...why,
+      });
+      return;
+    }
     if (spec.kind === 'classDefinition') {
       changes.push({
         kind: 'classDefinition',
@@ -278,4 +369,90 @@ export function rereadProposal(execute: QueryExecutor, p: Proposal): Proposal {
 export function currentSourceOf(execute: QueryExecutor, c: ProposedChange): string {
   const [now] = currentSources(execute, [sourceRef(c)]);
   return now.found ? now.source : '';
+}
+
+/** A class move as the assistant asks for it. */
+export interface MoveSpec {
+  className: string;
+  dictionary?: string;
+  toDictionary?: string;
+  toCategory?: string;
+  why?: string;
+}
+
+/** Smalltalk answering whether dictionary `name` is on the symbol list ('0' when not), and
+ *  whether it already binds `className` ('2'). */
+function dictionaryCode(name: string, className: string): string {
+  return `| d | d := System myUserProfile symbolList detect: [:each | each name = #'${escapeString(name)}'] ifNone: [nil].
+d isNil ifTrue: ['0'] ifFalse: [(d includesKey: #'${escapeString(className)}') ifTrue: ['2'] ifFalse: ['1']]`;
+}
+
+/** `definition` naming `dict` as the dictionary it is in. */
+function inDictionary(definition: string, dict: string): string {
+  return definition.replace(/\binDictionary:\s*[A-Za-z_]\w*/, `inDictionary: ${dict}`);
+}
+
+/**
+ * The proposal to move a class into another dictionary, another class category, or both, shown as
+ * its definition before and after; or why it cannot be made.
+ */
+export function readClassMove(
+  execute: QueryExecutor,
+  spec: MoveSpec,
+): { proposal: Proposal } | { problem: string } {
+  const { className } = spec;
+  const toDict = spec.toDictionary?.trim() || undefined;
+  const toCategory = spec.toCategory?.trim();
+  if (!toDict && toCategory === undefined) {
+    return { problem: 'Say where to move it: a dictionary, a class category, or both.' };
+  }
+  const [now] = currentSources(execute, [
+    { kind: 'classDefinition', className, dict: spec.dictionary },
+  ]);
+  if (!now.found) {
+    return {
+      problem: spec.dictionary
+        ? `There is no class ${className} in ${spec.dictionary}.`
+        : `There is no class ${className}.`,
+    };
+  }
+  const { source: bare, category: oldCategory = '' } = splitOutCategory(now.source);
+  const movesDict = toDict !== undefined && toDict !== now.dictName;
+  const movesCategory = toCategory !== undefined && toCategory !== oldCategory;
+  if (movesDict) {
+    const state = execute(dictionaryCode(toDict, className));
+    if (state === '0') return { problem: `There is no dictionary ${toDict}.` };
+    if (state === '2') return { problem: `${toDict} already has something named ${className}.` };
+  }
+  if (!movesDict && !movesCategory) {
+    const already = [
+      toDict ? `in ${now.dictName}` : '',
+      toCategory !== undefined ? `under '${oldCategory}'` : '',
+    ].filter(Boolean);
+    return { problem: `${className} is already ${already.join(' and ')}.` };
+  }
+  const where = [
+    movesDict ? `to ${toDict}` : '',
+    movesCategory ? `under '${toCategory}'` : '',
+  ].filter(Boolean);
+  return {
+    proposal: {
+      title: `Move class ${className} ${where.join(', ')}`,
+      changes: [
+        {
+          kind: 'moveClass',
+          className,
+          dictName: now.dictName,
+          ...(movesDict ? { toDictName: toDict } : {}),
+          ...(movesCategory ? { toCategory } : {}),
+          oldSource: now.source,
+          newSource: withCategoryLine(
+            movesDict ? inDictionary(bare, toDict) : bare,
+            movesCategory ? toCategory : oldCategory,
+          ),
+          ...(spec.why ? { why: spec.why } : {}),
+        },
+      ],
+    },
+  };
 }

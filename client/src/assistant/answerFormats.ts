@@ -19,6 +19,7 @@ import {
   changeName,
   changeNewSource,
   changeOpens,
+  isClassChange,
 } from './proposedChanges';
 
 /** What one of the Jasper Assistant's list tools found, kept so it can be shown again another way. */
@@ -407,7 +408,7 @@ export function answerMethods(data: AnswerData): {
     const notes = new Map<string, MethodNote>();
     const methods: MethodSearchResult[] = [];
     for (const c of data.changes) {
-      if (c.kind === 'classDefinition') continue;
+      if (isClassChange(c)) continue;
       const text = c.why ?? changeAction(c);
       notes.set(methodNoteKey(c.className, c.isMeta, c.selector), { text, tip: text });
       methods.push({
@@ -1211,7 +1212,7 @@ export function answerText(data: AnswerData): string {
   } else if (data.kind === 'changes') {
     if (data.reason) lines.push(data.reason, '');
     for (const c of data.changes) {
-      const name = c.kind === 'classDefinition' ? changeName(c) : `\`${changeName(c)}\``;
+      const name = isClassChange(c) ? changeName(c) : `\`${changeName(c)}\``;
       lines.push(`**${changeAction(c)}:** ${withNote(name, c.why)}`);
       const source = changeNewSource(c);
       if (source) lines.push('```smalltalk', source, '```');

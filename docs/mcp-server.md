@@ -293,7 +293,7 @@ predictable and visible.
 The full tool list lives in [`client/src/mcpTools.ts`](../client/src/mcpTools.ts). Roughly, they fall into:
 
 - **Class & method browsing** — `list_classes`, `describe_class`, `get_method_source`, `find_implementors`, `find_senders`, `find_starting_points`, `find_references_to`, `search_method_source`, `get_class_definition`, `get_class_hierarchy`, `export_class_source`.
-- **Code execution** — `execute_code`, `eval_python`, `compile_method`, `compile_python`, `compile_class_definition`, `delete_method`, `delete_class`.
+- **Code execution** — `execute_code`, `eval_python`, `compile_method`, `compile_python`, `compile_class_definition`, `delete_method`, `delete_class`. The Jasper Assistant's own connection offers none of the compile and delete tools, nor `set_class_comment`: it creates, changes and deletes classes, methods and class comments with `propose_changes_in_jasper`, and moves a class with `move_class_in_jasper`, each a preview for the user to apply, and one Undo once applied.
 - **Session control** — `commit`, `abort`, `refresh`, `status`.
 - **Dictionaries** — `list_dictionaries`, `list_dictionary_entries`, `add_dictionary`, `remove_dictionary`, `list_all_classes`.
 - **Testing** — `list_test_classes`, `list_failing_tests`, `run_test_class`, `run_test_method`, `describe_test_failure`.

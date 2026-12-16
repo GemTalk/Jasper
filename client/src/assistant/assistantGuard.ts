@@ -1,5 +1,6 @@
 // What the Jasper Assistant may do to the user's session only with the user's approval:
-// commit, abort, delete, or run code that commits or aborts. The model reads text it
+// commit, abort, remove a dictionary, or run code that commits or aborts. (It deletes classes
+// and methods only by proposing it, for the user to apply.) The model reads text it
 // doesn't control (method source, class comments, printed objects), and a system-prompt
 // rule alone can be talked past, so Jasper asks the user itself.
 
@@ -38,10 +39,7 @@ const COMMITTING_SELECTORS = new Set(
 /** Which argument of a tool holds Smalltalk (or Python) that the tool runs. */
 function codeRunBy(tool: string, args: Record<string, unknown>): string | undefined {
   if (typeof args.code === 'string') return args.code;
-  if (
-    (tool === 'compile_class_definition' || tool === 'eval_python') &&
-    typeof args.source === 'string'
-  ) {
+  if (tool === 'eval_python' && typeof args.source === 'string') {
     return args.source;
   }
   return undefined;
@@ -73,14 +71,6 @@ export function approvalNeededFor(
       return { summary: 'Commit the transaction' };
     case 'abort':
       return { summary: 'Abort the transaction, discarding every uncommitted change' };
-    case 'delete_class':
-      return {
-        summary: `Delete class ${text(args.className)} from ${text(args.dictionaryName)}`,
-      };
-    case 'delete_method':
-      return {
-        summary: `Delete method ${text(args.className)}${args.isMeta ? ' class' : ''}>>${text(args.selector)}`,
-      };
     case 'remove_dictionary':
       return { summary: `Remove dictionary ${text(args.dictionaryName)}` };
   }

@@ -8053,6 +8053,34 @@ export class ExplorerController {
    * sharing the shape a class-category rename uses (#434). Committed only if the session
    * auto-commits.
    */
+  /** Select the class category the user just named, after its class was revealed. `revealClass`
+   *  by default does NOT pin the pane to a revealed class's own category -- doing that after a
+   *  rename made the rest of the dictionary look like it had vanished -- but this is not an
+   *  incidental reveal: the user chose this category by name, so highlighting it is the answer to
+   *  what they asked for. The class stays selected, since it is inside the category selected. */
+  private async selectNamedCategory(category: string): Promise<void> {
+    const segment = category.split('-').pop() ?? category;
+    const catItem = new ClassCategoryItem(segment, category, false);
+    this.selectClassCategory(catItem);
+    this.categoryProvider.refresh();
+    try {
+      await this.views?.category.reveal(catItem, { select: true, expand: true });
+    } catch {
+      /* a category row that is not in the rebuilt tree just leaves the pane as it is */
+    }
+  }
+
+  /** Show a class the Jasper Assistant's proposal just moved: in the dictionary it is in now,
+   *  and under `category` when the move filed it there, as the Explorer's own moves leave it. */
+  async revealMovedClass(className: string, dictName: string, category?: string): Promise<void> {
+    const session = this.session();
+    if (!session) return;
+    const dictIndex = queries.getDictionaryNames(session).indexOf(dictName) + 1;
+    if (dictIndex === 0) return;
+    await this.revealClass(dictName, dictIndex, className);
+    if (category !== undefined) await this.selectNamedCategory(category);
+  }
+
   async moveClassToCategory(item?: ClassItem | HierarchyItem): Promise<void> {
     const session = this.session();
     if (!session) return;
@@ -8099,20 +8127,7 @@ export class ExplorerController {
     // now hide it.
     await this.revealClass(dictName, dictIndex, className);
 
-    // Then select the category the user just named. `revealClass` by default does NOT pin the
-    // pane to a revealed class's own category -- doing that after a rename made the rest of the
-    // dictionary look like it had vanished -- but this is not an incidental reveal: the user
-    // chose this category by name, so highlighting it is the answer to what they asked for. The
-    // class stays selected, since it is inside the category being selected.
-    const segment = picked.split('-').pop() ?? picked;
-    const catItem = new ClassCategoryItem(segment, picked, false);
-    this.selectClassCategory(catItem);
-    this.categoryProvider.refresh();
-    try {
-      await this.views?.category.reveal(catItem, { select: true, expand: true });
-    } catch {
-      /* a category row that is not in the rebuilt tree just leaves the pane as it is */
-    }
+    await this.selectNamedCategory(picked);
 
     notifyUndoable(
       `Filed ${className} under '${picked}'`,
@@ -10497,6 +10512,11 @@ export function registerGemStoneExplorer(
       'gemstone.explorer.showMethodHistoryForAssistant',
       (className: string, selector: string, isMeta: boolean, dictName?: string) =>
         ctl.showMethodHistoryForAssistant(className, selector, isMeta, dictName),
+    ),
+    vscode.commands.registerCommand(
+      'gemstone.explorer.revealMovedClass',
+      (className: string, dictName: string, category?: string) =>
+        ctl.revealMovedClass(className, dictName, category),
     ),
     // Reveal+select a method row by class + selector (used by Undo, #434).
     vscode.commands.registerCommand(

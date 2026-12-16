@@ -358,7 +358,7 @@ describe("the assistant's queries (integration)", () => {
         c.kind,
         c.className,
         c.dictName,
-        c.kind === 'classDefinition' ? '' : c.category,
+        'category' in c ? c.category : '',
         c.oldSource,
       ]),
     ).toEqual([

@@ -66,8 +66,9 @@ function sameDictionary(slotDict: number | string | undefined, ref: MethodUriRef
 }
 
 /**
- * Close the editors showing methods that are GONE — removed by an undo, or discarded by an
- * abort (`afterAbort.ts`, which supplies the slots it worked out by probing the stone).
+ * Close the editors showing methods that are GONE — removed by an undo, discarded by an
+ * abort (`afterAbort.ts`, which supplies the slots it worked out by probing the stone), or
+ * deleted by an applied Assistant proposal (`proposalApply.ts`).
  *
  * `reloadGemstoneEditors` below puts an open editor back in step by re-reading its source,
  * which is the right answer for a method that changed. For one that no longer exists there is
@@ -98,7 +99,7 @@ export async function closeEditorsForRemovedMethods(
   removed: MethodSlot[],
 ): Promise<void> {
   if (removed.length === 0) return;
-  const gone = (ref: MethodUriRef): boolean =>
+  await closeMethodEditors(sessionId, (ref) =>
     removed.some(
       (slot) =>
         slot.className === ref.className &&
@@ -106,8 +107,26 @@ export async function closeEditorsForRemovedMethods(
         slot.isMeta === ref.isMeta &&
         slot.environmentId === ref.environmentId &&
         sameDictionary(slot.dict, ref),
-    );
+    ),
+  );
+}
 
+/** Close the editors showing any method of the removed classes, both sides, for the same reason
+ *  and with the same rules as {@link closeEditorsForRemovedMethods}. */
+export async function closeEditorsForRemovedClasses(
+  sessionId: number,
+  removed: { className: string; dict: number | string }[],
+): Promise<void> {
+  if (removed.length === 0) return;
+  await closeMethodEditors(sessionId, (ref) =>
+    removed.some((c) => c.className === ref.className && sameDictionary(c.dict, ref)),
+  );
+}
+
+async function closeMethodEditors(
+  sessionId: number,
+  gone: (ref: MethodUriRef) => boolean,
+): Promise<void> {
   const closing: Thenable<unknown>[] = [];
   for (const group of vscode.window.tabGroups.all) {
     for (const tab of group.tabs) {
@@ -115,14 +134,14 @@ export async function closeEditorsForRemovedMethods(
       if (tab.isDirty) continue;
       const ref = parseMethodUri(tab.input.uri);
       if (!ref || ref.sessionId !== sessionId || !gone(ref)) continue;
-      logInfo(`[undo] closing the editor for the removed ${ref.className}>>${ref.selector}`);
+      logInfo(`closing the editor for the removed ${ref.className}>>${ref.selector}`);
       closing.push(vscode.window.tabGroups.close(tab));
     }
   }
   try {
     await Promise.all(closing);
   } catch {
-    /* best-effort: a tab that will not close must not fail the undo */
+    /* best-effort: a tab that will not close must not fail what removed the method */
   }
 }
 
