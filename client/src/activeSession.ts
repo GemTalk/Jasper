@@ -4,7 +4,7 @@
 
 import { GCI_ERR_OP_IN_PROGRESS, OOP_ILLEGAL, OOP_NIL } from './gciConstants';
 import type { GciError, GciLibrary } from './gciLibrary';
-import { GciLibraryError } from './gciLibraryError';
+import { GciLibraryError, SESSION_BUSY_MESSAGE } from './gciLibraryError';
 import type { GciOptionalFunctionName } from './gciLibrary/optionalFunctions';
 import { GemStoneLogin, gemNrsFor, stoneNrsFor } from './loginTypes';
 import type { TransactionMode } from './queries/transactionMode';
@@ -22,7 +22,7 @@ const refusedAsInProgress = (): GciError => ({
   number: GCI_ERR_OP_IN_PROGRESS,
   argCount: 0,
   fatal: 0,
-  message: 'The GemStone session has another call in progress.',
+  message: SESSION_BUSY_MESSAGE,
   reason: '',
 });
 

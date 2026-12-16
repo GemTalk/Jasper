@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import type { GemStoneLogin } from '../loginTypes';
 import { ActiveSession } from '../activeSession';
 import { GCI_ERR_OP_IN_PROGRESS } from '../gciConstants';
+import { SESSION_BUSY_MESSAGE } from '../gciLibraryError';
 import { fakeActiveSession, sessionOn, startNonBlockingCall } from './fakeActiveSession';
 
 const login: GemStoneLogin = {
@@ -318,7 +319,7 @@ describe('a call that would overlap another one on the session', () => {
 
       const { err } = await send(session);
 
-      expect(err.number).toBe(GCI_ERR_OP_IN_PROGRESS);
+      expect(err).toMatchObject({ number: GCI_ERR_OP_IN_PROGRESS, message: SESSION_BUSY_MESSAGE });
       expect(native).not.toHaveBeenCalled();
     },
   );
@@ -358,7 +359,7 @@ describe('a call that would overlap another one on the session', () => {
     const { success, err } = session.GciTsNbExecute('1', 1n, 1n, 1n, 0, 0);
 
     expect(success).toBe(false);
-    expect(err.number).toBe(GCI_ERR_OP_IN_PROGRESS);
+    expect(err).toMatchObject({ number: GCI_ERR_OP_IN_PROGRESS, message: SESSION_BUSY_MESSAGE });
     expect(start).not.toHaveBeenCalled();
   });
 });
