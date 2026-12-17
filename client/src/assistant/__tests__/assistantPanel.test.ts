@@ -38,6 +38,8 @@ import {
   AssistantPanelDeps,
   SYSTEM_PROMPT,
   showsResultsInJasper,
+  SAVE_PROMPTS_WARNING,
+  PROMPT_HISTORY_LIMIT,
 } from '../assistantPanel';
 import { AnswerData, AnswerStore } from '../answerFormats';
 import { HeldDisplay } from '../heldDisplay';
@@ -95,7 +97,18 @@ type Msg = Record<string, unknown>;
 
 /** The chat panel, opened on fake deps, with a way to play its page and see what it posted. The
  *  panel does not wait for its handler, so an effect after the handler's first wait is waited for. */
-function open() {
+function fakeMemento(): vscode.Memento {
+  const stored = new Map<string, unknown>();
+  return {
+    get: (k: string, d?: unknown) => (stored.has(k) ? stored.get(k) : d),
+    update: vi.fn(async (k: string, v: unknown) => {
+      if (v === undefined) stored.delete(k);
+      else stored.set(k, v);
+    }),
+  } as unknown as vscode.Memento;
+}
+
+function open(stores: { memento?: vscode.Memento; workspaceMemento?: vscode.Memento } = {}) {
   const answers = new AnswerStore();
   answers.remember(methods);
   answers.remember(classesAlone);
@@ -106,7 +119,8 @@ function open() {
     socketPath: () => '/sock',
     proxyScriptPath: '/proxy.js',
     toolSession: () => 'DataCurator on gs64stone (id 1)',
-    memento: { get: (_k: string, d: unknown) => d, update: vi.fn() } as unknown as vscode.Memento,
+    memento: stores.memento ?? fakeMemento(),
+    workspaceMemento: stores.workspaceMemento ?? fakeMemento(),
     heldDisplay: new HeldDisplay(() => {}),
     answers,
     selectAnswerTab: vi.fn(),
@@ -122,6 +136,93 @@ function open() {
     vi.mocked(panel.webview.postMessage).mock.calls.map((c: unknown[]) => c[0] as Msg);
   return { deps, panel, send: (m: Msg) => handler(m), posted };
 }
+
+describe('Save my prompts between sessions', () => {
+  const lastHistory = (posted: Msg[]) => posted.filter((m) => m.command === 'promptHistory').at(-1);
+
+  // The panel does not wait for its handler; a macrotask lets the warning and storage settle.
+  const settled = async (sending: unknown) => {
+    await sending;
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  };
+
+  afterEach(() => vi.mocked(vscode.window.createWebviewPanel).mock.results.at(-1)?.value.dispose());
+
+  it('saves nothing until the user agrees to the plain-text warning', async () => {
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValueOnce(undefined);
+    const opened = open();
+
+    await settled(opened.send({ command: 'setSavePrompts', on: true, prompts: ['first'] }));
+    await settled(opened.send({ command: 'savePrompts', prompts: ['first', 'second'] }));
+
+    expect(vi.mocked(vscode.window.showWarningMessage).mock.calls.at(-1)?.[0]).toBe(
+      SAVE_PROMPTS_WARNING,
+    );
+    expect(SAVE_PROMPTS_WARNING).toContain('plain text');
+    expect(lastHistory(opened.posted())).toEqual({ command: 'promptHistory', save: false });
+    expect(opened.deps.workspaceMemento.get('jasper.assistant.prompts')).toBeUndefined();
+  });
+
+  it('keeps the prompts once agreed, and gives them back to the next panel', async () => {
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValueOnce('Save Prompts' as never);
+    const memento = fakeMemento();
+    const workspaceMemento = fakeMemento();
+    const first = open({ memento, workspaceMemento });
+
+    await settled(first.send({ command: 'setSavePrompts', on: true, prompts: ['first'] }));
+    await settled(first.send({ command: 'savePrompts', prompts: ['first', 'second'] }));
+    first.panel.dispose();
+    const next = open({ memento, workspaceMemento });
+    await settled(next.send({ command: 'ready' }));
+
+    expect(lastHistory(next.posted())).toEqual({
+      command: 'promptHistory',
+      save: true,
+      prompts: ['first', 'second'],
+    });
+  });
+
+  it('keeps only the last prompts, however many are sent', async () => {
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValueOnce('Save Prompts' as never);
+    const opened = open();
+    const many = Array.from({ length: PROMPT_HISTORY_LIMIT + 5 }, (_, i) => `prompt ${i}`);
+
+    await settled(opened.send({ command: 'setSavePrompts', on: true, prompts: [] }));
+    await settled(opened.send({ command: 'savePrompts', prompts: many }));
+
+    expect(opened.deps.workspaceMemento.get('jasper.assistant.prompts')).toEqual(many.slice(5));
+  });
+
+  it('removes the saved prompts on Clear history, and on unticking the box', async () => {
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValue('Save Prompts' as never);
+    const opened = open();
+    const saved = () => opened.deps.workspaceMemento.get('jasper.assistant.prompts');
+
+    await settled(opened.send({ command: 'setSavePrompts', on: true, prompts: ['secret'] }));
+    await settled(opened.send({ command: 'clearPromptHistory' }));
+    const afterClear = saved();
+    await settled(opened.send({ command: 'savePrompts', prompts: ['again'] }));
+    await settled(opened.send({ command: 'setSavePrompts', on: false, prompts: ['again'] }));
+    await settled(opened.send({ command: 'savePrompts', prompts: ['again', 'more'] }));
+
+    expect(afterClear).toBeUndefined();
+    expect(saved()).toBeUndefined();
+    expect(lastHistory(opened.posted())).toEqual({ command: 'promptHistory', save: false });
+    vi.mocked(vscode.window.showWarningMessage).mockReset();
+  });
+
+  it('tells the user, and leaves the box unticked, when the prompts cannot be stored', async () => {
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValueOnce('Save Prompts' as never);
+    const workspaceMemento = fakeMemento();
+    vi.mocked(workspaceMemento.update).mockRejectedValueOnce(new Error('disk full'));
+    const opened = open({ workspaceMemento });
+
+    await settled(opened.send({ command: 'setSavePrompts', on: true, prompts: ['first'] }));
+
+    expect(vi.mocked(vscode.window.showErrorMessage).mock.calls.at(-1)?.[0]).toContain('disk full');
+    expect(lastHistory(opened.posted())).toEqual({ command: 'promptHistory', save: false });
+  });
+});
 
 describe('Show results in Jasper', () => {
   it('is on until the user turns it off, and stays off once they have', () => {

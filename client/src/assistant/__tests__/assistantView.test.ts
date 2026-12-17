@@ -13,6 +13,7 @@ const PAGE =
   '<div id="about" hidden><span id="aboutLabel"></span><button id="aboutClear"></button></div>' +
   '<div id="working" hidden><span id="workingLabel"></span><span id="workingTime"></span></div>' +
   '<input type="checkbox" id="guiUpdates" checked>' +
+  '<input type="checkbox" id="savePrompts"><button id="clearHistory"></button>' +
   '<form id="composer"><textarea id="input"></textarea><button id="newConversation"></button>' +
   '<button id="stop" hidden></button><button id="send"></button></form>';
 
@@ -908,5 +909,65 @@ describe('which Claude Code the chat runs', () => {
 
     const line = document.querySelector('.msg.meta')!;
     expect(line.textContent).toBe('Using Claude Code at /x/claude (from the PATH).');
+  });
+});
+
+describe('saved prompts', () => {
+  const input = () => document.getElementById('input') as HTMLTextAreaElement;
+  const savePrompts = () => document.getElementById('savePrompts') as HTMLInputElement;
+  const up = () =>
+    input().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+  const type = (text: string) => {
+    input().value = text;
+    input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  };
+  const sent = (vscode: { postMessage: ReturnType<typeof vi.fn> }, command: string) =>
+    vscode.postMessage.mock.calls.map((c) => c[0]).filter((m) => m.command === command);
+
+  it('brings back with Up the prompts the extension kept, once the panel opens', () => {
+    mount();
+
+    post({ command: 'promptHistory', save: true, prompts: ['older', 'newest'] });
+    up();
+
+    expect(input().value).toBe('newest');
+    expect(savePrompts().checked).toBe(true);
+  });
+
+  it('leaves the box unticked until the extension says the user agreed, sending what Up holds', () => {
+    const vscode = mount();
+    type('first');
+
+    savePrompts().checked = true;
+    savePrompts().dispatchEvent(new Event('change'));
+
+    expect(savePrompts().checked).toBe(false);
+    expect(sent(vscode, 'setSavePrompts')).toEqual([
+      { command: 'setSavePrompts', on: true, prompts: ['first'] },
+    ]);
+  });
+
+  it('hands each prompt to the extension to keep only while the box is ticked', () => {
+    const vscode = mount();
+
+    type('kept nowhere');
+    post({ command: 'stopped' });
+    post({ command: 'promptHistory', save: true });
+    type('kept');
+
+    expect(sent(vscode, 'savePrompts')).toEqual([
+      { command: 'savePrompts', prompts: ['kept nowhere', 'kept'] },
+    ]);
+  });
+
+  it('forgets every earlier prompt on Clear history, and tells the extension', () => {
+    const vscode = mount();
+    post({ command: 'promptHistory', save: true, prompts: ['secret'] });
+
+    document.getElementById('clearHistory')!.click();
+    up();
+
+    expect(input().value).toBe('');
+    expect(sent(vscode, 'clearPromptHistory')).toHaveLength(1);
   });
 });

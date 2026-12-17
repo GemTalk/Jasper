@@ -4221,6 +4221,7 @@ export function activate(context: vscode.ExtensionContext) {
         return session ? `${loginLabel(session.login)} (id ${session.id})` : undefined;
       },
       memento: context.globalState,
+      workspaceMemento: context.workspaceState,
       heldDisplay,
       answers,
       selectAnswerTab: (title) => void omniSearch.selectAnswerTab(title),

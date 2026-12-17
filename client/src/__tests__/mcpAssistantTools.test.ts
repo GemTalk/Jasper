@@ -715,6 +715,50 @@ describe("the assistant's tools that show answers in Jasper", () => {
     });
   });
 
+  it('propose a class move along with the code that goes with it, in one proposal', async () => {
+    const F = '\u0001';
+    stoneAnswers([
+      [/shelve/, `1${F}UserGlobals${F}${F}`],
+      [
+        /dictionaryAndSymbolOf/,
+        `1${F}UserGlobals${F}Library${F}Object subclass: 'Catalog'\n  inDictionary: UserGlobals`,
+      ],
+    ]);
+
+    const result = await tools.get('propose_changes_in_jasper')!({
+      title: 'Branch rules',
+      changes: [
+        { kind: 'method', className: 'Catalog', source: 'shelve\n\t^1', category: 'shelving' },
+        { kind: 'moveClass', className: 'Catalog', toCategory: 'Library-Catalog' },
+        { kind: 'moveClass', toCategory: 'Nowhere' },
+      ],
+    });
+
+    const [proposal] = vi.mocked(ui.showProposal).mock.calls[0];
+    expect(proposal.changes.map((c) => c.kind)).toEqual(['method', 'moveClass']);
+    expect(proposal.changes[1]).toMatchObject({
+      className: 'Catalog',
+      toCategory: 'Library-Catalog',
+      newSource:
+        "Object subclass: 'Catalog'\n  inDictionary: UserGlobals\n  category: 'Library-Catalog'\n",
+    });
+    expect(result.content[0].text).toBe('proposal shown. Left out: a move that names no class.');
+  });
+
+  it('leave out of a proposal a class move that cannot be made, saying why', async () => {
+    stoneAnswers([[/./, `0\u0001\u0001\u0001`]]);
+
+    const result = await tools.get('propose_changes_in_jasper')!({
+      title: 'Branch rules',
+      changes: [{ kind: 'moveClass', className: 'Ghost', toCategory: 'Library' }],
+    });
+
+    expect(ui.showProposal).not.toHaveBeenCalled();
+    expect(result.content[0].text).toBe(
+      'Nothing was proposed. Left out: moving Ghost: There is no class Ghost.',
+    );
+  });
+
   it('show no class move that cannot be made, saying why', async () => {
     const F = '\u0001';
     stoneAnswers([

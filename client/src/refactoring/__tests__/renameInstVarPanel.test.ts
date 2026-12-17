@@ -642,6 +642,12 @@ describe('proposed changes listed under their classes', () => {
       expect(listed()).toEqual(['Part 1: orders', 'Order 1', 'Line 2', 'Part 2: lines']);
     });
 
+    it('names the list of parts after what each part does', () => {
+      mountChanges(parts, { groupable: { order: 'classes', byPart: true } });
+
+      expect(document.querySelector('[data-order="byPart"]')!.textContent).toBe('By functionality');
+    });
+
     it('offers no list by part for changes that came at once', () => {
       mountChanges(changes);
 

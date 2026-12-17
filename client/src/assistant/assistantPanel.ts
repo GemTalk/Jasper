@@ -51,6 +51,17 @@ import {
 const assistantViewJs = readWebviewScript('assistantView.js', 'assistant');
 
 const GUI_UPDATES_KEY = 'jasper.assistant.guiUpdates';
+const SAVE_PROMPTS_KEY = 'jasper.assistant.savePrompts';
+const SAVED_PROMPTS_KEY = 'jasper.assistant.prompts';
+/** The most prompts kept, on disk and for Up in the box. */
+export const PROMPT_HISTORY_LIMIT = 200;
+
+export const SAVE_PROMPTS_WARNING =
+  'Save your Assistant prompts to disk? Everything you type in the Assistant is then kept on ' +
+  "this computer in plain text, in this workspace's VS Code storage: the last " +
+  `${PROMPT_HISTORY_LIMIT} prompts. Anything sensitive you type, such as a password or ` +
+  'customer data, is kept with them. Clear history removes them; unticking the box removes ' +
+  'them and saves no more.';
 
 /** Whether the user has "Show results in Jasper" ticked: it is, until they untick it. */
 export function showsResultsInJasper(memento: {
@@ -109,8 +120,8 @@ When the user asks why their code stopped or failed, or about the Debugger or it
 When the user asks about one object (what is in it, what its slots hold, what a global or variable refers to), open it with inspect_in_jasper rather than listing its slots in chat.
 When the user asks what refers to or holds on to an object, show it with show_references_in_jasper rather than writing your own scan.
 When the user asks why an object is alive, what keeps it from being garbage collected, or how it is reached, show it with show_path_to_root_in_jasper.
-You never compile, redefine or delete classes or methods yourself: every class, method and class comment you add, change or delete goes into one propose_changes_in_jasper proposal per request (sent in parts under one title when it is too big for one call, never as several proposals), so the user reviews the diffs and applies them, even when the user asked you to make the change; never paste it in chat instead. When the proposal creates classes, pass an example of using the one the user would call first; once the user applies it, Jasper shows the new classes and opens the example in a Workspace, so say the user can apply it and then try the example, and do not show the classes yourself. To move a class to another dictionary or class category, use move_class_in_jasper.
-When the user asks to rename a method, an instance variable, a class variable or a class, change a method's arguments, push methods up or down, move methods to another class or side, add, remove or move an instance variable, extract a superclass, or split a class, use rename_method_in_jasper, rename_instance_variable_in_jasper, rename_class_variable_in_jasper, rename_class_in_jasper, change_method_signature_in_jasper, push_methods_in_jasper, move_methods_in_jasper, add_instance_variable_in_jasper, remove_instance_variable_in_jasper, move_instance_variable_in_jasper, extract_superclass_in_jasper or split_class_in_jasper. Never rename classes or class variables, add, remove, rename or move instance variables, extract a superclass, split a class, or rename, re-sign or move methods, by compiling class definitions or methods yourself: Jasper opens its own refactoring for the user to check and apply. For a rename or a signature change, say which scope you chose and why. When the user has not said the new name, the new arguments, the new class's name, or where methods should move to, ask in the chat before calling the tool; never make one up. When the user asks to undo or take back what was just done, use undo_last_change_in_jasper.
+You never compile, redefine or delete classes or methods yourself: every class, method and class comment you add, change or delete goes into one propose_changes_in_jasper proposal per request (sent in parts under one title when it is too big for one call, never as several proposals), so the user reviews the diffs and applies them, even when the user asked you to make the change; never paste it in chat instead. When the proposal creates classes, pass an example of using the one the user would call first; once the user applies it, Jasper shows the new classes and opens the example in a Workspace, so say the user can apply it and then try the example, and do not show the classes yourself. Everything one request needs goes in that one proposal, so one Apply does it all in the right order: an instance variable the new code uses goes in its class's definition, and a class moved to another dictionary or class category is a moveClass change.
+When the request is only a refactoring, nothing else, and asks to rename a method, an instance variable, a class variable or a class, change a method's arguments, push methods up or down, move methods to another class or side, add, remove or move an instance variable, extract a superclass, or split a class, use rename_method_in_jasper, rename_instance_variable_in_jasper, rename_class_variable_in_jasper, rename_class_in_jasper, change_method_signature_in_jasper, push_methods_in_jasper, move_methods_in_jasper, add_instance_variable_in_jasper, remove_instance_variable_in_jasper, move_instance_variable_in_jasper, extract_superclass_in_jasper or split_class_in_jasper; a class moved and nothing else, with move_class_in_jasper. Never rename classes or class variables, add, remove, rename or move instance variables, extract a superclass, split a class, or rename, re-sign or move methods, by compiling class definitions or methods yourself: Jasper opens its own refactoring for the user to check and apply. For a rename or a signature change, say which scope you chose and why. When the user has not said the new name, the new arguments, the new class's name, or where methods should move to, ask in the chat before calling the tool; never make one up. When the user asks to undo or take back what was just done, use undo_last_change_in_jasper.
 Keep answers short. When you show Smalltalk, use fenced code blocks.`;
 
 export interface AssistantPanelDeps {
@@ -121,6 +132,8 @@ export interface AssistantPanelDeps {
    *  serves MCP to other clients. Undefined when none is selected. */
   toolSession: () => string | undefined;
   memento: vscode.Memento;
+  /** This workspace's storage: where saved prompts are kept. */
+  workspaceMemento: vscode.Memento;
   /** Held from each message sent until its answer ends. */
   heldDisplay: HeldDisplay;
   /** What the list tools found, for Show Answer As. */
@@ -140,6 +153,9 @@ type Inbound =
   | { command: 'stop' }
   | { command: 'newConversation' }
   | { command: 'setGuiUpdates'; on: boolean }
+  | { command: 'setSavePrompts'; on: boolean; prompts: string[] }
+  | { command: 'savePrompts'; prompts: string[] }
+  | { command: 'clearPromptHistory' }
   | { command: 'openMethod'; className: string; isMeta: boolean; selector: string }
   | { command: 'revealSearch' }
   | { command: 'revealResults'; title?: string; format?: AnswerFormat }
@@ -305,6 +321,7 @@ export class AssistantPanel {
       case 'ready':
         this.postToolSession();
         this.post({ command: 'guiUpdates', on: this.guiUpdates() });
+        this.postPromptHistory();
         this.post({ command: 'answerFormats', menu: formatMenu() });
         if (AssistantPanel.conversation.log.length > 0) {
           this.post({ command: 'replay', log: AssistantPanel.conversation.log });
@@ -345,6 +362,26 @@ export class AssistantPanel {
       case 'setGuiUpdates':
         await this.deps.memento.update(GUI_UPDATES_KEY, msg.on);
         this.restartBeforeNextSend = this.child !== undefined;
+        return;
+      case 'setSavePrompts': {
+        const on =
+          msg.on &&
+          (await vscode.window.showWarningMessage(
+            SAVE_PROMPTS_WARNING,
+            { modal: true },
+            'Save Prompts',
+          )) === 'Save Prompts';
+        if (await this.storePrompts(on ? msg.prompts : undefined)) {
+          await this.updateOrWarn(this.deps.memento, SAVE_PROMPTS_KEY, on);
+        }
+        this.postPromptHistory();
+        return;
+      }
+      case 'savePrompts':
+        if (this.savesPrompts()) await this.storePrompts(msg.prompts);
+        return;
+      case 'clearPromptHistory':
+        await this.storePrompts(undefined);
         return;
       case 'openMethod':
         void vscode.commands.executeCommand(
@@ -523,6 +560,45 @@ export class AssistantPanel {
 
   private guiUpdates(): boolean {
     return showsResultsInJasper(this.deps.memento);
+  }
+
+  private savesPrompts(): boolean {
+    return this.deps.memento.get<boolean>(SAVE_PROMPTS_KEY, false);
+  }
+
+  /** The box's state, and the saved prompts for Up when it is ticked. */
+  private postPromptHistory(): void {
+    const save = this.savesPrompts();
+    this.post({
+      command: 'promptHistory',
+      save,
+      ...(save ? { prompts: this.deps.workspaceMemento.get<string[]>(SAVED_PROMPTS_KEY, []) } : {}),
+    });
+  }
+
+  /** Keep `prompts` (the last {@link PROMPT_HISTORY_LIMIT}) on disk, or remove them. */
+  private storePrompts(prompts: string[] | undefined): Promise<boolean> {
+    return this.updateOrWarn(
+      this.deps.workspaceMemento,
+      SAVED_PROMPTS_KEY,
+      prompts?.slice(-PROMPT_HISTORY_LIMIT),
+    );
+  }
+
+  private async updateOrWarn(
+    memento: vscode.Memento,
+    key: string,
+    value: unknown,
+  ): Promise<boolean> {
+    try {
+      await memento.update(key, value);
+      return true;
+    } catch (err) {
+      void vscode.window.showErrorMessage(
+        `Jasper could not change your saved Assistant prompts: ${(err as Error).message}`,
+      );
+      return false;
+    }
   }
 
   /** Send `text` to Claude; `question` is what the user typed, for Assistant Results. */
@@ -778,6 +854,7 @@ export class AssistantPanel {
     <span class="spinner"></span><span id="workingLabel"></span><span id="workingTime" class="time"></span>
   </div>
   <label class="option"><input type="checkbox" id="guiUpdates" checked> Show results in Jasper (if possible)</label>
+  <div class="option prompts"><label><input type="checkbox" id="savePrompts"> Save my prompts between sessions</label><button type="button" id="clearHistory" class="link" title="Forget every earlier prompt: Up brings none back">Clear history</button></div>
   <div id="about" class="about" hidden><span>About:</span><span id="aboutLabel"></span><button type="button" id="aboutClear" title="Ask without it" aria-label="Ask without it">${SYMBOLS.close.glyph}</button></div>
   <form id="composer" class="composer">
     <textarea id="input" rows="3" placeholder="Ask about your GemStone code or data, ask for new classes, or ask how long something takes. Enter sends, Shift+Enter for a new line, /help for more."></textarea>
@@ -866,6 +943,10 @@ code.mlink { color: var(--vscode-textLink-foreground); cursor: pointer; text-dec
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 .option { padding: .4rem 1rem 0; color: var(--muted); display: flex; gap: .4rem; align-items: center; border-top: 1px solid var(--line); }
+.option.prompts { border-top: none; padding-top: .2rem; }
+.option.prompts label { display: flex; gap: .4rem; align-items: center; }
+button.link { background: none; color: var(--vscode-textLink-foreground); padding: 0 .2rem; margin-left: auto; }
+button.link:hover { text-decoration: underline; background: none; }
 .gui-result {
   display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; max-width: 90ch;
   margin: 0 0 1rem; padding: .6rem .8rem; border-radius: 4px;

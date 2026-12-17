@@ -73,6 +73,7 @@ import {
 } from './assistant/proposedChanges';
 import {
   ChangeSpec,
+  MoveSpec,
   readClassMove,
   readProposal,
   rereadProposal,
@@ -1987,17 +1988,20 @@ export function registerMcpTools(
     server.tool(
       'propose_changes_in_jasper',
       "Propose changes to the user's code for them to review and apply: new or changed " +
-        'methods and class definitions, class comments, and deleted methods and classes. It is ' +
+        'methods and class definitions, class comments, deleted methods and classes, and classes ' +
+        'moved to another dictionary or class category. It is ' +
         'the only way you create, change or delete code, even when the user asks you to make ' +
         'the change. Jasper shows each as a diff against what the stone has now, in a tab where ' +
         'the user ticks the changes they want and applies them, or opens one in the diff editor ' +
         'to edit it first. Nothing is compiled until the user applies it. Give a method its ' +
         'whole source, starting with its selector line; a class definition as the subclass: ' +
-        'message that defines it. Deleting a class takes its subclasses too only when they are ' +
+        "message that defines it; an instance variable the new code needs goes in its class's " +
+        'definition, and a class keeps its category there, filed elsewhere only by a moveClass ' +
+        'change. Deleting a class takes its subclasses too only when they are ' +
         'proposed for deletion as well. When the changes create classes, give each a class ' +
         'comment and pass an example: once the user applies them, Jasper shows the new classes ' +
         'and opens the example in a Workspace, so do not show them yourself. Jasper applies ' +
-        'class definitions first, then comments and methods, then deletions, and copies methods ' +
+        'class definitions first, then comments and methods, then moves and deletions, and copies methods ' +
         'forward when a definition makes a new version of a class. Applying them is one Undo ' +
         `for the user. At most ${PROPOSAL_LIMIT} changes a call. When the request needs more, ` +
         'send them as the parts of one proposal, each call with the same title and its part: ' +
@@ -2036,16 +2040,25 @@ export function registerMcpTools(
                 'classDefinition',
                 'classComment',
                 'deleteClass',
+                'moveClass',
               ]),
               className: z
                 .string()
                 .optional()
-                .describe('The class of a method, deletion or comment, e.g. "Order"'),
+                .describe('The class of a method, deletion, comment or move, e.g. "Order"'),
               classSide: z.boolean().optional().describe('True for a class-side method'),
               dictionary: z.string().optional().describe("The class's dictionary, if ambiguous"),
               source: z.string().optional().describe("A method's whole new source"),
               category: z.string().optional().describe("A new method's category"),
               selector: z.string().optional().describe('The selector of a method to delete'),
+              toDictionary: z
+                .string()
+                .optional()
+                .describe('For a move: the symbol dictionary to move the class into'),
+              toCategory: z
+                .string()
+                .optional()
+                .describe('For a move: the class category to file the class under'),
               definition: z
                 .string()
                 .optional()
@@ -2079,9 +2092,13 @@ export function registerMcpTools(
           const session = getSession();
           if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
           const specs: ChangeSpec[] = [];
+          const moves: MoveSpec[] = [];
           const problems: string[] = [];
           for (const c of args.changes) {
-            if (c.kind === 'classDefinition') {
+            if (c.kind === 'moveClass') {
+              if (c.className) moves.push({ ...c, className: c.className });
+              else problems.push('a move that names no class');
+            } else if (c.kind === 'classDefinition') {
               if (c.definition) {
                 specs.push({
                   kind: c.kind,
@@ -2136,6 +2153,12 @@ export function registerMcpTools(
           const earlier = held && rereadProposal(execute, held);
           const read = readProposal(execute, args.title, args.reason, specs, earlier?.changes);
           problems.push(...read.problems);
+          for (const move of moves) {
+            const moved = readClassMove(execute, move);
+            if ('problem' in moved)
+              problems.push(`moving ${move.className}: ${moved.problem.replace(/\.$/, '')}`);
+            else read.proposal.changes.push(...moved.proposal.changes);
+          }
           const sent: Proposal = read.proposal;
           const proposal = part ? joinPart(earlier, sent, part) : sent;
           const example = args.example;
@@ -2338,7 +2361,8 @@ export function registerMcpTools(
       'Move a class into another symbol dictionary, file it under another class category, or ' +
         'both. Jasper shows the move as the class definition before and after, for the user to ' +
         'check and apply; you never move it yourself. The class keeps its identity, methods and ' +
-        'instances. ' +
+        'instances. Only for a request that is the move alone: when it also adds or changes ' +
+        'code, the move is a moveClass change in that propose_changes_in_jasper proposal. ' +
         askForMissing('where to move it'),
       {
         className: z.string().min(1).describe('The class to move, e.g. "OrderLine"'),
@@ -2654,7 +2678,9 @@ export function registerMcpTools(
       'add_instance_variable_in_jasper',
       'Add an instance variable to a class, optionally with a getter and setter. Jasper opens ' +
         'its own preview of the new class version for the user to check and apply; you never ' +
-        'apply it yourself. ' +
+        'apply it yourself. Only for a request that is the new variable alone: when it also adds ' +
+        "or changes code that uses it, add it in the class's definition in that " +
+        'propose_changes_in_jasper proposal. ' +
         askForMissing('its name'),
       {
         className: z.string().min(1).describe('The class to add it to, e.g. "OrderLine"'),

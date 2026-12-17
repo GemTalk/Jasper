@@ -73,21 +73,29 @@ describe('the formats an answer is offered in', () => {
       19, 19,
     ]);
     expect(menu.methods.more.map((f) => f.label)).toEqual([
-      'Steps',
-      'Table',
       'Bar Chart',
-      'Line Chart',
-      'Flame Graph',
-      'Timeline',
       'Call Graph',
       'Class Diagram',
-      'Reference Graph',
+      'Debugger Frames',
+      'Flame Graph',
+      'Highlights',
+      'Inspector',
+      'Line Chart',
       'Path to Root',
       'Proposed Changes',
-      'Highlights',
-      'Debugger Frames',
-      'Inspector',
+      'Reference Graph',
+      'Steps',
+      'Table',
+      'Timeline',
     ]);
+  });
+});
+
+describe('the formats under More…', () => {
+  it('are listed alphabetically for every kind of answer', () => {
+    const labels = Object.values(formatMenu()).map((m) => m.more.map((f) => f.label));
+
+    expect(labels).toEqual(labels.map((l) => [...l].sort((a, b) => a.localeCompare(b))));
   });
 });
 

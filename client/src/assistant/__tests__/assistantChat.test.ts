@@ -55,6 +55,10 @@ async function openChat(): Promise<{ page: Document; close: () => void }> {
     proxyScriptPath: __filename,
     toolSession: () => 'DataCurator on gs64stone (id 1)',
     memento: { get: (_k: string, d: unknown) => d, update: vi.fn() } as unknown as vscode.Memento,
+    workspaceMemento: {
+      get: (_k: string, d: unknown) => d,
+      update: vi.fn(),
+    } as unknown as vscode.Memento,
     heldDisplay: new HeldDisplay(() => {}),
     answers: new AnswerStore(),
     selectAnswerTab: vi.fn(),

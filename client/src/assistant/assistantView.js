@@ -89,7 +89,7 @@
     '- `/clear` or `/new` starts a fresh conversation, the same as **Clear**.',
     '### Keys',
     '- **Enter** sends; **Shift+Enter** starts a new line.',
-    '- **Up** and **Down** bring back earlier messages (on the first or last line of the box).',
+    '- **Up** and **Down** bring back earlier messages (on the first or last line of the box). They last until VS Code closes; tick **Save my prompts between sessions** to keep the last 200 on disk, in plain text, for this workspace. **Clear history** forgets them all.',
     '### Buttons',
     '- **Clear** starts a fresh conversation; the assistant forgets the earlier questions. Until then, closing this panel and opening it again keeps the conversation.',
     '- **Stop** cancels the answer in progress; your next message continues the same conversation.',
@@ -113,7 +113,7 @@
     '- Ask for a class diagram ("draw the warehouse classes", "how do these new classes fit together?") and it opens in an editor tab: a box for each class, with lines for what it inherits from, holds and uses. It draws classes the assistant has proposed before you apply them, marked **new** or **changed**; click one to see its changes. The **Class Diagram** button on a tab of proposed changes draws them too.',
     '- Ask for new classes, a fix, a change to your code or a deletion ("create a class for order lines", "fix the rounding in Order>>total", "delete OrderLine") and the assistant proposes it rather than compiling it, even when you ask it to make the change: an editor tab lists each new, changed or deleted method, class definition and class comment, and each deleted class, with its diff. Click a change to see its diff or its name to open it, untick what you do not want and press **Apply**, or press **Open diff in new tab** on one to edit it in the diff editor and apply it from the ' +
       JasperSymbols.done +
-      ' in its title bar. Nothing is compiled until you apply it, and you commit as usual. A changed class definition brings its methods with it to the new version of the class. One Undo takes back everything one Apply did. The tab closes once everything in it is applied; after a partial Apply it stays, for the rest. **By class** lists each class with its own changes, folded. A model too big to send at once comes in parts, all in one tab with one Apply; **By part** lists them that way, and the tab says so if a part did not come.',
+      ' in its title bar. Nothing is compiled until you apply it, and you commit as usual. A changed class definition brings its methods with it to the new version of the class. One Undo takes back everything one Apply did. The tab closes once everything in it is applied; after a partial Apply it stays, for the rest. **By class** lists each class with its own changes, folded. A model too big to send at once comes in parts, all in one tab with one Apply; **By functionality** lists them that way, and the tab says so if a part did not come.',
     '- Ask to move a class to another dictionary or class category ("move OrderLine to Sales") and the move opens the same way, as the class definition before and after, for you to apply. The class keeps its methods and instances.',
     '- Ask where in a method something happens ("show me the code in testAddAll that adds to the collection") and the method opens with that code outlined, its note at the end of the line and on hover. Its tab is marked ' +
       JasperSymbols.assistantHighlightedTab +
@@ -277,6 +277,8 @@
     const stopBtn = doc.getElementById('stop');
     const newBtn = doc.getElementById('newConversation');
     const guiUpdates = doc.getElementById('guiUpdates');
+    const savePrompts = doc.getElementById('savePrompts');
+    const clearHistory = doc.getElementById('clearHistory');
     const about = doc.getElementById('about');
     const aboutLabel = doc.getElementById('aboutLabel');
     const aboutClear = doc.getElementById('aboutClear');
@@ -290,8 +292,16 @@
     let formatMenu = {};
     // The cards of the answer in progress, moved under its text when it ends.
     let answerCards = [];
+    // The panel's own state outlives a hidden panel but not VS Code; with Save my prompts ticked
+    // the extension keeps them on disk too, and sends them back when the panel opens.
+    const HISTORY_LIMIT = 200;
     const history = ((vscode.getState() || {}).history || []).slice();
     let historyIndex = history.length;
+    const setHistory = (prompts) => {
+      history.splice(0, history.length, ...prompts.slice(-HISTORY_LIMIT));
+      historyIndex = history.length;
+      vscode.setState({ history: history.slice() });
+    };
     let draft = '';
     let live = null;
     let busy = false;
@@ -774,9 +784,11 @@
       }
       appendUser(text, about && !about.hidden ? aboutLabel.textContent : undefined);
       showAbout(null);
-      if (history[history.length - 1] !== text) history.push(text);
+      if (history[history.length - 1] !== text) setHistory(history.concat(text));
       historyIndex = history.length;
-      vscode.setState({ history: history.slice(-100) });
+      if (savePrompts && savePrompts.checked) {
+        vscode.postMessage({ command: 'savePrompts', prompts: history.slice() });
+      }
       input.value = '';
       setBusy(true);
       setActivity(started ? 'Thinking…' : 'Starting Claude Code…');
@@ -830,6 +842,21 @@
     guiUpdates.addEventListener('change', () =>
       vscode.postMessage({ command: 'setGuiUpdates', on: guiUpdates.checked }),
     );
+    if (savePrompts) {
+      // Unticked until the extension says the user agreed to its warning.
+      savePrompts.addEventListener('change', () => {
+        const on = savePrompts.checked;
+        savePrompts.checked = false;
+        vscode.postMessage({ command: 'setSavePrompts', on, prompts: history.slice() });
+      });
+    }
+    if (clearHistory) {
+      clearHistory.addEventListener('click', () => {
+        setHistory([]);
+        vscode.postMessage({ command: 'clearPromptHistory' });
+        input.focus();
+      });
+    }
 
     window.addEventListener('message', (e) => onMessage(e.data || {}));
 
@@ -860,6 +887,10 @@
           return;
         case 'guiUpdates':
           guiUpdates.checked = msg.on;
+          return;
+        case 'promptHistory':
+          if (savePrompts) savePrompts.checked = !!msg.save;
+          if (msg.prompts && msg.prompts.length > 0) setHistory(msg.prompts);
           return;
         case 'answerFormats':
           formatMenu = msg.menu || {};

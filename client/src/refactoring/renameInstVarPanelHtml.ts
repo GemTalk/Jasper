@@ -339,7 +339,7 @@ export function renderPreviewPage(opts: {
       <button data-order="byClass" aria-pressed="${groupable.order === 'byClass'}" title="Each class with its own changes under it. They are still applied classes first.">By class</button>${
         groupable.byPart
           ? `
-      <button data-order="byPart" aria-pressed="${groupable.order === 'byPart'}" title="Each part the assistant sent, with its changes under it. They are still applied classes first, across every part.">By part</button>`
+      <button data-order="byPart" aria-pressed="${groupable.order === 'byPart'}" title="Each area of the model, as the assistant split it, with its changes under it. They are still applied classes first, across every area.">By functionality</button>`
           : ''
       }
     </span>`

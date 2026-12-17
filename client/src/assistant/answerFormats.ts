@@ -278,7 +278,7 @@ export function answerKind(data: AnswerData): AnswerKind {
 const CHART_KIND = { bar: 'barChart', line: 'lineChart', timeline: 'timeline' } as const;
 
 /** For each kind of answer, the formats offered as buttons, the first shown at once; every other
- *  format is under More…, since the user may want one that does not fit. */
+ *  format is under More…, alphabetically, since the user may want one that does not fit. */
 export const SUGGESTED_FORMATS: Record<AnswerKind, AnswerFormat[]> = {
   methods: ['list', 'byClass', 'hierarchy', 'text'],
   classes: ['list', 'hierarchy', 'text'],
@@ -320,7 +320,9 @@ export function formatMenu(): Record<
     const suggested = SUGGESTED_FORMATS[kind];
     menu[kind] = {
       suggested: suggested.map(entry),
-      more: ALL_FORMATS.filter((f) => !suggested.includes(f)).map(entry),
+      more: ALL_FORMATS.filter((f) => !suggested.includes(f))
+        .map(entry)
+        .sort((a, b) => a.label.localeCompare(b.label)),
     };
   }
   return menu;
