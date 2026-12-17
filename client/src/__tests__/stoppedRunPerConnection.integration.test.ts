@@ -36,15 +36,26 @@ describe('a stopped run holds only its own login (integration)', () => {
 
   const { armedSession, stopAndAbandon, loopUntilFinished } = forceStopSupport(() => session);
 
-  /** Another `ActiveSession` on the login `connection` names, carrying `id`. */
-  const wrap = (id: number, connection: object, like: ActiveSession) =>
-    new ActiveSession(id, gci, connection, like.login, like.stoneVersion);
+  /** A login of its own, with the handle it was made on, which `ActiveSession` keeps private. */
+  function loginWithHandle(): { own: ActiveSession; handle: unknown } {
+    const login = vi.spyOn(gci, 'GciTsLogin');
+    try {
+      const own = armedSession();
+      return { own, handle: login.mock.results[0].value.session };
+    } finally {
+      login.mockRestore();
+    }
+  }
+
+  /** Another `ActiveSession` on the login `handle` names, carrying `id`. */
+  const wrap = (id: number, handle: unknown, like: ActiveSession) =>
+    new ActiveSession(id, gci, handle, like.login, like.stoneVersion);
 
   /** A login with a stopped run on it that ignores the stop until the test ends. */
-  async function heldLogin(): Promise<ActiveSession> {
-    const held = armedSession();
+  async function heldLogin(): Promise<{ held: ActiveSession; handle: unknown }> {
+    const { own: held, handle } = loginWithHandle();
     await stopAndAbandon(held, { loop: loopUntilFinished(held).loop, catching: 'Break' });
-    return held;
+    return { held, handle };
   }
 
   /** `(3 + 4)` run through the runner on `on`, answering the result's OOP. */
@@ -58,17 +69,18 @@ describe('a stopped run holds only its own login (integration)', () => {
   }
 
   it('gives every wrap of one login the same connection, and another login a different one', () => {
-    const own = armedSession();
+    const { own, handle } = loginWithHandle();
 
-    expect(session.connection).toBe(harnessHandle);
     expect(testActiveSession(gci, harnessHandle).connection).toBe(session.connection);
+    expect(wrap(own.id, handle, own).connection).toBe(own.connection);
     expect(own.connection).not.toBe(session.connection);
+    expect(own.connection).not.toBe(handle);
   });
 
   it('lets a call run at once on another login that has the same id', async () => {
-    const held = await heldLogin();
-    const other = armedSession();
-    const sameId = wrap(held.id, other.connection, other);
+    const { held } = await heldLogin();
+    const { own: other, handle } = loginWithHandle();
+    const sameId = wrap(held.id, handle, other);
 
     expect(stoppedRunHolds(sameId)).toBe(false);
     expect(isRunning(sameId)).toBe(false);
@@ -78,8 +90,8 @@ describe('a stopped run holds only its own login (integration)', () => {
   }, 40_000);
 
   it('refuses a call made through a second wrap of the held login, before it reaches GemStone', async () => {
-    const held = await heldLogin();
-    const twin = wrap(held.id, held.connection, held);
+    const { held, handle } = await heldLogin();
+    const twin = wrap(held.id, handle, held);
     const execute = vi.spyOn(twin, 'GciTsNbExecute');
 
     expect(stoppedRunHolds(twin)).toBe(true);
@@ -89,13 +101,13 @@ describe('a stopped run holds only its own login (integration)', () => {
   }, 40_000);
 
   it('keeps holding the login when another login with the same id is forgotten at its logout', async () => {
-    const held = await heldLogin();
-    const other = armedSession();
+    const { held, handle } = await heldLogin();
+    const { own: other, handle: otherHandle } = loginWithHandle();
 
-    forgetSession(wrap(held.id, other.connection, other));
+    forgetSession(wrap(held.id, otherHandle, other));
 
     // Through a second wrap, which knows of the run only from the runner: `held`
     // itself also counts the call it started.
-    expect(stoppedRunHolds(wrap(held.id, held.connection, held))).toBe(true);
+    expect(stoppedRunHolds(wrap(held.id, handle, held))).toBe(true);
   }, 40_000);
 });

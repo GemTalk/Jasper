@@ -26,6 +26,22 @@ const refusedAsInProgress = (): GciError => ({
   reason: '',
 });
 
+/** Each login's handle, to the token its sessions answer as their `connection`. */
+const connections = new WeakMap<object, object>();
+
+function connectionOf(handle: unknown): object {
+  // Anything else would give each wrap of one login a token of its own.
+  if (typeof handle !== 'object' || handle === null) {
+    throw new TypeError(`A GemStone session handle is an object, not ${String(handle)}`);
+  }
+  let connection = connections.get(handle);
+  if (connection === undefined) {
+    connection = {};
+    connections.set(handle, connection);
+  }
+  return connection;
+}
+
 export class ActiveSession {
   enhancedInspectorAvailable?: boolean;
   /** Whether the server-side refactoring engine (GsRenameInstanceVariableRefactoring)
@@ -72,10 +88,10 @@ export class ActiveSession {
   private handle: () => unknown;
 
   /**
-   * The logged-in connection this wraps, for keying state that belongs to it:
-   * every `ActiveSession` built on one login's handle answers the same object,
-   * and no other login's does. Never handed to the library; a logout does not
-   * change it.
+   * A token for the login this wraps, for keying state that belongs to it:
+   * every `ActiveSession` built on one login's handle answers the same token,
+   * and no other login's does. Not the handle itself, so it can never reach the
+   * library, which a freed handle would crash; a logout does not change it.
    */
   readonly connection: object;
 
@@ -102,8 +118,7 @@ export class ActiveSession {
     public stoneVersion: string,
   ) {
     this.handle = () => handle;
-    // A real handle is always an object; only a unit test's fake passes none.
-    this.connection = typeof handle === 'object' && handle !== null ? handle : {};
+    this.connection = connectionOf(handle);
   }
 
   /**

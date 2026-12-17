@@ -1052,7 +1052,7 @@ export function clearInBackground(
       failed(e instanceof Error ? e.message : String(e));
     } finally {
       releaseExports(session, release);
-      // Only its own: a logout forgets it, and the id can come back for another login.
+      // Only its own: a logout forgets it, and a later clear may have taken over.
       if (clearing.get(session.connection) === mine) clearing.delete(session.connection);
     }
   })();
