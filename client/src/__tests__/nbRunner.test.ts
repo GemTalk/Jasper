@@ -37,12 +37,7 @@ import {
   stopOnCancel,
   stoppedRunLetGo,
 } from '../nbRunner';
-import {
-  GCI_ERR_BAD_SESSION_ID,
-  GCI_ERR_OP_IN_PROGRESS,
-  OOP_ILLEGAL,
-  OOP_NIL,
-} from '../gciConstants';
+import { GCI_ERR_OP_IN_PROGRESS, OOP_ILLEGAL, OOP_NIL } from '../gciConstants';
 import { GciLibraryError, SESSION_BUSY_MESSAGE } from '../gciLibraryError';
 import type { ActiveSession } from '../activeSession';
 import { fakeActiveSession } from './fakeActiveSession';
@@ -73,9 +68,6 @@ function makeSession(pollResults: { result: number; err?: unknown }[]) {
     }),
     GciTsBreak: vi.fn((_session: unknown, _hard: boolean) => ({ result: 0, err: noErr })),
     GciTsSocket: vi.fn(() => ({ fd: 3, err: noErr })),
-    // 0 = the session is there and idle-ish; -1 would mean it has gone away, which
-    // the poll treats as "nobody is coming to answer this call".
-    GciTsCallInProgress: vi.fn(() => ({ result: 0, err: noErr })),
     GciTsNbExecute: vi.fn(() => ({ success: true, err: noErr })),
     GciTsNbResult: vi.fn(() => ({ result: 0, err: noErr })),
     GciTsClearStackAsync: vi.fn(() => ({ success: true, err: noErr })),
@@ -2830,68 +2822,6 @@ describe('a session that goes away mid-call', () => {
     await expect(run).rejects.toMatchObject({ number: 4137, message: 'socket read EOF' });
   });
 
-  it("rejects with GemStone's number when the session has gone", async () => {
-    const { session, gci } = makeSession([{ result: 0 }]);
-    (gci.GciTsCallInProgress as ReturnType<typeof vi.fn>).mockReturnValue({
-      result: -1,
-      err: { number: 4100, message: 'session not logged in' },
-    });
-
-    const run = runNbCall(
-      session,
-      () => ({ success: true, err: noErr as never }),
-      () => 'never',
-      {
-        suppressNotification: true,
-      },
-    );
-
-    await expect(run).rejects.toBeInstanceOf(GciLibraryError);
-    await expect(run).rejects.toMatchObject({ number: 4100 });
-  });
-
-  it('rejects as a session that is no longer known when the session has gone without a number', async () => {
-    const { session, gci } = makeSession([{ result: 0 }]);
-    (gci.GciTsCallInProgress as ReturnType<typeof vi.fn>).mockReturnValue({
-      result: -1,
-      err: noErr,
-    });
-
-    const run = runNbCall(
-      session,
-      () => ({ success: true, err: noErr as never }),
-      () => 'never',
-      {
-        suppressNotification: true,
-      },
-    );
-
-    await expect(run).rejects.toMatchObject({
-      number: GCI_ERR_BAD_SESSION_ID,
-      message: 'The GemStone session ended while this call was still running.',
-    });
-  });
-
-  it('settles instead of polling forever', async () => {
-    // A logout (or a lost connection) while a call is outstanding used to leave the
-    // poll reporting "not ready" for good: the progress notification sat there
-    // claiming work was in flight and the awaiting caller never heard back.
-    const { session, gci } = makeSession([{ result: 0 }, { result: 0 }]);
-    (gci.GciTsCallInProgress as ReturnType<typeof vi.fn>).mockReturnValue({
-      result: -1,
-      err: { number: 4100, message: 'session not logged in' },
-    });
-
-    await expect(
-      runNbCall(
-        session,
-        () => ({ success: true, err: noErr as never }),
-        () => 'never',
-        { suppressNotification: true },
-      ),
-    ).rejects.toThrow(/session not logged in/);
-  });
-
   it('settles when the session is logged out while the call is outstanding', async () => {
     const { session } = makeSession([{ result: 0 }]);
     const run = runNbCall(
@@ -3295,6 +3225,14 @@ describe('clearing a stopped run in the background', () => {
     gci.GciTsClearStackAsync.mockRejectedValueOnce(new Error('worker gone'));
 
     await clearInBackground(session, 0x4242n, undefined, [0x4242n, 0x4343n]);
+
+    expect(gci.GciTsReleaseObjs).toHaveBeenCalledWith(handle, [0x4242n, 0x4343n]);
+  });
+
+  it('unexports what its options name as well as what it is handed', async () => {
+    const { session, gci, handle } = makeSession([]);
+
+    await clearInBackground(session, 0x4242n, undefined, [0x4242n], { release: [0x4343n] });
 
     expect(gci.GciTsReleaseObjs).toHaveBeenCalledWith(handle, [0x4242n, 0x4343n]);
   });

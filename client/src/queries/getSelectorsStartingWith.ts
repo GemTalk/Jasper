@@ -12,7 +12,7 @@ export interface SelectorsStartingWith {
 /**
  * Every selector implemented in the symbol list, either side, that starts with `prefix`, matched
  * case-sensitively. Asked by prefix rather than fetched whole because the whole image's selectors
- * overflow the 256 KB a query can return.
+ * make a large result, and reading one back blocks the extension host.
  *
  * The prefix test compares Characters one by one with `==`. A string `=` against the literal raises
  * 2718 (see `util.ts`), and `includesString:`, which `searchSelectors` uses, ignores case.

@@ -88,4 +88,6 @@ From the hand-off's "Open issues from this work" list.
 | #770  | Logging out with unsaved method or class tabs asks about them first, offering Save, Commit & Log Out, and a logout that cannot ask says why and leaves the tabs open                            | #1029 |
 | #932  | Go to Symbol in Workspace, step-point numbers and hovers, and GemStone Search's typed searches no longer pop the busy notice during a run; Search says the session is busy in its results list  | #1078 |
 | #842  | The Testing view, the Tonel menu and File In, and the Rowan project section's loaded labels no longer keep a refusal made during a run; each asks again once the run ends                       | #1098 |
+| #806  | A slow call on a session that dies ends with GemStone's own error; a check that never fired is gone                                                                                             | #1099 |
+| #832  | Refactorings, Rowan loads, backup and restore, the installers and the Testing view read back their whole result, with every character intact, and release it                                    | #1099 |
 | #755  | A call stopped on one login never holds up a call on another login, whatever their session ids                                                                                                  | #1100 |

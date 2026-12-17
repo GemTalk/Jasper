@@ -4,7 +4,7 @@ import { GciError } from './gciLibrary';
 import { pollReadable } from './socketPoll';
 import { logError, logInfo } from './gciLog';
 import { GciLibraryError } from './gciLibraryError';
-import { GCI_ERR_BAD_SESSION_ID, OOP_ILLEGAL, OOP_NIL, SOFT_BREAK_ERROR } from './gciConstants';
+import { OOP_ILLEGAL, OOP_NIL, SOFT_BREAK_ERROR } from './gciConstants';
 import { SYMBOLS } from './symbolGuide/symbolGuide';
 
 /**
@@ -1023,6 +1023,7 @@ export function clearInBackground(
   release: readonly unknown[] = [],
   opts: ClearOptions = {},
 ): Promise<void> {
+  release = [...release, ...(opts.release ?? [])];
   if (!isProcess(context)) {
     releaseExports(session, release);
     runCollectedHook(session, then);
@@ -1059,10 +1060,12 @@ export function clearInBackground(
   return awaitAbandonedRead(session, cleared, then);
 }
 
-/** How {@link clearInBackground} treats a run holding the session. */
+/** How a stopped run's process is cleared. */
 export interface ClearOptions {
   /** Wait for it to end: the caller is the user throwing a paused run away, outside any run. */
   waitForRun?: boolean;
+  /** More objects to unexport once it is cleared, such as the exception the run stopped on. */
+  release?: readonly unknown[];
 }
 
 /**
@@ -1088,7 +1091,7 @@ function clearOnceRunEnds(
     whenRunEnds(session.connection, () =>
       setTimeout(() => {
         if (loggedOut.has(session.connection) === loggedOutBefore) {
-          resolve(clearInBackground(session, gsProcess, then, release, opts));
+          resolve(clearInBackground(session, gsProcess, then, release, { ...opts, release: [] }));
         } else {
           runHook(session, then);
           resolve();
@@ -1117,6 +1120,15 @@ function releaseExports(session: ActiveSession, oops: readonly unknown[]): void 
 }
 
 /**
+ * Whether an error numbered `errorNumber` is the gem's answer to a stop the user
+ * asked for on the session's run in progress. The number alone doesn't say who
+ * sent the break; only one this run's Cancel asked for is the user's stop.
+ */
+export function answersStopRequest(session: ActiveSession, errorNumber: number): boolean {
+  return errorNumber === SOFT_BREAK_ERROR && live.get(session.connection)?.stopRequested() === true;
+}
+
+/**
  * For an `onReady` whose call the runner stopped with a soft break: whether
  * `err` is the gem's answer to that break, and if so, clear the call's process
  * and unexport it with its exception. A call that didn't declare its process
@@ -1131,8 +1143,10 @@ function releaseExports(session: ActiveSession, oops: readonly unknown[]): void 
  * through it.
  */
 export function discardStoppedProcess(session: ActiveSession, err: GciError): boolean {
-  const run = live.get(session.connection);
-  if (err.number !== SOFT_BREAK_ERROR || run?.disposableProcess !== true || !run.stopRequested()) {
+  if (
+    !answersStopRequest(session, err.number) ||
+    live.get(session.connection)?.disposableProcess !== true
+  ) {
     return false;
   }
   void clearInBackground(session, err.context, undefined, [err.context, err.exceptionObj]);
@@ -1338,28 +1352,11 @@ export function pollNbToCompletion<T>(
         return;
       }
 
-      // The call has not answered — but check the session is still there to answer.
-      // A lost connection while a call is outstanding leaves the poll reporting
-      // "not ready" forever: the progress notification would sit there claiming
-      // work is in flight, and whatever awaited this promise would never hear
-      // back. GciTsCallInProgress answers -1 for a session that is gone. (A logout
-      // never reaches here: the poll throws first and `settleOnThrow` settles.)
-      const { result: alive, err: aliveErr } = session.GciTsCallInProgress();
-      if (alive === -1) {
-        settle(() =>
-          reject(
-            GciLibraryError.fromGciError({
-              // Without a number of its own it is still a session that's gone.
-              number: aliveErr?.number || GCI_ERR_BAD_SESSION_ID,
-              message:
-                aliveErr?.message ||
-                'The GemStone session ended while this call was still running.',
-            }),
-          ),
-        );
-        return;
-      }
-
+      // A gem that dies mid-call needs no check of its own: the poll turns ready within
+      // a second and GciTsNbResult carries GemStone's error (measured on 3.6.2 and 3.7.5).
+      // A connection that goes silent without closing is still not noticed here. The removed
+      // GciTsCallInProgress check couldn't catch it either: it reads the client's own state and
+      // never asks the gem.
       const interval =
         pollIndex < BACKOFF_INTERVALS.length ? BACKOFF_INTERVALS[pollIndex] : MAX_INTERVAL;
       pollIndex++;
