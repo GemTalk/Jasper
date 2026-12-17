@@ -139,6 +139,16 @@ describe('what a hierarchy tab holds', () => {
   });
 });
 
+describe('what a lock timeline is told', () => {
+  it('the model is told to retry reading the locks when a session logs out under it', () => {
+    register(fakeUi());
+
+    expect(descriptions.get('show_timeline_in_jasper')).toContain(
+      '`[System systemLocks] on: ImproperOperation do: [:e | e retry]`',
+    );
+  });
+});
+
 describe("the assistant's tools that show answers in Jasper", () => {
   let ui: McpUiHooks;
   let tools: Map<string, Handler>;

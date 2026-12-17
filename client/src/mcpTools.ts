@@ -1413,7 +1413,10 @@ export function registerMcpTools(
         'commit. A class or method in a row lets the user open it. Locks come from sampling ' +
         '`System systemLocks`, a Dictionary of session id to `{ readLocks. writeLocks. ... }`: ' +
         'read it every 100 ms or so with `(Delay forMilliseconds: n) wait`, and make a row of ' +
-        'each stretch a session held a lock. `System currentSessions` and ' +
+        'each stretch a session held a lock. A session logging out while it is read makes ' +
+        '`System systemLocks` fail on some releases, so read it as ' +
+        '`[System systemLocks] on: ImproperOperation do: [:e | e retry]`. ' +
+        '`System currentSessions` and ' +
         '`System descriptionOfSession:` name the sessions. Keep the whole run under 30 seconds, ' +
         'since the session is busy until it ends. ' +
         TABLE_CODE,

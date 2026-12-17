@@ -30,6 +30,7 @@ All notable changes to the **GemStone Smalltalk** extension will be documented i
 
 ### Fixed
 
+- **The Jasper Assistant's lock timelines no longer fail when a session logs out.** On GemStone 3.7.2, reading who holds which lock fails with "The specified session does not exist" if another session logs out at that moment, so a lock timeline could stop with that error. The Assistant now reads the locks again when that happens. ([#1080](https://github.com/GemTalk/Jasper/issues/1080))
 - **A class definition no longer reloads from the stone dozens of times a second.** After a Go to Definition preview of a class (Ctrl+hover over its name), Jasper could keep re-reading that definition from GemStone about 25 times a second until the window was reloaded: each time Jasper set the document's language, VS Code read it afresh and reported it opened again. It slowed the window and filled the GemStone GCI output with `stat` lines; while a run held the session it kept retrying behind it.
 - **The Debugger shows the right variables after GemStone refuses to continue.** When a step or Resume ended in "Execution can't be continued", choosing a frame showed the variables of one of GemStone's own error frames instead. ([#1080](https://github.com/GemTalk/Jasper/issues/1080))
 - **A step the session is too busy for no longer empties the Call Stack.** Stepping or resuming while something else was running on the session left the Debugger with no frames. The stack now stays, and a notice says the step did not start. ([#1080](https://github.com/GemTalk/Jasper/issues/1080))
