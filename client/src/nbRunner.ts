@@ -247,7 +247,7 @@ export function sayRunInProgress(session: ActiveSession): void {
  * no run being polled to stop.
  */
 export function cancelRunOn(session: ActiveSession): boolean {
-  const running = live.get(session.id);
+  const running = live.get(session.connection);
   running?.cancel();
   return running !== undefined;
 }
@@ -315,27 +315,25 @@ const LATE_BREAKS = 5;
  * next run do nothing. While a worker may own the session, a call from the main
  * thread can also kill the process; see {@link awaitAbandonedRead}.
  *
- * Keyed by session id, not by the ActiveSession object: callers build those
- * freely and two of them can stand for the same logged-in session, which is the
- * thing that actually has one call outstanding at a time. The id names that
- * logged-in session alone: transient logins get ids of their own too.
+ * Keyed by the session's connection, not by the ActiveSession object: callers
+ * build those freely and two of them can stand for the same logged-in session,
+ * which is the thing that actually has one call outstanding at a time. Not by
+ * id either, which another login could share.
  */
-const draining = new Map<number, Promise<void>>();
+const draining = new WeakMap<object, Promise<void>>();
 
 /**
- * How many times each session id has been forgotten at a logout, so work begun
- * before one can tell. Not `draining`: a clear takes that over from a drain
- * while the drain still collects.
+ * Connections forgotten at a logout, so work begun before one can tell. Not
+ * `draining`: a clear takes that over from a drain while the drain still collects.
  */
-const logouts = new Map<number, number>();
-const logoutsOf = (sessionId: number): number => logouts.get(sessionId) ?? 0;
+const loggedOut = new WeakSet<object>();
 
 /**
  * Sessions whose stopped call outlived the drain and is not collected yet, keyed
  * like {@link draining}. `collect` tries to collect the call now, answering
  * whether the session has nothing left to wait for; `forget` stops polling for it.
  */
-const uncollected = new Map<number, { collect: () => boolean; forget: () => void }>();
+const uncollected = new WeakMap<object, { collect: () => boolean; forget: () => void }>();
 
 /** What one attempt to collect a stopped call found. */
 type CollectState = 'collected' | 'pending' | 'failed' | 'gone';
@@ -347,7 +345,7 @@ type CollectState = 'collected' | 'pending' | 'failed' | 'gone';
  * while yet, through a tearDown or an ensure: block. `stop` sends the call the
  * escalation that stops it, answering the call's own promise.
  */
-const live = new Map<number, TrackedRun>();
+const live = new WeakMap<object, TrackedRun>();
 
 /**
  * Stop the call in flight on `session`, if any, and wait until the session is
@@ -365,10 +363,10 @@ const live = new Map<number, TrackedRun>();
  */
 export async function stopCallsOn(session: ActiveSession): Promise<void> {
   await live
-    .get(session.id)
+    .get(session.connection)
     ?.stop()
     .catch(() => {});
-  const holding = draining.get(session.id);
+  const holding = draining.get(session.connection);
   if (holding) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
@@ -377,7 +375,7 @@ export async function stopCallsOn(session: ActiveSession): Promise<void> {
     ]);
     clearTimeout(timer);
   }
-  uncollected.get(session.id)?.collect();
+  uncollected.get(session.connection)?.collect();
 }
 
 /**
@@ -414,7 +412,7 @@ function drainAbandonedCall(
   disposableResult: boolean,
   onCollected?: () => void,
 ): Promise<void> {
-  const existing = draining.get(session.id);
+  const existing = draining.get(session.connection);
   if (existing) return existing;
 
   const startedAt = Date.now();
@@ -452,12 +450,12 @@ function drainAbandonedCall(
   };
   let failuresInARow = 0;
   let start: () => void = () => {};
-  const loggedOutBefore = logoutsOf(session.id);
+  const loggedOutBefore = loggedOut.has(session.connection);
   const done: Promise<void> = new Promise<void>((resolve) => {
     const attempt = (n: number): void => {
       // Forgotten on logout (forgetSession): stop, rather than poll a session
       // nobody is keeping any more.
-      if (n > 0 && logoutsOf(session.id) !== loggedOutBefore) {
+      if (n > 0 && loggedOut.has(session.connection) !== loggedOutBefore) {
         resolve();
         return;
       }
@@ -487,13 +485,13 @@ function drainAbandonedCall(
     };
     start = () => attempt(0);
   }).finally(() => {
-    if (draining.get(session.id) === done) draining.delete(session.id);
+    if (draining.get(session.connection) === done) draining.delete(session.connection);
   });
 
   // Held before the first attempt, which can collect the call at once and hand
   // the session to the clear of its process: set after, this hold would replace
   // the clear's, and then drop it while the clear still runs.
-  draining.set(session.id, done);
+  draining.set(session.connection, done);
   start();
   return done;
 }
@@ -519,7 +517,7 @@ function collectLate(
   let failuresInARow = 0;
   const forget = (): void => {
     clearTimeout(timer);
-    if (uncollected.get(session.id) === entry) uncollected.delete(session.id);
+    if (uncollected.get(session.connection) === entry) uncollected.delete(session.connection);
   };
   const settled = (): boolean => {
     const { state, reason } = tryCollect();
@@ -564,7 +562,7 @@ function collectLate(
     }
     timer = setTimeout(() => tick(n + 1), LATE_COLLECT_INTERVAL_MS);
   };
-  uncollected.set(session.id, entry);
+  uncollected.set(session.connection, entry);
   timer = setTimeout(() => tick(1), LATE_COLLECT_INTERVAL_MS);
 }
 
@@ -581,7 +579,7 @@ export const RUN_IN_PROGRESS_MESSAGE =
  * can uses {@link whenSessionFree}, which waits out the drain first.
  */
 export function ensureSessionFree(session: ActiveSession): void {
-  const running = live.get(session.id);
+  const running = live.get(session.connection);
   if (running && !running.stopRequested()) {
     sayRunInProgress(session);
     throw new NbSessionBusyError(RUN_IN_PROGRESS_MESSAGE);
@@ -614,19 +612,19 @@ export function sayWhatHolds(session: ActiveSession): boolean {
  * its result is in.
  */
 export function stoppedRunHolds(session: ActiveSession): boolean {
-  return live.get(session.id)?.stopRequested() === true || abandonedRunHolds(session);
+  return live.get(session.connection)?.stopRequested() === true || abandonedRunHolds(session);
 }
 
 /** Like {@link stoppedRunHolds}, for a run the runner has already stopped waiting for. */
 export function abandonedRunHolds(session: ActiveSession): boolean {
-  if (draining.has(session.id)) return true;
-  const pending = uncollected.get(session.id);
+  if (draining.has(session.connection)) return true;
+  const pending = uncollected.get(session.connection);
   if (pending !== undefined && !pending.collect()) return true;
   // Collecting the call may just have started clearing its process.
-  if (draining.has(session.id)) return true;
+  if (draining.has(session.connection)) return true;
   // A call nothing runs any more that GemStone still counts: a worker that has
   // outlived its hold (ABANDONED_READ_WAIT_MS), say.
-  return !live.has(session.id) && stillBusy(session);
+  return !live.has(session.connection) && stillBusy(session);
 }
 
 /** Whether GemStone would refuse a call on `session`; false once it is logged out. */
@@ -665,13 +663,17 @@ export function whenSessionFree<T>(
 ): T | Promise<Awaited<T>> {
   // Clean-up takes as long as the user's ensure: blocks do, too long to wait out
   // without a word: refused with the notice instead.
-  if (!draining.has(session.id) || clearHolds(session)) {
+  if (!draining.has(session.connection) || clearHolds(session)) {
     ensureSessionFree(session);
     if (stop?.aborted) throw new NbCancelledError();
     return start();
   }
   return (async (): Promise<Awaited<T>> => {
-    for (let pending = draining.get(session.id); pending; pending = draining.get(session.id)) {
+    for (
+      let pending = draining.get(session.connection);
+      pending;
+      pending = draining.get(session.connection)
+    ) {
       // A drain's collected hook can start a clear: refused, as above.
       if (clearHolds(session)) break;
       await pending;
@@ -684,7 +686,7 @@ export function whenSessionFree<T>(
 
 /** Whether a call is still being polled on the session. */
 export function isRunning(session: ActiveSession): boolean {
-  return live.has(session.id);
+  return live.has(session.connection);
 }
 
 /** What {@link trackRun} needs to stop a run, shaped like the runner's own. */
@@ -699,17 +701,17 @@ export interface TrackedRun {
 }
 
 /** Called once each, when the session's run leaves {@link live} or the session logs out. */
-const runEndListeners = new Map<number, Array<() => void>>();
+const runEndListeners = new WeakMap<object, Array<() => void>>();
 
-function whenRunEnds(sessionId: number, listener: () => void): void {
-  runEndListeners.set(sessionId, [...(runEndListeners.get(sessionId) ?? []), listener]);
+function whenRunEnds(connection: object, listener: () => void): void {
+  runEndListeners.set(connection, [...(runEndListeners.get(connection) ?? []), listener]);
 }
 
-function endRun(sessionId: number, run?: TrackedRun): void {
-  if (run !== undefined && live.get(sessionId) !== run) return;
-  live.delete(sessionId);
-  const listeners = runEndListeners.get(sessionId) ?? [];
-  runEndListeners.delete(sessionId);
+function endRun(connection: object, run?: TrackedRun): void {
+  if (run !== undefined && live.get(connection) !== run) return;
+  live.delete(connection);
+  const listeners = runEndListeners.get(connection) ?? [];
+  runEndListeners.delete(connection);
   for (const listener of listeners) listener();
 }
 
@@ -720,9 +722,9 @@ function endRun(sessionId: number, run?: TrackedRun): void {
  * run: the one this is part of, whose stop covers it.
  */
 export function trackRun(session: ActiveSession, run: TrackedRun): (() => void) | undefined {
-  if (live.has(session.id)) return undefined;
-  live.set(session.id, run);
-  return () => endRun(session.id, run);
+  if (live.has(session.connection)) return undefined;
+  live.set(session.connection, run);
+  return () => endRun(session.connection, run);
 }
 
 /** What {@link stopControl} needs from the run it stops. */
@@ -825,15 +827,16 @@ export function holdSessionUntilSettled(
 }
 
 /**
- * Forget everything kept for a session that has logged out: its id may come back
- * for another login.
+ * Forget everything kept for a session that has logged out, stopping what still
+ * polls it.
  */
-export function forgetSession(sessionId: number): void {
-  uncollected.get(sessionId)?.forget();
-  draining.delete(sessionId);
-  clearing.delete(sessionId);
-  logouts.set(sessionId, logoutsOf(sessionId) + 1);
-  endRun(sessionId);
+export function forgetSession(session: ActiveSession): void {
+  const { connection } = session;
+  uncollected.get(connection)?.forget();
+  draining.delete(connection);
+  clearing.delete(connection);
+  loggedOut.add(connection);
+  endRun(connection);
 }
 
 /**
@@ -891,9 +894,9 @@ function awaitAbandonedRead(
     read.then(collected, collected);
   }).finally(() => {
     clearTimeout(timer);
-    if (draining.get(session.id) === done) draining.delete(session.id);
+    if (draining.get(session.connection) === done) draining.delete(session.connection);
   });
-  draining.set(session.id, done);
+  draining.set(session.connection, done);
   return done;
 }
 
@@ -919,14 +922,14 @@ function runHook(session: ActiveSession, hook: (() => void) | undefined): void {
 }
 
 /** Sessions a {@link clearInBackground} is still clearing a process on, by its own token. */
-const clearing = new Map<number, symbol>();
+const clearing = new WeakMap<object, symbol>();
 
 /**
  * Settles once the stopped run's clean-up holding the session, if any, lets go of
  * it: when the clear ends, or after ABANDONED_READ_WAIT_MS, as the hold itself does.
  */
 export function stoppedRunCleared(session: ActiveSession): Promise<void> {
-  return (clearHolds(session) && draining.get(session.id)) || Promise.resolve();
+  return (clearHolds(session) && draining.get(session.connection)) || Promise.resolve();
 }
 
 /**
@@ -935,14 +938,18 @@ export function stoppedRunCleared(session: ActiveSession): Promise<void> {
  * for the clean-up alone, and {@link whenSessionFree} refuses a call at the hand-over.
  */
 export async function stoppedRunLetGo(session: ActiveSession): Promise<void> {
-  for (let pending = draining.get(session.id); pending; pending = draining.get(session.id)) {
+  for (
+    let pending = draining.get(session.connection);
+    pending;
+    pending = draining.get(session.connection)
+  ) {
     await pending;
   }
 }
 
 /** Whether the session is held by a stopped run's clean-up rather than by a run. */
 export function clearHolds(session: ActiveSession): boolean {
-  return clearing.has(session.id);
+  return clearing.has(session.connection);
 }
 
 /**
@@ -1016,25 +1023,26 @@ export function clearInBackground(
   release: readonly unknown[] = [],
   opts: ClearOptions = {},
 ): Promise<void> {
+  release = [...release, ...(opts.release ?? [])];
   if (!isProcess(context)) {
     releaseExports(session, release);
     runCollectedHook(session, then);
     return Promise.resolve();
   }
   const gsProcess = BigInt(context);
-  if (opts.waitForRun && live.has(session.id)) {
+  if (opts.waitForRun && live.has(session.connection)) {
     return clearOnceRunEnds(session, gsProcess, then, release, opts);
   }
   const failed = (why: string): void =>
     logInfo(`[Session ${session.id}] Could not clear a stopped run's process: ${why}`);
   const mine = Symbol('clear');
-  clearing.set(session.id, mine);
+  clearing.set(session.connection, mine);
   // A call still in progress goes first: a drain still collecting a stopped
   // call, or a worker not back yet. The clear's hold takes over from theirs at
   // once, so nothing else starts in between. Only then: a read that clears its
   // own process runs inside the hold kept for it, and waiting on that would
   // wait on itself.
-  const before = stillBusy(session) ? draining.get(session.id) : undefined;
+  const before = stillBusy(session) ? draining.get(session.connection) : undefined;
   // Never rejects: whatever goes wrong is logged, and the session let go.
   const cleared = (async (): Promise<void> => {
     try {
@@ -1045,17 +1053,19 @@ export function clearInBackground(
       failed(e instanceof Error ? e.message : String(e));
     } finally {
       releaseExports(session, release);
-      // Only its own: a logout forgets it, and the id can come back for another login.
-      if (clearing.get(session.id) === mine) clearing.delete(session.id);
+      // Only its own: a logout forgets it, and a later clear may have taken over.
+      if (clearing.get(session.connection) === mine) clearing.delete(session.connection);
     }
   })();
   return awaitAbandonedRead(session, cleared, then);
 }
 
-/** How {@link clearInBackground} treats a run holding the session. */
+/** How a stopped run's process is cleared. */
 export interface ClearOptions {
   /** Wait for it to end: the caller is the user throwing a paused run away, outside any run. */
   waitForRun?: boolean;
+  /** More objects to unexport once it is cleared, such as the exception the run stopped on. */
+  release?: readonly unknown[];
 }
 
 /**
@@ -1076,12 +1086,12 @@ function clearOnceRunEnds(
   logInfo(
     `[Session ${session.id}] Will clear a stopped run's process once the run in progress ends`,
   );
-  const loggedOutBefore = logoutsOf(session.id);
+  const loggedOutBefore = loggedOut.has(session.connection);
   return new Promise<void>((resolve) => {
-    whenRunEnds(session.id, () =>
+    whenRunEnds(session.connection, () =>
       setTimeout(() => {
-        if (logoutsOf(session.id) === loggedOutBefore) {
-          resolve(clearInBackground(session, gsProcess, then, release, opts));
+        if (loggedOut.has(session.connection) === loggedOutBefore) {
+          resolve(clearInBackground(session, gsProcess, then, release, { ...opts, release: [] }));
         } else {
           runHook(session, then);
           resolve();
@@ -1110,6 +1120,15 @@ function releaseExports(session: ActiveSession, oops: readonly unknown[]): void 
 }
 
 /**
+ * Whether an error numbered `errorNumber` is the gem's answer to a stop the user
+ * asked for on the session's run in progress. The number alone doesn't say who
+ * sent the break; only one this run's Cancel asked for is the user's stop.
+ */
+export function answersStopRequest(session: ActiveSession, errorNumber: number): boolean {
+  return errorNumber === SOFT_BREAK_ERROR && live.get(session.connection)?.stopRequested() === true;
+}
+
+/**
  * For an `onReady` whose call the runner stopped with a soft break: whether
  * `err` is the gem's answer to that break, and if so, clear the call's process
  * and unexport it with its exception. A call that didn't declare its process
@@ -1124,8 +1143,10 @@ function releaseExports(session: ActiveSession, oops: readonly unknown[]): void 
  * through it.
  */
 export function discardStoppedProcess(session: ActiveSession, err: GciError): boolean {
-  const run = live.get(session.id);
-  if (err.number !== SOFT_BREAK_ERROR || run?.disposableProcess !== true || !run.stopRequested()) {
+  if (
+    !answersStopRequest(session, err.number) ||
+    live.get(session.connection)?.disposableProcess !== true
+  ) {
     return false;
   }
   void clearInBackground(session, err.context, undefined, [err.context, err.exceptionObj]);
@@ -1204,7 +1225,7 @@ export function pollNbToCompletion<T>(
       if (settled) return;
       settled = true;
       stoppingDone?.();
-      endRun(session.id, liveEntry);
+      endRun(session.connection, liveEntry);
       if (stopping.byLogout()) fn = () => reject(new NbCancelledError());
       if (progressTimer) {
         clearTimeout(progressTimer);
@@ -1287,7 +1308,7 @@ export function pollNbToCompletion<T>(
     });
     const requestCancel = settleOnThrow(() => stopping.press());
     // Published only now: liveEntry reaches stopping and requestCancel.
-    live.set(session.id, liveEntry);
+    live.set(session.connection, liveEntry);
     if (opts.onStart) opts.onStart(requestCancel, () => stopping.pressed());
 
     const doPoll = settleOnThrow(() => {

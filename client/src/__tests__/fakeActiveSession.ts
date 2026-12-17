@@ -12,8 +12,9 @@ type FakeFields = Partial<Omit<ActiveSession, 'login'>> & {
 /**
  * A real `ActiveSession` for unit tests, built around a fake GCI library and
  * whichever fields the test cares about. Fields it leaves out stay
- * `undefined` (except `id`, which defaults to 1), and the fake library
- * answers only the calls it defines.
+ * `undefined` (except `id`, which defaults to 1, and a handle that is not an
+ * object, which becomes a login of its own), and the fake library answers only
+ * the calls it defines.
  */
 export function fakeActiveSession(fields: FakeFields = {}): ActiveSession {
   const { id = 1, gci, handle, login, stoneVersion, ...state } = fields;
@@ -21,7 +22,7 @@ export function fakeActiveSession(fields: FakeFields = {}): ActiveSession {
     new ActiveSession(
       id,
       gci as GciLibrary,
-      handle,
+      typeof handle === 'object' && handle !== null ? handle : {},
       login as GemStoneLogin,
       stoneVersion as string,
     ),

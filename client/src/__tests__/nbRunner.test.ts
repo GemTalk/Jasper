@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach, onTestFinished } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach, onTestFinished } from 'vitest';
 
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 vi.mock('../gciLog', async (orig) => ({ ...(await orig()), logInfo: vi.fn() }));
@@ -10,6 +10,7 @@ import {
   holdSessionUntilSettled,
   clearHolds,
   clearInBackground,
+  isRunning,
   discardStoppedProcess,
   NbRunOptions,
   runNbCall,
@@ -38,6 +39,7 @@ import {
 } from '../nbRunner';
 import { GCI_ERR_OP_IN_PROGRESS, OOP_ILLEGAL, OOP_NIL } from '../gciConstants';
 import { GciLibraryError, SESSION_BUSY_MESSAGE } from '../gciLibraryError';
+import type { ActiveSession } from '../activeSession';
 import { fakeActiveSession } from './fakeActiveSession';
 import { sameObject } from './support/sameObject';
 
@@ -46,8 +48,8 @@ const noErr = { number: 0 } as const;
 /** A little fake time for a stopped call to settle and its drain to begin. */
 const SETTLE_MS = 400;
 
-// The runner tracks an abandoned call per session id, and a call that outlives
-// the drain's budget stays tracked, so each fake session gets an id of its own.
+// The runner tracks an abandoned call per login, and a call that outlives the
+// drain's budget stays tracked, so each fake session gets a handle of its own.
 let nextSessionId = 1;
 
 /**
@@ -1455,7 +1457,7 @@ describe('a session whose stopped call is still being drained', () => {
       await stopAndStayInTheDrain(session);
 
       session.logout();
-      forgetSession(session.id);
+      forgetSession(session);
       const pollsAtLogout = poll.mock.calls.length;
       await vi.advanceTimersByTimeAsync(60_000);
 
@@ -1948,7 +1950,7 @@ describe('a clean-up asked for while a run holds the session', () => {
     const clearing = clearInBackground(session, 0x4242n, then, [], WAIT);
 
     session.logout();
-    forgetSession(session.id);
+    forgetSession(session);
     await vi.advanceTimersByTimeAsync(2000);
     await clearing;
 
@@ -2088,7 +2090,7 @@ describe('a stopped call that outlives its hold on the session', () => {
 });
 
 describe('forgetSession', () => {
-  it('stops polling for a logged-out session, and leaves nothing behind for its id', async () => {
+  it('stops polling for a logged-out session, and leaves nothing behind for its login', async () => {
     vi.useFakeTimers();
     try {
       const { session, gci } = makeSession([{ result: 0 }]);
@@ -2098,7 +2100,7 @@ describe('forgetSession', () => {
       await vi.advanceTimersByTimeAsync(PAST_DRAIN_BUDGET_MS);
 
       session.logout();
-      forgetSession(session.id);
+      forgetSession(session);
       const pollsAtLogout = poll.mock.calls.length;
       await vi.advanceTimersByTimeAsync(10 * LATE_COLLECT_INTERVAL_MS);
 
@@ -2119,10 +2121,10 @@ describe('forgetSession', () => {
     ).mockReturnValueOnce(new Promise((resolve) => (finishNew = resolve)) as never);
     const old = clearInBackground(session, 0x4242n);
 
-    forgetSession(session.id);
+    forgetSession(session);
 
     expect(clearHolds(session)).toBe(false);
-    // A later login with the same id clears a process of its own.
+    // A clear begun after the forget is its own.
     const later = clearInBackground(session, 0x4343n);
     finishOld({ success: true, err: noErr });
     await old;
@@ -2130,6 +2132,159 @@ describe('forgetSession', () => {
     finishNew({ success: true, err: noErr });
     await later;
     expect(clearHolds(session)).toBe(false);
+  });
+});
+
+describe('what a run leaves on a login', () => {
+  // Two ActiveSession objects can wrap one login, and two logins can carry the
+  // same id: the runner keeps a run's hold on the login, whichever wraps it.
+
+  /** A second login, carrying `on`'s id. */
+  function sameIdAs(on: ActiveSession) {
+    const other = makeSession([{ result: 1 }]);
+    other.session.id = on.id;
+    return other;
+  }
+
+  /** Another wrap of the login `of` made, as a caller that builds its own would. */
+  function twinOf(of: ReturnType<typeof makeSession>) {
+    return fakeActiveSession({ id: of.session.id, handle: of.handle, gci: of.gci });
+  }
+
+  function runReady(on: ActiveSession) {
+    const start = vi.fn(() => ({ success: true, err: noErr as never }));
+    return { start, run: runNbCall(on, start, () => 'ran', { suppressNotification: true }) };
+  }
+
+  /** A run on `of` the gem never answers, stopped and given up on past the drain's budget. */
+  async function stoppedPastBudget(of: ReturnType<typeof makeSession>) {
+    (of.gci.GciTsNbPoll as ReturnType<typeof vi.fn>).mockReturnValue({ result: 0, err: noErr });
+    await stopRun(of.session);
+    await vi.advanceTimersByTimeAsync(PAST_DRAIN_BUDGET_MS);
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  it('never holds up a call on another login with the same id while a run is going', async () => {
+    const held = makeSession([{ result: 0 }]);
+    (held.gci.GciTsNbPoll as ReturnType<typeof vi.fn>).mockReturnValue({ result: 0, err: noErr });
+    runNbCall(
+      held.session,
+      held.session.GciTsNbExecute.bind(held.session, 'nil', 0n, 0n, 0n, 0, 0),
+      () => 'x',
+      {
+        suppressNotification: true,
+      },
+    ).catch(() => {});
+    const other = sameIdAs(held.session).session;
+
+    expect(isRunning(other)).toBe(false);
+    const { start, run } = runReady(other);
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
+    await expect(run).resolves.toBe('ran');
+    expect(start).toHaveBeenCalledTimes(1);
+    forgetSession(held.session);
+  });
+
+  it('never holds up a call on another login with the same id while a stopped call drains', async () => {
+    const held = makeSession([{ result: 0 }]);
+    (held.gci.GciTsNbPoll as ReturnType<typeof vi.fn>).mockReturnValue({ result: 0, err: noErr });
+    await stopRun(held.session);
+    const other = sameIdAs(held.session).session;
+
+    expect(stoppedRunHolds(held.session)).toBe(true);
+    expect(stoppedRunHolds(other)).toBe(false);
+    const { start, run } = runReady(other);
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
+    await expect(run).resolves.toBe('ran');
+    expect(start).toHaveBeenCalledTimes(1);
+    forgetSession(held.session);
+  });
+
+  it('never refuses a call on another login with the same id once a stopped call outlives the drain', async () => {
+    const held = makeSession([{ result: 0 }]);
+    await stoppedPastBudget(held);
+    const other = sameIdAs(held.session).session;
+
+    expect(stoppedRunHolds(held.session)).toBe(true);
+    expect(stoppedRunHolds(other)).toBe(false);
+    const { start, run } = runReady(other);
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
+    await expect(run).resolves.toBe('ran');
+    expect(start).toHaveBeenCalledTimes(1);
+    forgetSession(held.session);
+  });
+
+  it("never counts another login with the same id as held by a stopped run's clean-up", () => {
+    const held = makeSession([]);
+    held.gci.GciTsClearStackAsync.mockReturnValueOnce(new Promise(() => {}) as never);
+    void clearInBackground(held.session, 0x4242n);
+
+    expect(clearHolds(held.session)).toBe(true);
+    expect(clearHolds(sameIdAs(held.session).session)).toBe(false);
+    forgetSession(held.session);
+  });
+
+  it('refuses a run through another wrap of the login a run is going on', async () => {
+    const held = makeSession([{ result: 0 }]);
+    (held.gci.GciTsNbPoll as ReturnType<typeof vi.fn>).mockReturnValue({ result: 0, err: noErr });
+    runNbCall(
+      held.session,
+      held.session.GciTsNbExecute.bind(held.session, 'nil', 0n, 0n, 0n, 0, 0),
+      () => 'x',
+      {
+        suppressNotification: true,
+      },
+    ).catch(() => {});
+    const twin = twinOf(held);
+
+    expect(isRunning(twin)).toBe(true);
+    const { start, run } = runReady(twin);
+    await expect(run).rejects.toBeInstanceOf(NbSessionBusyError);
+    expect(start).not.toHaveBeenCalled();
+    forgetSession(held.session);
+  });
+
+  it('refuses a run through another wrap of the login a stopped call still holds', async () => {
+    const held = makeSession([{ result: 0 }]);
+    await stoppedPastBudget(held);
+    const twin = twinOf(held);
+
+    expect(stoppedRunHolds(twin)).toBe(true);
+    const { start, run } = runReady(twin);
+    await expect(run).rejects.toBeInstanceOf(NbSessionBusyError);
+    expect(start).not.toHaveBeenCalled();
+    forgetSession(held.session);
+  });
+
+  it("counts another wrap of the login as held by a stopped run's clean-up", () => {
+    const held = makeSession([]);
+    held.gci.GciTsClearStackAsync.mockReturnValueOnce(new Promise(() => {}) as never);
+    void clearInBackground(held.session, 0x4242n);
+
+    expect(clearHolds(twinOf(held))).toBe(true);
+    forgetSession(held.session);
+  });
+
+  it('keeps holding a login when another login with the same id logs out', async () => {
+    const held = makeSession([{ result: 0 }]);
+    await stoppedPastBudget(held);
+    const polls = (held.gci.GciTsNbPoll as ReturnType<typeof vi.fn>).mock.calls.length;
+
+    forgetSession(sameIdAs(held.session).session);
+    await vi.advanceTimersByTimeAsync(2 * LATE_COLLECT_INTERVAL_MS);
+
+    expect(stoppedRunHolds(twinOf(held))).toBe(true);
+    expect((held.gci.GciTsNbPoll as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(
+      polls,
+    );
+    forgetSession(held.session);
   });
 });
 
@@ -3070,6 +3225,14 @@ describe('clearing a stopped run in the background', () => {
     gci.GciTsClearStackAsync.mockRejectedValueOnce(new Error('worker gone'));
 
     await clearInBackground(session, 0x4242n, undefined, [0x4242n, 0x4343n]);
+
+    expect(gci.GciTsReleaseObjs).toHaveBeenCalledWith(handle, [0x4242n, 0x4343n]);
+  });
+
+  it('unexports what its options name as well as what it is handed', async () => {
+    const { session, gci, handle } = makeSession([]);
+
+    await clearInBackground(session, 0x4242n, undefined, [0x4242n], { release: [0x4343n] });
 
     expect(gci.GciTsReleaseObjs).toHaveBeenCalledWith(handle, [0x4242n, 0x4343n]);
   });
