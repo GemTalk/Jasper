@@ -11,6 +11,7 @@ import {
   OOP_NIL,
 } from '../gciConstants';
 import { pollNbResultReady, runNbCall } from '../nbRunner';
+import { GciLibraryError } from '../gciLibraryError';
 import { testActiveSession } from './testActiveSession';
 import { useIntegrationTest } from './useIntegrationTest';
 import { endGemAfterTest, waitUntilOffTheStone, waitUntilSinceLogin } from './leftoverGem';
@@ -203,6 +204,55 @@ describe('logging out never waits for the gem (integration)', () => {
 
     await expectOffTheStone(serial);
   }, 40_000);
+});
+
+describe('a gem stopped during a non-blocking call (integration)', () => {
+  let session: ActiveSession;
+
+  useIntegrationTest(
+    (testContext) => {
+      session = testActiveSession(testContext.gciLibrary, testContext.session);
+    },
+    { sessions: 4 },
+  );
+
+  it("ends the call with GemStone's own error instead of waiting for ever", async () => {
+    const { session: transient, err } = session.transientLogin(session.login);
+    if (!transient) throw new Error(`Transient login failed: ${err.message}`);
+    endGemAfterTest(() => session, transient);
+    onTestFinished(() => {
+      transient.logout();
+    });
+    const loggedInAt = Date.now();
+    const id = transient.executeAndFetchString('System session printString');
+    const runningCall = runNbCall(
+      transient,
+      () =>
+        transient.GciTsNbExecute(
+          '(Delay forSeconds: 10) wait',
+          OOP_CLASS_UTF8,
+          OOP_ILLEGAL,
+          OOP_NIL,
+          0,
+          0,
+        ),
+      () => {
+        const { result, err } = transient.GciTsNbResult();
+        if (err.number !== 0) throw GciLibraryError.fromGciError(err);
+        return result;
+      },
+      { suppressNotification: true },
+    );
+    runningCall.catch(() => {});
+    // A stop sent just after login can be missed on 3.6.x; see the stopped-gem test above.
+    await waitUntilSinceLogin(loggedInAt, 1_000);
+
+    session.executeAndFetchString(`System stopSession: ${id}. 'ok'`);
+
+    // Measured on 3.6.2 and 3.7.5: the poll turns ready and the result carries #4059. Another
+    // release may fail the poll instead; either way the call must end with GemStone's error.
+    await expect(runningCall).rejects.toBeInstanceOf(GciLibraryError);
+  }, 20_000);
 });
 
 describe('whether a session is busy (integration)', () => {

@@ -4,7 +4,7 @@ import { GciError } from './gciLibrary';
 import { pollReadable } from './socketPoll';
 import { logError, logInfo } from './gciLog';
 import { GciLibraryError } from './gciLibraryError';
-import { GCI_ERR_BAD_SESSION_ID, OOP_ILLEGAL, OOP_NIL, SOFT_BREAK_ERROR } from './gciConstants';
+import { OOP_ILLEGAL, OOP_NIL, SOFT_BREAK_ERROR } from './gciConstants';
 import { SYMBOLS } from './symbolGuide/symbolGuide';
 
 /**
@@ -1331,28 +1331,9 @@ export function pollNbToCompletion<T>(
         return;
       }
 
-      // The call has not answered — but check the session is still there to answer.
-      // A lost connection while a call is outstanding leaves the poll reporting
-      // "not ready" forever: the progress notification would sit there claiming
-      // work is in flight, and whatever awaited this promise would never hear
-      // back. GciTsCallInProgress answers -1 for a session that is gone. (A logout
-      // never reaches here: the poll throws first and `settleOnThrow` settles.)
-      const { result: alive, err: aliveErr } = session.GciTsCallInProgress();
-      if (alive === -1) {
-        settle(() =>
-          reject(
-            GciLibraryError.fromGciError({
-              // Without a number of its own it is still a session that's gone.
-              number: aliveErr?.number || GCI_ERR_BAD_SESSION_ID,
-              message:
-                aliveErr?.message ||
-                'The GemStone session ended while this call was still running.',
-            }),
-          ),
-        );
-        return;
-      }
-
+      // A gem that dies mid-call needs no check of its own: the poll turns ready within
+      // a second and GciTsNbResult carries GemStone's error (measured on 3.6.2 and 3.7.5).
+      // A connection that goes silent without closing is still not noticed here.
       const interval =
         pollIndex < BACKOFF_INTERVALS.length ? BACKOFF_INTERVALS[pollIndex] : MAX_INTERVAL;
       pollIndex++;
