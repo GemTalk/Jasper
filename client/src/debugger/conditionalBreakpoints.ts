@@ -5,7 +5,6 @@ import {
   GCI_PERFORM_FLAG_INTERPRETED,
   OOP_ILLEGAL,
   OOP_NIL,
-  SOFT_BREAK_ERROR,
   toBigInt,
 } from '../gciConstants';
 import { gsStringLiteral as literal } from '../serverPlugin/installHelpers';
@@ -20,6 +19,7 @@ import {
   resendSoftBreak,
   stopControl,
   trackRun,
+  answersStopRequest,
 } from '../nbRunner';
 import { continueThroughForwarderSends } from '../transcriptSink';
 import { FRAME_SELF_SMALLTALK, stepResultOf } from './debugQueries';
@@ -743,9 +743,13 @@ export async function applyBreakpointRules(
           if (e instanceof NbCancelledError) throw e;
           if (signal?.aborted) abandon();
           // A soft break that landed in the judgement stopped only the decider's
-          // own process; the run is still suspended at this hit. It is only ever
-          // the developer's Cancel, so the skip is cancelled, not failed.
-          if (cancelled || (e instanceof DeciderError && e.errorNumber === SOFT_BREAK_ERROR)) {
+          // own process; the run is still suspended at this hit. Answering the
+          // developer's Cancel, the skip is cancelled; a break no Cancel asked
+          // for stops at the breakpoint, like any other failure.
+          if (
+            cancelled ||
+            (e instanceof DeciderError && answersStopRequest(session, e.errorNumber))
+          ) {
             return { kind: 'cancelled', context: process, skipped };
           }
           throw e;
