@@ -1016,6 +1016,7 @@ export function clearInBackground(
   release: readonly unknown[] = [],
   opts: ClearOptions = {},
 ): Promise<void> {
+  release = [...release, ...(opts.release ?? [])];
   if (!isProcess(context)) {
     releaseExports(session, release);
     runCollectedHook(session, then);
@@ -1056,10 +1057,7 @@ export function clearInBackground(
 export interface ClearOptions {
   /** Wait for it to end: the caller is the user throwing a paused run away, outside any run. */
   waitForRun?: boolean;
-  /**
-   * Objects to unexport once it is cleared, such as the exception the run stopped
-   * on. Read by `clearStack`; {@link clearInBackground} takes its own argument.
-   */
+  /** More objects to unexport once it is cleared, such as the exception the run stopped on. */
   release?: readonly unknown[];
 }
 
@@ -1086,7 +1084,7 @@ function clearOnceRunEnds(
     whenRunEnds(session.id, () =>
       setTimeout(() => {
         if (logoutsOf(session.id) === loggedOutBefore) {
-          resolve(clearInBackground(session, gsProcess, then, release, opts));
+          resolve(clearInBackground(session, gsProcess, then, release, { ...opts, release: [] }));
         } else {
           runHook(session, then);
           resolve();
@@ -1115,12 +1113,12 @@ function releaseExports(session: ActiveSession, oops: readonly unknown[]): void 
 }
 
 /**
- * For an `onReady`: whether `err` is the gem's answer to a stop the user asked
- * for on this run. A Break the user's own code raises carries the same error
- * number, so the number alone doesn't say the user stopped it.
+ * Whether an error numbered `errorNumber` is the gem's answer to a stop the user
+ * asked for on the session's run in progress. The number alone doesn't say who
+ * sent the break; only one this run's Cancel asked for is the user's stop.
  */
-export function answersStopRequest(session: ActiveSession, err: GciError): boolean {
-  return err.number === SOFT_BREAK_ERROR && live.get(session.id)?.stopRequested() === true;
+export function answersStopRequest(session: ActiveSession, errorNumber: number): boolean {
+  return errorNumber === SOFT_BREAK_ERROR && live.get(session.id)?.stopRequested() === true;
 }
 
 /**
@@ -1138,7 +1136,10 @@ export function answersStopRequest(session: ActiveSession, err: GciError): boole
  * through it.
  */
 export function discardStoppedProcess(session: ActiveSession, err: GciError): boolean {
-  if (!answersStopRequest(session, err) || live.get(session.id)?.disposableProcess !== true) {
+  if (
+    !answersStopRequest(session, err.number) ||
+    live.get(session.id)?.disposableProcess !== true
+  ) {
     return false;
   }
   void clearInBackground(session, err.context, undefined, [err.context, err.exceptionObj]);

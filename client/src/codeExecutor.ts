@@ -6,7 +6,6 @@ import {
   GCI_PERFORM_FLAG_ENABLE_DEBUG,
   GCI_PERFORM_FLAG_SINGLE_STEP,
   GCI_PERFORM_FLAG_INTERPRETED,
-  SOFT_BREAK_ERROR,
   GCI_ERR_OP_IN_PROGRESS,
   toBigInt,
 } from './gciConstants';
@@ -608,14 +607,15 @@ export class CodeExecutor {
       // A cancelled run tells us nothing about the code — it was the user's
       // decision, not the test's fault — so report it as cancelled and never
       // open a debugger on it. Cancel arrives three ways: a run the runner stopped
-      // waiting for rejects with NbCancelledError; a soft break lets the gem raise its "a soft
-      // break was received" error (6003), which surfaces here as a
-      // DebuggableError with a live context like any other break; and a cancel
-      // while breakpoint rules are being applied stops at the hit it reached.
+      // waiting for rejects with NbCancelledError; the gem answers the soft break
+      // with its "a soft break was received" error (6003), which arrives as a
+      // DebuggableError marked cancelled; and a cancel while breakpoint rules are
+      // being applied stops at the hit it reached. A soft break no Cancel asked
+      // for is not a cancel, and is offered to the debugger like any other error.
       // No debugger will own the suspended process, so it is released here.
       if (e instanceof NbCancelledError) return { raised: false, cancelled: true };
       if (e instanceof NbSessionBusyError) throw e;
-      if (e instanceof DebuggableError && (e.cancelled || e.errorNumber === SOFT_BREAK_ERROR)) {
+      if (e instanceof DebuggableError && e.cancelled) {
         this.releaseProcess(session, e);
         return { raised: false, cancelled: true };
       }
@@ -894,13 +894,18 @@ export class CodeExecutor {
             onTranscript,
           });
           if (stop.kind === 'completed') return stop.resultOop;
-          throw new DebuggableError(stop.message, stop.context, stop.errorNumber, stop.cancelled);
+          throw new DebuggableError(
+            stop.message,
+            stop.context,
+            stop.errorNumber,
+            stop.cancelled === true || answersStopRequest(session, stop.errorNumber),
+          );
         }
         throw new DebuggableError(
           msg,
           context,
           resultErr.number,
-          answersStopRequest(session, resultErr),
+          answersStopRequest(session, resultErr.number),
           resultErr.exceptionObj,
         );
       }

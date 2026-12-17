@@ -1084,7 +1084,7 @@ describe('CodeExecutor', () => {
     );
 
     it.each(COMMANDS)(
-      '$label still offers the debugger on a Break the code raises itself',
+      '$label still offers the debugger on a soft break no Cancel of this run asked for',
       async ({ run }) => {
         setup();
 
@@ -2255,23 +2255,44 @@ describe('CodeExecutor', () => {
       );
     });
 
-    it('reports a soft-break cancel as cancelled, without opening a debugger', async () => {
-      // A soft break (error 6003) only arrives because the user cancelled the
-      // run. It says nothing about the code, so it must not be offered to a
-      // debugger or reported as a raise.
+    /** A run whose gem answers with a Break, after the user pressed Cancel when `cancel` is set. */
+    function breakingSession(cancel: boolean) {
       const gci = makeGci({
-        GciTsNbResult: vi.fn(() => ({
-          result: 0n,
-          err: { number: 6003, message: 'A soft break was received.', context: 999n },
-        })),
+        GciTsBreak: vi.fn(() => ({ success: true, err: { number: 0 } })),
+        GciTsNbResult: vi.fn(() => {
+          if (cancel) cancelRunOn(session);
+          return {
+            result: 0n,
+            err: { number: 6003, message: 'A soft break was received.', context: 999n },
+          };
+        }),
       });
       const session = makeSession(gci);
-      const executor = executorWith(makeSessionManager(session), NO_CONDITIONS);
+      return { session, executor: executorWith(makeSessionManager(session), NO_CONDITIONS) };
+    }
+
+    it("reports a Break answering the user's Cancel as cancelled, without opening a debugger", async () => {
+      // It says nothing about the code, so it must not be offered to a debugger
+      // or reported as a raise.
+      const { session, executor } = breakingSession(true);
 
       const outcome = await executor.executeWithDebugger(session, '3 + 4', 'MyTest>>testSlow');
 
       expect(outcome).toEqual({ raised: false, cancelled: true });
       expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+    });
+
+    it('offers the debugger on a soft break no Cancel of this run asked for', async () => {
+      const { session, executor } = breakingSession(false);
+
+      const outcome = await executor.executeWithDebugger(session, '3 + 4', 'MyTest>>testBreak');
+
+      expect(outcome).toEqual({ raised: true, message: 'A soft break was received.' });
+      expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+        expect.stringContaining('A soft break was received.'),
+        { modal: true },
+        'Debug',
+      );
     });
 
     it('releases the session lock so the next test can run', async () => {
@@ -2358,7 +2379,12 @@ describe('CodeExecutor', () => {
      * A gci that halts at a breakpoint, then answers the skip loop: one decision
      * per hit, and one resume outcome per skip.
      */
-    function haltingGci(decisions: number[], resumes: ScriptedResume[], message = '') {
+    function haltingGci(
+      decisions: number[],
+      resumes: ScriptedResume[],
+      message = '',
+      hooks: Parameters<typeof fakeSkipLoopGci>[3] = {},
+    ) {
       return makeGci({
         GciTsNbResult: vi.fn(() => ({
           result: 0n,
@@ -2368,7 +2394,7 @@ describe('CodeExecutor', () => {
             context: PROCESS_OOP,
           },
         })),
-        ...fakeSkipLoopGci(decisions, resumes, message),
+        ...fakeSkipLoopGci(decisions, resumes, message, hooks),
       });
     }
 
@@ -2474,12 +2500,12 @@ describe('CodeExecutor', () => {
       expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
     });
 
-    it('reports a soft break while skipping as a cancel, and releases the process', async () => {
-      // The developer pressed Cancel. Read as error 0 it was a test error with a
-      // Debug prompt.
+    it("reports a Break answering the user's Cancel while skipping as a cancel, and releases the process", async () => {
       const gci = haltingGci(
         [DECISION.Go],
         [{ err: { number: 6003, message: 'a soft break was received', context: 1234n } }],
+        '',
+        { duringResume: () => cancelRunOn(session) },
       );
       const session = makeSession(gci);
       const executor = executorWith(makeSessionManager(session), oneCondition);
@@ -2493,12 +2519,20 @@ describe('CodeExecutor', () => {
       expect(mockOf(gci, 'GciTsClearStackAsync')).toHaveBeenCalledWith(expect.anything(), 1234n);
     });
 
+    /** A judgement the gem answers with a Break, after the user pressed Cancel when `cancel` is set. */
+    function breakInJudgement(gci: ReturnType<typeof haltingGci>, cancel: () => void): void {
+      mockOf(gci, 'GciTsPerformAsync').mockImplementation(() => {
+        cancel();
+        return Promise.resolve({
+          result: OOP_NIL,
+          err: { number: 6003, message: 'a soft break was received', context: 601n },
+        });
+      });
+    }
+
     it('reports a cancel that stopped the judgement as a cancel', async () => {
       const gci = haltingGci([DECISION.Stop], []);
-      mockOf(gci, 'GciTsPerformAsync').mockResolvedValue({
-        result: OOP_NIL,
-        err: { number: 6003, message: 'a soft break was received', context: 601n },
-      });
+      breakInJudgement(gci, () => cancelRunOn(session));
       const session = makeSession(gci);
       const executor = executorWith(makeSessionManager(session), oneCondition);
 
@@ -2516,10 +2550,7 @@ describe('CodeExecutor', () => {
 
     it('ends Execute It quietly when the user cancels while conditions are being judged', async () => {
       const gci = haltingGci([DECISION.Stop], []);
-      mockOf(gci, 'GciTsPerformAsync').mockResolvedValue({
-        result: OOP_NIL,
-        err: { number: 6003, message: 'a soft break was received', context: 601n },
-      });
+      breakInJudgement(gci, () => cancelRunOn(session));
       const session = makeSession(gci);
       const executor = executorWith(makeSessionManager(session), oneCondition);
       setActiveEditor(makeEditor('3 + 4'));
@@ -2531,6 +2562,26 @@ describe('CodeExecutor', () => {
       expect(mockOf(gci, 'GciTsClearStackAsync')).toHaveBeenCalledWith(
         expect.anything(),
         PROCESS_OOP,
+      );
+    });
+
+    it('stops Execute It at the breakpoint, offering the debugger, on a soft break in a condition no Cancel asked for', async () => {
+      const gci = haltingGci([DECISION.Stop], []);
+      breakInJudgement(gci, () => {});
+      const session = makeSession(gci);
+      const executor = executorWith(makeSessionManager(session), oneCondition);
+      setActiveEditor(makeEditor('3 + 4'));
+      vi.mocked(vscode.window.showErrorMessage).mockClear();
+
+      await executor.executeIt();
+
+      expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(
+        expect.stringContaining('Could not evaluate the breakpoint rules'),
+      );
+      expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+        expect.stringContaining('Method breakpoint encountered.'),
+        { modal: true },
+        'Debug',
       );
     });
 

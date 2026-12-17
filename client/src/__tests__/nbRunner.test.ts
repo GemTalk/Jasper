@@ -3144,6 +3144,14 @@ describe('clearing a stopped run in the background', () => {
     expect(gci.GciTsReleaseObjs).toHaveBeenCalledWith(handle, [0x4242n, 0x4343n]);
   });
 
+  it('unexports what its options name as well as what it is handed', async () => {
+    const { session, gci, handle } = makeSession([]);
+
+    await clearInBackground(session, 0x4242n, undefined, [0x4242n], { release: [0x4343n] });
+
+    expect(gci.GciTsReleaseObjs).toHaveBeenCalledWith(handle, [0x4242n, 0x4343n]);
+  });
+
   it('leaves the process exported unless told to unexport it', async () => {
     const { session, gci } = makeSession([]);
 

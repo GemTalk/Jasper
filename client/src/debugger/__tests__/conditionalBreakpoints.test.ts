@@ -486,21 +486,36 @@ describe('applyBreakpointRules', () => {
       expect(outcome).toMatchObject({ kind: 'raised', errorNumber: 6003 });
     });
 
-    it('treats a soft break that stopped the judgement as a cancel, and releases the decider', async () => {
-      const { session, cleared } = stubSession([DECISION.Stop], [], '', {
-        perform: () => ({
-          result: OOP_NIL,
-          err: { number: 6003, message: 'a soft break was received', context: 601n },
-        }),
+    /** A judgement the gem answers with a Break, after `before` runs. */
+    function breakingJudgement(before: () => void) {
+      return stubSession([DECISION.Stop], [], '', {
+        perform: () => {
+          before();
+          return {
+            result: OOP_NIL,
+            err: { number: 6003, message: 'a soft break was received', context: 601n },
+          };
+        },
       });
+    }
 
-      await expect(applyBreakpointRules(session, 7n, [spec()])).resolves.toEqual({
-        kind: 'cancelled',
-        context: 7n,
-        skipped: 0,
-      });
+    it("treats a Break answering the user's Cancel in the judgement as a cancel, and releases the decider", async () => {
+      let cancel = (): void => {};
+      const { session, cleared } = breakingJudgement(() => cancel());
+
+      await expect(
+        applyBreakpointRules(session, 7n, [spec()], { onStart: (c) => (cancel = c) }),
+      ).resolves.toEqual({ kind: 'cancelled', context: 7n, skipped: 0 });
       // The decider's own process, never the developer's.
       expect(cleared).toEqual([601n]);
+    });
+
+    it('treats a soft break in the judgement that no Cancel asked for as a failed judgement', async () => {
+      const { session } = breakingJudgement(() => {});
+
+      await expect(applyBreakpointRules(session, 7n, [spec()])).rejects.toMatchObject({
+        errorNumber: 6003,
+      });
     });
   });
 
