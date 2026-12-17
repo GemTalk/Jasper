@@ -166,6 +166,46 @@ describe('debugging a Smalltalk notebook cell (integration)', () => {
     expect(answer).toMatch(/^Error: ZeroDivide/);
   }, 30_000);
 
+  it('reports a Break the cell raises itself inline, as an error, and opens no debugger', async () => {
+    const stops: Stop[] = [];
+
+    const answer = await evalSmalltalk(
+      session,
+      'Break new signal. 42',
+      undefined,
+      resumingDebugger(stops),
+    );
+
+    expect(stops).toHaveLength(0);
+    expect(answer).toMatch(/^Error: Break/);
+  }, 30_000);
+
+  it("answers the cell's own stop during a wait as a stop the user asked for, opening no debugger", async () => {
+    // The kernel shows a cell whose stop was pressed as "Stopped.", whatever it answered.
+    const stops: Stop[] = [];
+    let stop: (() => void) | undefined;
+    let stopRequested: () => boolean = () => false;
+
+    const run = evalSmalltalk(
+      session,
+      '(Delay forSeconds: 20) wait. 42',
+      (cancel, requested) => {
+        stop = cancel;
+        stopRequested = requested;
+      },
+      resumingDebugger(stops),
+    );
+    await vi.waitFor(() => expect(stop).toBeDefined(), { timeout: 10_000 });
+    // A soft break sent before the gem has started the call is lost.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    stop!();
+
+    await expect(run).resolves.toMatch(/^Error: Break/);
+    expect(stopRequested()).toBe(true);
+    expect(stops).toHaveLength(0);
+    await expect(evalSmalltalk(session, '3 + 4')).resolves.toBe('7');
+  }, 30_000);
+
   it('ends the cell as stopped when its debugger is closed, and leaves the session usable', async () => {
     const stops: Stop[] = [];
     const debuggerUnderTest = waitingDebugger(stops);
