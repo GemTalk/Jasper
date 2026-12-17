@@ -25,6 +25,7 @@ import {
 } from './transcriptSink';
 import {
   abandonedRunHolds,
+  answersStopRequest,
   pollNbToCompletion,
   NbCancelledError,
   NbSessionBusyError,
@@ -118,11 +119,13 @@ class DebuggableError extends Error {
     public readonly context: bigint,
     public readonly errorNumber: number,
     /**
-     * The developer cancelled while breakpoint rules were being applied, and
-     * the process is suspended at the hit the skip had reached. A cancel all the
-     * same, which is what `executeWithDebugger` has to report it as.
+     * The developer stopped the run: the gem answered their Cancel, or they
+     * cancelled while breakpoint rules were being applied and the process is
+     * suspended at the hit the skip had reached.
      */
     public readonly cancelled = false,
+    /** The exception the process stopped on, unexported with it when it is released. */
+    public readonly exceptionObj?: bigint,
   ) {
     super(message);
   }
@@ -283,7 +286,11 @@ export class CodeExecutor {
         vscode.window.setStatusBarMessage('GemStone: Executed successfully.', 3000);
       }
     } catch (e: unknown) {
-      if (e instanceof NbCancelledError) return;
+      if (this.endedByStop(session, e)) {
+        // An error mark from an earlier run of this code no longer describes it.
+        this.diagnostics.delete(editor.document.uri);
+        return;
+      }
       const msg = e instanceof Error ? e.message : String(e);
       logError(session.id, msg);
 
@@ -609,7 +616,7 @@ export class CodeExecutor {
       if (e instanceof NbCancelledError) return { raised: false, cancelled: true };
       if (e instanceof NbSessionBusyError) throw e;
       if (e instanceof DebuggableError && (e.cancelled || e.errorNumber === SOFT_BREAK_ERROR)) {
-        this.releaseProcess(session, e.context);
+        this.releaseProcess(session, e);
         return { raised: false, cancelled: true };
       }
 
@@ -715,9 +722,34 @@ export class CodeExecutor {
     appendTranscriptOutput(endClientForwarderMode(session));
   }
 
-  /** Every caller is past its own run, so the clear can wait out another one. */
-  private releaseProcess(session: ActiveSession, gsProcess: bigint): void {
-    void releaseStoppedProcess(session, gsProcess, { waitForRun: true });
+  /**
+   * Every caller is past its own run, so the clear can wait out another one. A
+   * stopped run's exception is unexported with its process.
+   */
+  private releaseProcess(session: ActiveSession, stopped: bigint | DebuggableError): void {
+    const opts =
+      typeof stopped === 'bigint'
+        ? { waitForRun: true }
+        : { waitForRun: true, release: [stopped.context, stopped.exceptionObj] };
+    void releaseStoppedProcess(
+      session,
+      typeof stopped === 'bigint' ? stopped : stopped.context,
+      opts,
+    );
+  }
+
+  /**
+   * Whether `e` ends a run the user stopped. One the gem answered is released
+   * here, since nothing will debug it; it ends quietly, with no error prompt or
+   * Debug offer (decided on #811). Answers false for every other error.
+   */
+  private endedByStop(session: ActiveSession, e: unknown): boolean {
+    if (e instanceof NbCancelledError) return true;
+    if (!(e instanceof DebuggableError && e.cancelled)) return false;
+    logInfo(`[Session ${session.id}] Run stopped: ${e.message}`);
+    this.releaseProcess(session, e);
+    vscode.window.setStatusBarMessage('GemStone: Stopped.', 3000);
+    return true;
   }
 
   /**
@@ -864,7 +896,13 @@ export class CodeExecutor {
           if (stop.kind === 'completed') return stop.resultOop;
           throw new DebuggableError(stop.message, stop.context, stop.errorNumber, stop.cancelled);
         }
-        throw new DebuggableError(msg, context, resultErr.number);
+        throw new DebuggableError(
+          msg,
+          context,
+          resultErr.number,
+          answersStopRequest(session, resultErr),
+          resultErr.exceptionObj,
+        );
       }
       throw new Error(msg);
     }
@@ -966,7 +1004,7 @@ export class CodeExecutor {
 
       routeInspect(session, oop, label);
     } catch (e: unknown) {
-      if (e instanceof NbCancelledError) return;
+      if (this.endedByStop(session, e)) return;
       const msg = e instanceof Error ? e.message : String(e);
       logError(session.id, msg);
 

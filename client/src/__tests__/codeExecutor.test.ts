@@ -55,6 +55,7 @@ import {
   forgetSession,
   NbSessionBusyError,
   setRunInProgressHandler,
+  cancelRunOn,
   type NbRunOptions,
 } from '../nbRunner';
 import { DebuggerPanel } from '../debugger/debuggerPanel';
@@ -1017,6 +1018,94 @@ describe('CodeExecutor', () => {
 
       // Nothing owns the process when the panel throws, so it must be released.
       expect(gci.GciTsClearStackAsync).toHaveBeenCalledWith(sameObject(handle), 0x123n);
+    });
+  });
+
+  describe('a run stopped with Cancel ends quietly', () => {
+    const COMMANDS = [
+      { label: 'Execute It', run: 'executeIt' },
+      { label: 'Display It', run: 'displayIt' },
+      { label: 'Inspect It', run: 'inspectIt' },
+    ] as const;
+    const BREAK = { number: 6003, message: 'A soft break was received.' };
+
+    function setup() {
+      gci = makeGci({
+        GciTsBreak: vi.fn(() => ({ success: true, err: { number: 0 } })),
+        GciTsReleaseObjs: vi.fn(() => ({ success: true, err: { number: 0 } })),
+        GciTsNbResult: vi.fn(() => ({
+          result: 0x01n,
+          err: { ...BREAK, context: 0x123n, exceptionObj: 0x456n },
+        })),
+      });
+      session = makeSession(gci, handle);
+      executor = executorWith(makeSessionManager(session), NO_CONDITIONS);
+      setActiveEditor(makeEditor('(Delay forSeconds: 20) wait'));
+    }
+
+    /** Start `run`, press Cancel while it runs, then let the gem answer with a Break. */
+    async function cancelDuring(run: () => Promise<void>): Promise<void> {
+      gci.GciTsNbPoll.mockReturnValue({ result: 0, err: { number: 0 } });
+      const running = run();
+      await vi.waitFor(() => expect(cancelRunOn(session)).toBe(true));
+      gci.GciTsNbPoll.mockReturnValue({ result: 1, err: { number: 0 } });
+      await running;
+    }
+
+    it.each(COMMANDS)(
+      '$label shows no error and says it stopped when the user cancels it',
+      async ({ run }) => {
+        setup();
+
+        await cancelDuring(() => executor[run]());
+
+        expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+        expect(vscode.window.setStatusBarMessage).toHaveBeenCalledWith('GemStone: Stopped.', 3000);
+      },
+    );
+
+    it.each(COMMANDS)(
+      '$label releases the stopped process and its Break once the user cancels it',
+      async ({ run }) => {
+        setup();
+
+        await cancelDuring(() => executor[run]());
+
+        await vi.waitFor(() =>
+          expect(gci.GciTsClearStackAsync).toHaveBeenCalledWith(sameObject(handle), 0x123n),
+        );
+        await vi.waitFor(() =>
+          expect((gci as unknown as Record<string, Mock>).GciTsReleaseObjs).toHaveBeenCalledWith(
+            handle,
+            [0x123n, 0x456n],
+          ),
+        );
+      },
+    );
+
+    it.each(COMMANDS)(
+      '$label still offers the debugger on a Break the code raises itself',
+      async ({ run }) => {
+        setup();
+
+        await executor[run]();
+
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+          `GemStone error: ${BREAK.message}`,
+          { modal: true },
+          'Debug',
+        );
+      },
+    );
+
+    it('Execute It leaves no error mark on the selection once the user cancels it', async () => {
+      setup();
+
+      await cancelDuring(() => executor.executeIt());
+
+      const dc = lastDiagCollection();
+      expect(dc.set).not.toHaveBeenCalled();
+      expect(dc.delete).toHaveBeenCalled();
     });
   });
 
@@ -2419,6 +2508,26 @@ describe('CodeExecutor', () => {
       });
       // The decider's own process, and then the run's: no debugger owns either.
       expect(mockOf(gci, 'GciTsClearStackAsync')).toHaveBeenCalledWith(expect.anything(), 601n);
+      expect(mockOf(gci, 'GciTsClearStackAsync')).toHaveBeenCalledWith(
+        expect.anything(),
+        PROCESS_OOP,
+      );
+    });
+
+    it('ends Execute It quietly when the user cancels while conditions are being judged', async () => {
+      const gci = haltingGci([DECISION.Stop], []);
+      mockOf(gci, 'GciTsPerformAsync').mockResolvedValue({
+        result: OOP_NIL,
+        err: { number: 6003, message: 'a soft break was received', context: 601n },
+      });
+      const session = makeSession(gci);
+      const executor = executorWith(makeSessionManager(session), oneCondition);
+      setActiveEditor(makeEditor('3 + 4'));
+      vi.mocked(vscode.window.showErrorMessage).mockClear();
+
+      await executor.executeIt();
+
+      expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
       expect(mockOf(gci, 'GciTsClearStackAsync')).toHaveBeenCalledWith(
         expect.anything(),
         PROCESS_OOP,

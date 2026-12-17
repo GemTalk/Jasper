@@ -1052,10 +1052,15 @@ export function clearInBackground(
   return awaitAbandonedRead(session, cleared, then);
 }
 
-/** How {@link clearInBackground} treats a run holding the session. */
+/** How a stopped run's process is cleared. */
 export interface ClearOptions {
   /** Wait for it to end: the caller is the user throwing a paused run away, outside any run. */
   waitForRun?: boolean;
+  /**
+   * Objects to unexport once it is cleared, such as the exception the run stopped
+   * on. Read by `clearStack`; {@link clearInBackground} takes its own argument.
+   */
+  release?: readonly unknown[];
 }
 
 /**
@@ -1110,6 +1115,15 @@ function releaseExports(session: ActiveSession, oops: readonly unknown[]): void 
 }
 
 /**
+ * For an `onReady`: whether `err` is the gem's answer to a stop the user asked
+ * for on this run. A Break the user's own code raises carries the same error
+ * number, so the number alone doesn't say the user stopped it.
+ */
+export function answersStopRequest(session: ActiveSession, err: GciError): boolean {
+  return err.number === SOFT_BREAK_ERROR && live.get(session.id)?.stopRequested() === true;
+}
+
+/**
  * For an `onReady` whose call the runner stopped with a soft break: whether
  * `err` is the gem's answer to that break, and if so, clear the call's process
  * and unexport it with its exception. A call that didn't declare its process
@@ -1124,8 +1138,7 @@ function releaseExports(session: ActiveSession, oops: readonly unknown[]): void 
  * through it.
  */
 export function discardStoppedProcess(session: ActiveSession, err: GciError): boolean {
-  const run = live.get(session.id);
-  if (err.number !== SOFT_BREAK_ERROR || run?.disposableProcess !== true || !run.stopRequested()) {
+  if (!answersStopRequest(session, err) || live.get(session.id)?.disposableProcess !== true) {
     return false;
   }
   void clearInBackground(session, err.context, undefined, [err.context, err.exceptionObj]);

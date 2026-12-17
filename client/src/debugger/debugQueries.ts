@@ -1336,7 +1336,7 @@ export function clearStack(
   opts?: ClearOptions,
 ): Promise<void> {
   logInfo(`[Session ${session.id}] Debug: clearStack`);
-  return clearInBackground(session, gsProcess, then, [], opts);
+  return clearInBackground(session, gsProcess, then, opts?.release ?? [], opts);
 }
 
 /**
