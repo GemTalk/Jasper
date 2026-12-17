@@ -324,9 +324,10 @@ export class SunitTestController implements vscode.Disposable {
    *
    * Answers false when there is nothing to reveal (not a test class, or a
    * selector SUnit doesn't run), so the caller can say so instead of appearing
-   * to do nothing. A run that refused the lookup answers true: the busy notice
-   * has said why nothing showed. A method's row is listed on demand: the class's
-   * methods are discovered lazily, and revealing one is exactly a reason to have it.
+   * to do nothing. A list a run refused is asked for again; refused again, it
+   * answers true, the busy notice saying why nothing showed. A method's row is
+   * listed on demand: the class's methods are discovered lazily, and revealing
+   * one is exactly a reason to have it.
    */
   async revealInTestExplorer(
     dictName: string,
@@ -335,14 +336,18 @@ export class SunitTestController implements vscode.Disposable {
   ): Promise<boolean> {
     const session = this.sessionManager.getSelectedSession();
     if (!session) return false;
-    const classItem = this.controller.items.get(makeClassId(session.id, dictName, className));
-    if (!classItem) return this.classListRefused;
+    const classId = makeClassId(session.id, dictName, className);
+    let classItem = this.controller.items.get(classId);
+    if (!classItem && this.classListRefused) {
+      if (!(await this.discoverTests())) return this.classListRefused;
+      classItem = this.controller.items.get(classId);
+    }
+    if (!classItem) return false;
 
     let target: vscode.TestItem = classItem;
     if (selector !== undefined) {
-      if (classItem.children.size === 0) {
-        await this.resolveTestMethods(classItem);
-        if (this.refusedClasses.has(classItem.id)) return true;
+      if (classItem.children.size === 0 && !(await this.resolveTestMethods(classItem))) {
+        return this.refusedClasses.has(classItem.id);
       }
       const child = classItem.children.get(makeMethodId(session.id, dictName, className, selector));
       if (!child) return false;

@@ -385,7 +385,22 @@ describe('SunitTestController', () => {
         ctrl.dispose();
       });
 
-      it("revealing a class before any class could be listed doesn't say it has no test", async () => {
+      it("revealing a class before any class could be listed asks again, and doesn't say it has no test", async () => {
+        const busy = () => {
+          throw new BrowserQueryError('Session is busy', GCI_ERR_OP_IN_PROGRESS);
+        };
+        vi.mocked(sunit.discoverTestClasses).mockImplementationOnce(busy);
+        const ctrl = new SunitTestController(sessionManager());
+        await createdController().resolveHandler(undefined);
+        vi.mocked(sunit.discoverTestClasses).mockImplementationOnce(busy);
+
+        expect(await ctrl.revealInTestExplorer('UserGlobals', 'MyTestCase')).toBe(true);
+        // Asking again is what shows the busy notice for this click.
+        expect(sunit.discoverTestClasses).toHaveBeenCalledTimes(2);
+        ctrl.dispose();
+      });
+
+      it('revealing a class after the run ends, before the classes are listed again, reveals it', async () => {
         vi.mocked(sunit.discoverTestClasses).mockImplementationOnce(() => {
           throw new BrowserQueryError('Session is busy', GCI_ERR_OP_IN_PROGRESS);
         });
@@ -393,6 +408,21 @@ describe('SunitTestController', () => {
         await createdController().resolveHandler(undefined);
 
         expect(await ctrl.revealInTestExplorer('UserGlobals', 'MyTestCase')).toBe(true);
+        expect(commands.executeCommand).toHaveBeenCalledWith(
+          'vscode.revealTestInExplorer',
+          expect.objectContaining({ id: 'sunit/1/UserGlobals/MyTestCase' }),
+        );
+        ctrl.dispose();
+      });
+
+      it('revealing one of its tests after the run ends, before its tests are listed again, reveals it', async () => {
+        const { ctrl } = await expandWhileBusy();
+
+        expect(await ctrl.revealInTestExplorer('UserGlobals', 'MyTestCase', 'testAdd')).toBe(true);
+        expect(commands.executeCommand).toHaveBeenCalledWith(
+          'vscode.revealTestInExplorer',
+          expect.objectContaining({ id: 'sunit/1/UserGlobals/MyTestCase/testAdd' }),
+        );
         ctrl.dispose();
       });
 
