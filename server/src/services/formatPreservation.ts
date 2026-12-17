@@ -1,6 +1,7 @@
 import { Lexer } from '../lexer/lexer';
 import { Token, TokenType } from '../lexer/tokens';
 import { Parser } from '../parser/parser';
+import { DOIT_PREFIX } from '../utils/documentManager';
 import { ExpressionNode, MessageNode, MethodNode, PrimaryNode, StatementNode } from '../parser/ast';
 
 /**
@@ -19,7 +20,8 @@ export type PreservationFailure = 'comment' | 'code';
  *
  * 1. The comments, in order, must be identical.
  * 2. The code tokens must be identical, apart from what formatting legitimately changes:
- *    parentheses, statement periods the formatter adds or drops, and `_` versus `:=`.
+ *    parentheses around expressions (not those inside a literal array), statement periods the
+ *    formatter adds or drops, and `_` versus `:=`.
  * 3. Because parentheses are ignored in 2, both texts must also parse to the same sends, so a
  *    parenthesis removed where precedence needed it is caught.
  *
@@ -88,7 +90,16 @@ function normalizeCode(tokens: Token[]): string[] {
     prev = t;
   }
 
-  const withoutParens = joined.filter((t) => t !== '(' && t !== ')');
+  // Parentheses group expressions, which the send-tree comparison checks; inside a literal array
+  // they make a nested array, which it doesn't, so those are kept.
+  const withoutParens: string[] = [];
+  let literalDepth = 0;
+  for (const t of joined) {
+    if (t === '#(' || (t === '(' && literalDepth > 0)) literalDepth++;
+    else if (t === ')' && literalDepth > 0) literalDepth--;
+    else if (t === '(' || t === ')') continue;
+    withoutParens.push(t);
+  }
 
   // A period that ends the last statement of a block, brace array or method is optional, and so
   // is an empty statement.
@@ -115,7 +126,7 @@ function sameSequence(a: string[], b: string[]): boolean {
 
 /** The parsed sends as one string, or null if the text doesn't parse cleanly. */
 function sendTree(text: string, asMethod: boolean): string | null {
-  const source = asMethod ? text : '_doIt\n' + text;
+  const source = asMethod ? text : DOIT_PREFIX + text;
   const { ast, errors } = new Parser(new Lexer(source).tokenize()).parse();
   if (!ast || errors.length > 0) return null;
   return methodTree(ast);

@@ -29,10 +29,10 @@ Before it replaces a method, it compares the formatted text with the original: t
 | Reason | What it means |
 |--------|---------------|
 | comment inside an expression | A comment sits inside a statement, for example between a keyword's argument and the next keyword. The formatter can't place those yet. |
-| syntax error | The method doesn't parse, so formatting it could lose what the parser didn't understand. |
-| its code would change | Formatting would have changed the code. This is a formatter bug; please report the method. |
+| syntax error | The method doesn't parse, for example a period is missing between two statements, so formatting it could lose what the parser didn't understand. |
+| its code would change | Formatting would have changed the code. Usually this is something the formatter can't handle yet, such as a pragma after the temporaries; if it isn't, please report the method. |
 
-The other methods in the file are still formatted. Formatting a formatted method again leaves it unchanged.
+The other methods in the file are still formatted. The notification names up to three methods; the **GemStone Smalltalk Language Server** output channel lists them all. With format-on-save, the same warning isn't repeated on every save. Formatting a formatted method again leaves it unchanged.
 
 Class **definition** and class **comment** editors are deliberately left alone. A comment is prose, not code, so running it through the Smalltalk parser would break each sentence onto its own line and drop the paragraph breaks; a definition would come back reflowed with a trailing `.`.
 

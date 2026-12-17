@@ -1,7 +1,7 @@
 import { TextEdit } from 'vscode-languageserver';
 import { Lexer } from '../lexer/lexer';
 import { SourceRange, Token, TokenType } from '../lexer/tokens';
-import { ParsedDocument, ParsedRegion } from '../utils/documentManager';
+import { DOIT_PREFIX, ParsedDocument, ParsedRegion } from '../utils/documentManager';
 import {
   MethodNode,
   MethodBodyNode,
@@ -147,22 +147,48 @@ const REASON: Record<UnformattedRegion['reason'], string> = {
   code: 'its code would change',
 };
 
+const MESSAGE_LIST_LIMIT = 3;
+
+function regionName(u: UnformattedRegion): string {
+  return u.selector ? `#${u.selector}` : 'a code chunk';
+}
+
+function regionEntry(u: UnformattedRegion): string {
+  return `${regionName(u)} (line ${u.line + 1}, ${REASON[u.reason]})`;
+}
+
+/** "methods", "code chunks", or both, for what was left alone. */
+function regionsNoun(unformatted: UnformattedRegion[]): string {
+  const methods = unformatted.some((u) => u.selector);
+  const chunks = unformatted.some((u) => !u.selector);
+  if (methods && chunks) return 'methods and code chunks';
+  return methods ? 'methods' : 'code chunks';
+}
+
 /**
  * What to tell the user about the methods Format Document left alone, or undefined if it
  * formatted everything. Without it, a method that doesn't change looks like a broken command.
- * Kept short: a notification toast shows about one line before it cuts the text off.
+ * Kept short: a notification toast shows about one line before it cuts the text off, so it names
+ * at most three; {@link unformattedLog} has them all.
  */
 export function unformattedMessage(unformatted: UnformattedRegion[]): string | undefined {
   if (unformatted.length === 0) return undefined;
-  const name = (u: UnformattedRegion): string => (u.selector ? `#${u.selector}` : 'a code chunk');
   if (unformatted.length === 1) {
     const [u] = unformatted;
-    return `Format Document left ${name(u)} unchanged (${REASON[u.reason]}).`;
+    return `Format Document left ${regionName(u)} unchanged (${REASON[u.reason]}).`;
   }
-  const list = unformatted
-    .map((u) => `${name(u)} (line ${u.line + 1}, ${REASON[u.reason]})`)
-    .join(', ');
-  return `Format Document left ${unformatted.length} methods unchanged: ${list}.`;
+  const shown = unformatted.slice(0, MESSAGE_LIST_LIMIT).map(regionEntry).join(', ');
+  const more = unformatted.length - MESSAGE_LIST_LIMIT;
+  const tail =
+    more > 0 ? `, and ${more} more (listed in the GemStone Smalltalk Language Server output)` : '';
+  return `Format Document left ${unformatted.length} ${regionsNoun(unformatted)} unchanged: ${shown}${tail}.`;
+}
+
+/** Every region Format Document left alone, one per line, for the language server's output. */
+export function unformattedLog(uri: string, unformatted: UnformattedRegion[]): string {
+  return [`Format Document left these unchanged in ${uri}:`, ...unformatted.map(regionEntry)].join(
+    '\n  ',
+  );
 }
 
 function makeIndent(settings: FormatterSettings): string {
@@ -188,6 +214,12 @@ function formatRegion(
   current = new FormatSource(source);
   let formatted: string;
   try {
+    // The parser stops quietly at code it can't place, such as the statement after a missing
+    // period, and drops the rest: that is the user's syntax error, not a formatter limitation.
+    const lastToken = current.codeTokens.filter((t) => t.type !== TokenType.EOF).at(-1);
+    if (lastToken && lastToken.range.start.offset >= parsed.ast.range.end.offset) {
+      return { reason: 'syntax' };
+    }
     formatted = isMethod
       ? formatMethod(parsed.ast, '', settings)
       : formatBody(parsed.ast.body, '', DOIT_PREFIX.length - 1, settings);
@@ -198,8 +230,6 @@ function formatRegion(
   const failure = checkPreserved(original, formatted, isMethod);
   return failure ? { reason: failure } : formatted;
 }
-
-const DOIT_PREFIX = '_doIt\n';
 
 // ── Source and comments ─────────────────────────────────────
 
