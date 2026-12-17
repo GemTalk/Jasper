@@ -32,11 +32,11 @@ first. Most of what you reach for has a home in Jasper. Chords are two keypresse
 | You know | In Jasper |
 |---|---|
 | Accept | **Save** (`Cmd/Ctrl+S`) compiles into your session; **Commit** keeps it |
-| Versions | right-click → **Method History…** or **Class History…**, with a diff and Restore |
+| Versions | right-click → **Method History…**; for a class, **Class History…** on its Explorer row (needs the server support). Both show a diff and Restore |
 | Undo a change to the image | **Undo Last Change…**, `K` `U` (the editor's own Undo doesn't reach the stone) |
 | Refactorings | the editor's **Refactor…** menu (`Ctrl+Shift+R`) in a method, and the Explorer's right-click menus; they need the server support from a later step |
 | File In | **File In to GemStone**: right-click a `.gs`, `.tpz` or `.st` file. A file-in doesn't commit |
-| File Out | right-click a dictionary, category, class or method in the Explorer → **File Out…** (`.gs`, or Tonel `.st` on a Rowan stone) |
+| File Out | right-click a dictionary, category, class or method in the Explorer → **File Out…** (`.gs`; a class can also be Tonel `.st` on a 3.7.5+ Rowan 3 stone) |
 
 ## Debugging and tests
 

@@ -1,6 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
+
+vi.mock('vscode', () => import('../__mocks__/vscode.js'));
+
+import { PAGE_LINK_COMMANDS } from '../walkthroughPage';
 
 // The Getting Started walkthrough and the Logins view's welcome text are authored
 // as static package.json buttons (`command:...` links). Two problems have bitten
@@ -250,6 +254,17 @@ describe('Getting Started walkthrough content', () => {
     );
     expect(linked).toContain('connect');
     for (const step of linked) expect(ids.has(step), String(step)).toBe(true);
+  });
+
+  // A narrow window shows a page in Jasper's own panel, which runs only the commands it allows.
+  it('links pages only to commands that still work when the page opens on its own', () => {
+    const pageCommands = steps.flatMap((s) =>
+      [...readPage(path.basename(s.media.markdown)).matchAll(/\(command:([\w.]+)/g)].map(
+        (m) => m[1],
+      ),
+    );
+    expect(pageCommands).toContain('gemstone.installServerSupport');
+    for (const command of pageCommands) expect(PAGE_LINK_COMMANDS, command).toContain(command);
   });
 
   // Opened beside the walkthrough, the workspace and its next step are on screen together.

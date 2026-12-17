@@ -1606,7 +1606,7 @@
       },
       {
         "command": "gemstone.breakpoints.editCondition",
-        "title": "Edit Condition…",
+        "title": "Edit Condition\u2026",
         "category": "GemStone",
         "icon": "$(debug-breakpoint-conditional)"
       },
@@ -1618,13 +1618,13 @@
       },
       {
         "command": "gemstone.breakpoints.editTrigger",
-        "title": "Break Only After…",
+        "title": "Break Only After\u2026",
         "category": "GemStone",
         "icon": "$(debug-breakpoint-unverified)"
       },
       {
         "command": "gemstone.breakpoints.triggeredNotSupported",
-        "title": "⚠ Add Triggered Breakpoint doesn't work in Jasper yet",
+        "title": "\u26a0 Add Triggered Breakpoint doesn't work in Jasper yet",
         "category": "GemStone"
       },
       {
