@@ -418,7 +418,8 @@ the thing it was set in goes away:
   slower link that grows with the latency, so a condition that skips tens of
   thousands of hits will be felt. Past a second and a half a cancellable progress
   notification appears (inside Execute It, Execute It's own notification stands
-  for it), and cancelling stops at whatever hit it has reached; a
+  for it), and cancelling ends the run at whatever hit it has reached, quietly,
+  as any Cancel does; a
   condition that runs slowly, or never finishes, can be cancelled the same way.
   Code that ignores the stop is treated as anywhere else in Jasper: after about
   1.5 seconds Jasper stops waiting and offers **Force Stop**.
