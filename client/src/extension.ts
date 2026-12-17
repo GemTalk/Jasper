@@ -3475,6 +3475,13 @@ export function activate(context: vscode.ExtensionContext) {
       reveal: revealInspect,
       inspect: (session, code, label) => codeExecutor.inspectExpressionIn(session, code, label),
     }),
+    vscode.commands.registerCommand('gemstone.explorer.inspect', (node?: unknown) => {
+      const found = explorer.inspectTargetFor(node);
+      if (!found) return;
+      const { session, target } = found;
+      if (revealInspect(session, target.label)) return;
+      void codeExecutor.inspectExpressionIn(session, target.code, target.label);
+    }),
 
     vscode.commands.registerCommand(
       'gemstone.sendersOfSelector',

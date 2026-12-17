@@ -30,6 +30,12 @@ import {
 import * as crypto from 'crypto';
 import { SessionManager, ActiveSession } from './sessionManager';
 import { GlobalsBrowser } from './globalsBrowser/globalsBrowser';
+import {
+  InspectTarget,
+  classInspectTarget,
+  dictionaryInspectTarget,
+  methodInspectTarget,
+} from './explorerInspect/inspectTarget';
 import * as queries from './browserQueries';
 import { unboundHierarchyMarker, unboundHierarchyTooltip } from './hierarchyBinding';
 import { isRunning, NbCancelledError, RUN_IN_PROGRESS_MESSAGE, stoppedRunHolds } from './nbRunner';
@@ -8757,6 +8763,31 @@ export class ExplorerController {
     }
   }
 
+  /** The object an Explorer row stands for, in the Explorer's session; undefined for a row
+   *  that stands for none (and has said why) or when nothing is connected. */
+  inspectTargetFor(node: unknown): { session: ActiveSession; target: InspectTarget } | undefined {
+    const session = this.fileOutSession();
+    if (!session) return undefined;
+    if (node instanceof DictItem) {
+      return { session, target: dictionaryInspectTarget(node.dictName, node.dictIndex) };
+    }
+    if (node instanceof ClassItem || node instanceof HierarchyItem) {
+      if (declineIfUnbound(node, 'Inspect')) return undefined;
+      const dict = node instanceof HierarchyItem ? node.dictRef : this.state.dictIndex;
+      if (dict === undefined) return undefined;
+      return { session, target: classInspectTarget(node.className, dict) };
+    }
+    if (node instanceof MethodItem) {
+      const { className, dictIndex } = this.state;
+      if (className === undefined || dictIndex === undefined) return undefined;
+      return {
+        session,
+        target: methodInspectTarget(className, dictIndex, node.isMeta, node.info.selector),
+      };
+    }
+    return undefined;
+  }
+
   /** File out every class in a dictionary — definitions, comments and methods, in
    *  superclass-first order (the organizer's own ordering), behind a preamble that
    *  recreates the dictionary itself on a stone that lacks it. */
@@ -10101,6 +10132,8 @@ export interface ExplorerHandle {
   /** Open the method-history viewer for the method a gemstone:// editor URI names
    *  — the in-editor entry point, so the user need not find the row in the tree. */
   openMethodHistoryForUri(uri: vscode.Uri): Promise<void>;
+  /** The object a right-clicked row stands for; see ExplorerController.inspectTargetFor. */
+  inspectTargetFor(node: unknown): { session: ActiveSession; target: InspectTarget } | undefined;
 }
 
 /** What opening a method's history came to: the versions shown, a panel already open for it,
@@ -11088,5 +11121,6 @@ export function registerGemStoneExplorer(
     syncToEditor: (uri) => ctl.syncToEditor(uri),
     revealDocument: (uri) => ctl.revealDocument(uri),
     openMethodHistoryForUri: (uri) => ctl.openMethodHistoryForUri(uri),
+    inspectTargetFor: (node) => ctl.inspectTargetFor(node),
   };
 }
