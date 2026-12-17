@@ -1333,7 +1333,9 @@ export function pollNbToCompletion<T>(
 
       // A gem that dies mid-call needs no check of its own: the poll turns ready within
       // a second and GciTsNbResult carries GemStone's error (measured on 3.6.2 and 3.7.5).
-      // A connection that goes silent without closing is still not noticed here.
+      // A connection that goes silent without closing is still not noticed here. The removed
+      // GciTsCallInProgress check couldn't catch it either: it reads the client's own state and
+      // never asks the gem.
       const interval =
         pollIndex < BACKOFF_INTERVALS.length ? BACKOFF_INTERVALS[pollIndex] : MAX_INTERVAL;
       pollIndex++;

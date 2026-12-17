@@ -410,7 +410,7 @@ describe('runFailingTests', () => {
   // *before* the outer `encodeAsUTF8`, so 1024 is a character-count cap,
   // not a byte-count cap. Without that ordering, multi-byte codepoints in
   // a captured messageText would let the per-message footprint exceed the
-  // 1024-char budget that keeps total output under MAX_RESULT.
+  // 1024-char budget that keeps a batched run's result small.
   it('clips each captured message via copyFrom:to: before the boundary encode', () => {
     const exec = vi.fn<QueryExecutor>(() => '');
     runFailingTests(exec);
