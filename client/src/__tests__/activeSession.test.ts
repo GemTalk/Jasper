@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { GemStoneLogin } from '../loginTypes';
 import { ActiveSession } from '../activeSession';
+import type { GciLibrary } from '../gciLibrary';
 import { GCI_ERR_OP_IN_PROGRESS } from '../gciConstants';
 import { SESSION_BUSY_MESSAGE } from '../gciLibraryError';
 import { fakeActiveSession, sessionOn, startNonBlockingCall } from './fakeActiveSession';
@@ -84,6 +85,56 @@ describe('a transient login', () => {
 
     expect(refused.session).toBeUndefined();
     expect(refused.err).toBe(err);
+  });
+});
+
+describe('the connection a session names', () => {
+  it('is the same for every session built on one login, whatever their ids', () => {
+    const handle = {};
+
+    expect(fakeActiveSession({ id: 1, handle }).connection).toBe(
+      fakeActiveSession({ id: 2, handle }).connection,
+    );
+  });
+
+  it('differs between two logins, even with the same id', () => {
+    expect(fakeActiveSession({ id: 1, handle: {} }).connection).not.toBe(
+      fakeActiveSession({ id: 1, handle: {} }).connection,
+    );
+  });
+
+  it('is never the handle, which GemStone would accept', () => {
+    const handle = {};
+
+    expect(fakeActiveSession({ handle }).connection).not.toBe(handle);
+  });
+
+  it("is a transient login's own", () => {
+    const handle = {};
+    const session = sessionOn(
+      libraryWhoseLoginAnswers({ session: handle, err: { number: 0, message: '' } }),
+    );
+
+    const transient = session.transientLogin(login).session!;
+
+    expect(transient.connection).toBe(fakeActiveSession({ handle }).connection);
+    expect(transient.connection).not.toBe(session.connection);
+  });
+
+  it('stays the same once the session logs out', () => {
+    const session = fakeActiveSession({
+      handle: {},
+      gci: { logout: () => ({ sessionFreed: true }) },
+    });
+    const before = session.connection;
+
+    session.logout();
+
+    expect(session.connection).toBe(before);
+  });
+
+  it.each([null, undefined, 'h', 7])('refuses %s as a login handle', (handle) => {
+    expect(() => new ActiveSession(1, {} as GciLibrary, handle, login, '3.7.5')).toThrow(TypeError);
   });
 });
 

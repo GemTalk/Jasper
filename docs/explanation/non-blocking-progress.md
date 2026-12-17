@@ -90,3 +90,4 @@ From the hand-off's "Open issues from this work" list.
 | #842  | The Testing view, the Tonel menu and File In, and the Rowan project section's loaded labels no longer keep a refusal made during a run; each asks again once the run ends                       | #1098 |
 | #806  | A slow call on a session that dies ends with GemStone's own error; a check that never fired is gone                                                                                             | #1099 |
 | #832  | Refactorings, Rowan loads, backup and restore, the installers and the Testing view read back their whole result, with every character intact, and release it                                    | #1099 |
+| #755  | A call stopped on one login never holds up a call on another login, whatever their session ids                                                                                                  | #1100 |
