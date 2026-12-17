@@ -3,13 +3,22 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 vi.mock('../gciLog', () => ({ logInfo: vi.fn() }));
 
-import { workspace, window, languages, Uri, TabInputText } from '../__mocks__/vscode';
+import {
+  workspace,
+  window,
+  languages,
+  Uri,
+  TabInputText,
+  __setConfig,
+  __resetConfig,
+} from '../__mocks__/vscode';
 import { openWorkspace, workspaceUri, WORKSPACE_TEMPLATE } from '../workspace';
 import { SMALLTALK_LANGUAGE } from '../languageIds';
 
 describe('openWorkspace', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    __resetConfig();
   });
 
   it('opens the NAMED untitled document "Workspace" (not Untitled-N)', async () => {
@@ -32,6 +41,17 @@ describe('openWorkspace', () => {
     await openWorkspace();
     // The template is inserted via a WorkspaceEdit (keeps the named doc, no Untitled-N).
     expect(workspace.applyEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens new workspaces empty once the help text is turned off', async () => {
+    __setConfig('gemstone', 'workspace.helpText', false);
+    await openWorkspace();
+    expect(workspace.applyEdit).not.toHaveBeenCalled();
+    expect(window.showTextDocument).toHaveBeenCalled();
+  });
+
+  it('tells the user, in the help text itself, how to turn it off', () => {
+    expect(WORKSPACE_TEMPLATE).toContain('gemstone.workspace.helpText');
   });
 
   it('does NOT re-seed a buffer that hot-exit already restored with content', async () => {

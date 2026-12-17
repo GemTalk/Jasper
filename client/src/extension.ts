@@ -202,6 +202,12 @@ import {
   syncWordSuggestions,
 } from './completionSetting';
 import { promptComment, openCodeWorkspace, openExampleWorkspace, openWorkspace } from './workspace';
+import {
+  GETTING_STARTED_WALKTHROUGH_ID,
+  openGettingStarted,
+  openWalkthroughPage,
+  runWorkspaceSample,
+} from './walkthroughPage';
 import { HeldDisplay } from './assistant/heldDisplay';
 import { assistantActions } from './assistant/assistantActions';
 import { showWhatApplyCreated } from './assistant/afterApply';
@@ -391,7 +397,6 @@ import {
 } from './wslFs';
 import type { OutputChannel } from 'vscode';
 import { initializeExtensionFolder } from './extensionPath';
-import { JASPER_EXTENSION_ID } from './extensionId';
 import { initializeBundledGci } from './bundledGci';
 import {
   discardEdits,
@@ -876,7 +881,6 @@ export async function handleClassDefinitionCompiled(event: ClassDefinitionCompil
 // been shown. Clear it via the `gemstone.resetGettingStarted` command to make it
 // auto-open again on the next startup.
 const GETTING_STARTED_SEEN_KEY = 'gemstone.hasSeenGettingStarted';
-const GETTING_STARTED_WALKTHROUGH_ID = `${JASPER_EXTENSION_ID}#gemstoneGettingStarted`;
 
 // Open the Getting Started walkthrough on the first activation after install.
 // Keyed off activation (the extension declares onStartupFinished) rather than a
@@ -2681,13 +2685,17 @@ export function activate(context: vscode.ExtensionContext) {
       );
     }),
 
-    vscode.commands.registerCommand('gemstone.openWalkthrough', () => {
-      void vscode.commands.executeCommand(
-        'workbench.action.openWalkthrough',
-        GETTING_STARTED_WALKTHROUGH_ID,
-        false,
-      );
+    vscode.commands.registerCommand('gemstone.openWalkthrough', (step?: unknown) => {
+      void openGettingStarted(step);
     }),
+
+    vscode.commands.registerCommand('gemstone.runWorkspaceSample', (command: unknown) =>
+      runWorkspaceSample(command),
+    ),
+
+    vscode.commands.registerCommand('gemstone.openWalkthroughPage', (page: unknown) =>
+      openWalkthroughPage(context.extensionUri, page),
+    ),
 
     vscode.commands.registerCommand('gemstone.openWorkspace', async () => {
       await openWorkspace();

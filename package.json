@@ -476,6 +476,11 @@
             "markdownDescription": "Start every new session with auto-commit on, so each change is committed as soon as it's made.\n\nThis never changes a session already logged in: auto-commit is per session, and each session's row in **Logins & Sessions** shows it and has the switch.\n\nWith auto-commit on, **Abort** can't take a change back. Undo still works, by making the opposite change.",
             "description": "Start every new session with auto-commit on. Off by default. Auto-commit is per session; this only decides where a new one starts."
           },
+          "gemstone.workspace.helpText": {
+            "type": "boolean",
+            "default": true,
+            "description": "Start each new workspace with a comment listing the evaluation chords and two sample expressions. Turn off to open new workspaces empty."
+          },
           "gemstone.displayItMode": {
             "type": "string",
             "enum": [
@@ -743,23 +748,24 @@
       {
         "id": "gemstoneGettingStarted",
         "title": "Get Started with GemStone",
-        "description": "Widen the window to see each step's details. Download GemStone, create a database, connect, and explore Smalltalk expressions in Jasper.",
+        "description": "Download GemStone, create a database, connect, and explore Smalltalk expressions in Jasper.",
         "steps": [
           {
             "id": "setup",
-            "title": "Download GemStone and create a database",
-            "description": "New here? Quick Setup downloads a GemStone version, creates a database, starts the stone, and adds a login — all in one step.\n[Quick Setup](command:gemstone.quickSetup)",
+            "title": "Set up a database, or use one you have",
+            "description": "New to GemStone? Quick Setup downloads a version, creates a database, starts the stone, and adds a login — all in one step.\n[Quick Setup](command:gemstone.quickSetup)\nAlready have a running stone, here or on another machine? Skip to [Connect to a stone](command:gemstone.openWalkthrough?%22connect%22). A stone elsewhere needs no download of the server, and on Windows no WSL.\nNew to VS Code? [See where things show up](command:gemstone.openWalkthrough?%22vscodeBasics%22).\nNo page on the right? Widen the window, and it shows each step's page as you pick the step. Or [open this step's page](command:gemstone.openWalkthroughPage?%22setup%22) on its own.",
             "media": {
               "markdown": "resources/walkthrough/setup.md"
             },
             "completionEvents": [
-              "onCommand:gemstone.quickSetup"
+              "onCommand:gemstone.quickSetup",
+              "onCommand:gemstone.addLogin"
             ]
           },
           {
             "id": "connect",
             "title": "Connect to a stone",
-            "description": "Quick Setup already added a login — click it in Logins & Sessions to connect. To reach a stone you set up yourself, or a remote one, add a login first.\n[Add a Login](command:gemstone.addLogin)",
+            "description": "After Quick Setup, click Connect on its finished message, or click its login in Logins & Sessions. To reach a stone you set up yourself, or a remote one, add a login first.\n[Add a Login](command:gemstone.addLogin)\nOn your first connect to a stone, Jasper asks whether to install its recommended server support. Install is the usual answer; see **Install recommended server support** below.\nNo page on the right? Widen the window, and it shows each step's page as you pick the step. Or [open this step's page](command:gemstone.openWalkthroughPage?%22connect%22) on its own.",
             "media": {
               "markdown": "resources/walkthrough/connect.md"
             },
@@ -770,7 +776,7 @@
           {
             "id": "openWorkspace",
             "title": "Open a workspace",
-            "description": "Open a scratch buffer to try out Smalltalk expressions.\n[Open Workspace](command:gemstone.openWorkspace)",
+            "description": "Open a scratch buffer to try out Smalltalk expressions.\n[Open Workspace](command:toSide:gemstone.openWorkspace)\nMost of Jasper's commands are in the Command Palette, Cmd/Ctrl+Shift+P: type GemStone to list them.\nNo page on the right? Widen the window, and it shows each step's page as you pick the step. Or [open this step's page](command:gemstone.openWalkthroughPage?%22workspace%22) on its own.",
             "media": {
               "markdown": "resources/walkthrough/workspace.md"
             },
@@ -781,18 +787,20 @@
           {
             "id": "displayIt",
             "title": "Run your first expression",
-            "description": "Select an expression and Display It to evaluate it inline.\n[Display It](command:gemstone.displayIt)",
+            "description": "Log in first ([Connect to a stone](command:gemstone.openWalkthrough?%22connect%22)), then type in the workspace you opened. Put the cursor on a line and press Cmd/Ctrl+K, then D, to Display It: the result shows beside the code. K then E executes, K then R debugs.\n[Display It](command:gemstone.runWorkspaceSample?%22gemstone.displayIt%22)\nNo page on the right? Widen the window, and it shows each step's page as you pick the step. Or [open this step's page](command:gemstone.openWalkthroughPage?%22displayIt%22) on its own.",
             "media": {
               "markdown": "resources/walkthrough/displayIt.md"
             },
             "completionEvents": [
-              "onCommand:gemstone.displayIt"
+              "onCommand:gemstone.displayIt",
+              "onCommand:gemstone.executeIt",
+              "onCommand:gemstone.debugIt"
             ]
           },
           {
             "id": "inspectIt",
             "title": "Inspect an object",
-            "description": "Inspect It opens the result in the Inspector to drill into its fields.\n[Inspect It](command:gemstone.inspectIt)",
+            "description": "Inspect It opens the result in the Inspector to drill into its fields.\n[Inspect It](command:gemstone.runWorkspaceSample?%22gemstone.inspectIt%22)\nNo page on the right? Widen the window, and it shows each step's page as you pick the step. Or [open this step's page](command:gemstone.openWalkthroughPage?%22inspectIt%22) on its own.",
             "media": {
               "markdown": "resources/walkthrough/inspectIt.md"
             },
@@ -801,9 +809,55 @@
             ]
           },
           {
+            "id": "commit",
+            "title": "Keep your changes: Commit",
+            "description": "Your changes stay in your session until you commit them. Log out without committing and they are gone. Commit and Abort are on your session's row in Logins & Sessions.\n[Commit](command:gemstone.sessionCommit)\nNo page on the right? Widen the window, and it shows each step's page as you pick the step. Or [open this step's page](command:gemstone.openWalkthroughPage?%22commit%22) on its own.",
+            "media": {
+              "markdown": "resources/walkthrough/commit.md"
+            },
+            "completionEvents": [
+              "onCommand:gemstone.sessionCommit",
+              "onCommand:gemstone.autoCommit.toggle",
+              "onCommand:gemstone.autoCommit.turnOn"
+            ]
+          },
+          {
+            "id": "search",
+            "title": "Find code: GemStone Search",
+            "description": "Jasper's most powerful way to find code. One box searches classes, methods, dictionaries and globals, with tabs for method source and literals. Pick a result to open it.\n[GemStone Search…](command:gemstone.search)\nNo page on the right? Widen the window, and it shows each step's page as you pick the step. Or [open this step's page](command:gemstone.openWalkthroughPage?%22search%22) on its own.",
+            "media": {
+              "markdown": "resources/walkthrough/search.md"
+            },
+            "completionEvents": [
+              "onCommand:gemstone.search"
+            ]
+          },
+          {
+            "id": "vscodeBasics",
+            "title": "New to VS Code? Where things show up",
+            "description": "The activity bar, side bar, panel and status bar; notifications, dialogs and Quick Picks; and where Jasper puts things in each.\nFor VS Code itself, see its own walkthroughs.\n[VS Code Walkthroughs](command:welcome.showAllWalkthroughs)\nNo page on the right? Widen the window, and it shows each step's page as you pick the step. Or [open this step's page](command:gemstone.openWalkthroughPage?%22vscodeBasics%22) on its own.",
+            "media": {
+              "markdown": "resources/walkthrough/vscodeBasics.md"
+            },
+            "completionEvents": [
+              "onStepSelected"
+            ]
+          },
+          {
+            "id": "smalltalkers",
+            "title": "Coming from another Smalltalk?",
+            "description": "Where Print It, senders, implementors, versions, the debugger, SUnit and file-ins are in Jasper, for Pharo, VisualWorks, Jade and topaz users.\n[Find Method in Class…](command:gemstone.findMethodInClass)\nNo page on the right? Widen the window, and it shows each step's page as you pick the step. Or [open this step's page](command:gemstone.openWalkthroughPage?%22smalltalkers%22) on its own.",
+            "media": {
+              "markdown": "resources/walkthrough/smalltalkers.md"
+            },
+            "completionEvents": [
+              "onStepSelected"
+            ]
+          },
+          {
             "id": "notebook",
             "title": "Try a notebook",
-            "description": "A notebook keeps code, results and notes together, one cell at a time. Open a blank one, or learn Smalltalk in one.\n[Open Notebook](command:gemstone.openNotebook)\n[Learn Smalltalk](command:gemstone.openTutorial)",
+            "description": "A notebook keeps code, results and notes together, one cell at a time. Open a blank one, or learn Smalltalk in one.\n[Open Notebook](command:toSide:gemstone.openNotebook)\n[Learn Smalltalk](command:toSide:gemstone.openTutorial)\nNo page on the right? Widen the window, and it shows each step's page as you pick the step. Or [open this step's page](command:gemstone.openWalkthroughPage?%22notebook%22) on its own.",
             "media": {
               "markdown": "resources/walkthrough/notebook.md"
             },
@@ -813,31 +867,9 @@
             ]
           },
           {
-            "id": "browseClasses",
-            "title": "Browse classes",
-            "description": "Open the GemStone Explorer and click a class — its methods appear in the Methods pane below. Or jump straight to any class by name.\n[Find Class…](command:gemstone.findClass)",
-            "media": {
-              "markdown": "resources/walkthrough/browseClasses.md"
-            },
-            "completionEvents": [
-              "onCommand:gemstone.findClass"
-            ]
-          },
-          {
-            "id": "search",
-            "title": "Search your code",
-            "description": "One box searches across classes, methods, and method source — the fastest way to find something when you don't know where it lives.\n[GemStone Search…](command:gemstone.search)",
-            "media": {
-              "markdown": "resources/walkthrough/search.md"
-            },
-            "completionEvents": [
-              "onCommand:gemstone.search"
-            ]
-          },
-          {
             "id": "serverSupport",
             "title": "Install recommended server support",
-            "description": "Jasper can install three recommended server-side supports: the Enhanced Inspector (rich object views, GemStone 3.7.5+), the refactoring engine (rename instance variable, and more) and regex support (GemStone Search by regular expression). On connect it offers to install whatever a stone is missing; the `gemstone.serverSupport.autoInstall` setting (ask / always / never) controls that.\n[Install GemStone Support…](command:gemstone.installServerSupport)\n\n[Uninstall GemStone Support…](command:gemstone.uninstallServerSupport) removes all of it from the stone (does nothing if none is installed).",
+            "description": "Jasper can install three recommended server-side supports: the Enhanced Inspector (rich object views, GemStone 3.7.5+), the refactoring engine (rename instance variable, and more) and regex support (GemStone Search by regular expression). On connect it offers to install whatever a stone is missing; the `gemstone.serverSupport.autoInstall` setting (ask / always / never) controls that.\n[Install GemStone Support…](command:gemstone.installServerSupport)\n\n[Uninstall GemStone Support…](command:gemstone.uninstallServerSupport) removes all of it from the stone (does nothing if none is installed).\nNo page on the right? Widen the window, and it shows each step's page as you pick the step. Or [open this step's page](command:gemstone.openWalkthroughPage?%22enhancedInspector%22) on its own.",
             "media": {
               "markdown": "resources/walkthrough/enhancedInspector.md"
             },
@@ -849,7 +881,7 @@
           {
             "id": "symbols",
             "title": "Learn what the symbols mean",
-            "description": "Most GemStone views and panels have a ? in their title bar that opens the Symbol Guide.\n[Open the Symbol Guide](command:gemstone.showSymbolGuide)",
+            "description": "Most GemStone views and panels have a ? in their title bar that opens the Symbol Guide.\n[Open the Symbol Guide](command:gemstone.showSymbolGuide)\nNo page on the right? Widen the window, and it shows each step's page as you pick the step. Or [open this step's page](command:gemstone.openWalkthroughPage?%22symbols%22) on its own.",
             "media": {
               "markdown": "resources/walkthrough/symbols.md"
             },
@@ -860,7 +892,7 @@
           {
             "id": "reopen",
             "title": "Reopen this walkthrough later",
-            "description": "Closed this? Reopen it anytime from Help → Welcome, or the Command Palette.\n[Open Walkthrough...](command:welcome.showAllWalkthroughs)",
+            "description": "Closed this? Reopen it anytime: in the Command Palette, run GemStone: Get Started with GemStone, or use Help → Open Walkthrough….\n[Open Walkthrough…](command:welcome.showAllWalkthroughs)\nNo page on the right? Widen the window, and it shows each step's page as you pick the step. Or [open this step's page](command:gemstone.openWalkthroughPage?%22reopen%22) on its own.",
             "media": {
               "markdown": "resources/walkthrough/reopen.md"
             }
@@ -1219,6 +1251,16 @@
         "title": "Get Started with GemStone",
         "category": "GemStone",
         "icon": "$(mortar-board)"
+      },
+      {
+        "command": "gemstone.openWalkthroughPage",
+        "title": "Open Getting Started Page",
+        "category": "GemStone"
+      },
+      {
+        "command": "gemstone.runWorkspaceSample",
+        "title": "Run a Workspace Sample",
+        "category": "GemStone"
       },
       {
         "command": "gemstone.startHere",
@@ -3082,6 +3124,14 @@
         {
           "command": "jasper.requestMcpRelease",
           "when": "jasper.mcpAvailable"
+        },
+        {
+          "command": "gemstone.openWalkthroughPage",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.runWorkspaceSample",
+          "when": "false"
         }
       ],
       "testing/item/context": [

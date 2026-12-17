@@ -41,8 +41,8 @@ export const TUTORIAL_LESSONS: TutorialLesson[] = [
     body: `Hello! This notebook is a hands-on tour of **GemStone Smalltalk**, adapted from the classic *Prof Stef* tutorial.
 
 **Before you start:**
-1. Choose the **GemStone Smalltalk** kernel (top-right of this notebook).
-2. Make sure a GemStone session is logged in (the *GemStone Logins* view — *Add a Login*, then connect). Cells run against the selected session.
+1. The **GemStone Smalltalk** kernel is already chosen (top-right of this notebook).
+2. Make sure a GemStone session is logged in (the *Logins & Sessions* view — *Add a Login*, then connect). Cells run against the selected session.
 
 **How to use it:** read a lesson, then run the code cell beneath it with **Shift+Enter** (or the ▷ button). The result — the \`printString\` of the last expression — appears below the cell. Text written to the \`Transcript\` shows up in the **GemStone Transcript** output panel.
 
@@ -306,7 +306,7 @@ Run these read-only cells to look around. (This lesson changes nothing permanent
 
 **Where to go next:**
 - Open a **Workspace** (command: *GemStone: Open Workspace*) for free-form experimenting with *Display It*, *Inspect It*, and *Debug It*.
-- Browse and edit the image in the **GemStone Explorer** (its own icon in the activity bar, the far-left strip), and inspect globals in the **Globals Browser**.
+- Browse and edit the image in the **GemStone Explorer** (its own icon in the activity bar, the far-left strip), and see a dictionary's globals with **Show Globals** on its right-click menu there.
 - Re-run this tutorial any time with **Learn Smalltalk** in a notebook's toolbar, or the command *GemStone: Learn Smalltalk*.
 
 Happy hacking!`,
