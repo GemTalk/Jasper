@@ -18,7 +18,21 @@ Fine-tune the Smalltalk formatter under `gemstoneSmalltalk.formatter.*` in your 
 
 ## Where the formatter runs
 
-**Format Document** (`Shift+Alt+F`, or the editor context menu) works on Topaz files and on the method editors the GemStone Explorer opens — including new-method editors. It reformats the whole method: pattern, temporaries and body.
+**Format Document** works on Topaz files and on the method editors the GemStone Explorer opens — including new-method editors. Run it from the editor's context menu, the Command Palette, or its key: `Shift+Alt+F` on Windows, `Ctrl+Shift+I` on Linux, `Shift+Option+F` on macOS. In an Extension Development Host (F5 from a Jasper checkout), `Ctrl+Shift+I` opens the Developer Tools instead, so use the menu or the palette there. It reformats the whole method: pattern, temporaries and body.
+
+## It never loses anything
+
+Format Document changes only layout. Comments stay where you put them: under the selector, before or after a statement, at the end of a statement's line, and inside blocks. Literals are written exactly as you wrote them.
+
+Before it replaces a method, it compares the formatted text with the original: the same comments in the same order, and the same code apart from spacing, line breaks, parentheses precedence doesn't need, and the period after a last statement. If they differ, it leaves that method exactly as it was and says so, naming the method and the reason:
+
+| Reason | What it means |
+|--------|---------------|
+| comment inside an expression | A comment sits inside a statement, for example between a keyword's argument and the next keyword. The formatter can't place those yet. |
+| syntax error | The method doesn't parse, so formatting it could lose what the parser didn't understand. |
+| its code would change | Formatting would have changed the code. This is a formatter bug; please report the method. |
+
+The other methods in the file are still formatted. Formatting a formatted method again leaves it unchanged.
 
 Class **definition** and class **comment** editors are deliberately left alone. A comment is prose, not code, so running it through the Smalltalk parser would break each sentence onto its own line and drop the paragraph breaks; a definition would come back reflowed with a trailing `.`.
 

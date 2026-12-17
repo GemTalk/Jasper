@@ -25,7 +25,7 @@ import { getHover } from './services/hover';
 import { resolveDefinition, getWorkspaceReferences } from './services/definition';
 import { findSelectorAtPosition } from './utils/astUtils';
 import { getFoldingRanges } from './services/folding';
-import { formatDocument, isFormattableDocument } from './services/formatting';
+import { formatDocument, isFormattableDocument, unformattedMessage } from './services/formatting';
 import { FormatterSettings, DEFAULT_SETTINGS } from './services/formatterSettings';
 import {
   collectSemanticTokens,
@@ -304,7 +304,10 @@ connection.onDocumentFormatting((params) => {
     insertSpaces: params.options.insertSpaces,
   };
 
-  return formatDocument(doc, settings);
+  const { edits, unformatted } = formatDocument(doc, settings);
+  const message = unformattedMessage(unformatted);
+  if (message) void connection.window.showWarningMessage(message);
+  return edits;
 });
 
 // ── Semantic Tokens ─────────────────────────────────────────
