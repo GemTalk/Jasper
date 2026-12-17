@@ -164,10 +164,11 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
      hint under the field naming the skipped scopes, each one a button that switches to it:
      `Not searched here: Source · Literals · Class Categories — click one to search it` (`updateScopeHint` in
      `omniSearchView.js`). With one scope selected, the same line says instead what the match
-     algorithm does in that scope (see "Match algorithm" below). It stays silent when the field is
-     empty (the scope's placeholder speaks then), when the user has disabled the heavy
-     scopes via the `categories` setting, and **during a references pivot** — the pivot's rows are a
-     fixed list of senders already fetched from the stone, not a search, so nothing is being skipped;
+     algorithm does in that scope (see "Match algorithm" below). Both stay silent when the field is
+     empty (the scope's placeholder speaks then) and **during a references pivot**; the skipped-scopes
+     list is also silent when the user has disabled the heavy scopes via the `categories` setting.
+     In a pivot the rows are a fixed list of senders already fetched from the stone, not a search, so
+     nothing is being skipped;
      clicking a scope name there would only start a fresh search and silently discard the pivot (this
      mirrors the placeholder, which `resultsMessage` already blanks for a pivot). Enter was deliberately
      left alone — it activates the selected row, and making it scope-dependent would trade one surprise

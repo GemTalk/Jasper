@@ -2242,8 +2242,6 @@
       for (var i = 0; i < lastCategories.length; i++) {
         if (lastCategories[i].explicitOnly) heavy.push(lastCategories[i]);
       }
-      // Only under All (no scope), never during a pivot, only with a term to search, and only if any
-      // heavy scope is enabled at all — a user who disabled them via `categories` is not missing anything.
       var typed = inputEl.value.trim().length > 0;
       var scope = currentScope();
       if (!inPivot && typed && scope) {
@@ -2252,6 +2250,8 @@
         scopeHintEl.style.display = rule ? 'block' : 'none';
         return;
       }
+      // The skipped-scopes list: only under All, and only if any heavy scope is enabled at all — a
+      // user who disabled them via `categories` is not missing anything.
       var show = !inPivot && lastScopeId === null && typed && heavy.length > 0;
       if (!show) {
         scopeHintEl.textContent = '';
@@ -2269,8 +2269,7 @@
     }
 
     function matchRuleText(scope) {
-      if (regexOn)
-        return 'A regular expression is matched line by line, so the match algorithm has no effect.';
+      if (regexOn) return 'A regular expression search ignores the match algorithm.';
       var rule = scope.matchRule;
       return typeof rule === 'string' ? rule : (rule && rule[matchMode]) || '';
     }

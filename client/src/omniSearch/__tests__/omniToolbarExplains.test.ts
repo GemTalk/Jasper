@@ -79,7 +79,7 @@ describe('the line under the search box', () => {
   it('says a regular expression ignores the match algorithm', () => {
     const { view } = mountOmniView({ categories: CATEGORIES, scopeId: 'source' });
     searchIn(view, 'source', { regex: true, regexAvailable: true }, 'at:\\s*put:');
-    expect(hint().textContent).toMatch(/regular expression .*no effect/);
+    expect(hint().textContent).toMatch(/regular expression search ignores the match algorithm/);
   });
 
   it('stays hidden in a scope while nothing is typed, where the placeholder speaks instead', () => {
@@ -129,7 +129,8 @@ describe('the ? legend in the GemStone Search footer', () => {
     ]) {
       expect(html).toContain(`<th scope="row">${name}</th>`);
     }
-    expect(html.indexOf('>Controls<')).toBeLessThan(html.indexOf('>Symbols<'));
+    expect(html).toContain('>GemStone Search legend<');
+    expect(html.indexOf('>Buttons<')).toBeLessThan(html.indexOf('>Symbols<'));
     expect(html).not.toContain('Keep open');
   });
 
@@ -139,7 +140,7 @@ describe('the ? legend in the GemStone Search footer', () => {
 
   it('lists only symbols in the Assistant Results view, which has no search bar', () => {
     const html = legend(renderOmniHtml({ showPin: false, resultsOnly: true }));
-    expect(html).not.toContain('>Controls<');
+    expect(html).not.toContain('>Buttons<');
     expect(html).toContain('aria-label="Symbols in GemStone Search"');
   });
 });

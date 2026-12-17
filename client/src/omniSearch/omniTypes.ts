@@ -44,7 +44,7 @@ export interface OmniCategory {
 
 /** The scopes that match a name: each position means what it says. */
 const NAME_MATCH_RULE: Record<MatchMode, string> = {
-  fuzzy: 'Fuzzy: the letters you type, in order, gaps allowed (oc finds OrderedCollection).',
+  fuzzy: 'Fuzzy: the letters you type, in order, gaps allowed (OC finds OrderedCollection).',
   substring: 'Substring: what you type, as typed, anywhere in the name.',
   prefix: 'Prefix: names that start with what you type.',
 };

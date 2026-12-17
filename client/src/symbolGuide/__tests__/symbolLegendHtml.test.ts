@@ -25,9 +25,21 @@ describe("a panel's symbol legend", () => {
     expect(html).toContain('aria-label="Symbols in GemStone Search"');
   });
 
-  it('opens beside its ?, at the bottom of a panel or at the top', () => {
-    expect(renderSymbolLegendHtml('search', 'up')).toContain('bottom: 32px;');
-    expect(renderSymbolLegendHtml('search')).toContain('top: 36px;');
+  it('is titled with the name of its panel', () => {
+    expect(renderSymbolLegendHtml('debugger')).toContain(
+      '<div class="legend-title">Debugger legend</div>',
+    );
+  });
+
+  it('hangs from its own ?, above it at the bottom of a panel and below it at the top', () => {
+    const up = renderSymbolLegendHtml('search', 'up');
+    expect(up).toContain('#symbol-legend-search-toggle { anchor-name: --symbol-legend-search; }');
+    expect(up).toContain(
+      '#symbol-legend-search { position-anchor: --symbol-legend-search; position-area: block-start',
+    );
+    expect(renderSymbolLegendHtml('debugger')).toContain(
+      '#symbol-legend-debugger { position-anchor: --symbol-legend-debugger; position-area: block-end',
+    );
   });
 
   it('closes on a click outside it or Esc, and from its own close button', () => {
@@ -43,6 +55,6 @@ describe("a panel's symbol legend", () => {
 
   it('appears in the GemStone Search footer', () => {
     const footer = renderOmniHtml({ showPin: false }).split('<div id="footer">')[1];
-    expect(footer).toContain('aria-label="Controls and symbols in GemStone Search"');
+    expect(footer).toContain('aria-label="Buttons and symbols in GemStone Search"');
   });
 });
