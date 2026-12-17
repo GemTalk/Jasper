@@ -22,6 +22,7 @@ vi.mock('../gciLog', async (orig) => ({
 import { useIntegrationTest } from './useIntegrationTest';
 import { testActiveSession } from './testActiveSession';
 import { GciLibrary } from '../gciLibrary';
+import { pinObject, unpinObjects } from '../exportSetPins';
 import type { ActiveSession } from '../sessionManager';
 import {
   installTranscriptSink,
@@ -523,6 +524,67 @@ tmps := SessionTemps current.
       gci.GciTsClearStack(handle, context);
     }
     expect(gci.executeAndFetchInteger(handle, '3 + 4')).toBe(7n);
+  });
+
+  describe('what a run that writes leaves in the session', () => {
+    // Read without sending the members a message: the sink's ClientForwarder
+    // forwards any message it gets to the client, as error 2336.
+    const exportSetSize = () =>
+      Number(exec('(GsBitmap newForHiddenSet: #PureExportSet) size printString'));
+    const isExported = (oop: bigint) =>
+      exec(
+        `((GsBitmap newForHiddenSet: #PureExportSet) includes: (Object _objectForOop: ${oop})) printString`,
+      ) === 'true';
+
+    it.each([
+      ['Execute It', EXECUTE_IT_FLAGS],
+      ['a notebook cell', 0],
+    ])(
+      'leaves the export set as it found it, however many runs write (%s flags)',
+      async (_label, flags) => {
+        const before = exportSetSize();
+
+        for (let run = 0; run < 3; run++) {
+          const { err } = await executeForwarding(
+            "[Transcript show: 'from the fork'] fork. (Delay forMilliseconds: 50) wait. " +
+              "1 to: 10 do: [:k | Transcript show: 'from the process']. 42",
+            () => {},
+            { flags },
+          );
+          expect(err.number).toBe(0);
+        }
+
+        expect(exportSetSize()).toBe(before);
+      },
+    );
+
+    it('a run that writes and then fails keeps its process for the debugger', async () => {
+      const { err } = await executeForwarding(
+        "1 to: 10 do: [:k | Transcript show: 'before boom']. nil foo",
+        () => {},
+        { flags: EXECUTE_IT_FLAGS },
+      );
+      const context = BigInt(err.context);
+
+      expect(err.number).not.toBe(0);
+      expect(isExported(context)).toBe(true);
+
+      gci.GciTsClearStack(handle, context);
+      gci.GciTsReleaseObjs(handle, [context]);
+    });
+
+    it('never releases an object an Inspector has pinned', async () => {
+      const forwarder = BigInt(
+        gci.execute(handle, '(SessionTemps current at: #JasperTranscriptSink) instVarAt: 2'),
+      );
+      pinObject(session(), forwarder);
+      try {
+        await executeForwarding("Transcript show: 'pinned'. 42", () => {});
+        expect(isExported(forwarder)).toBe(true);
+      } finally {
+        unpinObjects(session(), [forwarder]);
+      }
+    });
   });
 
   // clientForwarder mode belongs to the process it was started for, not the

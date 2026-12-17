@@ -1,5 +1,6 @@
 import type { GciError } from './gciLibrary';
-import { clearInBackground } from './nbRunner';
+import { clearInBackground, releaseExports } from './nbRunner';
+import { pinCount } from './exportSetPins';
 import type { ActiveSession } from './sessionManager';
 import { OOP_ILLEGAL, toBigInt } from './gciConstants';
 import { logError, logInfo } from './gciLog';
@@ -430,6 +431,13 @@ export async function settleNbResult(
  * cleared too —
  * stopped inside a write, it holds the semaphore just the same (measured on
  * 3.6.2 and 3.7.5).
+ *
+ * Each send puts its exception, its arguments and the writing process (the run's
+ * own, or a fork's) in the export set, where they would stay until logout
+ * ([#1103](https://github.com/GemTalk/Jasper/issues/1103)). So they are released
+ * as we go: the send's once its text is read, the writers once the loop is done.
+ * Two kinds are kept: the process a final error names, which the debugger
+ * needs, and anything an Inspector or debugger has pinned.
  */
 export async function continueThroughForwarderSends(
   session: ActiveSession,
@@ -439,14 +447,30 @@ export async function continueThroughForwarderSends(
   abandoned?: AbortSignal,
 ): Promise<{ result: bigint; err: GciError }> {
   let { result, err } = first;
+  const writers = new Set<bigint>();
+  const release = (oops: readonly unknown[]) =>
+    releaseExports(
+      session,
+      oops.filter(
+        (oop) =>
+          (typeof oop !== 'bigint' && typeof oop !== 'number') ||
+          pinCount(session.id, BigInt(oop)) === 0,
+      ),
+    );
+  const releaseWritersBut = (kept: bigint) => release([...writers].filter((p) => p !== kept));
   while (isForwarderSendError(err)) {
     const suspended = toBigInt(err.context);
+    writers.add(suspended);
+    const sendObjects = [err.exceptionObj, ...exportedArgs(err)];
     if (abandoned?.aborted) {
+      release(sendObjects);
+      releaseWritersBut(suspended);
       await clearSuspendedWriter(session, suspended);
       return { result, err };
     }
     try {
       const text = decodeTranscriptForwarderSend(session, err);
+      release(sendObjects);
       if (text !== null && text.length > 0) onTranscript(text);
       ({ result, err } = await session.GciTsContinueWithAsync(suspended, OOP_ILLEGAL, null, flags));
     } catch (e) {
@@ -457,7 +481,14 @@ export async function continueThroughForwarderSends(
   if (abandoned?.aborted && err.number !== 0) {
     await clearSuspendedWriter(session, toBigInt(err.context));
   }
+  releaseWritersBut(err.number === 0 ? OOP_ILLEGAL : toBigInt(err.context));
   return { result, err };
+}
+
+/** A forwarder send's arguments that are real objects: the clientObject at `args[1]` is a SmallInteger. */
+function exportedArgs(err: GciError): bigint[] {
+  if (!Array.isArray(err.args)) return [];
+  return err.args.slice(0, err.argCount).filter((_, i) => i !== 1);
 }
 
 /**

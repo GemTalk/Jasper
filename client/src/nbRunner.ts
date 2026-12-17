@@ -1091,8 +1091,8 @@ function clearOnceRunEnds(
   });
 }
 
-/** Unexport what a stopped run left behind. Best-effort: a failure is logged, never thrown. */
-function releaseExports(session: ActiveSession, oops: readonly unknown[]): void {
+/** Unexport what a run left behind. Best-effort: a failure is logged, never thrown. */
+export function releaseExports(session: ActiveSession, oops: readonly unknown[]): void {
   const exported = oops
     .filter((oop): oop is bigint | number => typeof oop === 'bigint' || typeof oop === 'number')
     .map(BigInt)
@@ -1103,7 +1103,7 @@ function releaseExports(session: ActiveSession, oops: readonly unknown[]): void 
     if (!success) throw new Error(err.message || `GemStone error ${err.number}`);
   } catch (e) {
     logInfo(
-      `[Session ${session.id}] Could not release a stopped run's objects: ` +
+      `[Session ${session.id}] Could not release a run's objects: ` +
         (e instanceof Error ? e.message : String(e)),
     );
   }
