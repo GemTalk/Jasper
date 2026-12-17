@@ -2,7 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import type { GemStoneLogin } from '../loginTypes';
 import { ActiveSession } from '../activeSession';
 import { GCI_ERR_OP_IN_PROGRESS } from '../gciConstants';
-import { fakeActiveSession, sessionOn } from './fakeActiveSession';
+import { SESSION_BUSY_MESSAGE } from '../gciLibraryError';
+import { fakeActiveSession, sessionOn, startNonBlockingCall } from './fakeActiveSession';
 
 const login: GemStoneLogin = {
   label: '',
@@ -285,5 +286,80 @@ describe('telling listeners the session is free', () => {
     await call;
 
     expect(listener).not.toHaveBeenCalled();
+  });
+});
+
+// Even a call GemStone refuses holds the session for an instant while it is refused, and a poll
+// or read landing in that instant crashes the process. Only never sending it is safe.
+describe('a call that would overlap another one on the session', () => {
+  const answered = { result: 1n, success: true, err: { number: 0, message: '' } };
+  const startsAndCollects = {
+    GciTsNbExecute: () => ({ success: true, err: { number: 0 } }),
+    GciTsNbResult: () => ({ result: 7n, err: { number: 0 } }),
+  };
+
+  it.each([
+    [
+      'a message send',
+      'GciTsPerformAsync',
+      (s: ActiveSession) => s.GciTsPerformAsync(1n, 1n, 'wait', [], 0, 0),
+    ],
+    [
+      'a resume',
+      'GciTsContinueWithAsync',
+      (s: ActiveSession) => s.GciTsContinueWithAsync(1n, 1n, null, 0),
+    ],
+    ['a stack clear', 'GciTsClearStackAsync', (s: ActiveSession) => s.GciTsClearStackAsync(1n)],
+  ] as const)(
+    'never reaches GemStone from another thread while a non-blocking result is unread (%s)',
+    async (_what, name, send) => {
+      const native = vi.fn(() => Promise.resolve(answered));
+      const session = sessionOn({ ...startsAndCollects, [name]: native });
+      startNonBlockingCall(session);
+
+      const { err } = await send(session);
+
+      expect(err).toMatchObject({ number: GCI_ERR_OP_IN_PROGRESS, message: SESSION_BUSY_MESSAGE });
+      expect(native).not.toHaveBeenCalled();
+    },
+  );
+
+  it('goes to GemStone from another thread once the non-blocking result is read', async () => {
+    const session = sessionOn({
+      ...startsAndCollects,
+      GciTsPerformAsync: () => Promise.resolve(answered),
+    });
+    startNonBlockingCall(session);
+    session.GciTsNbResult();
+
+    const { err } = await session.GciTsPerformAsync(1n, 1n, 'wait', [], 0, 0);
+
+    expect(err.number).toBe(0);
+  });
+
+  it('leaves the unread non-blocking result to be collected after it is refused', async () => {
+    const session = sessionOn(startsAndCollects);
+    startNonBlockingCall(session);
+    await session.GciTsPerformAsync(1n, 1n, 'wait', [], 0, 0);
+
+    const { result } = session.GciTsNbResult();
+
+    expect(result).toBe(7n);
+    expect(session.isBusy()).toBe(false);
+  });
+
+  it('never starts a non-blocking call while a call on another thread is running', () => {
+    const start = vi.fn(() => ({ success: true, err: { number: 0 } }));
+    const session = sessionOn({
+      GciTsNbExecute: start,
+      GciTsPerformAsync: () => new Promise(() => undefined),
+    });
+    void session.GciTsPerformAsync(1n, 1n, 'wait', [], 0, 0);
+
+    const { success, err } = session.GciTsNbExecute('1', 1n, 1n, 1n, 0, 0);
+
+    expect(success).toBe(false);
+    expect(err).toMatchObject({ number: GCI_ERR_OP_IN_PROGRESS, message: SESSION_BUSY_MESSAGE });
+    expect(start).not.toHaveBeenCalled();
   });
 });

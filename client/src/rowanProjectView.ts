@@ -53,6 +53,8 @@ export class RowanDependencyGroupItem extends vscode.TreeItem {
  */
 export interface LoadedProjectSource {
   loadedProjectNames(): Set<string> | undefined;
+  /** Fires when {@link loadedProjectNames} has an answer a run refused before. */
+  onDidReadAgain?: vscode.Event<void>;
 }
 
 /** One project this project depends on, by git URL or by directory. */
@@ -99,7 +101,9 @@ export type RowanProjectNode =
  * container only when gemstone.workspaceIsRowanProject, so it appears solely for
  * Rowan projects, next to the file tree.
  */
-export class RowanProjectTreeProvider implements vscode.TreeDataProvider<RowanProjectNode> {
+export class RowanProjectTreeProvider
+  implements vscode.TreeDataProvider<RowanProjectNode>, vscode.Disposable
+{
   private _onDidChangeTreeData = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
 
@@ -107,7 +111,16 @@ export class RowanProjectTreeProvider implements vscode.TreeDataProvider<RowanPr
   // null = the open folder is not a Rowan project.
   private project: RowanWorkspaceProject | null | undefined = undefined;
 
-  constructor(private readonly loadedProjects?: LoadedProjectSource) {}
+  private readonly readAgain: vscode.Disposable | undefined;
+
+  constructor(private readonly loadedProjects?: LoadedProjectSource) {
+    this.readAgain = loadedProjects?.onDidReadAgain?.(() => this._onDidChangeTreeData.fire());
+  }
+
+  dispose(): void {
+    this.readAgain?.dispose();
+    this._onDidChangeTreeData.dispose();
+  }
 
   refresh(): void {
     this.project = undefined;

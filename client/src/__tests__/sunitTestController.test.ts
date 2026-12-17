@@ -83,6 +83,9 @@ import {
   TestRunProfileKind,
   TextEditorRevealType,
 } from '../__mocks__/vscode';
+import { EventEmitter } from 'vscode';
+import { BrowserQueryError } from '../browserQueries';
+import { GCI_ERR_OP_IN_PROGRESS } from '../gciConstants';
 import { buildClassDefinitionUri, buildMethodUri } from '../gemstoneFileSystemProvider';
 import { NbCancelledError, NbSessionBusyError, whenSessionFree } from '../nbRunner';
 import { SunitTestController, SunitDebugOutcome } from '../sunitTestController';
@@ -268,6 +271,206 @@ describe('SunitTestController', () => {
         .sort((a, b) => (a.sortText ?? '').localeCompare(b.sortText ?? ''));
       expect(bySortText.map((item) => item.label)).toEqual(['test2', 'test10']);
       ctrl.dispose();
+    });
+
+    it("clears a class's discovery-failed mark once its methods are listed", async () => {
+      vi.mocked(sunit.discoverTestMethods).mockImplementationOnce(() => {
+        throw new Error('lost the connection');
+      });
+      const ctrl = new SunitTestController(makeSessionManager(true));
+      const mockController = createdController();
+      await mockController.resolveHandler(undefined);
+      const classItem = mockController.createTestItem.mock.results[0].value;
+      await mockController.resolveHandler(classItem);
+      expect(classItem.error).toBeDefined();
+
+      await mockController.resolveHandler(classItem);
+
+      expect(classItem.error).toBeUndefined();
+      expect(classItem.children.size).toBe(2);
+      ctrl.dispose();
+    });
+
+    describe('a class expanded while a run holds the session', () => {
+      const freed = new EventEmitter<number>();
+      const session = fakeActiveSession({
+        id: 1,
+        gci: {},
+        handle: {},
+        login: { label: 'Test' },
+        stoneVersion: '3.7.2',
+      });
+      const sessionManager = () =>
+        ({
+          getSelectedSession: () => session,
+          getSession: (id: number) => (id === session.id ? session : undefined),
+          onDidChangeSelection: () => ({ dispose: () => {} }),
+          onDidFreeSession: freed.event,
+        }) as unknown as SessionManager;
+
+      beforeEach(() => vi.useFakeTimers());
+      afterEach(() => vi.useRealTimers());
+
+      async function expandWhileBusy() {
+        vi.mocked(sunit.discoverTestMethods).mockImplementationOnce(() => {
+          throw new BrowserQueryError('Session is busy', GCI_ERR_OP_IN_PROGRESS);
+        });
+        const ctrl = new SunitTestController(sessionManager());
+        const mockController = createdController();
+        await mockController.resolveHandler(undefined);
+        const classItem = mockController.createTestItem.mock.results[0].value;
+        await mockController.resolveHandler(classItem);
+        return { ctrl, classItem };
+      }
+
+      it('is not marked as a failed discovery', async () => {
+        const { ctrl, classItem } = await expandWhileBusy();
+
+        expect(classItem.error).toBeUndefined();
+        ctrl.dispose();
+      });
+
+      it('lists the test classes once the run ends, without calling the refusal a failed discovery', async () => {
+        vi.mocked(sunit.discoverTestClasses).mockImplementationOnce(() => {
+          throw new BrowserQueryError('Session is busy', GCI_ERR_OP_IN_PROGRESS);
+        });
+        const ctrl = new SunitTestController(sessionManager());
+        const mockController = createdController();
+        await mockController.resolveHandler(undefined);
+        expect(window.showErrorMessage).not.toHaveBeenCalled();
+
+        freed.fire(session.id);
+        await vi.runAllTimersAsync();
+
+        expect(mockController.items.size).toBe(2);
+        ctrl.dispose();
+      });
+
+      it("running a class by name says only that the session is busy, not that it isn't a test class", async () => {
+        vi.mocked(sunit.discoverTestClasses).mockImplementationOnce(() => {
+          throw new BrowserQueryError('Session is busy', GCI_ERR_OP_IN_PROGRESS);
+        });
+        const ctrl = new SunitTestController(sessionManager());
+
+        await ctrl.runClassByName('UserGlobals', 'MyTestCase');
+
+        expect(window.showWarningMessage).not.toHaveBeenCalled();
+        expect(window.showErrorMessage).not.toHaveBeenCalled();
+        expect(createdController().createTestRun).not.toHaveBeenCalled();
+        ctrl.dispose();
+      });
+
+      it('running a listed class by name starts no run when its tests could not be listed', async () => {
+        const ctrl = new SunitTestController(sessionManager());
+        const mockController = createdController();
+        await mockController.resolveHandler(undefined);
+        vi.mocked(sunit.discoverTestMethods).mockImplementationOnce(() => {
+          throw new BrowserQueryError('Session is busy', GCI_ERR_OP_IN_PROGRESS);
+        });
+
+        await ctrl.runClassByName('UserGlobals', 'MyTestCase');
+
+        expect(window.showWarningMessage).not.toHaveBeenCalled();
+        expect(mockController.createTestRun).not.toHaveBeenCalled();
+        ctrl.dispose();
+      });
+
+      it("revealing one of its tests doesn't say the Testing view has no such test", async () => {
+        const { ctrl } = await expandWhileBusy();
+        vi.mocked(sunit.discoverTestMethods).mockImplementationOnce(() => {
+          throw new BrowserQueryError('Session is busy', GCI_ERR_OP_IN_PROGRESS);
+        });
+
+        expect(await ctrl.revealInTestExplorer('UserGlobals', 'MyTestCase', 'testAdd')).toBe(true);
+        ctrl.dispose();
+      });
+
+      it("revealing a class before any class could be listed asks again, and doesn't say it has no test", async () => {
+        const busy = () => {
+          throw new BrowserQueryError('Session is busy', GCI_ERR_OP_IN_PROGRESS);
+        };
+        vi.mocked(sunit.discoverTestClasses).mockImplementationOnce(busy);
+        const ctrl = new SunitTestController(sessionManager());
+        await createdController().resolveHandler(undefined);
+        vi.mocked(sunit.discoverTestClasses).mockImplementationOnce(busy);
+
+        expect(await ctrl.revealInTestExplorer('UserGlobals', 'MyTestCase')).toBe(true);
+        // Asking again is what shows the busy notice for this click.
+        expect(sunit.discoverTestClasses).toHaveBeenCalledTimes(2);
+        ctrl.dispose();
+      });
+
+      it('revealing a class after the run ends, before the classes are listed again, reveals it', async () => {
+        vi.mocked(sunit.discoverTestClasses).mockImplementationOnce(() => {
+          throw new BrowserQueryError('Session is busy', GCI_ERR_OP_IN_PROGRESS);
+        });
+        const ctrl = new SunitTestController(sessionManager());
+        await createdController().resolveHandler(undefined);
+
+        expect(await ctrl.revealInTestExplorer('UserGlobals', 'MyTestCase')).toBe(true);
+        expect(commands.executeCommand).toHaveBeenCalledWith(
+          'vscode.revealTestInExplorer',
+          expect.objectContaining({ id: 'sunit/1/UserGlobals/MyTestCase' }),
+        );
+        ctrl.dispose();
+      });
+
+      it('revealing one of its tests after the run ends, before its tests are listed again, reveals it', async () => {
+        const { ctrl } = await expandWhileBusy();
+
+        expect(await ctrl.revealInTestExplorer('UserGlobals', 'MyTestCase', 'testAdd')).toBe(true);
+        expect(commands.executeCommand).toHaveBeenCalledWith(
+          'vscode.revealTestInExplorer',
+          expect.objectContaining({ id: 'sunit/1/UserGlobals/MyTestCase/testAdd' }),
+        );
+        ctrl.dispose();
+      });
+
+      it("redraws the Explorer's test markers once the classes are listed after the run", async () => {
+        vi.mocked(sunit.discoverTestClasses).mockImplementationOnce(() => {
+          throw new BrowserQueryError('Session is busy', GCI_ERR_OP_IN_PROGRESS);
+        });
+        const ctrl = new SunitTestController(sessionManager());
+        await createdController().resolveHandler(undefined);
+        let redraws = 0;
+        ctrl.onDidChangeResults(() => redraws++);
+
+        freed.fire(session.id);
+        await vi.runAllTimersAsync();
+
+        expect(ctrl.isTestClass('UserGlobals', 'MyTestCase')).toBe(true);
+        expect(redraws).toBe(1);
+        ctrl.dispose();
+      });
+
+      it('a refused re-listing leaves the listed classes and their tests as they were', async () => {
+        const ctrl = new SunitTestController(sessionManager());
+        const mockController = createdController();
+        await mockController.resolveHandler(undefined);
+        const classItem = mockController.createTestItem.mock.results[0].value;
+        await mockController.resolveHandler(classItem);
+        vi.mocked(sunit.discoverTestClasses).mockImplementationOnce(() => {
+          throw new BrowserQueryError('Session is busy', GCI_ERR_OP_IN_PROGRESS);
+        });
+        await ctrl.runClassesByName('UserGlobals', ['MyTestCase']);
+
+        freed.fire(session.id);
+        await vi.runAllTimersAsync();
+
+        expect(sunit.discoverTestClasses).toHaveBeenCalledTimes(2);
+        expect(mockController.items.get(classItem.id)?.children.size).toBe(2);
+        ctrl.dispose();
+      });
+
+      it('lists its methods once the run ends', async () => {
+        const { ctrl, classItem } = await expandWhileBusy();
+
+        freed.fire(session.id);
+        await vi.runAllTimersAsync();
+
+        expect(classItem.children.size).toBe(2);
+        ctrl.dispose();
+      });
     });
 
     it('shows error message when discovery fails', async () => {

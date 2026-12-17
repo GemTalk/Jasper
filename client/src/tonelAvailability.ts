@@ -25,7 +25,8 @@
 // with nothing to update.
 import * as vscode from 'vscode';
 import * as queries from './browserQueries';
-import type { ActiveSession } from './sessionManager';
+import { RetryWhenFree } from './retryWhenFree';
+import type { ActiveSession, SessionManager } from './sessionManager';
 
 /** Context key the Tonel menu entries are gated on. */
 export const TONEL_AVAILABLE_CONTEXT = 'gemstone.tonelAvailable';
@@ -63,13 +64,20 @@ function unavailableMessage(missing: readonly string[]): string {
  * stone has are a property of the stone.
  *
  * Keyed on the session object so it cannot outlive it, and cleared by
- * {@link refreshTonelAvailability}, which already runs on connect and on a session
- * change — the two moments the answer could legitimately differ.
+ * {@link refreshTonelAvailability} on connect and on a session change — the two
+ * moments the answer could legitimately differ.
  */
 const probed = new WeakMap<ActiveSession, { available: boolean; missing: string[] }>();
 
+export interface TonelSupport {
+  available: boolean;
+  missing: string[];
+  /** A run held the session, so the stone was never asked. */
+  refusedAsBusy?: boolean;
+}
+
 /** Ask the session, tolerating a probe that fails. */
-function probe(session: ActiveSession | undefined): { available: boolean; missing: string[] } {
+function probe(session: ActiveSession | undefined): TonelSupport {
   if (!session) return { available: false, missing: [] };
   const cached = probed.get(session);
   if (cached) return cached;
@@ -78,42 +86,70 @@ function probe(session: ActiveSession | undefined): { available: boolean; missin
     const answer = { available: result.available, missing: result.missing };
     probed.set(session, answer);
     return answer;
-  } catch {
+  } catch (e) {
     // This runs on every session connect; a busy or half-established session must
     // not take the connect path down with it. Unavailable is the safe answer, and
     // there is nothing to name — the probe itself did not answer.
     //
     // NOT cached: a probe that failed because the session was busy must be asked
     // again, or one bad moment hides the feature for the rest of the session.
-    return { available: false, missing: [] };
+    return { available: false, missing: [], refusedAsBusy: queries.isBusyRefusal(e) };
   }
 }
 
 /**
  * Publish whether this session can do Tonel, for the menu `when` clauses.
  *
- * Call on connect and whenever the active session changes. Always sets the key,
- * both ways: until it is set the key is undefined, which a `when` clause reads as
- * false — correct by luck rather than by design.
+ * {@link watchTonelAvailability} calls it on connect, whenever the active session
+ * changes, and once a run that refused it ends. Always sets the key, both ways:
+ * until it is set the key is undefined, which a `when` clause reads as false —
+ * correct by luck rather than by design.
  */
-export function refreshTonelAvailability(session: ActiveSession | undefined): boolean {
-  // The one invalidation point: this is called on connect and whenever the active
-  // session changes, which is exactly when a cached answer could be wrong.
+export function refreshTonelAvailability(session: ActiveSession | undefined): TonelSupport {
+  // The one invalidation point: a connect or a selection change is exactly when
+  // a cached answer could be wrong.
   if (session) probed.delete(session);
-  const isAvailable = probe(session).available;
-  void vscode.commands.executeCommand('setContext', TONEL_AVAILABLE_CONTEXT, isAvailable);
-  return isAvailable;
+  const answer = probe(session);
+  void vscode.commands.executeCommand('setContext', TONEL_AVAILABLE_CONTEXT, answer.available);
+  return answer;
 }
 
 /**
- * Whether this session can do Tonel, without saying anything to the user.
+ * Keep the context key true to the selected session: published now, on every
+ * selection change, and again once a run that refused the probe ends.
+ *
+ * Probes quietly: the user asked for nothing, so a busy session raises no notice.
+ */
+export function watchTonelAvailability(
+  sessions: Pick<
+    SessionManager,
+    'getSelectedSession' | 'getSession' | 'onDidChangeSelection' | 'onDidFreeSession'
+  >,
+): vscode.Disposable {
+  const refusals = new RetryWhenFree(sessions, {
+    retry: (id) => {
+      if (sessions.getSelectedSession()?.id === id) refresh();
+    },
+  });
+  const refresh = (): void => {
+    const session = sessions.getSelectedSession() ?? undefined;
+    const answer = queries.quietly(() => refreshTonelAvailability(session));
+    if (session && answer.refusedAsBusy) refusals.refused(session.id);
+  };
+  refresh();
+  return vscode.Disposable.from(sessions.onDidChangeSelection(refresh), refusals);
+}
+
+/**
+ * Whether this session can do Tonel, or was too busy with a run to say, without
+ * saying anything to the user.
  *
  * For callers that report failures their own way -- file in records one log line
  * per file and lets `fileIn.ts` raise a single toast at the end, so a guard that
  * warned per file would stack one toast per selected file.
  */
-export function isTonelAvailable(session: ActiveSession | undefined): boolean {
-  return probe(session).available;
+export function tonelSupport(session: ActiveSession | undefined): TonelSupport {
+  return probe(session);
 }
 
 /**
@@ -121,11 +157,13 @@ export function isTonelAvailable(session: ActiveSession | undefined): boolean {
  *
  * Explains rather than merely refusing: a hidden command reached through the
  * palette gives the user no other clue why nothing happened. Only for a command
- * the user invoked ONCE -- inside a loop use {@link isTonelAvailable}.
+ * the user invoked ONCE -- inside a loop use {@link tonelSupport}.
  */
 export function requireTonelAvailable(session: ActiveSession | undefined): boolean {
-  const { available, missing } = probe(session);
+  const { available, missing, refusedAsBusy } = probe(session);
   if (available) return true;
+  // The busy notice has said what holds the session; this stone may well do Tonel.
+  if (refusedAsBusy) return false;
   void vscode.window.showWarningMessage(unavailableMessage(missing));
   return false;
 }
