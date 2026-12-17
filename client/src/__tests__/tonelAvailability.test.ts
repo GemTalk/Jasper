@@ -8,21 +8,34 @@
 // mechanisms, because one is not enough — a context key drives the menus, and a
 // runtime guard backs it up, since the command palette ignores `when` clauses
 // entirely and would otherwise let a user invoke a command the menus hide.
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
-vi.mock('../browserQueries', () => ({
-  tonelCapability: vi.fn(() => ({ available: true, missing: [] })),
-}));
+vi.mock('../browserQueries', async (importOriginal) => {
+  const { BrowserQueryError, isBusyRefusal } =
+    await importOriginal<typeof import('../browserQueries')>();
+  return {
+    BrowserQueryError,
+    isBusyRefusal,
+    quietly: vi.fn(<T>(query: () => T): T => query()),
+    tonelCapability: vi.fn(() => ({ available: true, missing: [] })),
+  };
+});
 
 import * as vscode from 'vscode';
 import * as queries from '../browserQueries';
+import { GCI_ERR_OP_IN_PROGRESS } from '../gciConstants';
 import type { ActiveSession } from '../sessionManager';
 import {
   TONEL_AVAILABLE_CONTEXT,
   refreshTonelAvailability,
   requireTonelAvailable,
+  watchTonelAvailability,
 } from '../tonelAvailability';
+
+function refusedBecauseBusy(): never {
+  throw new queries.BrowserQueryError('Session is busy', GCI_ERR_OP_IN_PROGRESS);
+}
 
 // A FRESH session object per test. The capability answer is cached per session
 // (see tonelAvailability.ts), so sharing one object across tests would let an
@@ -40,7 +53,7 @@ beforeEach(() => {
 
 describe('refreshTonelAvailability', () => {
   it('turns the commands on when the stone has the machinery', () => {
-    expect(refreshTonelAvailability(SESSION)).toBe(true);
+    expect(refreshTonelAvailability(SESSION).available).toBe(true);
     expect(contextCalls()).toContainEqual(['setContext', TONEL_AVAILABLE_CONTEXT, true]);
   });
 
@@ -49,12 +62,12 @@ describe('refreshTonelAvailability', () => {
       available: false,
       missing: ['RwTonelParser class>>on:filePath:forReader:'],
     });
-    expect(refreshTonelAvailability(SESSION)).toBe(false);
+    expect(refreshTonelAvailability(SESSION).available).toBe(false);
     expect(contextCalls()).toContainEqual(['setContext', TONEL_AVAILABLE_CONTEXT, false]);
   });
 
   it('turns them off when there is no session, without asking the stone', () => {
-    expect(refreshTonelAvailability(undefined)).toBe(false);
+    expect(refreshTonelAvailability(undefined).available).toBe(false);
     expect(queries.tonelCapability).not.toHaveBeenCalled();
     expect(contextCalls()).toContainEqual(['setContext', TONEL_AVAILABLE_CONTEXT, false]);
   });
@@ -65,7 +78,7 @@ describe('refreshTonelAvailability', () => {
     vi.mocked(queries.tonelCapability).mockImplementation(() => {
       throw new Error('session is busy');
     });
-    expect(refreshTonelAvailability(SESSION)).toBe(false);
+    expect(refreshTonelAvailability(SESSION).available).toBe(false);
     expect(contextCalls()).toContainEqual(['setContext', TONEL_AVAILABLE_CONTEXT, false]);
   });
 
@@ -141,6 +154,54 @@ describe('requireTonelAvailable', () => {
   it('refuses without a session', () => {
     expect(requireTonelAvailable(undefined)).toBe(false);
     expect(vscode.window.showWarningMessage).toHaveBeenCalled();
+  });
+
+  it("refuses during a run without claiming the stone can't do Tonel", () => {
+    // The refused probe already raised the busy notice, which says what holds the session.
+    vi.mocked(queries.tonelCapability).mockImplementation(refusedBecauseBusy);
+
+    expect(requireTonelAvailable(SESSION)).toBe(false);
+    expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('watchTonelAvailability', () => {
+  const freed = new vscode.EventEmitter<number>();
+  let watcher: vscode.Disposable;
+
+  function watch(): void {
+    const session = { id: 1, isBusy: () => false, isLoggedOut: () => false } as ActiveSession;
+    watcher = watchTonelAvailability({
+      getSelectedSession: () => session,
+      getSession: (id: number) => (id === session.id ? session : undefined),
+      onDidChangeSelection: () => ({ dispose: () => {} }),
+      onDidFreeSession: freed.event,
+    });
+  }
+
+  const lastContext = () => contextCalls().at(-1)?.[2];
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => {
+    watcher?.dispose();
+    vi.useRealTimers();
+  });
+
+  it('shows the Tonel commands once a session that was busy when selected frees up', async () => {
+    vi.mocked(queries.tonelCapability).mockImplementationOnce(refusedBecauseBusy);
+    watch();
+    expect(lastContext()).toBe(false);
+
+    freed.fire(1);
+    await vi.runAllTimersAsync();
+
+    expect(lastContext()).toBe(true);
+  });
+
+  it('asks on selection without raising the busy notice, since the user asked for nothing', () => {
+    watch();
+
+    expect(queries.quietly).toHaveBeenCalled();
   });
 });
 

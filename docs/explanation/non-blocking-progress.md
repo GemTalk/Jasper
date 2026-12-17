@@ -87,3 +87,4 @@ From the hand-off's "Open issues from this work" list.
 | #841  | GemStone Search loads its classes, globals and dictionaries again once a run that refused them ends, in the bottom panel and the editor tab                                                     | #1018 |
 | #770  | Logging out with unsaved method or class tabs asks about them first, offering Save, Commit & Log Out, and a logout that cannot ask says why and leaves the tabs open                            | #1029 |
 | #932  | Go to Symbol in Workspace, step-point numbers and hovers, and GemStone Search's typed searches no longer pop the busy notice during a run; Search says the session is busy in its results list  | #1078 |
+| #842  | The Testing view, the Tonel menu and File In, and the Rowan project section's loaded labels no longer keep a refusal made during a run; each asks again once the run ends                       | #1098 |
