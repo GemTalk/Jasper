@@ -393,11 +393,11 @@ describe('runFailingTests', () => {
   });
 
   // Per-message cap: 1024 chars in the batched runner so a worst case of
-  // ~250 failing tests still fits under the 256KB MAX_RESULT. The cap now
+  // ~250 failing tests still makes a result of about 256 KB. The cap now
   // applies to the captured `<exceptionClass>: <messageText>` string from
   // the per-failure re-run (round-2 messageText capture) rather than the
   // old SUnit-debug-recipe printString. Lock the constant in.
-  it('caps each captured message at 1024 chars to stay under MAX_RESULT', () => {
+  it('caps each captured message at 1024 chars to keep a batched run small', () => {
     const exec = vi.fn<QueryExecutor>(() => '');
     runFailingTests(exec);
     const code = exec.mock.calls[0][0];
@@ -410,7 +410,7 @@ describe('runFailingTests', () => {
   // *before* the outer `encodeAsUTF8`, so 1024 is a character-count cap,
   // not a byte-count cap. Without that ordering, multi-byte codepoints in
   // a captured messageText would let the per-message footprint exceed the
-  // 1024-char budget that keeps total output under MAX_RESULT.
+  // 1024-char budget that keeps a batched run's result small.
   it('clips each captured message via copyFrom:to: before the boundary encode', () => {
     const exec = vi.fn<QueryExecutor>(() => '');
     runFailingTests(exec);
@@ -692,10 +692,8 @@ describe('describeTestFailure', () => {
     expect(result.stackReport).toBeUndefined();
   });
 
-  // Stack cap: 16384 chars in the Smalltalk side keeps the largest
-  // realistic trace under MAX_RESULT (256KB) while leaving plenty of
-  // room for the scalar fields. Lock it in so a future bump doesn't
-  // accidentally produce truncated output that's hard to diagnose.
+  // Stack cap: 16384 chars in the Smalltalk side keeps the largest realistic
+  // trace small, since reading it back blocks the extension host.
   it('caps stackReport at 16384 chars', () => {
     const exec = vi.fn<QueryExecutor>(() => 'status: passed\n');
     describeTestFailure(exec, 'X', 'y');

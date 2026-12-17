@@ -545,7 +545,7 @@ describe('a dictionary click whose session the user leaves before it answers', (
     vi.spyOn(ctl, 'session').mockReturnValue(undefined);
     ctl.reset();
 
-    beta.refuse(new Error('The GemStone session ended while this call was still running.'));
+    beta.refuse(new Error('The GemStone session is logged out.'));
     await click;
 
     expect(logWarning).not.toHaveBeenCalled();
