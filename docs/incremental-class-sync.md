@@ -53,7 +53,7 @@ classes that actually changed.
 - Slicing happens on **code-point** boundaries, and each chunk is then
   `encodeAsUTF8`'d server-side so the GCI wrapper's UTF-8 decode is always
   correct. This last part is essential: a file-out containing any non-ASCII
-  character is a wide (`Unicode16`) GemStone string whose raw bytes are *not*
+  character is a wide (`Unicode16`) GemStone string whose raw bytes are _not_
   UTF-8, so returning it directly corrupts the decode and desyncs the parser
   (it silently dropped such classes before this was fixed). Content records are
   **length-framed** (header line + N code points), never delimiter-scanned, so
@@ -61,8 +61,8 @@ classes that actually changed.
   `Object` ≈ 220 KB) simply spans chunks. This also fixes a latent truncation
   bug: the old single-fetch path silently cut off any class whose file-out
   exceeded the 256 KB result cap.
-- `browserQueries.executeFetchStringWithLimit` raises the result-buffer size
-  per call (the default 256 KB cap is ours, not GCI's).
+- `browserQueries.executeFetchStringWithLimit` fetches each chunk in one call,
+  into a buffer of the size the caller chooses.
 - **Self-audit + timing.** Each payload carries a count header (`S`/`N` lines)
   so the client can verify it received every class it asked for and that the
   framing parsed cleanly — any shortfall is surfaced as a warning with the

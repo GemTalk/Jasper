@@ -697,6 +697,53 @@ describe('browser queries (integration)', () => {
       expect(leftBehindIn(transient)).toBe(0);
     }, 30_000);
 
+    it('answers a refactoring or Testing view result of any size whole', async () => {
+      const transient = loggedInSession();
+
+      const answer = await queries.executeFetchStringNb(
+        transient,
+        'Large result',
+        `(String new: 300000) atAllPut: $a; yourself`,
+        undefined,
+        true,
+      );
+
+      expect(answer).toHaveLength(300_000);
+    });
+
+    it('answers a refactoring or Testing view result outside ASCII intact', async () => {
+      const transient = loggedInSession();
+
+      const answer = await queries.executeFetchStringNb(
+        transient,
+        'Non-ASCII result',
+        `'caf' , (String with: (Character codePoint: 233))`,
+        undefined,
+        true,
+      );
+
+      expect(answer).toBe('caf\u00e9');
+    });
+
+    it('leaves no result of a refactoring or Testing view query behind', async () => {
+      const transient = loggedInSession();
+
+      await queries.executeFetchStringNb(
+        transient,
+        'Small result',
+        `'a released result'`,
+        undefined,
+        true,
+      );
+
+      expect(
+        countPureExportSetMembersSatisfying(
+          (code) => queries.executeFetchString(transient, code),
+          `[:each | each = 'a released result']`,
+        ),
+      ).toBe(0);
+    });
+
     it('leaves nothing of a cancelled refactoring or Testing view query behind', async () => {
       const transient = loggedInSession();
       const query = queries.executeFetchStringNb(
