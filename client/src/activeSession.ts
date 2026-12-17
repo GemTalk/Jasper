@@ -71,6 +71,14 @@ export class ActiveSession {
    */
   private handle: () => unknown;
 
+  /**
+   * The logged-in connection this wraps, for keying state that belongs to it:
+   * every `ActiveSession` built on one login's handle answers the same object,
+   * and no other login's does. Never handed to the library; a logout does not
+   * change it.
+   */
+  readonly connection: object;
+
   // Counts down, so a transient login's id never matches a registered session's
   // (those count up from 1) and per-session state keyed by id stays apart.
   private static nextTransientId = -1;
@@ -94,6 +102,8 @@ export class ActiveSession {
     public stoneVersion: string,
   ) {
     this.handle = () => handle;
+    // A real handle is always an object; only a unit test's fake passes none.
+    this.connection = typeof handle === 'object' && handle !== null ? handle : {};
   }
 
   /**

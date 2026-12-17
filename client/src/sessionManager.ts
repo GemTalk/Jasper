@@ -604,7 +604,7 @@ export class SessionManager {
       // the check's login blocks the extension host, for 45 s against an unreachable stone.
       this.endLeftoverGem(s, serverSession, GEM_MAY_BE_LEFT);
     }
-    forgetSession(id);
+    forgetSession(s);
     forgetForceStop(id);
     this.sessions.delete(id);
     // Drop it from the selection order too, so it cannot be promoted later. This
@@ -926,7 +926,7 @@ export class SessionManager {
       // A run that caught the signal too: there is no one left to tell if this
       // fails, so it is only logged.
       if (busy) this.tryEndServerSession(s, serverSession);
-      forgetSession(s.id);
+      forgetSession(s);
       forgetForceStop(s.id);
     }
     this.sessions.clear();

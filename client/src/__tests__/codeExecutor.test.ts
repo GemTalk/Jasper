@@ -346,7 +346,7 @@ describe('CodeExecutor', () => {
     session = makeSession(gci);
     // Every test's session has the same id, and a call one test stopped is still
     // tracked for it by the runner, as for a real session until logout.
-    forgetSession(session.id);
+    forgetSession(session);
     sessionManager = makeSessionManager(session);
     executor = executorWith(sessionManager, NO_CONDITIONS);
   });
@@ -370,7 +370,7 @@ describe('CodeExecutor', () => {
         login: { label: 'Other', gs_user: 'DataCurator' },
         stoneVersion: '3.7.2',
       });
-      forgetSession(other.id);
+      forgetSession(other);
 
       await executor.inspectExpressionIn(other, 'UserGlobals at: #X', 'X (UserGlobals)');
 

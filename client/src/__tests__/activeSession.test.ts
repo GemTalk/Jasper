@@ -87,6 +87,46 @@ describe('a transient login', () => {
   });
 });
 
+describe('the connection a session names', () => {
+  it('is the same for every session built on one login, whatever their ids', () => {
+    const handle = {};
+
+    expect(fakeActiveSession({ id: 1, handle }).connection).toBe(
+      fakeActiveSession({ id: 2, handle }).connection,
+    );
+  });
+
+  it('differs between two logins, even with the same id', () => {
+    expect(fakeActiveSession({ id: 1, handle: {} }).connection).not.toBe(
+      fakeActiveSession({ id: 1, handle: {} }).connection,
+    );
+  });
+
+  it("is a transient login's own", () => {
+    const handle = {};
+    const session = sessionOn(
+      libraryWhoseLoginAnswers({ session: handle, err: { number: 0, message: '' } }),
+    );
+
+    const transient = session.transientLogin(login).session!;
+
+    expect(transient.connection).toBe(handle);
+    expect(transient.connection).not.toBe(session.connection);
+  });
+
+  it('stays the same once the session logs out', () => {
+    const handle = {};
+    const session = fakeActiveSession({
+      handle,
+      gci: { logout: () => ({ sessionFreed: true }) },
+    });
+
+    session.logout();
+
+    expect(session.connection).toBe(handle);
+  });
+});
+
 const noError = { number: 0, message: '' };
 
 /** A fake GCI library that records every call and answers whether a logout freed the session. */

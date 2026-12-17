@@ -57,6 +57,7 @@ import {
 } from '../autoCommit/autoCommitState';
 import { setAutoCommitFailureHandler } from '../autoCommit/autoCommitRunner';
 import { fakeActiveSession, startNonBlockingCall } from './fakeActiveSession';
+import type { ActiveSession } from '../activeSession';
 
 // Cells run on the non-blocking execute path in clientForwarder mode. The mock
 // gci covers that path: NbExecute starts the doit, NbPoll reports ready,
@@ -79,14 +80,23 @@ function makeGci(overrides: Record<string, unknown> = {}) {
   };
 }
 
+const madeSessions: ActiveSession[] = [];
+
 function makeSession(gci = makeGci()) {
-  return fakeActiveSession({
+  const session = fakeActiveSession({
     id: 1,
     gci,
     handle: {},
     login: { label: 'Test' },
     stoneVersion: '3.7.2',
   });
+  madeSessions.push(session);
+  return session;
+}
+
+/** Stop the runner polling for whatever a test left running on its sessions. */
+function forgetMadeSessions(): void {
+  for (const session of madeSessions.splice(0)) forgetSession(session);
 }
 
 function makeSessionManager(session: ReturnType<typeof makeSession> | undefined) {
@@ -572,7 +582,7 @@ describe('SmalltalkNotebookController', () => {
       onTestFinished(() => {
         setStillRunningHandler(undefined);
         setRunInProgressHandler(undefined);
-        forgetSession(1);
+        forgetMadeSessions();
       });
     });
 
@@ -667,7 +677,7 @@ describe('SmalltalkNotebookController', () => {
       onTestFinished(() => {
         vi.clearAllTimers();
         vi.useRealTimers();
-        forgetSession(1);
+        forgetMadeSessions();
       });
       const breaks = vi.fn(() => ({ success: true, err: { number: 0 } }));
       const gci = makeGci({
