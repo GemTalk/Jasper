@@ -13,8 +13,8 @@ export type RenameMethodScope =
 
 // Target page size (bytes of change JSON) for a paginated preview. The engine
 // accumulates changes until roughly this many bytes (plus the one change that
-// crosses the threshold), so a page stays safely under the non-blocking GCI
-// fetch cap (256 KB) even when a method's source is large.
+// crosses the threshold), so a page stays small even when a method's source is
+// large: reading a page back blocks the extension host for as long as it takes.
 export const PREVIEW_PAGE_BYTES = 150 * 1024;
 
 function scopeClauseOf(scope: RenameMethodScope): string {

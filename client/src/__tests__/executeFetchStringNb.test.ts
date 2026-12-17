@@ -16,12 +16,12 @@ import {
 import type { ActiveSession } from '../sessionManager';
 import { logError, logInfo } from '../gciLog';
 import { NbSessionBusyError } from '../nbRunner';
-import { SOFT_BREAK_ERROR } from '../gciConstants';
+import { GCI_ERR_OP_IN_PROGRESS, SOFT_BREAK_ERROR } from '../gciConstants';
 import { fakeActiveSession, startNonBlockingCall } from './fakeActiveSession';
 
 // A fake session whose gci implements just the non-blocking execute path:
 // start (NbExecute) → poll ready (NbPoll) → result oop (NbResult) → string
-// contents (FetchChars). Overrides let each test break one link in the chain.
+// contents (fetchStringAndRelease). Overrides let each test break one link in the chain.
 function fakeSession(overrides: Record<string, unknown> = {}): ActiveSession {
   return fakeActiveSession({
     id: -1,
@@ -33,7 +33,7 @@ function fakeSession(overrides: Record<string, unknown> = {}): ActiveSession {
       isAvailable: vi.fn(() => true),
       GciTsNbPoll: vi.fn(() => ({ result: 1, err: { number: 0 } })),
       GciTsNbResult: vi.fn(() => ({ result: 42n, err: { number: 0 } })),
-      GciTsFetchChars: vi.fn(() => ({ bytesReturned: 5n, data: 'OK\tX', err: { number: 0 } })),
+      fetchStringAndRelease: vi.fn(() => 'OK\tX'),
       ...overrides,
     },
   });
@@ -58,6 +58,15 @@ describe('executeFetchStringNb', () => {
     expect(nbExecute.mock.calls[0][1]).toBe('3 + 4 printString');
   });
 
+  it('releases the result in the gem once it has read it', async () => {
+    const fetchStringAndRelease = vi.fn(() => 'OK');
+    const session = fakeSession({ fetchStringAndRelease });
+
+    await executeFetchStringNb(session, 'test', 'code');
+
+    expect(fetchStringAndRelease).toHaveBeenCalledWith(expect.anything(), 42n);
+  });
+
   it('refuses to start while the session is busy with another call', async () => {
     const nbExecute = vi.fn(() => ({ success: true, err: { number: 0 } }));
     const session = fakeSession({ GciTsNbExecute: nbExecute });
@@ -69,6 +78,19 @@ describe('executeFetchStringNb', () => {
       NbSessionBusyError,
     );
     expect(nbExecute).not.toHaveBeenCalled();
+  });
+
+  it('reports GemStone refusing the start as busy as a busy session', async () => {
+    const session = fakeSession({
+      GciTsNbExecute: vi.fn(() => ({
+        success: false,
+        err: { number: GCI_ERR_OP_IN_PROGRESS, message: 'busy' },
+      })),
+    });
+
+    await expect(executeFetchStringNb(session, 'test', 'code')).rejects.toBeInstanceOf(
+      NbSessionBusyError,
+    );
   });
 
   it('rejects when the execution cannot start', async () => {
@@ -138,11 +160,7 @@ describe('loadRowanProjectNb', () => {
     }));
     const session = fakeSession({
       GciTsNbExecute: nbExecute,
-      GciTsFetchChars: vi.fn(() => ({
-        bytesReturned: 11n,
-        data: 'OK\tSeaside3',
-        err: { number: 0 },
-      })),
+      fetchStringAndRelease: vi.fn(() => 'OK\tSeaside3'),
     });
 
     const result = await loadRowanProjectNb(session, '/r/spec.ston', '/r', 'Loading…');
@@ -157,7 +175,7 @@ describe('loadRowanProjectNb', () => {
 
   it('parses a load failure into an unsuccessful result', async () => {
     const session = fakeSession({
-      GciTsFetchChars: vi.fn(() => ({ bytesReturned: 9n, data: 'ERR\tnope', err: { number: 0 } })),
+      fetchStringAndRelease: vi.fn(() => 'ERR\tnope'),
     });
 
     const result = await loadRowanProjectNb(session, '/r/spec.ston', '/r', 'Loading…');
