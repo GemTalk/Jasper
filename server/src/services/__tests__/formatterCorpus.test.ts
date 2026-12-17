@@ -182,6 +182,10 @@ describe('Format Document loses nothing', () => {
     .filter((f) => f.endsWith('.gs'))
     .map((f) => path.join(gsSrc, f));
 
+  /** The file's path under `gs-src` with `/` on every OS, since the shared pairs file records it. */
+  const relativeName = (file: string): string =>
+    path.relative(gsSrc, file).split(path.sep).join('/');
+
   it("finds Jasper's own GemStone source to check", () => {
     expect(topazFiles.length).toBeGreaterThan(0);
   });
@@ -202,7 +206,7 @@ describe('Format Document loses nothing', () => {
     for (const file of topazFiles) {
       methodsInTopazFile(file).forEach((body, i) => {
         pairs.push({
-          name: `method ${i + 1} of ${path.relative(gsSrc, file)}`,
+          name: `method ${i + 1} of ${relativeName(file)}`,
           original: body,
           formatted: formattedBody(body, DEFAULT_SETTINGS),
         });
@@ -217,7 +221,7 @@ describe('Format Document loses nothing', () => {
   });
 
   for (const file of topazFiles) {
-    const name = path.relative(gsSrc, file);
+    const name = relativeName(file);
     it(`formats every method in ${name} without losing anything, the same way twice`, () => {
       for (const body of methodsInTopazFile(file)) {
         const source = topazMethod(body);
