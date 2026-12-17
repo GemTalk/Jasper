@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
 import { symbolArea } from '../symbolGuide';
 import { renderSymbolLegendHtml } from '../symbolLegendHtml';
@@ -24,13 +25,24 @@ describe("a panel's symbol legend", () => {
     expect(html).toContain('aria-label="Symbols in GemStone Search"');
   });
 
-  it('opens upward when the legend sits at the bottom of a panel', () => {
-    expect(renderSymbolLegendHtml('search', 'up')).toContain('bottom: calc(100% + 4px)');
-    expect(renderSymbolLegendHtml('search')).toContain('top: calc(100% + 4px)');
+  it('opens beside its ?, at the bottom of a panel or at the top', () => {
+    expect(renderSymbolLegendHtml('search', 'up')).toContain('bottom: 32px;');
+    expect(renderSymbolLegendHtml('search')).toContain('top: 36px;');
+  });
+
+  it('closes on a click outside it or Esc, and from its own close button', () => {
+    document.body.innerHTML = renderSymbolLegendHtml('debugger');
+    const toggle = document.querySelector('.symbol-legend-toggle') as HTMLButtonElement;
+    const body = document.getElementById(toggle.getAttribute('popovertarget')!) as HTMLElement;
+    // A popover in automatic mode is what gives the click outside and Esc, with no script.
+    expect(body.getAttribute('popover')).toBe('');
+    const close = body.querySelector('.symbol-legend-close') as HTMLButtonElement;
+    expect(close.getAttribute('popovertarget')).toBe(body.id);
+    expect(close.getAttribute('popovertargetaction')).toBe('hide');
   });
 
   it('appears in the GemStone Search footer', () => {
     const footer = renderOmniHtml({ showPin: false }).split('<div id="footer">')[1];
-    expect(footer).toContain('aria-label="Symbols in GemStone Search"');
+    expect(footer).toContain('aria-label="Controls and symbols in GemStone Search"');
   });
 });

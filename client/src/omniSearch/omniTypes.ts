@@ -37,22 +37,41 @@ export interface OmniCategory {
   cheap?: boolean;
   /** Small enough to list every match at once: the results cap and "Load more" don't apply. */
   uncapped?: boolean;
+  /** What the match algorithm does here, per position, shown under the search box. A single
+   *  string means the algorithm has no effect in this scope, and says what it does instead. */
+  matchRule: Record<MatchMode, string> | string;
 }
+
+/** The scopes that match a name: each position means what it says. */
+const NAME_MATCH_RULE: Record<MatchMode, string> = {
+  fuzzy: 'Fuzzy: the letters you type, in order, gaps allowed (oc finds OrderedCollection).',
+  substring: 'Substring: what you type, as typed, anywhere in the name.',
+  prefix: 'Prefix: names that start with what you type.',
+};
 
 /** Categories in display order. The order also drives the grouped result layout. */
 export const OMNI_CATEGORIES: readonly OmniCategory[] = [
-  { id: 'classes', label: 'Classes', icon: SYMBOLS.objectClass.icon },
-  { id: 'methods', label: 'Methods', icon: SYMBOLS.objectMethod.icon },
-  { id: 'dictionaries', label: 'Dictionaries', icon: SYMBOLS.objectDictionary.icon },
-  { id: 'globals', label: 'Globals', icon: SYMBOLS.objectGlobal.icon },
+  { id: 'classes', label: 'Classes', icon: SYMBOLS.objectClass.icon, matchRule: NAME_MATCH_RULE },
+  { id: 'methods', label: 'Methods', icon: SYMBOLS.objectMethod.icon, matchRule: NAME_MATCH_RULE },
+  {
+    id: 'dictionaries',
+    label: 'Dictionaries',
+    icon: SYMBOLS.objectDictionary.icon,
+    matchRule: NAME_MATCH_RULE,
+  },
+  { id: 'globals', label: 'Globals', icon: SYMBOLS.objectGlobal.icon, matchRule: NAME_MATCH_RULE },
   {
     id: 'source',
     label: 'Source',
     icon: 'file-code',
     explicitOnly: true,
-    searchHint:
-      'Type text to find inside method source. The match chip applies here: fuzzy matches ' +
-      'within one identifier, so a term with a space or a colon runs as substring instead.',
+    searchHint: 'Type text to find inside method source',
+    matchRule: {
+      fuzzy:
+        'Fuzzy, in Source: the letters you type, in order, within one identifier. A term with anything but letters, digits or _ matches as a substring.',
+      substring: 'Substring, in Source: what you type, as typed, anywhere in the method text.',
+      prefix: 'Prefix, in Source: what you type, where it starts a word in the method text.',
+    },
   },
   {
     id: 'literals',
@@ -63,6 +82,8 @@ export const OMNI_CATEGORIES: readonly OmniCategory[] = [
     // literal. e.g. #at:put: as a literal, or the string 'no such element'.
     searchHint:
       "Type a symbol literal (#at:put:) or a string literal ('no such element') to find its literal uses",
+    matchRule:
+      "Literals finds the exact #symbol or 'string' you type, so the match algorithm has no effect here.",
   },
   // Class categories are a whole-image scan to build; explicitOnly + lazy load keeps picker-open fast.
   {
@@ -71,6 +92,7 @@ export const OMNI_CATEGORIES: readonly OmniCategory[] = [
     icon: 'symbol-folder',
     explicitOnly: true,
     searchHint: 'Type a class-category name, e.g. Kernel-Objects',
+    matchRule: NAME_MATCH_RULE,
   },
   // Jasper's own settings, read from the extension manifest: no stone, so it is also the one scope a
   // logged-out panel offers. Cheap, but explicitOnly so settings never crowd a code search.
@@ -84,6 +106,8 @@ export const OMNI_CATEGORIES: readonly OmniCategory[] = [
     searchHint:
       "Type words from a Jasper setting's name or description to narrow the list, e.g. auto " +
       'commit. Most names start with gemstone.',
+    matchRule:
+      "Settings finds each word you type anywhere in a setting's name or description, so the match algorithm has no effect here.",
   },
 ];
 

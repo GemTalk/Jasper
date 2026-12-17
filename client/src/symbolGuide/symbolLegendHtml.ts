@@ -1,35 +1,72 @@
-import { symbolArea, type SymbolAreaId } from './symbolGuide';
+import { SYMBOLS, symbolArea, type SymbolAreaId } from './symbolGuide';
 import { SAMPLE_CSS, escapeHtml, inlineHtml, renderSample } from './symbolSample';
 
+/** A panel control the legend names: how it looks, what it is called, and what it does. */
+export interface LegendControl {
+  look: string;
+  name: string;
+  meaning: string;
+}
+
 /**
- * A `?` that opens, over the panel, the table of what the panel's symbols mean. The table
- * floats, so opening it never moves the panel's own layout. `opens: 'up'` is for a legend
- * placed at the bottom of a panel. The `<style>` is inline, which every panel's CSP allows.
+ * A `?` that opens, over the panel, the table of what the panel's symbols mean. It is a
+ * popover, so it never moves the panel's layout, and a click outside it, Esc or its ×
+ * closes it without any script. `opens: 'up'` is for a `?` at the bottom right of a
+ * panel, the default for one at the top right. The `<style>` is inline, which every
+ * panel's CSP allows.
+ *
+ * `controls` names the panel's own buttons first. The Symbol Guide leaves those out because
+ * each has a hover, but a panel whose buttons are bare glyphs needs them named without one.
  */
-export function renderSymbolLegendHtml(id: SymbolAreaId, opens: 'up' | 'down' = 'down'): string {
+export function renderSymbolLegendHtml(
+  id: SymbolAreaId,
+  opens: 'up' | 'down' = 'down',
+  controls: LegendControl[] = [],
+): string {
   const area = symbolArea(id);
-  const rows = area.entries
+  const symbolRows = area.entries
     .map(
       (e) =>
         `<tr><td>${renderSample(e, { icons: false })}</td><th scope="row">${inlineHtml(e.where)}</th><td>${inlineHtml(e.meaning)}</td></tr>`,
     )
     .join('');
-  const place = opens === 'up' ? 'bottom: calc(100% + 4px);' : 'top: calc(100% + 4px);';
-  return `<details class="symbol-legend">
-  <summary title="Symbol Guide" aria-label="Symbol guide">?</summary>
-  <div class="symbol-legend-body" role="region" aria-label="Symbols in ${escapeHtml(area.title)}">
-    <table>${rows}</table>
+  const controlRows = controls
+    .map(
+      (c) =>
+        `<tr><td><span class="legend-control">${escapeHtml(c.look)}</span></td><th scope="row">${escapeHtml(c.name)}</th><td>${inlineHtml(c.meaning)}</td></tr>`,
+    )
+    .join('');
+  // Two tables, so a long symbol sample doesn't widen the controls' first column.
+  const body = controls.length
+    ? `<div class="legend-section">Controls</div><table>${controlRows}</table><div class="legend-section">Symbols</div><table>${symbolRows}</table>`
+    : `<table>${symbolRows}</table>`;
+  const [tooltip, label, what] = controls.length
+    ? ['What the controls and symbols mean', 'Controls and symbols', 'Controls and symbols']
+    : ['Symbol Guide', 'Symbol guide', 'Symbols'];
+  // A popover sits in the top layer, out of the panel's flow, so it is placed against the window.
+  const place = opens === 'up' ? 'bottom: 32px;' : 'top: 36px;';
+  const popId = `symbol-legend-${id}`;
+  return `<span class="symbol-legend">
+  <button type="button" class="symbol-legend-toggle" popovertarget="${popId}" title="${tooltip}" aria-label="${label}">?</button>
+  <div id="${popId}" popover class="symbol-legend-body" role="region" aria-label="${what} in ${escapeHtml(area.title)}">
+    <button type="button" class="symbol-legend-close" popovertarget="${popId}" popovertargetaction="hide" title="Close (Esc)" aria-label="Close">${SYMBOLS.close.glyph}</button>
+    ${body}
   </div>
-</details>
+</span>
 <style>
-  .symbol-legend { position: relative; display: inline-block; font-size: 12px; }
-  .symbol-legend > summary { list-style: none; cursor: pointer; width: 18px; height: 18px; line-height: 18px; text-align: center; border-radius: 50%; border: 1px solid var(--vscode-panel-border); opacity: 0.7; user-select: none; }
-  .symbol-legend > summary::-webkit-details-marker { display: none; }
-  .symbol-legend > summary:hover, .symbol-legend[open] > summary { opacity: 1; }
-  .symbol-legend-body { position: absolute; right: 0; ${place} z-index: 2000; width: max-content; max-width: min(34em, 90vw); max-height: 60vh; overflow: auto; padding: 6px 8px; background: var(--vscode-editorWidget-background); color: var(--vscode-editorWidget-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border)); border-radius: 3px; box-shadow: 0 2px 8px rgba(0,0,0,0.3); }
+  .symbol-legend { display: inline-block; font-size: 12px; }
+  .symbol-legend-toggle { cursor: pointer; width: 18px; height: 18px; padding: 0; line-height: 16px; text-align: center; font: inherit; color: inherit; background: transparent; border-radius: 50%; border: 1px solid var(--vscode-panel-border); opacity: 0.7; user-select: none; }
+  .symbol-legend-toggle:hover, .symbol-legend:has(:popover-open) .symbol-legend-toggle { opacity: 1; }
+  .symbol-legend-body { position: fixed; inset: auto; right: 8px; ${place} margin: 0; max-height: calc(100vh - 48px); font-size: 12px; width: max-content; max-width: min(34em, 90vw); overflow: auto; padding: 6px 8px; background: var(--vscode-editorWidget-background); color: var(--vscode-editorWidget-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border)); border-radius: 3px; box-shadow: 0 2px 8px rgba(0,0,0,0.3); }
+  .symbol-legend-close { float: right; position: sticky; top: 0; margin: 0 0 4px 8px; padding: 0 4px; font: inherit; font-size: 14px; line-height: 1; color: inherit; background: transparent; border: none; cursor: pointer; opacity: 0.7; }
+  .symbol-legend-close:hover { opacity: 1; }
   .symbol-legend-body table { border-collapse: collapse; }
-  .symbol-legend-body th { font-weight: normal; text-align: left; white-space: nowrap; padding: 2px 12px 2px 0; vertical-align: top; }
+  .symbol-legend-body th { font-weight: normal; text-align: left; min-width: 6em; padding: 2px 12px 2px 0; vertical-align: top; }
+  .symbol-legend-body td:first-child { white-space: nowrap; }
   .symbol-legend-body td { padding: 2px 12px 2px 0; vertical-align: top; }
+  .symbol-legend-body .legend-section { font-weight: 600; padding: 6px 0 2px; }
+  .symbol-legend-body .legend-section:first-child { padding-top: 0; }
+  .symbol-legend-body .legend-control { display: inline-block; min-width: 1.4em; padding: 0 4px; text-align: center; border: 1px solid var(--vscode-panel-border); border-radius: 3px; white-space: nowrap; }
   ${SAMPLE_CSS}
 </style>`;
 }
