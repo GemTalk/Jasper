@@ -31,6 +31,7 @@ import {
 export async function reverseClassCategoryEdit(
   session: ActiveSession,
   entry: ClassCategoryUndoEntry,
+  { quiet = false }: { quiet?: boolean } = {},
 ): Promise<boolean> {
   let now: Map<string, string>;
   try {
@@ -108,6 +109,8 @@ export async function reverseClassCategoryEdit(
   }
   logInfo(`[undo] #${entry.id} refiled ${moved} class(es)`);
 
+  // A group says it once for all its parts.
+  if (quiet) return true;
   void vscode.window.showInformationMessage(
     `Undid ${entry.label} — ${moved} class${moved === 1 ? '' : 'es'} filed as before. ` +
       commitStateNote(session.id, 'Changed but NOT committed — commit when ready.'),

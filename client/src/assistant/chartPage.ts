@@ -47,7 +47,7 @@ export function chartHtml(): string {
     #plot .crosshair { cursor: crosshair; }
     #plot .frame, #plot .crumb, #plot .method { cursor: pointer; }
     #report { margin: 0; padding: 10px 12px; overflow: auto; font-family: var(--vscode-editor-font-family, monospace); font-size: var(--vscode-editor-font-size, 12px); background: var(--vscode-textCodeBlock-background, transparent); border-radius: 4px; user-select: text; }
-    #growTools[hidden], #saveSvg[hidden], #savePng[hidden], #codeBox[hidden] { display: none; }
+    #growTools[hidden], .seg:has(> button[hidden]), #saveSvg[hidden], #savePng[hidden], #codeBox[hidden] { display: none; }
     #codeBox { margin: 0 0 12px; border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); border-radius: 4px; }
     #codeBox summary { display: flex; align-items: center; gap: 8px; padding: 4px 8px; cursor: pointer; color: var(--vscode-descriptionForeground); }
     #codeBox .code-head { flex: 1; }
@@ -99,9 +99,11 @@ export function chartHtml(): string {
     </span>
     <span id="graphTools" hidden>
       <span class="seg" role="group" aria-label="Which way the call graph is laid out">
-        <button type="button" data-graphdir="across" title="Each caller left of what it calls">Left to right</button>
-        <button type="button" data-graphdir="down" title="Each caller above what it calls, read like a call stack">Top down</button>
+        <button type="button" data-graphdir="across" title="Each arrow's start left of its end: a caller left of what it calls">Left to right</button>
+        <button type="button" data-graphdir="down" title="Each arrow's start above its end: a caller above what it calls, a superclass above its subclasses">Top down</button>
       </span>
+      <span class="seg"><button type="button" id="showUses" aria-pressed="true" hidden title="Show which classes a class's code uses, besides what it inherits from and holds">Uses</button></span>
+      <span class="seg"><button type="button" id="showTests" aria-pressed="false" hidden title="Show the test classes too, and what they use">Tests</button></span>
     </span>
     <span class="spacer"></span>
     <button type="button" id="zoomAll" hidden title="Zoom back out to the whole timeline">Show all</button>

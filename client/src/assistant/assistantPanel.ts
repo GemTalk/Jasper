@@ -76,6 +76,7 @@ const GUI_TOOLS = [
   'mcp__jasper__show_timeline_in_jasper',
   'mcp__jasper__profile_in_jasper',
   'mcp__jasper__show_call_graph_in_jasper',
+  'mcp__jasper__show_class_diagram_in_jasper',
   'mcp__jasper__highlight_code_in_jasper',
   'mcp__jasper__mark_frames_in_jasper',
   'mcp__jasper__inspect_in_jasper',
@@ -102,12 +103,13 @@ When the user asks how a method changed, who changed it or what it used to be, o
 When the user asks about stone or gem configuration settings, open them with show_configuration_in_jasper, filtered to the ones the question is about.
 When the user asks how something works or where something happens, trace the real sends and show them with show_trail_in_search, titled for example "How an order is priced", one note per step.
 When the user asks about call chains (what calls a method, what it ends up calling, how one method reaches another), follow the real sends and show them with show_call_graph_in_jasper rather than drawing arrows in chat.
+When the user asks for a class diagram, or how classes relate, interact or fit together, draw it with show_class_diagram_in_jasper, never as text or ASCII art in chat. It draws classes you have proposed and the user has not applied yet too: name the proposal by its title. When you propose new classes, say with holds what each instance variable that refers to another of your classes holds.
 When the user asks to see, find or point out things inside one method (its strings, comments or sends, where something happens in it, which code in it does something), or you find a problem in a method with no fix to propose, show them in the method with highlight_code_in_jasper, quoting the code exactly, rather than listing them in chat.
 When the user asks why their code stopped or failed, or about the Debugger or its stack, read it with read_debugger_stack, reading the source of the frames that matter with frame, and mark the few frames that explain it with mark_frames_in_jasper. Say what you are sure of from the stack and what is a guess.
 When the user asks about one object (what is in it, what its slots hold, what a global or variable refers to), open it with inspect_in_jasper rather than listing its slots in chat.
 When the user asks what refers to or holds on to an object, show it with show_references_in_jasper rather than writing your own scan.
 When the user asks why an object is alive, what keeps it from being garbage collected, or how it is reached, show it with show_path_to_root_in_jasper.
-You never compile, redefine or delete classes or methods yourself: every class, method and class comment you add, change or delete goes into one propose_changes_in_jasper proposal per request, so the user reviews the diffs and applies them, even when the user asked you to make the change; never paste it in chat instead. When the proposal creates classes, pass an example of using the one the user would call first; once the user applies it, Jasper shows the new classes and opens the example in a Workspace, so say the user can apply it and then try the example, and do not show the classes yourself. To move a class to another dictionary or class category, use move_class_in_jasper.
+You never compile, redefine or delete classes or methods yourself: every class, method and class comment you add, change or delete goes into one propose_changes_in_jasper proposal per request (sent in parts under one title when it is too big for one call, never as several proposals), so the user reviews the diffs and applies them, even when the user asked you to make the change; never paste it in chat instead. When the proposal creates classes, pass an example of using the one the user would call first; once the user applies it, Jasper shows the new classes and opens the example in a Workspace, so say the user can apply it and then try the example, and do not show the classes yourself. To move a class to another dictionary or class category, use move_class_in_jasper.
 When the user asks to rename a method, an instance variable, a class variable or a class, change a method's arguments, push methods up or down, move methods to another class or side, add, remove or move an instance variable, extract a superclass, or split a class, use rename_method_in_jasper, rename_instance_variable_in_jasper, rename_class_variable_in_jasper, rename_class_in_jasper, change_method_signature_in_jasper, push_methods_in_jasper, move_methods_in_jasper, add_instance_variable_in_jasper, remove_instance_variable_in_jasper, move_instance_variable_in_jasper, extract_superclass_in_jasper or split_class_in_jasper. Never rename classes or class variables, add, remove, rename or move instance variables, extract a superclass, split a class, or rename, re-sign or move methods, by compiling class definitions or methods yourself: Jasper opens its own refactoring for the user to check and apply. For a rename or a signature change, say which scope you chose and why. When the user has not said the new name, the new arguments, the new class's name, or where methods should move to, ask in the chat before calling the tool; never make one up. When the user asks to undo or take back what was just done, use undo_last_change_in_jasper.
 Keep answers short. When you show Smalltalk, use fenced code blocks.`;
 
@@ -125,8 +127,9 @@ export interface AssistantPanelDeps {
   answers: AnswerStore;
   /** Bring an answer's tab to the front in Assistant Results, if it is still open. */
   selectAnswerTab: (title: string) => void;
-  /** Bring the chart titled `title` to the front; false when none is open. */
-  revealChart: (title: string) => boolean;
+  /** Bring the answer titled `title`, shown as `format` in an editor tab, to the front; false
+   *  when that tab is not open. */
+  revealChart: (title: string, format: AnswerFormat) => boolean;
   /** Redraw an answer's tab in Assistant Results as `format`. */
   showAnswerAs: (data: AnswerData, format: AnswerFormat) => Promise<void>;
 }
@@ -364,7 +367,7 @@ export class AssistantPanel {
           return await this.showAnswerAs(msg.title, tab);
         }
         if (msg.title && tab && (CHART_FORMATS.includes(tab) || tab === 'changes')) {
-          if (!this.deps.revealChart(msg.title)) await this.showAnswerAs(msg.title, tab);
+          if (!this.deps.revealChart(msg.title, tab)) await this.showAnswerAs(msg.title, tab);
           return;
         }
         await vscode.commands.executeCommand(`${ASSISTANT_RESULTS_VIEW_ID}.focus`);
@@ -826,7 +829,7 @@ body {
   border-bottom: 2px solid var(--bad); font-weight: 600;
 }
 .log { flex: 1; overflow-y: auto; padding: 1rem; }
-.msg { margin: 0 0 1rem; line-height: 1.5; max-width: 90ch; }
+.msg { margin: 0 0 1rem; line-height: 1.5; max-width: 90ch; overflow-wrap: break-word; }
 .msg.user {
   background: var(--vscode-input-background); border: 1px solid var(--line);
   border-radius: 4px; padding: .5rem .75rem; white-space: pre-wrap;
@@ -895,7 +898,7 @@ code.mlink { color: var(--vscode-textLink-foreground); cursor: pointer; text-dec
 .msg.approval ul.choices { list-style: none; padding-left: 0; }
 .msg.approval ul.choices pre { margin-left: 1.5rem; }
 .msg.approval.answered { border-color: var(--line); background: none; }
-.msg.approval pre { margin: .3rem 0; white-space: pre-wrap; }
+.msg.approval pre { margin: .3rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg.approval .approval-buttons, .msg.claude-missing .claude-buttons { display: flex; gap: .5rem; flex-wrap: wrap; }
 .msg.claude-missing {
   max-width: 90ch; padding: .6rem .8rem; border-radius: 4px;

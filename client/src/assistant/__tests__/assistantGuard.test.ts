@@ -17,6 +17,8 @@ describe('code that commits or aborts', () => {
     ['System disableCommitsUntilAbortWithReason: nil', 'disableCommitsUntilAbortWithReason'],
     ['System perform: #commitTransaction', 'commitTransaction'],
     ['System _localCommit: 0', '_localCommit'],
+    ['(System respondsTo: #commit) ifTrue: [System commit]', 'commit'],
+    ['(System class compiledMethodAt: #commit) _executeInContext: System', 'commit'],
     ['System.commit_transaction()', 'commit_transaction'],
   ])('is seen in %s', (code, selector) => {
     expect(commitSentBy(code)).toBe(selector);
@@ -28,6 +30,9 @@ describe('code that commits or aborts', () => {
     'System needsCommit',
     'System commitsDisabled',
     "Transcript show: 'Transaction committed'",
+    'System class canUnderstand: #commitTransaction',
+    "System respondsTo: #'abortTransaction'",
+    'ClassOrganizer new sendersOf: #commitTransaction',
   ])('is not seen in %s', (code) => {
     expect(commitSentBy(code)).toBeUndefined();
   });
@@ -45,6 +50,7 @@ describe('code that compiles or deletes code', () => {
     ["Order removeCategory: 'old'", 'removeCategory:'],
     ['UserGlobals removeKey: #Order', 'removeKey:'],
     ['Order perform: #compile: with: src', 'compile:'],
+    ["(Object class canUnderstand: #subclass:) ifTrue: [Object subclass: 'Order']", 'subclass:'],
     ['Order.removeSelector_(#total)', 'removeSelector_'],
     ['Order class compileMissingAccessingMethods', 'compileMissingAccessingMethods'],
   ])('is seen in %s', (code, selector) => {
@@ -57,6 +63,10 @@ describe('code that compiles or deletes code', () => {
     'Order selectors',
     'Order sourceCodeAt: #total',
     'Order isSubclassOf: Object',
+    'Object class canUnderstand: #subclass:instVarNames:classVars:classInstVars:poolDictionaries:inDictionary:',
+    "Object class canUnderstand: #'subclass:instVarNames:'",
+    'Order class includesSelector: #removeSelector:',
+    'Behavior sourceCodeAt: #compileMethod:dictionaries:category:',
     'myDictionary removeKey: #total',
     "Transcript show: 'compile it, then removeSelector: it'",
     '"Order removeSelector: #total" 3 + 4',

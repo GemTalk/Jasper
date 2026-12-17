@@ -206,7 +206,7 @@ describe('Show Answer As, in the chat panel', () => {
   it("brings up an answer's chart tab from its card, leaving Assistant Results alone", async () => {
     await opened.send({ command: 'revealResults', title: 'Lending', format: 'barChart' });
 
-    expect(opened.deps.revealChart).toHaveBeenCalledWith('Lending');
+    expect(opened.deps.revealChart).toHaveBeenCalledWith('Lending', 'barChart');
     expect(opened.deps.selectAnswerTab).not.toHaveBeenCalled();
   });
 

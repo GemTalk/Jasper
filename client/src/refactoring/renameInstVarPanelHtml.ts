@@ -26,6 +26,9 @@ function renderDiff(diff: DiffLine[]): string {
     .join('');
 }
 
+/** How a preview lists its changes: as they are applied, or under their classes or parts. */
+export type ListOrder = 'classes' | 'byClass' | 'byPart';
+
 /** One change in a preview: a tick box (disabled when `required`), a label, an optional badge
  *  and note, and its before/after diff. The refactorings' changes and the Jasper Assistant's
  *  proposed changes are both drawn as these. */
@@ -46,6 +49,10 @@ export interface PreviewCard {
   opens?: boolean;
   /** Already made: shown with a mark instead of a tick box, so Apply leaves it out. */
   done?: boolean;
+  /** The class it changes, to list the changes under their classes (see `groupable`). */
+  group?: string;
+  /** The part of a bigger set of changes it came in, to list them that way too. */
+  part?: { number: number; label: string };
   /** Drawn unticked, as the user left it before the page was drawn again. */
   unticked?: boolean;
 }
@@ -67,7 +74,13 @@ export function renderPreviewCard(card: PreviewCard): string {
   const note = card.note ? `\n  <div class="note">${escapeHtml(card.note)}</div>` : '';
   // Diffs start collapsed so the list is a scannable set of change headers;
   // click a row (or its chevron) to expand its before/after.
-  return `<li class="change${card.done ? ' done' : ''}" data-id="${escapeHtml(card.id)}">
+  return `<li class="change${card.done ? ' done' : ''}" data-id="${escapeHtml(card.id)}"${
+    card.group ? ` data-class="${escapeHtml(card.group)}"` : ''
+  }${
+    card.part
+      ? ` data-part="${card.part.number}" data-part-label="${escapeHtml(card.part.label)}"`
+      : ''
+  }>
   <div class="change-head">
     ${cb}
     ${
@@ -138,9 +151,16 @@ export function renderPreviewPage(opts: {
   /** Tell the host which changes are unticked whenever that changes, so it can draw the page
    *  again without ticking them. */
   reportTicks?: boolean;
+  /** Offer to list the changes under their classes, and under their parts (`byPart`), and which
+   *  way they are listed at first. */
+  groupable?: { order: ListOrder; byPart?: boolean };
+  /** Offer a button that draws the classes the changes touch. */
+  diagram?: boolean;
+  /** The class whose changes are scrolled to at first. */
+  goTo?: string;
 }): string {
   const { pageTitle, headingHtml, cardsHtml: cards, count: n, nonce, script, hint } = opts;
-  const { tickAll, reportTicks } = opts;
+  const { tickAll, reportTicks, groupable, diagram, goTo } = opts;
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -259,8 +279,18 @@ export function renderPreviewPage(opts: {
       padding: 1px 8px;
     }
     .badge.def { border-style: dashed; }
+    .order { display: inline-flex; margin: 0 8px; border: 1px solid var(--vscode-panel-border, rgba(127,127,127,0.4)); border-radius: 4px; overflow: hidden; }
+    .order button { background: none; color: var(--vscode-foreground); padding: 2px 10px; border-radius: 0; }
+    .order button:hover { background: var(--vscode-toolbar-hoverBackground, rgba(127,127,127,0.2)); }
+    .order button[aria-pressed="true"] { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+    li.class-group { display: flex; align-items: center; gap: 8px; padding: 5px 10px; margin: 2px 0; list-style: none; cursor: pointer; user-select: none; font-weight: 600; }
+    li.class-group:hover { background: var(--vscode-list-hoverBackground, transparent); }
+    li.class-group .of { font-weight: normal; opacity: 0.75; }
+    li.change.folded { display: none; }
+    ul.grouped li.change { margin-left: 24px; }
     .hint { padding: 0 16px 4px; font-size: 0.9em; opacity: 0.75; }
     .note { padding: 0 12px 8px 36px; opacity: 0.85; }
+    .reason.missing-parts { color: var(--vscode-editorWarning-foreground, inherit); opacity: 1; }
     .reason { font-size: 0.85em; opacity: 0.85; margin-top: 4px; }
     pre.diff {
       margin: 0;
@@ -285,7 +315,11 @@ export function renderPreviewPage(opts: {
 <body data-vscode-context='{"preventDefaultContextMenuItems": true}'>
   <header>
     <div class="title">${headingHtml}</div>
-    <div class="actions">
+    <div class="actions">${
+      diagram
+        ? '\n      <button id="diagram" class="secondary" title="Draw these classes and how they relate, as they would be once applied">Class Diagram</button>'
+        : ''
+    }
       <button id="apply">Apply <span id="count">${n}</span></button>
       <button id="cancel" class="secondary">Cancel</button>
     </div>
@@ -297,9 +331,24 @@ export function renderPreviewPage(opts: {
           '\n    <button id="untickAll" class="linkish">Untick all</button>'
         : ''
     }
-    <button id="toggleAll" class="linkish" aria-expanded="false">Expand all</button>
+    <button id="toggleAll" class="linkish" aria-expanded="false">Expand all</button>${
+      groupable
+        ? `
+    <span class="order" role="group" aria-label="How the changes are listed">
+      <button data-order="classes" aria-pressed="${groupable.order === 'classes'}" title="Class definitions first, then methods: the order they are applied in">Classes first</button>
+      <button data-order="byClass" aria-pressed="${groupable.order === 'byClass'}" title="Each class with its own changes under it. They are still applied classes first.">By class</button>${
+        groupable.byPart
+          ? `
+      <button data-order="byPart" aria-pressed="${groupable.order === 'byPart'}" title="Each part the assistant sent, with its changes under it. They are still applied classes first, across every part.">By part</button>`
+          : ''
+      }
+    </span>`
+        : ''
+    }
   </div>${hint ? `\n  <div class="hint">${escapeHtml(hint)}</div>` : ''}
-  <ul class="changes"${reportTicks ? ' data-report-ticks' : ''}>
+  <ul class="changes"${reportTicks ? ' data-report-ticks' : ''}${
+    goTo ? ` data-go-to="${escapeHtml(goTo)}"` : ''
+  }>
 ${cards}
   </ul>
   <script nonce="${nonce}">${script}</script>

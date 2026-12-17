@@ -17,6 +17,7 @@
     'show_timeline_in_jasper',
     'profile_in_jasper',
     'show_call_graph_in_jasper',
+    'show_class_diagram_in_jasper',
     'propose_changes_in_jasper',
     'highlight_code_in_jasper',
     'mark_frames_in_jasper',
@@ -56,6 +57,7 @@
     show_timeline_in_jasper: () => 'timeline',
     profile_in_jasper: () => 'profile',
     show_call_graph_in_jasper: () => 'callGraph',
+    show_class_diagram_in_jasper: () => 'classDiagram',
     propose_changes_in_jasper: () => 'changes',
     highlight_code_in_jasper: () => 'highlights',
     mark_frames_in_jasper: () => 'frames',
@@ -108,9 +110,10 @@
     '- On any chart, right-click a bar, frame, event or method box for **Copy name** or **Ask about this**, and save the chart with **Save PNG** or **Save SVG**.',
     '- Ask how something works, and the assistant lists the methods to read, in order, in Assistant Results, each with a note on its part. A card under the first step explains it; **Next** and **Back** walk the steps, **Open** opens one in an editor, and **Ask about this** brings you back here to ask about that step; asking how it works as a whole also brings a new trail into it.',
     '- Ask about call chains ("what calls OrderLine>>price?", "how does commit reach the transaction log?") and they open as a call graph in an editor tab: a box for each method, an arrow from each caller to what it calls. Hover a box or an arrow for its note; click a box to open the method. Drag the graph to move it around when it is bigger than the tab, and switch between **Left to right** and **Top down** above it. A dashed arrow is a call Jasper could not find in the caller\'s code.',
+    '- Ask for a class diagram ("draw the warehouse classes", "how do these new classes fit together?") and it opens in an editor tab: a box for each class, with lines for what it inherits from, holds and uses. It draws classes the assistant has proposed before you apply them, marked **new** or **changed**; click one to see its changes. The **Class Diagram** button on a tab of proposed changes draws them too.',
     '- Ask for new classes, a fix, a change to your code or a deletion ("create a class for order lines", "fix the rounding in Order>>total", "delete OrderLine") and the assistant proposes it rather than compiling it, even when you ask it to make the change: an editor tab lists each new, changed or deleted method, class definition and class comment, and each deleted class, with its diff. Click a change to see its diff or its name to open it, untick what you do not want and press **Apply**, or press **Open diff in new tab** on one to edit it in the diff editor and apply it from the ' +
       JasperSymbols.done +
-      ' in its title bar. Nothing is compiled until you apply it, and you commit as usual. A changed class definition brings its methods with it to the new version of the class. One Undo takes back everything one Apply did. The tab closes once everything in it is applied; after a partial Apply it stays, for the rest.',
+      ' in its title bar. Nothing is compiled until you apply it, and you commit as usual. A changed class definition brings its methods with it to the new version of the class. One Undo takes back everything one Apply did. The tab closes once everything in it is applied; after a partial Apply it stays, for the rest. **By class** lists each class with its own changes, folded. A model too big to send at once comes in parts, all in one tab with one Apply; **By part** lists them that way, and the tab says so if a part did not come.',
     '- Ask to move a class to another dictionary or class category ("move OrderLine to Sales") and the move opens the same way, as the class definition before and after, for you to apply. The class keeps its methods and instances.',
     '- Ask where in a method something happens ("show me the code in testAddAll that adds to the collection") and the method opens with that code outlined, its note at the end of the line and on hover. Its tab is marked ' +
       JasperSymbols.assistantHighlightedTab +
@@ -557,6 +560,15 @@
             .querySelector('button')
             .addEventListener('click', () => vscode.postMessage({ command: reveal.command }));
         }
+      }
+      // The parts of one proposal share a tab, so they share a card: the last one's.
+      if (input.part) {
+        answerCards = answerCards.filter((each) => {
+          if (each.dataset.parts !== title) return true;
+          each.remove();
+          return false;
+        });
+        banner.dataset.parts = title;
       }
       card.after(banner);
       answerCards.push(banner);

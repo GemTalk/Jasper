@@ -16,6 +16,7 @@ vi.mock('../browserQueries', () => {
 import { z } from 'zod';
 import * as queries from '../browserQueries';
 import { AssistantConnection, McpUiHooks, registerMcpTools, timesItself } from '../mcpTools';
+import type { Proposal } from '../assistant/proposedChanges';
 import { fakeActiveSession } from './fakeActiveSession';
 
 type Handler = (
@@ -54,6 +55,8 @@ function fakeUi(): McpUiHooks {
     showTable: vi.fn(async () => 'table shown.'),
     showProfile: vi.fn(async () => 'profile shown.'),
     showCallGraph: vi.fn(async () => 'graph shown.'),
+    showClassDiagram: vi.fn(async () => 'diagram shown.'),
+    proposals: vi.fn(() => []),
     showCodeHighlights: vi.fn(async () => 'highlights shown.'),
     showObject: vi.fn(async () => 'object shown.'),
     readDebuggerStack: vi.fn(async () => 'stack: 7'),
@@ -98,6 +101,7 @@ const UI_TOOLS = [
   'propose_changes_in_jasper',
   'show_bar_chart_in_jasper',
   'show_call_graph_in_jasper',
+  'show_class_diagram_in_jasper',
   'show_classes_in_search',
   'show_configuration_in_jasper',
   'show_example_in_workspace',
@@ -636,6 +640,37 @@ describe("the assistant's tools that show answers in Jasper", () => {
     expect(result.content[0].text).toBe('proposal shown.');
   });
 
+  it('join the parts of one proposal, a later part adding to a class an earlier one creates', async () => {
+    const F = '\u0001';
+    stoneAnswers([[/dictionaryAndSymbolOf/, `0${F}${F}${F}`]]);
+    const propose = tools.get('propose_changes_in_jasper')!;
+
+    const first = await propose({
+      title: 'Orders',
+      part: { number: 1, of: 2, name: 'classes' },
+      changes: [
+        {
+          kind: 'classDefinition',
+          definition: "Object subclass: 'Line' instVarNames: #(qty) inDictionary: UserGlobals",
+        },
+      ],
+    });
+    vi.mocked(ui.proposals).mockReturnValue([vi.mocked(ui.showProposal).mock.calls[0][0]]);
+    const second = await propose({
+      title: 'Orders',
+      part: { number: 2, of: 2, name: 'methods' },
+      changes: [{ kind: 'method', className: 'Line', source: 'qty\n\t^qty' }],
+    });
+
+    const joined = vi.mocked(ui.showProposal).mock.calls[1][0];
+    expect(joined.changes.map((c) => [c.kind, c.part])).toEqual([
+      ['classDefinition', 1],
+      ['method', 2],
+    ]);
+    expect(first.content[0].text).toBe('proposal shown. Still to send: part 2.');
+    expect(second.content[0].text).toBe('proposal shown. All 2 parts are in it.');
+  });
+
   it('leave out an example of a class the proposal does not create, saying so', async () => {
     const F = '\u0001';
     stoneAnswers([[/dictionaryAndSymbolOf/, `2${F}UserGlobals${F}accessing${F}total\n\t^x`]]);
@@ -695,6 +730,54 @@ describe("the assistant's tools that show answers in Jasper", () => {
     expect(ui.showProposal).not.toHaveBeenCalled();
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('Sales already has something named Order.');
+  });
+
+  it('draw a class diagram of the proposals named, whatever the case of their titles', async () => {
+    const made = (title: string, className: string): Proposal => ({
+      title,
+      changes: [
+        {
+          kind: 'classDefinition',
+          className,
+          dictName: 'UserGlobals',
+          oldSource: '',
+          newSource: `Object subclass: '${className}' instVarNames: #(next)`,
+          holds: [{ variable: 'next', className }],
+        },
+      ],
+    });
+    vi.mocked(ui.proposals).mockReturnValueOnce([made('Orders', 'Order'), made('Fruit', 'Pear')]);
+    stoneAnswers([[/./, '']]);
+
+    const result = await tools.get('show_class_diagram_in_jasper')!({
+      title: 'The order classes',
+      proposals: ['orders'],
+      notes: [{ className: 'Order', note: 'what is bought' }],
+    });
+
+    const [title, , diagram] = vi.mocked(ui.showClassDiagram).mock.calls[0];
+    expect(title).toBe('The order classes');
+    expect(diagram.classes.map((c) => [c.className, c.state, c.note])).toEqual([
+      ['Order', 'new', 'what is bought'],
+    ]);
+    expect(diagram.links).toEqual([
+      { kind: 'holds', from: 0, to: 0, variable: 'next', many: false },
+    ]);
+    expect(result.content[0].text).toBe('diagram shown.');
+  });
+
+  it('name the proposals there are when asked to draw one that was not made', async () => {
+    vi.mocked(ui.proposals).mockReturnValueOnce([{ title: 'Orders', changes: [] }]);
+
+    const result = await tools.get('show_class_diagram_in_jasper')!({
+      title: 'X',
+      proposals: ['Warehouse'],
+    });
+
+    expect(ui.showClassDiagram).not.toHaveBeenCalled();
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('No proposal titled "Warehouse"');
+    expect(result.content[0].text).toContain('Those made: "Orders".');
   });
 
   it('show no call graph when no call joins two methods that exist', async () => {

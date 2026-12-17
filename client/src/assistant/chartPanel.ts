@@ -13,6 +13,8 @@ export interface ChartPanelDeps {
   editPrompt(prompt: string): void;
   /** Inspect what a reference graph's box stands for, in session `sessionId`, as `label`. */
   inspect?(sessionId: number, what: InspectWhat, label: string): Promise<void>;
+  /** Show the proposal titled `title` at its changes to `className`. */
+  openProposal?(title: string, className: string): Promise<void>;
   /** Whether the Jasper Assistant is there to ask about a mark; without it the menu leaves
    *  Ask about this out. Absent means it is. */
   canAsk?(): boolean;
@@ -124,6 +126,10 @@ export class ChartPanels {
           const node = chart.type === 'callGraph' ? chart.nodes[m.index] : undefined;
           if (node?.inspects && chart.type === 'callGraph' && chart.sessionId !== undefined) {
             await this.deps.inspect?.(chart.sessionId, node.inspects, node.name);
+            return;
+          }
+          if (node?.proposal && this.deps.openProposal) {
+            await this.deps.openProposal(node.proposal.title, node.proposal.className);
             return;
           }
           const opens = whatOpens(entry.chart, m.index);
@@ -252,7 +258,7 @@ export function markName(chart: Chart, kind: MarkKind, index: number): string | 
 /** What the chat is told when the user asks about `name` from the chart in `entry`: the chart, the
  *  prompt that made it, and what the chart says about that one thing. */
 function askAboutMark(entry: OpenChart, kind: MarkKind, index: number, name: string): AskAbout {
-  const { chart, prompt } = entry;
+  const { chart } = entry;
   const facts: string[] = [];
   if (
     kind === 'row' &&
@@ -275,6 +281,14 @@ function askAboutMark(entry: OpenChart, kind: MarkKind, index: number, name: str
     const callees = chart.calls.filter((c) => c.from === index && c.to !== index);
     const word = chart.edgeWord;
     if (n.note) facts.push(`the note "${n.note}"`);
+    if (chart.classes) {
+      const ends = chart.calls.filter((c) => c.from === index || c.to === index);
+      if (n.box && n.box.state !== 'existing') {
+        facts.push(`it is ${n.box.state} by changes proposed and not applied yet`);
+      }
+      facts.push(...ends.flatMap((c) => c.says ?? []));
+      return factsMessage(entry, name, facts);
+    }
     if (callers.length) {
       const from = names(callers.map((c) => c.from));
       facts.push(word ? `${from} ${word} it` : `it is called by ${from}`);
@@ -285,6 +299,10 @@ function askAboutMark(entry: OpenChart, kind: MarkKind, index: number, name: str
     facts.push(`${chart.laneColumn}: ${chart.lanes[e.lane]}`, `Event: ${e.label}`);
     e.details.forEach(([k, v]) => facts.push(`${k}: ${v}`));
   }
+  return factsMessage(entry, name, facts);
+}
+
+function factsMessage({ chart, prompt }: OpenChart, name: string, facts: string[]): AskAbout {
   return {
     label: `${chart.title}: ${name}`,
     context: [

@@ -1,6 +1,6 @@
-// The Jasper Assistant's chart tab: a bar chart, line chart, flame graph, timeline or call graph,
-// drawn as one SVG holding its title, plot, legend and footer, so Save keeps all of it. Plain JS
-// run in the webview; see chartPanel.ts.
+// The Jasper Assistant's chart tab: a bar chart, line chart, flame graph, timeline, call graph or
+// class diagram (a call graph whose boxes are classes), drawn as one SVG holding its title, plot,
+// legend and footer, so Save keeps all of it. Plain JS run in the webview; see chartPanel.ts.
 (function () {
   'use strict';
 
@@ -36,6 +36,24 @@
   // A flame graph's colour is how much of a method's time is its own, light to dark: one hue's
   // steps, from the same palette as the series colours.
   var RAMP = ['#cde2fb', '#9ec5f4', '#6da7ec', '#3987e5', '#256abf', '#184f95', '#0d366b'];
+  // A class diagram's box: the height of a line in it, and the most variables, or methods, listed.
+  var ROW = 15;
+  var MOST_ROWS = 15;
+  // What a class not yet in the stone as drawn says on its box, its colour (an index into the
+  // palette), and what hovering it says.
+  var STATE_WORDS = { new: 'new', changed: 'changed', deleted: 'deleted' };
+  var STATE_COLORS = { new: 2, changed: 3, deleted: 7 };
+  var STATE_TIPS = {
+    new: 'Proposed: not in the stone until you apply it',
+    changed: 'Drawn with proposed changes you have not applied yet',
+    deleted: 'Proposed for deletion: still in the stone until you apply that',
+  };
+  var LINK_KEY = [
+    ['inherits', 'inherits from'],
+    ['holds', 'holds one', false],
+    ['holds', 'holds many', true],
+    ['uses', 'uses in its code'],
+  ];
   // Narrower than this, the legend goes under the chart rather than beside it.
   var NARROW = 640;
   // A time axis steps by one of these, in milliseconds: round to the eye at every span.
@@ -265,6 +283,11 @@
     // The call graph's boxes folded now (chart.foldable), by index, and whether it was last
     // drawn left to right: folding or unfolding keeps that, rather than choosing afresh.
     var foldedNodes = {};
+    // A class diagram's boxes showing their methods now, by index, and whether it draws the lines
+    // for what code uses, and the test classes.
+    var unfoldedBoxes = {};
+    var showUses = true;
+    var showTests = false;
     var lastAcross = false;
     var zoomAllEl = doc.getElementById('zoomAll');
     var reportEl = doc.getElementById('report');
@@ -888,15 +911,14 @@
 
     /** Where each of a call graph's places goes, laid `across` (callers left of what they call)
      *  or down (callers above): a box per method, a point per waypoint, each layer centred. */
-    function placeGraph(layout, boxW, across) {
-      var boxH = 38;
+    function placeGraph(layout, boxW, boxH, across) {
       var mainGap = across ? 64 : 44;
       var crossGap = across ? 14 : 16;
       var mainSize = function (i) {
-        return i < boxW.length ? (across ? boxW[i] : boxH) : 0;
+        return i < boxW.length ? (across ? boxW[i] : boxH[i]) : 0;
       };
       var crossSize = function (i) {
-        return i < boxW.length ? (across ? boxH : boxW[i]) : 6;
+        return i < boxW.length ? (across ? boxH[i] : boxW[i]) : 6;
       };
       var crossLen = layout.layers.map(function (ids) {
         return ids.reduce(function (a, i) {
@@ -942,8 +964,21 @@
         var cut = n.name.indexOf('>>');
         return { cls: n.name.slice(0, cut), sel: n.name.slice(cut + 2) };
       });
-      var boxW = parts.map(function (p) {
-        return Math.min(240, Math.max(90, 20 + CHAR * Math.max(p.cls.length, p.sel.length)));
+      var rows = nodes.map(function (n, i) {
+        return boxRows(n, view.at[i]);
+      });
+      var boxW = parts.map(function (p, i) {
+        var longestRow = longest(
+          rows[i].map(function (row) {
+            return row.text;
+          }),
+        );
+        var state = nodes[i].box ? STATE_WORDS[nodes[i].box.state] : '';
+        var head = Math.max(p.cls.length + (state ? state.length + 2 : 0), p.sel.length);
+        return Math.min(240, Math.max(90, 20 + CHAR * Math.max(head, longestRow)));
+      });
+      var boxH = rows.map(function (list) {
+        return 38 + (list.length ? list.length * ROW + 8 : 0);
       });
       var anyBack = layout.back.some(function (b) {
         return b;
@@ -957,12 +992,15 @@
         if (layout.back[k] && call.from !== call.to) lanes[k] = laneCount++;
       });
       var loop = anyBack ? 44 + LANE * Math.max(0, laneCount - 1) : 0;
-      var acrossFit = placeGraph(layout, boxW, true);
-      var downFit = placeGraph(layout, boxW, false);
+      var acrossFit = placeGraph(layout, boxW, boxH, true);
+      var downFit = placeGraph(layout, boxW, boxH, false);
       var across =
         graphDir !== null
           ? graphDir === 'across'
-          : acrossFit.width <= c.width || acrossFit.width < downFit.width + loop;
+          : chart.classes
+            ? // A superclass reads best above its subclasses.
+              downFit.width + loop > c.width && acrossFit.width < downFit.width + loop
+            : acrossFit.width <= c.width || acrossFit.width < downFit.width + loop;
       setPressed('data-graphdir', across ? 'across' : 'down');
       lastAcross = across;
       var fit = across ? acrossFit : downFit;
@@ -993,8 +1031,14 @@
         'font-size': 19,
         fill: c.ink,
       });
+      var leftOut = view.testsLeftOut
+        ? '; ' +
+          view.testsLeftOut +
+          (view.testsLeftOut === 1 ? ' test class' : ' test classes') +
+          ' not shown'
+        : '';
       var counts = chart.counts || fmt(nodes.length) + ' methods, ' + fmt(calls.length) + ' calls';
-      text(svg, 0, 46, (chart.subtitle ? chart.subtitle + ' · ' : '') + counts, {
+      text(svg, 0, 46, (chart.subtitle ? chart.subtitle + ' · ' : '') + counts + leftOut, {
         fill: c.muted,
         'font-size': 12.5,
       });
@@ -1018,6 +1062,78 @@
       arrow('cg-arrow', c.muted);
       arrow('cg-arrow-on', c.colors[0]);
       arrow('cg-arrow-unfound', c.colors[1]);
+      var triangle = function (id, color) {
+        var m = el(
+          'marker',
+          {
+            id: id,
+            viewBox: '0 0 12 12',
+            refX: 11,
+            refY: 6,
+            markerWidth: 11,
+            markerHeight: 11,
+            orient: 'auto-start-reverse',
+          },
+          defs,
+        );
+        el('path', { d: 'M1,1 L11,6 L1,11 z', fill: c.surface, stroke: color }, m);
+      };
+      // Three prongs spreading onto the box: it holds many of them.
+      var prongs = function (id, color) {
+        var m = el(
+          'marker',
+          {
+            id: id,
+            viewBox: '0 0 14 14',
+            refX: 13,
+            refY: 7,
+            markerWidth: 18,
+            markerHeight: 18,
+            markerUnits: 'userSpaceOnUse',
+            orient: 'auto',
+          },
+          defs,
+        );
+        el(
+          'path',
+          {
+            d: 'M1,7 L13,1 M1,7 L13,7 M1,7 L13,13',
+            fill: 'none',
+            stroke: color,
+            'stroke-width': 1.5,
+          },
+          m,
+        );
+      };
+      prongs('cg-many', c.colors[1]);
+      prongs('cg-many-on', c.colors[0]);
+      triangle('cg-super', c.ink);
+      triangle('cg-super-on', c.colors[0]);
+      // How a line is drawn: what it means, and whether the box under the pointer is at its end.
+      var look = function (call, lit) {
+        if (call.link === 'inherits') {
+          return {
+            stroke: lit ? c.colors[0] : c.ink,
+            'marker-start': 'url(#' + (lit ? 'cg-super-on' : 'cg-super') + ')',
+          };
+        }
+        var dashed = call.link === 'holds' || !call.found;
+        var end = dashed ? 'cg-arrow-unfound' : 'cg-arrow';
+        if (lit) end = 'cg-arrow-on';
+        if (call.link === 'holds' && call.many) end = lit ? 'cg-many-on' : 'cg-many';
+        return {
+          stroke: lit ? c.colors[0] : dashed ? c.colors[1] : c.muted,
+          'marker-end': 'url(#' + end + ')',
+          'stroke-dasharray': dashed ? '5 4' : undefined,
+        };
+      };
+      var dress = function (line, call, lit) {
+        var as = look(call, lit);
+        Object.keys(as).forEach(function (name) {
+          if (as[name] !== undefined) line.setAttribute(name, as[name]);
+        });
+        line.setAttribute('stroke-width', lit ? 2.2 : 1.3);
+      };
 
       var pt = function (x, y) {
         return x + ',' + y;
@@ -1042,6 +1158,59 @@
             : { x: p.x + p.w / 2, y: band.lo + plotTop };
         }
         return across ? { x: p.x, y: p.y + p.h / 2 } : { x: p.x + p.w / 2, y: p.y };
+      };
+      // In a class diagram each line meets a box at a place of its own along its edge, in the
+      // order of where the lines go, so the end that says one or many is not drawn over another.
+      // A superclass's subclasses share one.
+      var ports = {};
+      if (chart.classes) {
+        var sides = {};
+        var meet = function (side, i, k, group, towards) {
+          var at = (sides[side + i] = sides[side + i] || { box: i, side: side, ends: [] });
+          var same = at.ends.find(function (e) {
+            return e.group === group;
+          });
+          if (same) same.calls.push(k);
+          else at.ends.push({ group: group, calls: [k], towards: towards });
+        };
+        var middle = function (i) {
+          var p = spots[i];
+          return across ? p.y + p.h / 2 : p.x + p.w / 2;
+        };
+        calls.forEach(function (call, k) {
+          if (call.from === call.to) return;
+          var route = layout.route[k];
+          // A line back loops round past the last box: it meets the edge nearest that side.
+          var back = layout.back[k];
+          meet(
+            'out',
+            call.from,
+            k,
+            call.link === 'inherits' ? 'subclasses' : k,
+            back ? Infinity : middle(route[1]),
+          );
+          meet('in', call.to, k, k, back ? Infinity : middle(route[route.length - 2]));
+        });
+        Object.keys(sides).forEach(function (name) {
+          var at = sides[name];
+          var p = spots[at.box];
+          var edge = across ? p.h : p.w;
+          var step = Math.min(26, edge / (at.ends.length + 1));
+          at.ends.sort(function (a, b) {
+            return a.towards === b.towards ? 0 : a.towards - b.towards;
+          });
+          at.ends.forEach(function (end, n) {
+            var offset = edge / 2 + step * (n - (at.ends.length - 1) / 2);
+            end.calls.forEach(function (k) {
+              ports[at.side + k] = (across ? p.y : p.x) + offset;
+            });
+          });
+        });
+      }
+      var atPort = function (point, side, k) {
+        var port = ports[side + k];
+        if (port === undefined) return point;
+        return across ? { x: point.x, y: port } : { x: port, y: point.y };
       };
       // A line through `points`, each corner rounded.
       var corners = function (points) {
@@ -1102,8 +1271,8 @@
           var gap = 10 + 6 * (lane % 4);
           if (across) {
             var low = plotTop + fit.height + 30 + LANE * lane;
-            var ay = a.y + a.h * 0.75;
-            var by = b.y + b.h * 0.75;
+            var ay = ports['out' + k] || a.y + a.h * 0.75;
+            var by = ports['in' + k] || b.y + b.h * 0.75;
             return corners([
               [a.x + a.w, ay],
               [from.hi + gap, ay],
@@ -1115,8 +1284,8 @@
           }
           // Left of the three-quarter mark, clear of a call to itself at the box's corner.
           var right = fit.width + 30 + LANE * lane;
-          var ax = a.x + a.w * 0.65;
-          var bx = b.x + b.w * 0.65;
+          var ax = ports['out' + k] || a.x + a.w * 0.65;
+          var bx = ports['in' + k] || b.x + b.w * 0.65;
           return corners([
             [ax, a.y + a.h],
             [ax, from.hi + plotTop + gap],
@@ -1127,10 +1296,11 @@
           ]);
         }
         var route = layout.route[k];
-        var at = exitOf(route[0]);
+        var at = atPort(exitOf(route[0]), 'out', k);
         var d = 'M' + pt(at.x, at.y);
         for (var r = 1; r < route.length; r++) {
           var into = entryOf(route[r]);
+          if (r === route.length - 1) into = atPort(into, 'in', k);
           d += curve(at, into);
           at = exitOf(route[r]);
           if (r < route.length - 1) d += ' L' + pt(at.x, at.y);
@@ -1147,35 +1317,44 @@
           {
             d: d,
             fill: 'none',
-            stroke: call.found ? c.muted : c.colors[1],
-            'stroke-width': 1.3,
-            'marker-end': 'url(#' + (call.found ? 'cg-arrow' : 'cg-arrow-unfound') + ')',
           },
           g,
         );
-        if (!call.found) line.setAttribute('stroke-dasharray', '5 4');
+        dress(line, call, false);
         // A wide, clear stroke over the thin one, so an arrow is easy to hover.
         el('path', { d: d, fill: 'none', stroke: 'transparent', 'stroke-width': 10 }, g);
         g.addEventListener('mousemove', function (ev) {
           if (!dragged) showCallTip(view.callAt[k], ev);
         });
-        g.addEventListener('mouseleave', hideTip);
+        g.addEventListener('mouseenter', function () {
+          if (dragged) return;
+          light(function (_, other) {
+            return other === k;
+          });
+          outline(call.from, true);
+          outline(call.to, true);
+        });
+        g.addEventListener('mouseleave', function () {
+          light();
+          outline(call.from, false);
+          outline(call.to, false);
+          hideTip();
+        });
         return line;
       });
 
-      var light = function (on, i) {
+      // Pick out the lines `mine` answers true for, fading the rest; without it, none.
+      var light = function (mine) {
         calls.forEach(function (call, k) {
-          var mine = call.from === i || call.to === i;
-          var lit = on && mine;
-          var line = edgeEls[k];
-          line.setAttribute('stroke', lit ? c.colors[0] : call.found ? c.muted : c.colors[1]);
-          line.setAttribute('stroke-width', lit ? 2.2 : 1.3);
-          line.setAttribute(
-            'marker-end',
-            'url(#' + (lit ? 'cg-arrow-on' : call.found ? 'cg-arrow' : 'cg-arrow-unfound') + ')',
-          );
-          line.setAttribute('opacity', on && !mine ? 0.35 : 1);
+          var lit = !!mine && mine(call, k);
+          dress(edgeEls[k], call, lit);
+          edgeEls[k].setAttribute('opacity', mine && !lit ? 0.35 : 1);
         });
+      };
+      var frames = [];
+      var outline = function (i, on) {
+        var frame = frames[i];
+        frame.el.setAttribute('stroke-width', on ? 2.5 : frame.width);
       };
       var boxes = el('g', {}, svg);
       nodes.forEach(function (n, i) {
@@ -1203,20 +1382,74 @@
           },
           g,
         );
-        if (folded) frame.setAttribute('stroke-dasharray', '4 3');
-        el(
-          'rect',
-          { x: p.x, y: p.y, width: p.w, height: p.h, rx: 4, fill: c.colors[0], opacity: 0.1 },
-          g,
-        );
+        var state = n.box && n.box.state;
+        var tint = c.colors[STATE_COLORS[state] || 0];
+        if (n.box) {
+          frame.setAttribute('stroke', tint);
+          frame.setAttribute('stroke-width', 1);
+        }
+        frames[i] = { el: frame, width: frame.getAttribute('stroke-width') };
+        if (folded || state === 'deleted') frame.setAttribute('stroke-dasharray', '4 3');
+        el('rect', { x: p.x, y: p.y, width: p.w, height: p.h, rx: 4, fill: tint, opacity: 0.1 }, g);
+        if (STATE_WORDS[state]) {
+          text(g, p.x + p.w - 8, p.y + 15, STATE_WORDS[state], {
+            'text-anchor': 'end',
+            fill: c.ink,
+            'font-size': 11,
+            'font-style': 'italic',
+          });
+        }
         var room = Math.floor((p.w - 16) / CHAR);
         text(g, p.x + 8, p.y + 15, clip(parts[i].cls, room), { fill: c.muted, 'font-size': 11 });
         text(g, p.x + 8, p.y + 30, clip(parts[i].sel, room), {
           fill: c.ink,
           'font-weight': 600,
         });
+        if (rows[i].length) {
+          el(
+            'path',
+            {
+              d: 'M' + p.x + ',' + (p.y + 38) + ' h' + p.w,
+              stroke: tint,
+              'stroke-width': 1,
+              opacity: 0.6,
+            },
+            g,
+          );
+        }
+        rows[i].forEach(function (row, k) {
+          var inset = row.kind === 'method' ? 20 : 8;
+          var line = text(g, p.x + inset, p.y + 38 + ROW * (k + 1), clip(row.text, room), {
+            fill: row.kind === 'var' ? c.ink : c.muted,
+            'font-size': 11.5,
+          });
+          if (row.kind !== 'toggle') return;
+          // The whole line takes the click, not just its letters.
+          var hit = el(
+            'rect',
+            {
+              class: 'show-methods',
+              'data-methods-of': view.at[i],
+              x: p.x,
+              y: p.y + 38 + ROW * k + 2,
+              width: p.w,
+              height: ROW + 2,
+              fill: 'transparent',
+            },
+            g,
+          );
+          hit.addEventListener('click', function (ev) {
+            ev.stopPropagation();
+            if (dragged) return;
+            unfoldedBoxes[view.at[i]] = !unfoldedBoxes[view.at[i]];
+            refold();
+          });
+          line.setAttribute('pointer-events', 'none');
+        });
         g.addEventListener('mouseenter', function () {
-          light(true, i);
+          light(function (call) {
+            return call.from === i || call.to === i;
+          });
         });
         g.addEventListener('mousemove', function (ev) {
           if (dragged) return;
@@ -1224,7 +1457,7 @@
           else showNodeTip(view.at[i], ev);
         });
         g.addEventListener('mouseleave', function () {
-          light(false, i);
+          light();
           hideTip();
         });
         g.addEventListener('click', function () {
@@ -1240,31 +1473,49 @@
 
       var height = plotBottom + 30;
       var key = el('g', { class: 'graph-key' }, svg);
-      el(
-        'path',
-        { d: 'M0,' + height + ' L28,' + height, stroke: c.muted, 'marker-end': 'url(#cg-arrow)' },
-        key,
-      );
-      text(key, 34, height + 4, chart.edgeWord || 'calls', { fill: c.muted, 'font-size': 11 });
-      if (
-        calls.some(function (call) {
-          return !call.found;
-        })
-      ) {
+      if (chart.classes) {
+        var keyAt = 0;
+        LINK_KEY.forEach(function (entry) {
+          var drawn = calls.some(function (call) {
+            return call.link === entry[0] && (entry[2] === undefined || !!call.many === entry[2]);
+          });
+          if (!drawn) return;
+          var sample = el('path', { d: 'M' + keyAt + ',' + height + ' h28', fill: 'none' }, key);
+          // Its arrowhead on the right, as its words read.
+          if (entry[0] === 'inherits')
+            sample.setAttribute('d', 'M' + (keyAt + 28) + ',' + height + ' h-28');
+          dress(sample, { link: entry[0], many: entry[2], found: true }, false);
+          text(key, keyAt + 34, height + 4, entry[1], { fill: c.muted, 'font-size': 11 });
+          keyAt += 34 + 6.2 * entry[1].length + 22;
+        });
+        width = Math.max(width, keyAt);
+      } else {
         el(
           'path',
-          {
-            d: 'M80,' + height + ' L108,' + height,
-            stroke: c.colors[1],
-            'stroke-dasharray': '5 4',
-            'marker-end': 'url(#cg-arrow-unfound)',
-          },
+          { d: 'M0,' + height + ' L28,' + height, stroke: c.muted, 'marker-end': 'url(#cg-arrow)' },
           key,
         );
-        text(key, 114, height + 4, "not found in the caller's code", {
-          fill: c.muted,
-          'font-size': 11,
-        });
+        text(key, 34, height + 4, chart.edgeWord || 'calls', { fill: c.muted, 'font-size': 11 });
+        if (
+          calls.some(function (call) {
+            return !call.found;
+          })
+        ) {
+          el(
+            'path',
+            {
+              d: 'M80,' + height + ' L108,' + height,
+              stroke: c.colors[1],
+              'stroke-dasharray': '5 4',
+              'marker-end': 'url(#cg-arrow-unfound)',
+            },
+            key,
+          );
+          text(key, 114, height + 4, "not found in the caller's code", {
+            fill: c.muted,
+            'font-size': 11,
+          });
+        }
       }
       height += 40;
       var narrow = c.width < NARROW;
@@ -1357,6 +1608,12 @@
       render();
     }
 
+    /** Whether Uses hides the line. A test class's lines stay with its box: they are often all
+     *  that ties it to the rest, and Tests hides both. */
+    function hiddenWithUses(call) {
+      return call.link === 'uses' && !chart.nodes[call.from].test;
+    }
+
     /** The call graph's boxes and arrows as drawn: folded boxes (chart.foldable) next to each
      *  other are one box in their place. `at` gives each drawn box's node in the chart (-1 for a
      *  folded box), `runs` a folded box's nodes, and `callAt` each drawn arrow's call. */
@@ -1365,7 +1622,12 @@
       var at = [];
       var runs = [];
       var drawnAs = [];
+      var testsLeftOut = 0;
       chart.nodes.forEach(function (n, i) {
+        if (n.test && !showTests && !allTests()) {
+          testsLeftOut++;
+          return;
+        }
         if (!(foldedNodes[i] && canFold(i))) {
           drawnAs[i] = nodes.length;
           nodes.push(n);
@@ -1397,11 +1659,64 @@
       chart.calls.forEach(function (call, k) {
         var from = drawnAs[call.from];
         var to = drawnAs[call.to];
+        if (from === undefined || to === undefined) return;
         if (from === to && call.from !== call.to) return;
-        calls.push({ from: from, to: to, note: call.note, found: call.found });
+        if (!showUses && hiddenWithUses(call)) return;
+        calls.push({
+          from: from,
+          to: to,
+          note: call.note,
+          found: call.found,
+          link: call.link,
+          many: call.many,
+        });
         callAt.push(k);
       });
-      return { nodes: nodes, calls: calls, at: at, runs: runs, callAt: callAt };
+      return {
+        nodes: nodes,
+        calls: calls,
+        at: at,
+        runs: runs,
+        callAt: callAt,
+        testsLeftOut: testsLeftOut,
+      };
+    }
+
+    /** Whether a class diagram holds test classes and nothing else: then they are what was asked
+     *  for, and are drawn. */
+    function allTests() {
+      return chart.nodes.every(function (n) {
+        return n.test;
+      });
+    }
+
+    /** The lines a class diagram's box lists under its name: its instance variables, then a line
+     *  that shows or hides its methods, then those. Nothing for any other box. */
+    function boxRows(n, at) {
+      if (!n.box) return [];
+      var some = function (list, kind) {
+        var shown = list.slice(0, list.length > MOST_ROWS ? MOST_ROWS - 1 : MOST_ROWS);
+        var out = shown.map(function (t) {
+          return { kind: kind, text: t };
+        });
+        if (shown.length < list.length) {
+          out.push({ kind: kind, text: '…and ' + (list.length - shown.length) + ' more' });
+        }
+        return out;
+      };
+      var rows = some(n.box.vars, 'var');
+      var count = n.box.methods.length;
+      if (count === 0) return rows;
+      var open = !!unfoldedBoxes[at];
+      rows.push({
+        kind: 'toggle',
+        text:
+          (open ? JasperSymbols.expanded : JasperSymbols.collapsed) +
+          ' ' +
+          count +
+          (count === 1 ? ' method' : ' methods'),
+      });
+      return open ? rows.concat(some(n.box.methods, 'method')) : rows;
     }
 
     function showFoldTip(n, ev) {
@@ -1418,12 +1733,21 @@
         if (call.from === i && call.to !== i) callees++;
       });
       var lines = n.note ? [n.note] : [];
-      if (!chart.edgeWord) lines.push('Called by ' + callers + ' here, calls ' + callees);
+      if (n.box) {
+        if (STATE_TIPS[n.box.state]) lines.push(STATE_TIPS[n.box.state]);
+        chart.calls.forEach(function (call) {
+          if (call.from === i || call.to === i) lines = lines.concat(call.says);
+        });
+        if (lines.length > 9)
+          lines = lines.slice(0, 8).concat('…and ' + (lines.length - 8) + ' more');
+      } else if (!chart.edgeWord) lines.push('Called by ' + callers + ' here, calls ' + callees);
       var hint = n.inspects
         ? 'Click to inspect'
-        : n.method || n.opens
-          ? 'Click to open'
-          : undefined;
+        : n.proposal
+          ? 'Click to see its changes'
+          : n.method || n.opens
+            ? 'Click to open'
+            : undefined;
       if (canFold(i)) hint = hint ? hint + '; right-click to fold it' : 'Right-click to fold it';
       tipLines(n.name, lines, hint);
       placeTip(ev);
@@ -1431,6 +1755,12 @@
 
     function showCallTip(k, ev) {
       var call = chart.calls[k];
+      if (call.says) {
+        var assistantSays =
+          call.link === 'holds' ? ['What a variable holds is as the Assistant says.'] : [];
+        tipLines('Relationship', call.says.concat(assistantSays));
+        return placeTip(ev);
+      }
       var lines = [
         chart.nodes[call.from].name + ' ' + (chart.edgeWord || 'calls'),
         chart.nodes[call.to].name,
@@ -2461,6 +2791,18 @@
         render();
       });
     });
+    var usesEl = doc.getElementById('showUses');
+    usesEl.addEventListener('click', function () {
+      showUses = !showUses;
+      usesEl.setAttribute('aria-pressed', String(showUses));
+      refold();
+    });
+    var testsEl = doc.getElementById('showTests');
+    testsEl.addEventListener('click', function () {
+      showTests = !showTests;
+      testsEl.setAttribute('aria-pressed', String(showTests));
+      refold();
+    });
     doc.querySelectorAll('[data-view]').forEach(function (b) {
       b.addEventListener('click', function () {
         flameView = b.getAttribute('data-view');
@@ -2556,7 +2898,9 @@
       // A reference graph's box inspects its objects on a click, so its class is reached from here.
       var node = mark.kind === 'node' && chart.type === 'callGraph' && chart.nodes[mark.index];
       if (node && node.inspectsClass) items.push(['inspectClass', 'Inspect Class']);
-      if (node && node.inspects && node.opens) items.push(['openClass', 'Browse Class']);
+      if (node && (node.inspects || node.proposal) && node.opens) {
+        items.push(['openClass', 'Browse Class']);
+      }
       if (node && canFold(mark.index)) items.push(['fold', 'Fold this step']);
       items.forEach(function (item) {
         var b = doc.createElement('button');
@@ -2670,6 +3014,20 @@
       if (chart.type === 'timeline' || chart.type === 'callGraph') {
         graphDir = null;
         foldedNodes = {};
+        unfoldedBoxes = {};
+        showUses = true;
+        showTests = false;
+        usesEl.setAttribute('aria-pressed', 'true');
+        testsEl.setAttribute('aria-pressed', 'false');
+        usesEl.hidden = !(chart.calls || []).some(function (call) {
+          return hiddenWithUses(call);
+        });
+        testsEl.hidden =
+          !chart.classes ||
+          allTests() ||
+          !chart.nodes.some(function (n) {
+            return n.test;
+          });
         if (chart.type === 'callGraph' && chart.foldable) {
           chart.foldable.folded.forEach(function (k) {
             foldedNodes[k] = true;

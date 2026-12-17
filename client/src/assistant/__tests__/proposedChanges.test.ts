@@ -5,6 +5,8 @@ import {
   ProposedChange,
   applyChanges,
   applyOrder,
+  joinPart,
+  missingParts,
   outcomeText,
   proposalCards,
   stillApplied,
@@ -90,6 +92,64 @@ describe("reading a method's selector from its source", () => {
 describe('the order proposed changes are applied in', () => {
   it('puts class definitions first and deletions last, keeping the order within each', () => {
     expect(applyOrder(proposal.changes)).toEqual([2, 0, 3, 1]);
+  });
+
+  const define = (name: string, superclass: string): ProposedChange => ({
+    kind: 'classDefinition',
+    className: name,
+    dictName: 'UserGlobals',
+    oldSource: '',
+    newSource: `${superclass} subclass: '${name}' instVarNames: #() inDictionary: UserGlobals`,
+  });
+
+  it('defines a superclass before its subclasses, whatever order they are listed in', () => {
+    const changes = [
+      define('C', 'B'),
+      define('B', 'A'),
+      define('Z', 'Object'),
+      define('A', 'Object'),
+    ];
+
+    expect(applyOrder(changes)).toEqual([3, 1, 0, 2]);
+  });
+
+  it('still applies every definition when they name each other as superclass', () => {
+    expect(applyOrder([define('A', 'B'), define('B', 'A')])).toHaveLength(2);
+  });
+});
+
+describe('joining the parts of a proposal', () => {
+  const part = (number: number, source: string, selector: string, earlier?: Proposal) =>
+    joinPart(
+      earlier,
+      { title: 'Model', changes: [method(selector, '', source)] },
+      { number, of: 3 },
+    );
+  const sources = (p: Proposal) => p.changes.map((c) => ('newSource' in c ? c.newSource : ''));
+
+  it('adds each part to those before it, and knows which have not come', () => {
+    const one = part(1, 'a ^1', 'a');
+    const oneAndThree = part(3, 'c ^1', 'c', one);
+
+    expect(sources(oneAndThree)).toEqual(['a ^1', 'c ^1']);
+    expect(missingParts(one)).toEqual([2, 3]);
+    expect(missingParts(oneAndThree)).toEqual([2]);
+  });
+
+  it('replaces a part that is sent again, and a change a later part makes to the same method', () => {
+    const two = part(2, 'b ^1', 'b', part(1, 'a ^1', 'a'));
+
+    const revised = part(2, 'b ^2', 'b', two);
+    const overlapping = part(3, 'a ^3', 'a', two);
+
+    expect(sources(revised)).toEqual(['a ^1', 'b ^2']);
+    expect(sources(overlapping)).toEqual(['b ^1', 'a ^3']);
+  });
+
+  it('starts over with part 1, so the same request made again does not join the first', () => {
+    const two = part(2, 'b ^1', 'b', part(1, 'a ^1', 'a'));
+
+    expect(sources(part(1, 'x ^1', 'x', two))).toEqual(['x ^1']);
   });
 });
 

@@ -5,6 +5,7 @@ import type { FoundStep } from './queries/trail';
 import { ClassChain, hierarchyTree } from './queries/hierarchy';
 import { Profile, ProfileNode, profileNodeName } from './queries/profileFromCode';
 import { CallGraph, callTree } from './queries/callGraph';
+import type { ClassDiagram, DiagramClass, DiagramLink } from './queries/classDiagram';
 import { LocatedHighlight, linesLabel } from './highlightPlaces';
 import type { MarkedFrame } from '../debugger/frameMarks';
 import { aClass, type InspectedObject } from './queries/objectFromCode';
@@ -66,6 +67,7 @@ export type AnswerData =
   | ({ kind: 'references'; title: string } & FoundReferences)
   | ({ kind: 'rootPath'; title: string } & FoundRootPath)
   | ({ kind: 'callGraph'; title: string; subtitle?: string } & CallGraph)
+  | ({ kind: 'classDiagram'; title: string; subtitle?: string } & ClassDiagram)
   // The session the proposal was read from, which Show Answer As applies it to.
   | ({ kind: 'changes'; sessionId: number } & Proposal)
   | ({ kind: 'profile'; title: string; subtitle?: string; code?: string } & Profile)
@@ -145,6 +147,7 @@ export type AnswerFormat =
   | 'flameGraph'
   | 'timeline'
   | 'callGraph'
+  | 'classDiagram'
   | 'referenceGraph'
   | 'rootPath'
   | 'changes'
@@ -166,6 +169,7 @@ export const FORMAT_LABELS: Record<AnswerFormat, string> = {
   flameGraph: 'Flame Graph',
   timeline: 'Timeline',
   callGraph: 'Call Graph',
+  classDiagram: 'Class Diagram',
   referenceGraph: 'Reference Graph',
   rootPath: 'Path to Root',
   changes: 'Proposed Changes',
@@ -190,6 +194,7 @@ export const FORMAT_USES: Record<AnswerFormat, string> = {
     'Where a run spends its time: the wider a box, the longer it took; each sits next to its caller.',
   timeline: 'What happened when: events and how long each took, side by side.',
   callGraph: 'Which methods call which: follow a chain of sends.',
+  classDiagram: 'How classes relate: what each inherits from, holds and uses.',
   referenceGraph: 'What points at an object: each class of referrer, with how many.',
   rootPath: 'Why an object is alive: the chain of objects from a root that holds it.',
   changes: 'Proposed code changes as diffs, to review and apply.',
@@ -208,6 +213,11 @@ export function methodHistoryTitle(method: string): string {
   return `History of ${method}`;
 }
 
+/** The title of the class diagram of a proposal, whose own title its tab of changes has. */
+export function proposalDiagramTitle(proposalTitle: string): string {
+  return `Classes in "${proposalTitle}"`;
+}
+
 /** The title of configuration parameters as an answer, named in the chat the same way. */
 export function configurationTitle(filter?: string): string {
   return filter?.trim() ? `Configuration: ${filter.trim()}` : 'Configuration';
@@ -220,6 +230,7 @@ export const CHART_FORMATS: readonly AnswerFormat[] = [
   'flameGraph',
   'timeline',
   'callGraph',
+  'classDiagram',
   'referenceGraph',
   'rootPath',
 ];
@@ -244,6 +255,7 @@ export type AnswerKind =
   | 'timeline'
   | 'profile'
   | 'callGraph'
+  | 'classDiagram'
   | 'references'
   | 'rootPath'
   | 'changes'
@@ -279,9 +291,10 @@ export const SUGGESTED_FORMATS: Record<AnswerKind, AnswerFormat[]> = {
   timeline: ['timeline', 'table', 'text'],
   profile: ['flameGraph', 'table', 'barChart', 'text'],
   callGraph: ['callGraph', 'trail', 'table', 'text'],
+  classDiagram: ['classDiagram', 'table', 'text'],
   references: ['referenceGraph', 'table', 'barChart', 'text'],
   rootPath: ['rootPath', 'table', 'text'],
-  changes: ['changes', 'table', 'text'],
+  changes: ['changes', 'classDiagram', 'table', 'text'],
   highlights: ['highlights', 'text', 'table'],
   frames: ['frames', 'text', 'table'],
   object: ['inspector', 'text', 'table'],
@@ -328,6 +341,8 @@ export function needsAssistant(data: AnswerData, format: AnswerFormat): boolean 
   if (format === 'timeline') return answerTimeline(data) === undefined;
   if (format === 'flameGraph') return data.kind !== 'profile';
   if (format === 'callGraph') return data.kind !== 'callGraph';
+  // A proposal's classes and their code are in it, so Jasper draws them without asking.
+  if (format === 'classDiagram') return data.kind !== 'classDiagram' && data.kind !== 'changes';
   if (format === 'referenceGraph') return data.kind !== 'references';
   if (format === 'rootPath') return data.kind !== 'rootPath';
   if (format === 'changes') return data.kind !== 'changes';
@@ -381,6 +396,9 @@ const HOW_TO_SHOW: Partial<Record<AnswerFormat, string>> = {
   rootPath:
     'as a path to a root with show_path_to_root_in_jasper: why the one object these are about, ' +
     'which the question it came from asks about, is kept alive',
+  classDiagram:
+    'as a class diagram with show_class_diagram_in_jasper: how these classes, or the classes of ' +
+    'these methods, relate, with what their instance variables hold',
   callGraph:
     'as a call graph with show_call_graph_in_jasper: the calls between these methods, or the ' +
     'methods that call them or that they call, that help answer the question it came from',
@@ -459,6 +477,7 @@ export function answerMethods(data: AnswerData): {
     data.kind === 'object' ||
     data.kind === 'references' ||
     data.kind === 'rootPath' ||
+    data.kind === 'classDiagram' ||
     data.kind === 'frames'
   ) {
     return { methods: [] };
@@ -482,6 +501,7 @@ export function answerClasses(data: AnswerData): ClassNameEntry[] {
     const key = `${c.dictName}\t${c.className}`;
     if (!seen.has(key)) seen.set(key, c);
   };
+  if (data.kind === 'classDiagram') return data.classes.flatMap((c) => diagramEntry(c) ?? []);
   if (data.kind === 'references') {
     for (const g of data.groups) {
       const entry = referrerEntry(g);
@@ -499,6 +519,28 @@ export function answerClasses(data: AnswerData): ClassNameEntry[] {
   }
   for (const m of answerMethods(data).methods) add(classOf(m));
   return [...seen.values()];
+}
+
+/** The class a diagram's box opens: none for one that is only proposed. */
+function diagramEntry(c: DiagramClass): ClassNameEntry | undefined {
+  return c.state === 'new'
+    ? undefined
+    : { dictIndex: 0, dictName: c.dictName, className: c.className };
+}
+
+/** One relationship as a sentence. */
+function linkSentence(d: ClassDiagram, l: DiagramLink): string {
+  const from = d.classes[l.from].className;
+  const to = d.classes[l.to].className;
+  if (l.kind === 'inherits') return `${from} inherits from ${to}`;
+  if (l.kind === 'uses') return `${from} uses ${to} in ${listed(l.methods)}`;
+  const what = l.many ? `many ${to}` : `one ${to}`;
+  return `${from} holds ${what} in ${l.variable}${l.note ? `: ${l.note}` : ''}`;
+}
+
+function listed(names: readonly string[], most = 6): string {
+  const more = names.length - most;
+  return names.slice(0, most).join(', ') + (more > 0 ? ` and ${more} more` : '');
 }
 
 /** The class a referrer group opens: the class itself for a class-side reference, and none when
@@ -554,6 +596,23 @@ export function answerTable(data: AnswerData): { columns: string[]; rows: TableR
         ],
         opens: { kind: 'method', method: data.methods[c.from].method },
       })),
+    };
+  }
+  if (data.kind === 'classDiagram') {
+    return {
+      columns: ['Class', 'Relationship', 'To', 'Where'],
+      rows: data.links.map((l) => {
+        const entry = diagramEntry(data.classes[l.from]);
+        return {
+          cells: [
+            data.classes[l.from].className,
+            LINK_WORDS[l.kind],
+            data.classes[l.to].className,
+            l.kind === 'uses' ? l.methods.join(', ') : l.kind === 'holds' ? l.variable : '',
+          ],
+          ...(entry ? { opens: { kind: 'class' as const, entry } } : {}),
+        };
+      }),
     };
   }
   if (data.kind === 'references') {
@@ -762,9 +821,29 @@ export interface CallGraphChart {
     inspectsClass?: { oop: string; name: string };
     /** What a folded box lists this one as (see `foldable`). */
     foldName?: string;
+    /** A class diagram's box: what it lists under its two lines. */
+    box?: { vars: string[]; methods: string[]; state: DiagramClass['state'] };
+    /** A test class, left out until the user asks for them. */
+    test?: boolean;
+    /** The proposal whose changes to class `className` a click shows, in place of opening it. */
+    proposal?: { title: string; className: string };
   }[];
   /** `found` is false where the caller's code does not send the callee's selector: drawn dashed. */
-  calls: { from: number; to: number; note?: string; found: boolean }[];
+  calls: {
+    from: number;
+    to: number;
+    note?: string;
+    found: boolean;
+    /** In a class diagram, what the line means, and every relationship it stands for in words.
+     *  An `inherits` line runs from the superclass, which is placed first, with its arrowhead
+     *  at that end. */
+    link?: DiagramLink['kind'];
+    /** For `holds`: whether a variable it stands for holds many. */
+    many?: boolean;
+    says?: string[];
+  }[];
+  /** Whether it is a class diagram, whose boxes are classes and lines relationships. */
+  classes?: boolean;
   /** What an arrow means, in the key and the tooltips: "calls" when not given. */
   edgeWord?: string;
   /** What the graph holds, under its title, in place of its count of methods and calls. */
@@ -1095,6 +1174,7 @@ export function answerChart(data: AnswerData, format: AnswerFormat): Chart | und
       calls: data.calls.map((c) => ({ ...c })),
     };
   }
+  if (format === 'classDiagram' && data.kind === 'classDiagram') return classDiagramChart(data);
   if (format === 'referenceGraph' && data.kind === 'references') {
     return referenceGraph(data);
   }
@@ -1119,6 +1199,66 @@ export function answerChart(data: AnswerData, format: AnswerFormat): Chart | und
     };
   }
   return undefined;
+}
+
+const LINK_WORDS: Record<DiagramLink['kind'], string> = {
+  inherits: 'inherits from',
+  holds: 'holds',
+  uses: 'uses',
+};
+
+/** A box for each class, and one line between two classes for every relationship that runs the
+ *  same way, drawn as the strongest: two lines would lie on top of each other. */
+function classDiagramChart(data: Extract<AnswerData, { kind: 'classDiagram' }>): CallGraphChart {
+  const strength = { inherits: 2, holds: 1, uses: 0 };
+  const lines = new Map<string, CallGraphChart['calls'][number]>();
+  for (const l of data.links) {
+    const [from, to] = l.kind === 'inherits' ? [l.to, l.from] : [l.from, l.to];
+    const line = lines.get(`${from} ${to}`) ?? { from, to, found: true, link: l.kind, says: [] };
+    line.says = [...(line.says ?? []), linkSentence(data, l)];
+    if (l.kind === 'holds' && l.many) line.many = true;
+    if (strength[l.kind] > strength[line.link ?? 'uses']) line.link = l.kind;
+    lines.set(`${from} ${to}`, line);
+  }
+  const held = (at: number, variable: string) =>
+    data.links.flatMap((l) =>
+      l.kind === 'holds' && l.from === at && l.variable === variable
+        ? [`${data.classes[l.to].className}${l.many ? ' (many)' : ''}`]
+        : [],
+    );
+  const pending = data.classes.filter((c) => c.state !== 'existing').length;
+  const n = data.classes.length;
+  return {
+    type: 'callGraph',
+    classes: true,
+    title: data.title,
+    subtitle: data.subtitle,
+    counts:
+      `${n} ${n === 1 ? 'class' : 'classes'}` +
+      (pending ? `, ${pending} with changes not applied yet` : ''),
+    nodes: data.classes.map((c, i) => {
+      const entry = diagramEntry(c);
+      return {
+        name: c.className,
+        ...(c.note ? { note: c.note } : {}),
+        lines: [c.superclassName ? `subclass of ${c.superclassName}` : '', c.className],
+        box: {
+          vars: c.instVars.map((v) => {
+            const what = held(i, v);
+            return what.length ? `${v}: ${what.join(', ')}` : v;
+          }),
+          methods: c.methods,
+          state: c.state,
+        },
+        ...(c.isTest ? { test: true } : {}),
+        ...(entry ? { opens: { kind: 'class' as const, entry } } : {}),
+        ...(c.proposalTitle
+          ? { proposal: { title: c.proposalTitle, className: c.className } }
+          : {}),
+      };
+    }),
+    calls: [...lines.values()],
+  };
 }
 
 /** A box for each class of referrer, in alphabetical order, each with an arrow to a box for the
@@ -1262,6 +1402,15 @@ export function answerText(data: AnswerData): string {
         : withNote(methodName(g.method), g.note) + unfound;
       lines.push(`${'   '.repeat(t.depth)}- ${text}`);
     }
+  } else if (data.kind === 'classDiagram') {
+    data.classes.forEach((c, i) => {
+      const state = { existing: '', new: 'new', changed: 'changed', deleted: 'to be deleted' };
+      const about = [state[c.state], c.note].filter(Boolean).join('; ');
+      lines.push(`- ${withNote(`**${c.className}**`, about)}`);
+      for (const l of data.links.filter((link) => link.from === i)) {
+        lines.push(`   - ${linkSentence(data, l).slice(c.className.length + 1)}`);
+      }
+    });
   } else if (data.kind === 'references') {
     lines.push(
       `What points at ${aClass(data.target.className).replace(/^A/, 'a')}, ${data.target.printString}:`,
@@ -1357,6 +1506,13 @@ export class AnswerStore {
 
   get(title: string): AnswerData | undefined {
     return this.byTitle.get(title)?.data;
+  }
+
+  /** The changes proposed from session `sessionId`, oldest first. */
+  proposals(sessionId: number): Proposal[] {
+    return [...this.byTitle.values()].flatMap(({ data }) =>
+      data.kind === 'changes' && data.sessionId === sessionId ? [data] : [],
+    );
   }
 
   /** The prompt the answer titled `title` answered, if it came from the chat. */

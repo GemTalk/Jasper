@@ -68,9 +68,9 @@ describe('the formats an answer is offered in', () => {
     const counts = Object.values(ordinary).map((m) => m.suggested.length + m.more.length);
     const menu = formatMenu();
 
-    expect(new Set(counts)).toEqual(new Set([17]));
+    expect(new Set(counts)).toEqual(new Set([18]));
     expect([methodHistory, configuration].map((m) => m.suggested.length + m.more.length)).toEqual([
-      18, 18,
+      19, 19,
     ]);
     expect(menu.methods.more.map((f) => f.label)).toEqual([
       'Steps',
@@ -80,6 +80,7 @@ describe('the formats an answer is offered in', () => {
       'Flame Graph',
       'Timeline',
       'Call Graph',
+      'Class Diagram',
       'Reference Graph',
       'Path to Root',
       'Proposed Changes',
@@ -869,8 +870,13 @@ describe('proposed changes', () => {
     ],
   };
 
-  it('open as their tab first, then as a table or text, and only Jasper draws the tab', () => {
-    expect(formatMenu().changes.suggested.map((f) => f.id)).toEqual(['changes', 'table', 'text']);
+  it('open as their tab first, then as a class diagram, table or text, and only Jasper draws the tab', () => {
+    expect(formatMenu().changes.suggested.map((f) => f.id)).toEqual([
+      'changes',
+      'classDiagram',
+      'table',
+      'text',
+    ]);
     expect(needsAssistant(changes, 'changes')).toBe(false);
     expect(needsAssistant(methods, 'changes')).toBe(true);
   });
@@ -1333,5 +1339,117 @@ describe('frames marked in the Debugger', () => {
     expect(needsAssistant(frames, 'list')).toBe(true);
     expect(needsAssistant(methods, 'frames')).toBe(true);
     expect(showAsContext(frames, 'callGraph')).toContain('Order>>#tax, Executed Code');
+  });
+});
+
+describe('a class diagram', () => {
+  const diagram: AnswerData = {
+    kind: 'classDiagram',
+    title: 'Orders',
+    classes: [
+      {
+        className: 'Order',
+        dictName: 'UserGlobals',
+        state: 'changed',
+        superclassName: 'Object',
+        instVars: ['lines', 'number'],
+        methods: ['add:', 'rush'],
+        isTest: false,
+        proposalTitle: 'Rush orders',
+      },
+      {
+        className: 'RushOrder',
+        dictName: 'UserGlobals',
+        state: 'new',
+        superclassName: 'Order',
+        instVars: [],
+        methods: [],
+        isTest: false,
+        proposalTitle: 'Rush orders',
+      },
+      {
+        className: 'Line',
+        dictName: 'UserGlobals',
+        state: 'existing',
+        superclassName: 'Object',
+        instVars: [],
+        methods: [],
+        isTest: false,
+        note: 'one product',
+      },
+    ],
+    links: [
+      { kind: 'holds', from: 0, to: 2, variable: 'lines', many: true },
+      { kind: 'uses', from: 0, to: 2, methods: ['add:'] },
+      { kind: 'uses', from: 0, to: 1, methods: ['rush'] },
+      { kind: 'inherits', from: 1, to: 0 },
+    ],
+  };
+  const chart = () => answerChart(diagram, 'classDiagram') as Extract<Chart, { type: 'callGraph' }>;
+
+  it('draws one line for everything that runs the same way between two classes, saying it all', () => {
+    expect(chart().calls.map((c) => c.many)).toEqual([true, undefined]);
+    expect(chart().calls.map((c) => [c.from, c.to, c.link, c.says])).toEqual([
+      [0, 2, 'holds', ['Order holds many Line in lines', 'Order uses Line in add:']],
+      [0, 1, 'inherits', ['Order uses RushOrder in rush', 'RushOrder inherits from Order']],
+    ]);
+  });
+
+  it('opens a class in the stone, and the changes of one a proposal touches', () => {
+    const [order, rush, line] = chart().nodes;
+
+    expect(order.proposal).toEqual({ title: 'Rush orders', className: 'Order' });
+    expect(order.opens).toBeDefined();
+    expect(rush.opens).toBeUndefined();
+    expect([line.proposal, line.opens]).toEqual([
+      undefined,
+      { kind: 'class', entry: { dictIndex: 0, dictName: 'UserGlobals', className: 'Line' } },
+    ]);
+  });
+
+  it('says what each variable holds, and how many classes have changes not applied', () => {
+    expect(chart().nodes[0].box?.vars).toEqual(['lines: Line (many)', 'number']);
+    expect(chart().counts).toBe('3 classes, 2 with changes not applied yet');
+  });
+
+  it('reads as a table and as text too', () => {
+    expect(answerTable(diagram).rows.map((r) => r.cells)).toContainEqual([
+      'Order',
+      'holds',
+      'Line',
+      'lines',
+    ]);
+    expect(answerText(diagram).split('\n')).toEqual([
+      '**Orders**',
+      '',
+      '- **Order** — changed',
+      '   - holds many Line in lines',
+      '   - uses Line in add:',
+      '   - uses RushOrder in rush',
+      '- **RushOrder** — new',
+      '   - inherits from Order',
+      '- **Line** — one product',
+    ]);
+  });
+
+  it('is drawn by Jasper from proposed changes, and by the assistant from other answers', () => {
+    expect(needsAssistant(diagram, 'classDiagram')).toBe(false);
+    expect(needsAssistant(changesOf(), 'classDiagram')).toBe(false);
+    expect(needsAssistant(methods, 'classDiagram')).toBe(true);
+    expect(showAsContext(methods, 'classDiagram')).toContain('show_class_diagram_in_jasper');
+  });
+
+  function changesOf(): AnswerData {
+    return { kind: 'changes', title: 'Rush orders', sessionId: 1, changes: [] };
+  }
+
+  it('finds the proposals made from one session, oldest first', () => {
+    const answers = new AnswerStore();
+    answers.remember({ kind: 'changes', title: 'A', sessionId: 1, changes: [] });
+    answers.remember({ kind: 'changes', title: 'Other', sessionId: 2, changes: [] });
+    answers.remember(diagram);
+    answers.remember({ kind: 'changes', title: 'B', sessionId: 1, changes: [] });
+
+    expect(answers.proposals(1).map((p) => p.title)).toEqual(['A', 'B']);
   });
 });

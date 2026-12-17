@@ -82,6 +82,26 @@ describe('reverseClassCategoryEdit', () => {
     expect(recategorizeClass).toHaveBeenCalledWith(session, 'A', 'Old', 3);
   });
 
+  it('leaves the notice to the undo it is part of, when it is one change of several', async () => {
+    vi.mocked(getClassesWithCategory).mockReturnValue(entries({ A: 'New' }));
+
+    expect(await reverseClassCategoryEdit(session, entry(), { quiet: true })).toBe(true);
+
+    expect(recategorizeClass).toHaveBeenCalledWith(session, 'A', 'Old', 3);
+    expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+  });
+
+  it('still says what went wrong when it is one change of several', async () => {
+    vi.mocked(getClassesWithCategory).mockReturnValue(entries({ A: 'New' }));
+    vi.mocked(recategorizeClass).mockReturnValue('Class not found: A');
+
+    expect(await reverseClassCategoryEdit(session, entry(), { quiet: true })).toBe(false);
+
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+      expect.stringContaining('Class not found: A'),
+    );
+  });
+
   it('does nothing when the classes are already filed as they were', async () => {
     vi.mocked(getClassesWithCategory).mockReturnValue(entries({ A: 'Old' }));
 

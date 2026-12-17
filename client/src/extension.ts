@@ -208,6 +208,7 @@ import { showWhatApplyCreated } from './assistant/afterApply';
 import {
   AnswerData,
   AnswerStore,
+  proposalDiagramTitle,
   answerChart,
   answerClasses,
   configurationTitle,
@@ -232,6 +233,7 @@ import { highlightsReply } from './assistant/highlightPlaces';
 import { assistantCodeExecutor } from './assistant/queries/scanExecutor';
 import { proposalApplyDeps, rereadWhenFree, whileFree } from './assistant/proposalApply';
 import { rereadProposal } from './assistant/queries/proposalSources';
+import { connectedTo, proposalClasses, readClassDiagram } from './assistant/queries/classDiagram';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
 import { openScratchNotebook } from './scratchNotebook';
 import {
@@ -876,6 +878,9 @@ export async function handleClassDefinitionCompiled(event: ClassDefinitionCompil
 // first time the extension activates; this globalState key records that it has
 // been shown. Clear it via the `gemstone.resetGettingStarted` command to make it
 // auto-open again on the next startup.
+/** Whether the Jasper Assistant's proposed changes are listed under their classes. */
+const proposalOrderKey = (inParts: boolean) =>
+  inParts ? 'jasper.assistant.proposalOrderInParts' : 'jasper.assistant.proposalOrder';
 const GETTING_STARTED_SEEN_KEY = 'gemstone.hasSeenGettingStarted';
 const GETTING_STARTED_WALKTHROUGH_ID = `${JASPER_EXTENSION_ID}#gemstoneGettingStarted`;
 
@@ -3950,6 +3955,11 @@ export function activate(context: vscode.ExtensionContext) {
       ),
     editPrompt: (prompt) => draftAssistantPrompt?.(prompt),
     canAsk: () => draftAssistantPrompt !== undefined,
+    openProposal: async (title, className) => {
+      if (!(await proposalPanels?.showClass(title, className))) {
+        throw new Error(`"${title}" is no longer held. Ask the assistant to propose it again.`);
+      }
+    },
     inspect: async (sessionId, what, label) => {
       const session = sessionManager.getSession(sessionId);
       if (!session) throw new Error('The session that graph came from has logged out.');
@@ -4066,6 +4076,33 @@ export function activate(context: vscode.ExtensionContext) {
         return session && describeSession(session);
       },
       openRow: (row) => omniSearch.openAnswerRow(row),
+      listOrder: (inParts) =>
+        context.globalState.get(proposalOrderKey(inParts), inParts ? 'byClass' : 'classes'),
+      setListOrder: (inParts, order) =>
+        void context.globalState.update(proposalOrderKey(inParts), order),
+      showDiagram: async (sessionId, p, others) => {
+        const session = proposalSession(sessionId);
+        const execute = queries.defaultQueryExecutorUsing(session);
+        const read = await whileFree(session, () =>
+          readClassDiagram(execute, {
+            classNames: [],
+            proposals: [p, ...others].map((each) => rereadProposal(execute, each)),
+          }),
+        );
+        const diagram = connectedTo(read.diagram, proposalClasses(p));
+        const chart = answerChart(
+          {
+            kind: 'classDiagram',
+            title: proposalDiagramTitle(p.title),
+            subtitle: diagram.links.some((l) => l.kind === 'holds')
+              ? undefined
+              : 'ask the Assistant for a class diagram to see what each variable holds',
+            ...diagram,
+          },
+          'classDiagram',
+        );
+        if (chart) charts.show(chart, describeSession(session), answers.promptFor(p.title));
+      },
       afterApply: async (sessionId, p, applied) => {
         const session = proposalSession(sessionId);
         await showWhatApplyCreated(
@@ -4187,7 +4224,11 @@ export function activate(context: vscode.ExtensionContext) {
       heldDisplay,
       answers,
       selectAnswerTab: (title) => void omniSearch.selectAnswerTab(title),
-      revealChart: (title) => charts.reveal(title) || proposals.reveal(title),
+      revealChart: (title, format) => {
+        if (format === 'changes') return proposals.reveal(title);
+        const ofProposal = format === 'classDiagram' && answers.get(title)?.kind === 'changes';
+        return charts.reveal(ofProposal ? proposalDiagramTitle(title) : title);
+      },
       showAnswerAs: async (data, format) => {
         const prompt = answers.promptFor(data.title);
         const panel = data.kind === 'table' ? data.panel : undefined;
@@ -4216,6 +4257,9 @@ export function activate(context: vscode.ExtensionContext) {
             ),
             data.sessionId,
           );
+        }
+        if (format === 'classDiagram' && data.kind === 'changes') {
+          return await proposals.drawDiagram(data, data.sessionId);
         }
         const chart = answerChart(data, format);
         if (chart) return charts.show(chart, chartSource(), prompt);
@@ -4428,6 +4472,19 @@ export function activate(context: vscode.ExtensionContext) {
           return `Showing ${what} ${inTab}.`;
         }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
       },
+      showClassDiagram: async (title, subtitle, diagram) => {
+        const data: AnswerData = { kind: 'classDiagram', title, subtitle, ...diagram };
+        answers.remember(data, heldDisplay.question);
+        const inTab = `in an editor tab titled "${title}"`;
+        const n = diagram.classes.length;
+        const what = `a class diagram of ${n} ${n === 1 ? 'class' : 'classes'}`;
+        return await heldDisplay.show(async () => {
+          const chart = answerChart(data, 'classDiagram');
+          if (chart) charts.show(chart, chartSource(), heldDisplay.question);
+          return `Showing ${what} ${inTab}.`;
+        }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
+      },
+      proposals: (sessionId) => answers.proposals(sessionId),
       startRefactoring: (refactoring, sessionId) =>
         assistantActs.startRefactoring(refactoring, sessionId),
       undoLast: (sessionId) => assistantActs.undoLast(sessionId),

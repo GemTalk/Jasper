@@ -188,6 +188,22 @@ describe('the banner under a result shown in Jasper', () => {
     expect(card.querySelector('.count')!.textContent).toBe('2 frames');
   });
 
+  it('shows one card for the parts of one proposal, and one each for separate proposals', () => {
+    mount();
+    post({
+      command: 'answerFormats',
+      menu: { changes: { suggested: [{ id: 'changes', label: 'Proposed Changes' }], more: [] } },
+    });
+    const of = (number: number) => ({ title: 'Model', part: { number, of: 2 } });
+
+    showResult('propose_changes_in_jasper', of(1));
+    showResult('propose_changes_in_jasper', { title: 'Fix' });
+    showResult('propose_changes_in_jasper', of(2));
+
+    const titles = [...document.querySelectorAll('.answer-card .headline')];
+    expect(titles.map((t) => t.textContent)).toEqual(['Fix', 'Model']);
+  });
+
   it('offers Show Answer As for highlighted code, with Highlights pressed', () => {
     mount();
     post({

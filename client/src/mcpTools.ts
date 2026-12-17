@@ -64,14 +64,30 @@ import { LISTED_VALUE_CHARS, type FrameMark } from './debugger/frameMarks';
 import { DEFAULT_MAX_FIELD_CHARS } from './queries/dumpPayload';
 import { fetchObjectHeaderAsync } from './basicInspector/queries/basicInspectorQueries';
 import type { FoundReferences, FoundRootPath } from './assistant/answerFormats';
-import { PROPOSAL_LIMIT, Proposal } from './assistant/proposedChanges';
-import { ChangeSpec, readClassMove, readProposal } from './assistant/queries/proposalSources';
+import {
+  PROPOSAL_LIMIT,
+  Proposal,
+  joinPart,
+  missingParts,
+  partsNamed,
+} from './assistant/proposedChanges';
+import {
+  ChangeSpec,
+  readClassMove,
+  readProposal,
+  rereadProposal,
+} from './assistant/queries/proposalSources';
 import {
   CALL_GRAPH_LIMIT,
   CallGraph,
   callGraphFromCalls,
   parseMethodRef,
 } from './assistant/queries/callGraph';
+import {
+  CLASS_DIAGRAM_LIMIT,
+  ClassDiagram,
+  readClassDiagram,
+} from './assistant/queries/classDiagram';
 import type { ClassNameEntry } from './queries/getAllClassNames';
 import { findRefactoringTarget, type FoundClass } from './assistant/queries/refactoringTarget';
 import {
@@ -171,6 +187,15 @@ export interface McpUiHooks {
   showObject(title: string, object: InspectedObject, sessionId: number): Promise<string>;
   /** Methods and the calls between them as a graph, in a tab of its own. */
   showCallGraph(title: string, subtitle: string | undefined, graph: CallGraph): Promise<string>;
+  /** Classes and how they relate as a diagram, in a tab of its own. */
+  showClassDiagram(
+    title: string,
+    subtitle: string | undefined,
+    diagram: ClassDiagram,
+  ): Promise<string>;
+  /** The changes proposed from session `sessionId` in this window, oldest first, as they were
+   *  read when they were proposed. */
+  proposals(sessionId: number): Proposal[];
   /** Rows under `columns`, sortable by each; with `chart`, a stacked bar chart, a line chart or a
    *  timeline in a tab of its own, laid out as `layout` says. */
   showTable(
@@ -1888,6 +1913,77 @@ export function registerMcpTools(
         })(),
     );
 
+    const heldClass = z.object({
+      variable: z.string().min(1).describe('The instance variable, e.g. "lines"'),
+      className: z.string().min(1).describe('The class of what it holds, e.g. "OrderLine"'),
+      many: z.boolean().optional().describe('True when it is a collection of them'),
+      note: z.string().optional().describe('Anything worth knowing, under 60 characters'),
+    });
+    server.tool(
+      'show_class_diagram_in_jasper',
+      'Show how classes relate as a class diagram in an editor tab of its own: a box per class ' +
+        'with its instance variables and methods, and lines for what each inherits from, holds ' +
+        'and uses. Use it whenever the user asks for a class diagram or how classes relate or ' +
+        'interact, instead of drawing one in chat. It draws classes in the stone, and classes ' +
+        'you proposed with propose_changes_in_jasper that the user has not applied yet, marked ' +
+        'as new or changed: give the titles of those proposals. Jasper reads inheritance and ' +
+        'uses from the definitions and the code itself, so give only what it cannot know: what ' +
+        'instance variables hold, for the ones that hold another class of the diagram (a ' +
+        "proposal's own holds are drawn without giving them again). Test classes are drawn when " +
+        `the user asks for them in the tab. At most ${CLASS_DIAGRAM_LIMIT} classes. Afterwards ` +
+        'reply with one or two sentences; do not repeat the diagram.',
+      {
+        title: z.string().min(1).describe('What it shows, e.g. "The warehouse classes"'),
+        subtitle: z.string().optional().describe('A few words more, under the title'),
+        classes: z
+          .array(z.string().min(1))
+          .optional()
+          .describe('The classes in the stone to draw, besides those of the proposals'),
+        proposals: z
+          .array(z.string().min(1))
+          .optional()
+          .describe('The titles of your proposals whose classes to draw'),
+        holds: z
+          .array(heldClass.extend({ holder: z.string().min(1).describe('The class it is in') }))
+          .optional()
+          .describe('What instance variables hold, from how the code uses them'),
+        notes: z
+          .array(z.object({ className: z.string().min(1), note: z.string().min(1) }))
+          .optional()
+          .describe("A class's part in it, under 60 characters, for the ones worth one"),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const plain = (title: string) => title.trim().toLowerCase();
+          const asked = new Set((args.proposals ?? []).map(plain));
+          const made = asked.size > 0 ? ui.proposals(session.id) : [];
+          const proposals = made.filter((p) => asked.has(plain(p.title)));
+          const titles = new Set(made.map((p) => plain(p.title)));
+          const missing = (args.proposals ?? []).filter((t) => !titles.has(plain(t)));
+          if (missing.length) {
+            throw new Error(
+              `No proposal titled ${missing.map((t) => `"${t}"`).join(', ')} was made in this ` +
+                'session. ' +
+                (made.length
+                  ? `Those made: ${made.map((p) => `"${p.title}"`).join(', ')}.`
+                  : 'None was made.'),
+            );
+          }
+          const execute = (code: string) => executeString(session, code);
+          const { diagram, problems } = readClassDiagram(execute, {
+            classNames: args.classes ?? [],
+            proposals: proposals.map((p) => rereadProposal(execute, p)),
+            holds: args.holds,
+            notes: new Map((args.notes ?? []).map((n) => [n.className, n.note])),
+          });
+          const leftOut = problems.length ? ` Left out: ${problems.join('; ')}.` : '';
+          if (diagram.classes.length === 0) return `Nothing was drawn: no class to draw.${leftOut}`;
+          return (await ui.showClassDiagram(args.title, args.subtitle, diagram)) + leftOut;
+        })(),
+    );
+
     server.tool(
       'propose_changes_in_jasper',
       "Propose changes to the user's code for them to review and apply: new or changed " +
@@ -1903,12 +1999,30 @@ export function registerMcpTools(
         'and opens the example in a Workspace, so do not show them yourself. Jasper applies ' +
         'class definitions first, then comments and methods, then deletions, and copies methods ' +
         'forward when a definition makes a new version of a class. Applying them is one Undo ' +
-        `for the user. At most ${PROPOSAL_LIMIT} changes.`,
+        `for the user. At most ${PROPOSAL_LIMIT} changes a call. When the request needs more, ` +
+        'send them as the parts of one proposal, each call with the same title and its part: ' +
+        'Jasper joins them in one tab with one Apply, in the right order across every part. ' +
+        'Never propose one model as several proposals.',
       {
         title: z
           .string()
           .min(1)
-          .describe('What the changes do, e.g. "Fix rounding in Order>>total"'),
+          .describe(
+            'What the changes do, e.g. "Fix rounding in Order>>total"; the same for every part, ' +
+              'with no part number in it',
+          ),
+        part: z
+          .object({
+            number: z.number().int().min(1).describe('Which part this is, from 1'),
+            of: z.number().int().min(1).describe('How many parts there are in all'),
+            name: z.string().optional().describe('What is in it, e.g. "products and stock"'),
+          })
+          .optional()
+          .describe(
+            `For more than ${PROPOSAL_LIMIT} changes: which part this call is. Send them in order, ` +
+              'a class defined in the same part as its methods or an earlier one. A part sent ' +
+              'again replaces itself, except part 1, which starts the proposal over',
+          ),
         reason: z
           .string()
           .optional()
@@ -1940,6 +2054,13 @@ export function registerMcpTools(
                 .string()
                 .optional()
                 .describe('A class comment: what the class is for, what its variables hold'),
+              holds: z
+                .array(heldClass)
+                .optional()
+                .describe(
+                  'For a class definition: what its instance variables that refer to other ' +
+                    "classes of the user's hold, for the class diagram",
+                ),
               why: z.string().optional().describe('Why this change, under 80 characters'),
             }),
           )
@@ -1961,8 +2082,14 @@ export function registerMcpTools(
           const problems: string[] = [];
           for (const c of args.changes) {
             if (c.kind === 'classDefinition') {
-              if (c.definition) specs.push({ kind: c.kind, definition: c.definition, why: c.why });
-              else problems.push('a class definition with no definition');
+              if (c.definition) {
+                specs.push({
+                  kind: c.kind,
+                  definition: c.definition,
+                  why: c.why,
+                  holds: c.holds,
+                });
+              } else problems.push('a class definition with no definition');
             } else if (!c.className) {
               const what =
                 c.kind === 'method' ? 'method' : c.kind === 'classComment' ? 'comment' : 'deletion';
@@ -1999,14 +2126,18 @@ export function registerMcpTools(
               );
             }
           }
-          const read = readProposal(
-            (code) => executeString(session, code),
-            args.title,
-            args.reason,
-            specs,
-          );
+          const execute = (code: string) => executeString(session, code);
+          const { part } = args;
+          const held =
+            part && part.number > 1
+              ? ui.proposals(session.id).find((p) => p.parts && p.title === args.title)
+              : undefined;
+          // Read again: the user may have applied some of it since.
+          const earlier = held && rereadProposal(execute, held);
+          const read = readProposal(execute, args.title, args.reason, specs, earlier?.changes);
           problems.push(...read.problems);
-          const proposal: Proposal = read.proposal;
+          const sent: Proposal = read.proposal;
+          const proposal = part ? joinPart(earlier, sent, part) : sent;
           const example = args.example;
           if (example) {
             const creates = proposal.changes.some(
@@ -2017,8 +2148,14 @@ export function registerMcpTools(
             else problems.push(`the example, since the changes do not create ${example.className}`);
           }
           const leftOut = problems.length ? ` Left out: ${problems.join('; ')}.` : '';
-          if (proposal.changes.length === 0) return `Nothing was proposed.${leftOut}`;
-          return (await ui.showProposal(proposal, session.id)) + leftOut;
+          if (sent.changes.length === 0) return `Nothing was proposed.${leftOut}`;
+          const missing = missingParts(proposal);
+          const parts = !part
+            ? ''
+            : missing.length
+              ? ` Still to send: ${partsNamed(missing)}.`
+              : ` All ${proposal.parts?.total} parts are in it.`;
+          return (await ui.showProposal(proposal, session.id)) + parts + leftOut;
         })(),
     );
 

@@ -6,7 +6,13 @@ import {
   splitOutCategory,
   withCategoryLine,
 } from '../../classDefinitionText';
-import { Proposal, ProposedChange, isClassChange, selectorOfSource } from '../proposedChanges';
+import {
+  HeldClass,
+  Proposal,
+  ProposedChange,
+  isClassChange,
+  selectorOfSource,
+} from '../proposedChanges';
 
 /** What the stone holds for one change: the class's dictionary, the method's category, and the
  *  source the change would replace. `found` is false when the class is not there, or, for a
@@ -24,6 +30,9 @@ export type SourceRef =
   | { kind: 'method'; className: string; isMeta: boolean; selector: string; dict?: string }
   | { kind: 'classDefinition'; className: string; dict?: string }
   | { kind: 'classComment'; className: string; dict?: string };
+
+/** The most refs one piece of Smalltalk reads, to keep a big proposal's from growing with it. */
+const REFS_AT_ONCE = 40;
 
 // Fields and records are split by control characters no source holds.
 const FIELD = '\u0001';
@@ -73,6 +82,12 @@ export function currentSources(
   refs: readonly SourceRef[],
 ): CurrentSource[] {
   if (refs.length === 0) return [];
+  if (refs.length > REFS_AT_ONCE) {
+    return [
+      ...currentSources(execute, refs.slice(0, REFS_AT_ONCE)),
+      ...currentSources(execute, refs.slice(REFS_AT_ONCE)),
+    ];
+  }
   const records = execute(currentSourcesCode(refs)).split(RECORD);
   return refs.map((ref, i) => {
     const [state = '0', dictName = '', category = '', ...rest] = (records[i] ?? '').split(FIELD);
@@ -150,7 +165,7 @@ export type ChangeSpec =
       selector: string;
       why?: string;
     }
-  | { kind: 'classDefinition'; definition: string; why?: string }
+  | { kind: 'classDefinition'; definition: string; why?: string; holds?: readonly HeldClass[] }
   | { kind: 'deleteClass'; className: string; dictionary?: string; why?: string }
   | {
       kind: 'classComment';
@@ -187,13 +202,15 @@ export function sourceRef(c: ProposedChange): SourceRef {
  * The proposal `specs` make, each change paired with the source it would replace as the stone
  * has it now. `problems` names the specs left out: a method whose class is not there (and no
  * definition in the proposal makes it), a deletion of a method that is not there, and source
- * that does not start with a method's selector or a class definition.
+ * that does not start with a method's selector or a class definition. `earlier` holds the changes
+ * of the parts already sent: a class one of them defines, or deletes, counts as if it were here.
  */
 export function readProposal(
   execute: QueryExecutor,
   title: string,
   reason: string | undefined,
   specs: readonly ChangeSpec[],
+  earlier: readonly ProposedChange[] = [],
 ): { proposal: Proposal; problems: string[] } {
   const problems: string[] = [];
   const kept: { spec: ChangeSpec; ref: SourceRef; className: string }[] = [];
@@ -243,16 +260,20 @@ export function readProposal(
     execute,
     kept.map((k) => k.ref),
   );
-  const defined = new Map(
-    kept.flatMap((k, i) =>
+  const defined = new Map([
+    ...earlier.flatMap((c): [string, string][] =>
+      c.kind === 'classDefinition' ? [[c.className, c.dictName]] : [],
+    ),
+    ...kept.flatMap((k, i): [string, string][] =>
       k.spec.kind === 'classDefinition'
         ? [[k.className, now[i].dictName || dictNameFromDefinition(k.spec.definition) || '']]
         : [],
     ),
-  );
-  const deleted = new Set(
-    kept.flatMap((k) => (k.spec.kind === 'deleteClass' ? [k.className] : [])),
-  );
+  ]);
+  const deleted = new Set([
+    ...earlier.flatMap((c) => (c.kind === 'deleteClass' ? [c.className] : [])),
+    ...kept.flatMap((k) => (k.spec.kind === 'deleteClass' ? [k.className] : [])),
+  ]);
   const changes: ProposedChange[] = [];
   kept.forEach(({ spec, ref, className }, i) => {
     const found = now[i];
@@ -308,6 +329,7 @@ export function readProposal(
         oldSource: found.found ? found.source : '',
         newSource: keepingCategory(spec.definition, found.found ? found.source : ''),
         ...why,
+        ...(spec.holds?.length ? { holds: spec.holds } : {}),
       });
       return;
     }
