@@ -249,7 +249,7 @@ describe('a gem stopped during a non-blocking call (integration)', () => {
 
     session.executeAndFetchString(`System stopSession: ${id}. 'ok'`);
 
-    // Measured on 3.6.2 and 3.7.5: the poll turns ready and the result carries #4059. Another
+    // Measured on 3.6.2 and 3.7.5: the poll turns ready and the result carries GemStone error 4059. Another
     // release may fail the poll instead; either way the call must end with GemStone's error.
     await expect(runningCall).rejects.toBeInstanceOf(GciLibraryError);
   }, 20_000);

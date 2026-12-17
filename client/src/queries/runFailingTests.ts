@@ -3,9 +3,9 @@ import { escapeString, splitLines } from './util';
 import { TestRunResult } from './runTestMethod';
 
 // Per-message printString cap. Single-method runs use 4096 because there's
-// only one entry; batched runs across many TestCases need a tighter cap to
-// stay under MAX_RESULT (256KB) when many tests fail at once. 1024 chars
-// per entry leaves headroom for ~250 failures in a single round trip.
+// only one entry; batched runs across many TestCases need a tighter cap, since
+// reading the result back blocks the extension host for as long as it takes.
+// 1024 chars per entry keeps ~250 failures to about 256 KB.
 const MAX_MSG = 1024;
 
 // Hard cap on how many TestCase subclasses a single call will run. The GCI

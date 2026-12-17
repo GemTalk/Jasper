@@ -393,11 +393,11 @@ describe('runFailingTests', () => {
   });
 
   // Per-message cap: 1024 chars in the batched runner so a worst case of
-  // ~250 failing tests still fits under the 256KB MAX_RESULT. The cap now
+  // ~250 failing tests still makes a result of about 256 KB. The cap now
   // applies to the captured `<exceptionClass>: <messageText>` string from
   // the per-failure re-run (round-2 messageText capture) rather than the
   // old SUnit-debug-recipe printString. Lock the constant in.
-  it('caps each captured message at 1024 chars to stay under MAX_RESULT', () => {
+  it('caps each captured message at 1024 chars to keep a batched run small', () => {
     const exec = vi.fn<QueryExecutor>(() => '');
     runFailingTests(exec);
     const code = exec.mock.calls[0][0];
@@ -692,10 +692,8 @@ describe('describeTestFailure', () => {
     expect(result.stackReport).toBeUndefined();
   });
 
-  // Stack cap: 16384 chars in the Smalltalk side keeps the largest
-  // realistic trace under MAX_RESULT (256KB) while leaving plenty of
-  // room for the scalar fields. Lock it in so a future bump doesn't
-  // accidentally produce truncated output that's hard to diagnose.
+  // Stack cap: 16384 chars in the Smalltalk side keeps the largest realistic
+  // trace small, since reading it back blocks the extension host.
   it('caps stackReport at 16384 chars', () => {
     const exec = vi.fn<QueryExecutor>(() => 'status: passed\n');
     describeTestFailure(exec, 'X', 'y');
