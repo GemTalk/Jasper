@@ -3479,7 +3479,6 @@ export function activate(context: vscode.ExtensionContext) {
       const found = explorer.inspectTargetFor(node);
       if (!found) return;
       const { session, target } = found;
-      if (revealInspect(session, target.label)) return;
       void codeExecutor.inspectExpressionIn(session, target.code, target.label);
     }),
 

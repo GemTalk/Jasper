@@ -65,17 +65,48 @@ describe('Inspect from the Explorer (integration)', () => {
   it("inspects the class held in the row's dictionary, not a same-named global earlier in the list", () => {
     addShadowDictionary('JasperShadow');
 
-    const { code } = classInspectTarget('Object', indexOf('Globals'));
+    const { code } = classInspectTarget('Object', indexOf('Globals'), 'Globals');
 
     expect(isSame(code, 'Globals at: #Object')).toBe('true');
+  });
+
+  it('looks up two different objects for same-named classes in two dictionaries', () => {
+    exec(
+      `| d | d := SymbolDictionary new name: #'JasperOther'; yourself. ` +
+        `System myUserProfile insertDictionary: d at: 1. 'ok'`,
+    );
+    q.compileClassDefinition(
+      session(),
+      `Object subclass: 'JasperTwin' instVarNames: #() classVars: #() ` +
+        'classInstVars: #() poolDictionaries: #() inDictionary: UserGlobals',
+    );
+    q.compileClassDefinition(
+      session(),
+      `Array subclass: 'JasperTwin' instVarNames: #() classVars: #() ` +
+        'classInstVars: #() poolDictionaries: #() inDictionary: JasperOther',
+    );
+    const inUserGlobals = classInspectTarget('JasperTwin', indexOf('UserGlobals'), 'UserGlobals');
+    const inOther = classInspectTarget('JasperTwin', indexOf('JasperOther'), 'JasperOther');
+
+    const oops = [inUserGlobals, inOther].map((t) => exec(`(${t.code}) asOop printString`));
+
+    expect(oops[0]).not.toBe(oops[1]);
+    expect(isSame(inOther.code, 'JasperOther at: #JasperTwin')).toBe('true');
+    expect(inUserGlobals.label).not.toBe(inOther.label);
   });
 
   it('inspects the method on the side of the class the row is on', () => {
     defineProbeClass();
     const dict = indexOf('UserGlobals');
 
-    const instanceSide = methodInspectTarget('JasperInspectProbe', dict, false, 'probe');
-    const classSide = methodInspectTarget('JasperInspectProbe', dict, true, 'probe');
+    const instanceSide = methodInspectTarget(
+      'JasperInspectProbe',
+      dict,
+      'UserGlobals',
+      false,
+      'probe',
+    );
+    const classSide = methodInspectTarget('JasperInspectProbe', dict, 'UserGlobals', true, 'probe');
 
     expect(isSame(instanceSide.code, 'JasperInspectProbe compiledMethodAt: #probe')).toBe('true');
     expect(isSame(classSide.code, 'JasperInspectProbe class compiledMethodAt: #probe')).toBe(
@@ -84,7 +115,7 @@ describe('Inspect from the Explorer (integration)', () => {
   });
 
   it('says a class removed since the pane was drawn is gone, rather than inspecting nil', () => {
-    const { code } = classInspectTarget('JasperNoSuchClass', indexOf('UserGlobals'));
+    const { code } = classInspectTarget('JasperNoSuchClass', indexOf('UserGlobals'), 'UserGlobals');
 
     expect(exec(`[${code}. 'answered'] on: Error do: [:e | e messageText]`)).toBe(
       'No class named JasperNoSuchClass is in that dictionary any more',

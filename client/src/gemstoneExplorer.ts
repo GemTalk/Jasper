@@ -8774,15 +8774,24 @@ export class ExplorerController {
     if (node instanceof ClassItem || node instanceof HierarchyItem) {
       if (declineIfUnbound(node, 'Inspect')) return undefined;
       const dict = node instanceof HierarchyItem ? node.dictRef : this.state.dictIndex;
-      if (dict === undefined) return undefined;
-      return { session, target: classInspectTarget(node.className, dict) };
+      const dictName = node instanceof HierarchyItem ? node.dictName : this.state.dictName;
+      if (dict === undefined || dictName === undefined) return undefined;
+      return { session, target: classInspectTarget(node.className, dict, dictName) };
     }
     if (node instanceof MethodItem) {
-      const { className, dictIndex } = this.state;
-      if (className === undefined || dictIndex === undefined) return undefined;
+      const { className, dictIndex, dictName } = this.state;
+      if (className === undefined || dictIndex === undefined || dictName === undefined) {
+        return undefined;
+      }
       return {
         session,
-        target: methodInspectTarget(className, dictIndex, node.isMeta, node.info.selector),
+        target: methodInspectTarget(
+          className,
+          dictIndex,
+          dictName,
+          node.isMeta,
+          node.info.selector,
+        ),
       };
     }
     return undefined;

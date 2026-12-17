@@ -11,20 +11,27 @@ export function dictionaryInspectTarget(dictName: string, dictIndex: number): In
   return { code: dictionaryLookup(dictName, dictIndex), label: dictName };
 }
 
-export function classInspectTarget(className: string, dict: number | string): InspectTarget {
-  return { code: classOrRaise(className, dict), label: className };
+// A class's or method's Inspector names its dictionary, as the Globals view's do, so two
+// same-named classes' tabs can be told apart.
+export function classInspectTarget(
+  className: string,
+  dict: number | string,
+  dictName: string,
+): InspectTarget {
+  return { code: classOrRaise(className, dict), label: `${className} (${dictName})` };
 }
 
 export function methodInspectTarget(
   className: string,
   dict: number | string,
+  dictName: string,
   isMeta: boolean,
   selector: string,
 ): InspectTarget {
-  const behavior = `${classOrRaise(className, dict)}${isMeta ? ' class' : ''}`;
+  const side = isMeta ? ' class' : '';
   return {
-    code: `${behavior} compiledMethodAt: #'${escapeString(selector)}'`,
-    label: `${className}${isMeta ? ' class' : ''}>>${selector}`,
+    code: `${classOrRaise(className, dict)}${side} compiledMethodAt: #'${escapeString(selector)}'`,
+    label: `${className}${side}>>${selector} (${dictName})`,
   };
 }
 

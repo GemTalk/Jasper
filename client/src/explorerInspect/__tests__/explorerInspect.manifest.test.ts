@@ -65,25 +65,36 @@ describe('Inspect in the Explorer menus', () => {
 
 describe('the extension’s wiring of the Explorer’s Inspect', () => {
   const extension = fs.readFileSync(path.join(root, 'client', 'src', 'extension.ts'), 'utf-8');
+  const start = extension.indexOf("'gemstone.explorer.inspect'");
+  const handler = extension.slice(start, extension.indexOf('}),', start));
 
-  it('brings back an Inspector already open on the row, or inspects in the Explorer’s session', () => {
-    expect(extension).toMatch(
-      /'gemstone\.explorer\.inspect'[\s\S]{0,300}if \(revealInspect\(session, target\.label\)\) return;\s*void codeExecutor\.inspectExpressionIn\(session, target\.code, target\.label\);/,
+  it('inspects in the Explorer’s session', () => {
+    expect(handler).toContain(
+      'codeExecutor.inspectExpressionIn(session, target.code, target.label)',
     );
+  });
+
+  it('never brings back an Inspector by its name, which two dictionaries can share', () => {
+    expect(handler).not.toContain('revealInspect');
   });
 });
 
 describe('the name an Explorer Inspector carries', () => {
-  it('names a dictionary or a class as it is listed', () => {
+  it('names a dictionary as it is listed', () => {
     expect(dictionaryInspectTarget('UserGlobals', 3).label).toBe('UserGlobals');
-    expect(classInspectTarget('Object', 2).label).toBe('Object');
   });
 
-  it('names a method with its class and side', () => {
-    expect(methodInspectTarget('Object', 2, false, 'printString').label).toBe(
-      'Object>>printString',
+  it('names a class with the dictionary it was found in', () => {
+    expect(classInspectTarget('Object', 2, 'Globals').label).toBe('Object (Globals)');
+  });
+
+  it('names a method with its class, side and dictionary', () => {
+    expect(methodInspectTarget('Object', 2, 'Globals', false, 'printString').label).toBe(
+      'Object>>printString (Globals)',
     );
-    expect(methodInspectTarget('Object', 2, true, 'new').label).toBe('Object class>>new');
+    expect(methodInspectTarget('Object', 2, 'Globals', true, 'new').label).toBe(
+      'Object class>>new (Globals)',
+    );
   });
 });
 
