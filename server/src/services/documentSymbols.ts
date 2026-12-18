@@ -78,7 +78,7 @@ function collectFromStatement(stmt: StatementNode, symbols: DocumentSymbol[], of
       collectFromStatement(stmt.value, symbols, off);
       break;
     case 'Return':
-      collectFromExpression(stmt.expression, symbols, off);
+      collectFromStatement(stmt.expression, symbols, off);
       break;
     case 'Expression':
       collectFromExpression(stmt, symbols, off);
