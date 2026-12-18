@@ -406,7 +406,7 @@
           "jasper.assistant.restoreAfterRestart": {
             "type": "boolean",
             "default": true,
-            "markdownDescription": "Bring the Jasper Assistant back, with its conversation, when VS Code restarts with it open. The conversation, your prompts included, is kept in plain text in this workspace's VS Code storage until you press **Clear**. Turned off, the Assistant's tab is closed at a restart, and no conversation is kept."
+            "markdownDescription": "Bring the Jasper Assistant back, with its conversation, when VS Code restarts with it open. The conversation, your prompts included, is kept in plain text in this workspace's VS Code storage until you press **Clear**, the same conversation Claude Code itself keeps under `~/.claude/projects/`. This is separate from **Save my prompts between sessions**, which keeps only the prompts Up and Down bring back. Turned off, the Assistant's tab is closed at a restart, and no conversation is kept."
           },
           "gemstone.logins": {
             "type": "array",

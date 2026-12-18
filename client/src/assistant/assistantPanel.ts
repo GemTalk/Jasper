@@ -94,7 +94,8 @@ function isConversation(value: unknown): value is Conversation {
 }
 
 /** The end of `log` that fits in `limit` characters of JSON, dropping whole questions with their
- *  answers, oldest first, and saying so at the top. */
+ *  answers, oldest first, and saying so at the top. The last question is always kept, alone if
+ *  its answer is too long to keep with it. */
 export function logToSave(
   log: readonly LogMessage[],
   limit = SAVED_CONVERSATION_LIMIT,
@@ -104,11 +105,19 @@ export function logToSave(
   if (total <= limit) return [...log];
   const note: LogMessage = { command: 'note', text: CONVERSATION_TRIMMED_NOTE };
   total += JSON.stringify(note).length + 1;
+  let lastQuestion = log.length;
+  for (let i = log.length - 1; i >= 0; i--) {
+    if (log[i].command === 'user') {
+      lastQuestion = i;
+      break;
+    }
+  }
   let start = 0;
-  while (total > limit && start < log.length) {
+  while (total > limit && start < lastQuestion) {
     do total -= sizes[start++];
     while (start < log.length && log[start].command !== 'user');
   }
+  if (total > limit && lastQuestion < log.length) return [note, log[lastQuestion]];
   return [note, ...log.slice(start)];
 }
 
@@ -117,7 +126,8 @@ export const SAVE_PROMPTS_WARNING =
   `${PROMPT_HISTORY_LIMIT} prompts are then kept on this computer in plain text, in this ` +
   "workspace's VS Code storage, even after Clear. Anything sensitive you type, such as a " +
   'password or customer data, is kept with them. Clear history removes them; unticking the box ' +
-  'removes them and saves no more.';
+  'removes them and saves no more. The conversation itself, prompts included, is kept until ' +
+  'Clear unless jasper.assistant.restoreAfterRestart is off, as Claude Code keeps it too.';
 
 /** Whether the user has "Show results in Jasper" ticked: it is, until they untick it. */
 export function showsResultsInJasper(memento: {
@@ -291,7 +301,7 @@ export class AssistantPanel {
   }
 
   /** Hand the chat's tab that VS Code restores on starting to revive, or close it while
-   *  restoreWith hasn't said what a chat needs (never, with MCP off). Without a serializer VS Code
+   *  reviveWith hasn't said what a chat needs (never, with MCP off). Without a serializer VS Code
    *  drops the tab and leaves its pane behind, empty. */
   static registerSerializer(): vscode.Disposable {
     return vscode.window.registerWebviewPanelSerializer(AssistantPanel.viewType, {
@@ -302,13 +312,11 @@ export class AssistantPanel {
     });
   }
 
-  /** Bring back the chat, and its conversation from `store`, after a restart, until disposed. */
-  static restoreWith(store: vscode.Memento, deps: () => AssistantPanelDeps): vscode.Disposable {
+  /** Bring back the chat after a restart, until disposed. */
+  static reviveWith(deps: () => AssistantPanelDeps): vscode.Disposable {
     AssistantPanel.restoreDeps = deps;
-    return vscode.Disposable.from(AssistantPanel.loadConversation(store), {
-      dispose: () => {
-        if (AssistantPanel.restoreDeps === deps) AssistantPanel.restoreDeps = undefined;
-      },
+    return new vscode.Disposable(() => {
+      if (AssistantPanel.restoreDeps === deps) AssistantPanel.restoreDeps = undefined;
     });
   }
 
@@ -330,7 +338,8 @@ export class AssistantPanel {
 
   /** Read the conversation the last VS Code saved in this workspace, and save it there from now
    *  on. Something unreadable there is left alone rather than shown or overwritten by an empty one.
-   *  With restoring turned off, nothing is read or kept, and what was kept is removed. */
+   *  With restoring turned off, nothing is read or kept, and what was kept is removed: with MCP
+   *  off too, so it runs whether or not a chat can open. */
   static loadConversation(store: vscode.Memento): vscode.Disposable {
     AssistantPanel.conversationStore = store;
     const saved = store.get<unknown>(CONVERSATION_KEY);
@@ -947,6 +956,8 @@ export class AssistantPanel {
    *  new session, after saying why the answer may not know what was said before. */
   private askWithoutSession(child: ChildProcessWithoutNullStreams): void {
     this.killed.add(child);
+    // Today's Claude Code exits by itself after a refused start; this covers one that doesn't.
+    child.kill();
     this.child = undefined;
     AssistantPanel.conversation.sessionId = undefined;
     this.postLog({ command: 'note', text: SESSION_GONE_NOTE });

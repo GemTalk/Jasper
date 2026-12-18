@@ -11,7 +11,8 @@ const RETRY_DELAYS_MS = [0, 32, 128, 512, 1000];
  *
  * Polls because the tab closes are VS Code's own, with no promise to await. Gives up when the pane
  * is gone, still holds a tab after the back-off (it may be the user's), or `stillMeant` says
- * `column` no longer names the pane it was read for.
+ * `column` no longer names the pane it was read for. `stillMeant` is asked before the first look
+ * too, not only between retries, because the caller may itself have been waiting.
  */
 export async function closeEmptyPane(
   column: vscode.ViewColumn | undefined,

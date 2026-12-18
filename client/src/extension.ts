@@ -4053,7 +4053,10 @@ export function activate(context: vscode.ExtensionContext) {
   // setting is on. Show MCP Server is deliberately not gated on it: with MCP
   // off, that tab is the thing that says so.
   void vscode.commands.executeCommand('setContext', 'jasper.mcpAvailable', mcpEnabled);
-  context.subscriptions.push(AssistantPanel.registerSerializer());
+  context.subscriptions.push(
+    AssistantPanel.registerSerializer(),
+    AssistantPanel.loadConversation(context.workspaceState),
+  );
   if (mcpEnabled) {
     // Only labels this window for the others; without a folder the sidecar
     // records NO_WORKSPACE_RECORDED.
@@ -4067,9 +4070,7 @@ export function activate(context: vscode.ExtensionContext) {
     omniSearch.setQuestionSource(() => heldDisplay.question ?? reshownQuestion);
     const answers = new AnswerStore();
     draftAssistantPrompt = (prompt) => AssistantPanel.draft(assistantDeps(), prompt);
-    context.subscriptions.push(
-      AssistantPanel.restoreWith(context.workspaceState, () => assistantDeps()),
-    );
+    context.subscriptions.push(AssistantPanel.reviveWith(() => assistantDeps()));
     // A proposal's changes were read from one session, and are applied to that one alone.
     const proposalSession = (sessionId: number) => {
       const session = sessionManager.getSession(sessionId);

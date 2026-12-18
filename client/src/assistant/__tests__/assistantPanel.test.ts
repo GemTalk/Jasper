@@ -700,6 +700,7 @@ describe('the chat after VS Code restarts', () => {
 
     const retry = vi.mocked(spawn).mock.calls[2][1] as string[];
     expect(retry).not.toContain('--resume');
+    expect(processes[1].child.kill).toHaveBeenCalled();
     expect(written(2)).toContain('and methods?');
     const shown = posted(restored.panel);
     expect(shown).toContainEqual({ command: 'note', text: SESSION_GONE_NOTE });
@@ -850,7 +851,7 @@ describe("the chat's tab that VS Code restores on starting", () => {
   it('is the chat again once Jasper has what a chat needs', async () => {
     const chat = open();
     chat.panel.dispose();
-    const restoring = AssistantPanel.restoreWith(fakeMemento(), () => chat.deps);
+    const restoring = AssistantPanel.reviveWith(() => chat.deps);
 
     const { tab, restored } = restoreTab();
     await restored;
@@ -878,6 +879,14 @@ describe('what of a long conversation is kept for the next VS Code', () => {
 
   it('keeps all of a conversation that fits', () => {
     expect(logToSave(log, size(log))).toEqual(log);
+  });
+
+  it('keeps the last question, alone, when its answer is too long to keep', () => {
+    const huge: LogMessage = { command: 'shown', text: 'x'.repeat(size(log)) };
+
+    const kept = logToSave([...log, question(4), huge], size(log));
+
+    expect(kept).toEqual([{ command: 'note', text: CONVERSATION_TRIMMED_NOTE }, question(4)]);
   });
 
   it('drops the oldest questions whole, with their answers, and says so', () => {
