@@ -96,6 +96,14 @@ const REFUSED_PASSWORD = {
   message: 'Login failed:  the userId/password combination is invalid or expired.',
 };
 
+function expectRefusedPassword(error: unknown): void {
+  expect(error).toBeInstanceOf(GciLibraryError);
+  expect((error as GciLibraryError).number).toBe(REFUSED_PASSWORD.number);
+  expect((error as GciLibraryError).message).toMatch(
+    /user name or password is wrong.*\(GemStone error 4051: the userId\/password combination/,
+  );
+}
+
 // Non-blocking login controls (loginAsync). `supportsNb` picks the nb vs
 // blocking path; `nbLoginStarts` simulates GciTsNbLogin failing to start; the
 // GciTsNbLoginFinished sequence is consumed one per poll (0 pending, 1 done,
@@ -1783,22 +1791,18 @@ describe('SessionManager', () => {
       expect(gciTsNbLogin).not.toHaveBeenCalled();
     });
 
-    it('rejects with the explained failure when a non-blocking login fails', async () => {
+    it('rejects a failed non-blocking login with the explained failure and its GemStone error number', async () => {
       supportsNb = true;
       nbFinishedSequence = [{ result: 0 }, { result: -1, err: REFUSED_PASSWORD }];
 
-      await expect(manager.loginAsync(testLogin(), '/mock/lib')).rejects.toThrow(
-        /user name or password is wrong.*\(GemStone error 4051: the userId\/password combination/,
-      );
+      expectRefusedPassword(await manager.loginAsync(testLogin(), '/mock/lib').catch((e) => e));
     });
 
-    it('rejects with the explained failure when a blocking login fails', async () => {
+    it('rejects a failed blocking login with the explained failure and its GemStone error number', async () => {
       supportsNb = false;
       gciTsLogin.mockReturnValueOnce({ session: null as never, err: REFUSED_PASSWORD });
 
-      await expect(manager.loginAsync(testLogin(), '/mock/lib')).rejects.toThrow(
-        /user name or password is wrong.*\(GemStone error 4051: the userId\/password combination/,
-      );
+      expectRefusedPassword(await manager.loginAsync(testLogin(), '/mock/lib').catch((e) => e));
     });
 
     it('rejects when a non-blocking login cannot be started', async () => {
@@ -1831,14 +1835,18 @@ describe('SessionManager', () => {
   });
 
   describe('loginTransient', () => {
-    it('rejects with the explained failure when the stone refuses it', () => {
+    it('throws the explained failure and its GemStone error number when the stone refuses it', () => {
       const through = {
         transientLogin: () => ({ session: undefined, err: REFUSED_PASSWORD }),
       } as unknown as ActiveSession;
 
-      expect(() => manager.loginTransient({ ...DEFAULT_LOGIN, label: 'Test' }, through)).toThrow(
-        /user name or password is wrong.*\(GemStone error 4051: the userId\/password combination/,
-      );
+      let thrown: unknown;
+      try {
+        manager.loginTransient({ ...DEFAULT_LOGIN, label: 'Test' }, through);
+      } catch (e) {
+        thrown = e;
+      }
+      expectRefusedPassword(thrown);
     });
   });
 });
