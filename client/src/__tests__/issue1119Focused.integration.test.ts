@@ -44,7 +44,7 @@ const FLAGS = GCI_PERFORM_FLAG_ENABLE_DEBUG | GCI_PERFORM_FLAG_INTERPRETED;
 const note = (m: string) =>
   appendFileSync(LOG, `${new Date().toISOString().slice(11, 23)} TEST ${m}\n`);
 const loop = (steps: number) =>
-  `1 to: ${steps} do: [:i | Transcript show: i printString; cr. (Delay forMilliseconds: 100) wait]. #done`;
+  `1 to: ${steps} do: [:i | Transcript show: i printString; cr. (Delay forMilliseconds: ${process.env.STEP_MS ?? 100}) wait]. #done`;
 
 type Outcome = { kind: string; number?: number; context?: string };
 
@@ -95,7 +95,7 @@ describe('issue 1119 focused: a quick stop while an earlier stopped run is still
 
   const cases: { debuggerOpen: boolean; quickStopMs: number; attempt: number }[] = [];
   for (const debuggerOpen of [true, false])
-    for (const quickStopMs of [0, 20, 50, 100])
+    for (const quickStopMs of (process.env.STOP_DELAYS ?? '0,20,50,100').split(',').map(Number))
       for (const attempt of [1, 2, 3]) cases.push({ debuggerOpen, quickStopMs, attempt });
 
   it.each(cases)(
@@ -112,16 +112,25 @@ describe('issue 1119 focused: a quick stop while an earlier stopped run is still
       const second = await execute(own, loop(30), quickStopMs);
       const sameProcess = first.context !== undefined && first.context === second.context;
 
-      // Close whatever debuggers are open, as the user would.
-      const toClear = [
+      // Close whatever debuggers are open, as the user would. CLEAR_MODE: both (each debugger clears
+      // its process, so a shared one twice), once (each distinct process once), none.
+      const mode = process.env.CLEAR_MODE ?? 'both';
+      const opened = [
         ...(debuggerOpen && first.context ? [first.context] : []),
         ...(second.context ? [second.context] : []),
-      ];
-      for (const process of toClear) {
-        if (process !== String(OOP_NIL))
-          await clearInBackground(own, BigInt(process), undefined, [], { waitForRun: true });
+      ].filter((p) => p !== String(OOP_NIL));
+      const toClear = mode === 'none' ? [] : mode === 'once' ? [...new Set(opened)] : opened;
+      for (const p of toClear) {
+        await clearInBackground(own, BigInt(p), undefined, [], { waitForRun: true });
       }
 
+      // Log every resume the third run makes, to see which one GemStone refuses.
+      const realContinue = own.GciTsContinueWithAsync.bind(own);
+      own.GciTsContinueWithAsync = async (...args: Parameters<typeof realContinue>) => {
+        const answer = await realContinue(...args);
+        note(`  ${label} third-run resume of ${String(args[0])}: err=${answer.err.number}`);
+        return answer;
+      };
       const third = await execute(own, loop(5));
       let plain: string;
       try {
@@ -131,7 +140,7 @@ describe('issue 1119 focused: a quick stop while an earlier stopped run is still
       }
       const busy = own.isBusy();
       note(
-        `${label}: first=${JSON.stringify(first)} second=${JSON.stringify(second)} sameProcess=${sameProcess} ` +
+        `${label} clear=${process.env.CLEAR_MODE ?? 'both'}: first=${JSON.stringify(first)} second=${JSON.stringify(second)} sameProcess=${sameProcess} ` +
           `cleared=${toClear.length} third=${JSON.stringify(third)} plain=${plain} busy=${busy}`,
       );
       expect({ third: third.kind, busy }).toEqual({ third: 'ok', busy: false });

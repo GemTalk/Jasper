@@ -37,14 +37,14 @@ jobs:
           sw_vers
           sysctl -n machdep.cpu.brand_string
           mkdir -p "$REPRO_DIR"
-      - name: Focused (quick stop while an earlier stopped run is in a debugger), 3 passes
+      - name: Focused, stop at 50 ms, each way of closing the debuggers
         if: always()
         working-directory: client
         run: |
           status=0
-          for pass in 1 2 3; do
-            REPRO_LOG="$REPRO_DIR/focused-$pass.log" \
-              npx vitest run --project default src/__tests__/issue1119Focused.integration.test.ts || status=1
+          for mode in both once none; do
+            CLEAR_MODE=$mode STOP_DELAYS=50 REPRO_LOG="$REPRO_DIR/focused-$mode.log" \
+              npx vitest run --project default src/__tests__/issue1119Focused.integration.test.ts -t "open=true" || status=1
           done
           exit $status
       - name: Summary
