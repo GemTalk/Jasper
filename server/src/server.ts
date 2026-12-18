@@ -25,7 +25,12 @@ import { getHover } from './services/hover';
 import { resolveDefinition, getWorkspaceReferences } from './services/definition';
 import { findSelectorAtPosition } from './utils/astUtils';
 import { getFoldingRanges } from './services/folding';
-import { formatDocument, isFormattableDocument } from './services/formatting';
+import {
+  formatDocument,
+  isFormattableDocument,
+  unformattedLog,
+  unformattedMessage,
+} from './services/formatting';
 import { FormatterSettings, DEFAULT_SETTINGS } from './services/formatterSettings';
 import {
   collectSemanticTokens,
@@ -37,6 +42,9 @@ import { ScopeAnalyzer } from './utils/scopeAnalyzer';
 
 const connection = createConnection(ProposedFeatures.all);
 const documents = new TextDocuments(TextDocument);
+
+/** The last "left unchanged" warning Format Document showed for each open document. */
+const lastFormatWarning = new Map<string, string>();
 const documentManager = new DocumentManager();
 const workspaceIndex = new WorkspaceIndex();
 
@@ -156,6 +164,7 @@ documents.onDidChangeContent((change) => {
 
 documents.onDidClose((event) => {
   documentManager.remove(event.document.uri);
+  lastFormatWarning.delete(event.document.uri);
   const { uri } = event.document;
   const folderUris = workspaceFolders.map((folder) => folder.uri);
   workspaceIndex.indexClosedDocument(uri, isScannedFile(uri, folderUris, SMALLTALK_EXTENSIONS));
@@ -304,7 +313,20 @@ connection.onDocumentFormatting((params) => {
     insertSpaces: params.options.insertSpaces,
   };
 
-  return formatDocument(doc, settings);
+  const { edits, unformatted } = formatDocument(doc, settings);
+  const message = unformattedMessage(unformatted);
+  // With format-on-save, the same file is formatted on every save: say it once, and again only
+  // when what was left alone changes.
+  if (message !== lastFormatWarning.get(doc.uri)) {
+    if (message) {
+      connection.console.info(unformattedLog(doc.uri, unformatted));
+      void connection.window.showWarningMessage(message);
+      lastFormatWarning.set(doc.uri, message);
+    } else {
+      lastFormatWarning.delete(doc.uri);
+    }
+  }
+  return edits;
 });
 
 // ── Semantic Tokens ─────────────────────────────────────────

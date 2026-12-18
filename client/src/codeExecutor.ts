@@ -11,7 +11,7 @@ import {
 } from './gciConstants';
 import { logError, logInfo } from './gciLog';
 import { autoCommitAfterWrite } from './autoCommit/autoCommitRunner';
-import { routeInspect } from './inspectRouter';
+import { revealOrInspect, routeInspect } from './inspectRouter';
 import { DebuggerPanel } from './debugger/debuggerPanel';
 import { resultPrintExpr } from './queries/resultPrint';
 import { releaseStoppedProcess } from './debugger/releaseStoppedProcess';
@@ -129,6 +129,15 @@ class DebuggableError extends Error {
     super(message);
   }
 }
+
+/** Where an Inspect's code came from, which decides what it does around the run. */
+interface InspectOrigin {
+  /** Grey the active editor's selection while it runs: only when the code is that selection. */
+  dimsEditor: boolean;
+  reusesInspector: boolean;
+}
+const FROM_EDITOR: InspectOrigin = { dimsEditor: true, reusesInspector: false };
+const FROM_VIEW: InspectOrigin = { dimsEditor: false, reusesInspector: true };
 
 export class CodeExecutor {
   private executing = new Set<number>();
@@ -948,35 +957,47 @@ export class CodeExecutor {
     }
 
     const label = code.trim().split('\n')[0].slice(0, 40);
-    await this.executeAndInspect(session, code, label);
+    await this.executeAndInspect(session, code, label, FROM_EDITOR);
   }
 
   async inspectExpression(code: string, label: string): Promise<void> {
     const session = await this.sessionManager.resolveSession();
     if (!session) return;
 
-    await this.executeAndInspect(session, code, label);
+    await this.executeAndInspect(session, code, label, FROM_EDITOR);
   }
 
-  /** Inspect in a given session, for a view that belongs to one, not the selected one. */
+  /**
+   * Inspect in a given session, for a view that belongs to one, not the selected one. An
+   * Inspector already open on the object the code answers is brought forward: matching by
+   * name instead would pick a same-named class from another dictionary, or a method's
+   * version from before it was recompiled.
+   */
   async inspectExpressionIn(session: ActiveSession, code: string, label: string): Promise<void> {
-    await this.executeAndInspect(session, code, label);
+    await this.executeAndInspect(session, code, label, FROM_VIEW);
   }
 
   private async executeAndInspect(
     session: ActiveSession,
     code: string,
     label: string,
+    origin: InspectOrigin,
   ): Promise<void> {
-    await this.whenFree(session, () => this.runInspection(session, code, label));
+    await this.whenFree(session, () => this.runInspection(session, code, label, origin));
   }
 
   /** Everything in `executeAndInspect` after the session check; see whenFree. */
-  private async runInspection(session: ActiveSession, code: string, label: string): Promise<void> {
+  private async runInspection(
+    session: ActiveSession,
+    code: string,
+    label: string,
+    { dimsEditor, reusesInspector }: InspectOrigin,
+  ): Promise<void> {
     const oopClassString = this.resolveUtf8ClassOopUsing(session);
+    const open = reusesInspector ? revealOrInspect : routeInspect;
 
     // Dim the selected code in the active editor while executing
-    const editor = vscode.window.activeTextEditor;
+    const editor = dimsEditor ? vscode.window.activeTextEditor : undefined;
     if (editor) {
       editor.setDecorations(executingDecorationType, [editor.selection]);
     }
@@ -1007,7 +1028,7 @@ export class CodeExecutor {
 
       const oop = await this.pollForResultOop(session);
 
-      routeInspect(session, oop, label);
+      open(session, oop, label);
     } catch (e: unknown) {
       if (this.endedByStop(session, e)) return;
       const msg = e instanceof Error ? e.message : String(e);
@@ -1018,7 +1039,7 @@ export class CodeExecutor {
         // result — mirroring the success path above.
         await this.promptDebuggableError(session, e.context, msg, (resultOop: bigint) => {
           appendTranscriptOutput(drainTranscript(session));
-          routeInspect(session, resultOop, label);
+          open(session, resultOop, label);
         });
       } else {
         vscode.window.showErrorMessage(`GemStone execution error: ${msg}`);

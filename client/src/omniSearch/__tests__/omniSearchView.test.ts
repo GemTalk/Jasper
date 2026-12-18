@@ -1452,14 +1452,13 @@ describe('GemStone Search view — scopes skipped under All', () => {
     expect(hint().textContent).not.toContain('Globals');
   });
 
-  it('stays silent once a heavy scope is actually active', () => {
+  it('stops listing skipped scopes once a heavy scope is actually active', () => {
     const { handle } = mount();
     (document.getElementById('query') as HTMLInputElement).value = 'no such element';
     handle.renderTabs(CATEGORIES, 'source');
     handle.renderResults(resultsMsg({ rows: [row(0, 'Foo>>bar')], shownCount: 1 }));
-    // Scoped to Source the search really does run it — a warning here would be wrong.
-    expect(hint().style.display).toBe('none');
-    expect(hint().textContent).toBe('');
+    // Scoped to Source the search really does run it; the line says how it matches instead.
+    expect(hint().textContent).not.toContain('Not searched here');
   });
 
   it('stays silent with an empty field — nothing typed means nothing is being skipped', () => {

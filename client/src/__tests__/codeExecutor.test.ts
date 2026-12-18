@@ -38,7 +38,7 @@ vi.mock('../nbRunner', async (orig) => {
   };
 });
 vi.mock('../basicInspector/basicInspector', () => ({
-  BasicInspector: { create: vi.fn() },
+  BasicInspector: { create: vi.fn(), revealRoot: vi.fn(() => false) },
 }));
 
 vi.mock('../debugger/logpointChannel', () => ({
@@ -347,7 +347,7 @@ describe('CodeExecutor', () => {
     session = makeSession(gci);
     // Every test's session has the same id, and a call one test stopped is still
     // tracked for it by the runner, as for a real session until logout.
-    forgetSession(session.id);
+    forgetSession(session);
     sessionManager = makeSessionManager(session);
     executor = executorWith(sessionManager, NO_CONDITIONS);
   });
@@ -371,7 +371,7 @@ describe('CodeExecutor', () => {
         login: { label: 'Other', gs_user: 'DataCurator' },
         stoneVersion: '3.7.2',
       });
-      forgetSession(other.id);
+      forgetSession(other);
 
       await executor.inspectExpressionIn(other, 'UserGlobals at: #X', 'X (UserGlobals)');
 
@@ -379,6 +379,32 @@ describe('CodeExecutor', () => {
       expect(otherGci.GciTsNbExecute.mock.calls[0]).toContain('UserGlobals at: #X');
       expect(gci.GciTsNbExecute).not.toHaveBeenCalled();
       expect(sessionManager.resolveSession).not.toHaveBeenCalled();
+    });
+
+    it('brings back the Inspector already open on the object it looks up', async () => {
+      vi.mocked(BasicInspector.revealRoot).mockReturnValueOnce(true);
+
+      await executor.inspectExpressionIn(session, 'Foo', 'Foo (UserGlobals)');
+
+      expect(BasicInspector.revealRoot).toHaveBeenCalledWith(session, 200n);
+      expect(BasicInspector.create).not.toHaveBeenCalled();
+    });
+
+    it('opens an Inspector when none is open on the object it looks up, whatever their names', async () => {
+      vi.mocked(BasicInspector.revealRoot).mockReturnValueOnce(false);
+
+      await executor.inspectExpressionIn(session, 'Foo', 'Foo (UserGlobals)');
+
+      expect(BasicInspector.create).toHaveBeenCalledWith(session, 200n, 'Foo (UserGlobals)');
+    });
+
+    it("leaves the active editor's selection alone, since the code did not come from it", async () => {
+      const editor = makeEditor('unrelated text');
+      setActiveEditor(editor);
+
+      await executor.inspectExpressionIn(session, 'Foo', 'Foo (UserGlobals)');
+
+      expect(editor.setDecorations).not.toHaveBeenCalled();
     });
   });
 

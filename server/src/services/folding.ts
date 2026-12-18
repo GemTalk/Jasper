@@ -95,7 +95,7 @@ function walkStatementForFolds(stmt: StatementNode, ranges: FoldingRange[], off:
       walkStatementForFolds(stmt.value, ranges, off);
       break;
     case 'Return':
-      walkExpressionForFolds(stmt.expression, ranges, off);
+      walkStatementForFolds(stmt.expression, ranges, off);
       break;
     case 'Expression':
       walkExpressionForFolds(stmt, ranges, off);

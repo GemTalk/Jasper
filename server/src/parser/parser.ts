@@ -352,7 +352,7 @@ export class Parser {
   private parseReturn(): ReturnNode {
     const start = this.currentRange().start;
     this.advance(); // skip ^
-    const expression = this.parseExpressionNode();
+    const expression = this.parseStatement();
     return {
       kind: 'Return',
       expression,
@@ -366,7 +366,11 @@ export class Parser {
     // Check for assignment: identifier := or identifier _
     if (this.check(TokenType.Identifier) && this.pos + 1 < this.tokens.length) {
       const next = this.tokens[this.pos + 1];
-      if (next.type === TokenType.Assign || next.type === TokenType.Underscore) {
+      // `a _ 3` is the old spelling of `a := 3`; with a space after it, `_` lexes as a name.
+      const underscore =
+        next.type === TokenType.Underscore ||
+        (next.type === TokenType.Identifier && next.text === '_');
+      if (next.type === TokenType.Assign || underscore) {
         const variable = this.makeVariable(this.advance());
         this.advance(); // skip := or _
         const value = this.parseStatement(); // Assignments can chain
@@ -763,7 +767,7 @@ export class Parser {
 
   private parseArrayLiteral(): ArrayLiteralNode {
     const start = this.currentRange().start;
-    this.advance(); // skip #(
+    this.advance(); // skip #( or, nested, (
     const items: ArrayItemNode[] = [];
 
     while (!this.check(TokenType.RightParen) && !this.atEnd()) {
@@ -780,7 +784,8 @@ export class Parser {
   }
 
   private parseArrayItem(): ArrayItemNode {
-    if (this.check(TokenType.HashLeftParen)) {
+    // Inside a literal array the `#` of a nested one is optional: `#((1 2) (3 4))`.
+    if (this.check(TokenType.HashLeftParen) || this.check(TokenType.LeftParen)) {
       return this.parseArrayLiteral();
     }
 

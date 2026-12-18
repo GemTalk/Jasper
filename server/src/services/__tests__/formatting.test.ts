@@ -8,7 +8,7 @@ function format(source: string, overrides: Partial<FormatterSettings> = {}): str
   const dm = new DocumentManager();
   const doc = dm.update('test://test', 1, source);
   const settings = { ...DEFAULT_SETTINGS, ...overrides };
-  const edits = formatDocument(doc, settings);
+  const { edits } = formatDocument(doc, settings);
   if (edits.length === 0) return source;
   return edits[0].newText;
 }
@@ -312,6 +312,61 @@ describe('AST Formatter', () => {
     });
   });
 
+  describe('comments and literals the parse tree does not carry', () => {
+    it('keeps every comment of the method in the issue report where it was', () => {
+      const input = [
+        'method: Foo',
+        'bump',
+        '\t"this is a comment "',
+        '\t"a second header comment"',
+        '\t| old |',
+        '\t"remember the old value"',
+        '\told := count.',
+        '\tcount := self count + 1. "bump it"',
+        '\t#(1 2) do: [:x | "inside a block" x].',
+        '\t^count',
+        '\t"note at the end"',
+        '%',
+      ].join('\n');
+      expect(format(input)).toBe(
+        [
+          'method: Foo',
+          'bump',
+          '  "this is a comment "',
+          '  "a second header comment"',
+          '',
+          '  | old |',
+          '  "remember the old value"',
+          '  old := count.',
+          '  count := self count + 1. "bump it"',
+          '  #(1 2) do: [:x |',
+          '    "inside a block"',
+          '    x.',
+          '  ].',
+          '  ^count',
+          '  "note at the end"',
+          '%',
+        ].join('\n'),
+      );
+    });
+
+    it('keeps a primitive', () => {
+      expect(format('method: Foo\nat: i <primitive: 60> ^self error\n%')).toBe(
+        'method: Foo\nat: i\n  <primitive: 60>\n\n  ^self error\n%',
+      );
+    });
+
+    it('keeps the hash on Symbols inside a literal array', () => {
+      expect(format("run\n#(#'a b'   #true foo)\n%")).toBe("run\n#(#'a b' #true foo).\n%");
+    });
+
+    it('keeps the assignment in a returned assignment', () => {
+      expect(format('method: Foo\nfoo ^cache := 3\n%')).toBe(
+        'method: Foo\nfoo\n\n  ^cache := 3\n%',
+      );
+    });
+  });
+
   describe('env specifier preservation', () => {
     it('preserves env specifier on a unary message', () => {
       const input = 'run\n3 @env2:squared\n%';
@@ -329,6 +384,11 @@ describe('AST Formatter', () => {
       const input = 'run\nTranscript @env0:show: 2\n%';
       const result = format(input);
       expect(result).toBe('run\nTranscript @env0:show: 2.\n%');
+    });
+
+    it('writes the env specifier of a multi-keyword message once', () => {
+      const input = 'run\nx @env0:at: 1 put: 2\n%';
+      expect(format(input)).toBe('run\nx\n  @env0:at: 1\n  put: 2.\n%');
     });
 
     it('preserves env specifiers on the BNF docstring example', () => {
@@ -600,7 +660,7 @@ describe('isFormattableDocument', () => {
   it('formats an instance-side method editor', () => {
     const d = doc(METHOD_URI, "printOn: s s nextPutAll: 'Addr(', street, ', ', city, ')'");
     expect(isFormattableDocument(d)).toBe(true);
-    expect(formatDocument(d, DEFAULT_SETTINGS)[0].newText).toBe(
+    expect(formatDocument(d, DEFAULT_SETTINGS).edits[0].newText).toBe(
       "printOn: s\n\n  s nextPutAll: 'Addr(' , street , ', ' , city , ')'.",
     );
   });
@@ -632,7 +692,7 @@ describe('isFormattableDocument', () => {
       expect(isFormattableDocument(d)).toBe(false);
       // Confirm the damage is real, i.e. the guard is load-bearing rather than
       // defensive: bypassing it does mangle the comment.
-      expect(formatDocument(d, DEFAULT_SETTINGS)[0].newText).not.toBe(prose);
+      expect(formatDocument(d, DEFAULT_SETTINGS).edits[0].newText).not.toBe(prose);
     }
   });
 
