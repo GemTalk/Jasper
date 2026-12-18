@@ -1,0 +1,71 @@
+name: Issue 1119 macOS repro
+
+# Throwaway: runs the issue 1119 repro tests on Jasper 1.21.0 against GemStone 3.7.6 on Apple Silicon.
+on:
+  push:
+    branches: [eric/issue1119-repro-mac]
+
+permissions:
+  contents: read
+
+jobs:
+  repro:
+    name: macOS arm64, GemStone 3.7.6
+    runs-on: macos-latest
+    timeout-minutes: 75
+    env:
+      REPRO_DIR: ${{ github.workspace }}/repro-logs
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+      - name: Install dependencies
+        run: npm ci
+      - name: Configure macOS shared memory
+        run: sudo ./resources/setSharedMemory.sh
+      - name: Start a GemStone 3.7.6 stone
+        run: npm run test:server:start -- 3.7.6
+      - name: Machine
+        run: |
+          uname -a
+          sw_vers
+          sysctl -n machdep.cpu.brand_string
+          mkdir -p "$REPRO_DIR"
+      - name: Targeted repro (stop, run ends, debugger closed)
+        if: always()
+        working-directory: client
+        run: REPRO_LOG="$REPRO_DIR/targeted.log" npx vitest run --project default src/__tests__/issue1119Repro.integration.test.ts
+      - name: Probe (what GemStone accepts while an answer is unread)
+        if: always()
+        working-directory: client
+        run: REPRO_LOG="$REPRO_DIR/probe.log" npx vitest run --project default src/__tests__/issue1119Probe.integration.test.ts
+      - name: Stress (Transcript loops stopped and debugged), 3 x 150 iterations
+        if: always()
+        working-directory: client
+        run: |
+          status=0
+          for pass in 1 2 3; do
+            STRESS_ITERATIONS=150 REPRO_LOG="$REPRO_DIR/stress-$pass.log" \
+              npx vitest run --project default src/__tests__/issue1119Stress.integration.test.ts || status=1
+          done
+          exit $status
+      - name: Summary
+        if: always()
+        run: |
+          for f in "$REPRO_DIR"/*.log; do
+            echo "== $(basename "$f")"
+            grep -E "TEST \[attempt|PROBE|seed|STUCK|done" "$f" || true
+          done
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: issue1119-mac-logs
+          path: repro-logs
+          if-no-files-found: ignore
