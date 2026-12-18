@@ -542,6 +542,14 @@ export class ActiveSession {
     return this.gci.GciTsReleaseObjs(this.handle(), oops);
   }
 
+  /** See {@link GciLibrary.GciTsReleaseObjsAsync}. */
+  async GciTsReleaseObjsAsync(oops: bigint[]) {
+    return await this.trackWorkerCall(
+      (handle) => this.gci.GciTsReleaseObjsAsync(handle, oops),
+      (err) => ({ success: false, err }),
+    );
+  }
+
   /** See {@link GciLibrary.GciTsSaveObjs}. */
   GciTsSaveObjs(oops: bigint[]) {
     return this.gci.GciTsSaveObjs(this.handle(), oops);

@@ -30,9 +30,12 @@ import {
   endClientForwarderMode,
   drainTranscript,
   settleNbResult,
+  RELEASE_EVERY_WRITES,
 } from '../transcriptSink';
 import {
   runNbCall,
+  clearInBackground,
+  stoppedRunLetGo,
   NbCancelledError,
   pollNbResultReady,
   stopCallsOn,
@@ -47,6 +50,7 @@ import {
   OOP_NIL,
   GCI_PERFORM_FLAG_ENABLE_DEBUG,
   GCI_PERFORM_FLAG_INTERPRETED,
+  SOFT_BREAK_ERROR,
 } from '../gciConstants';
 import { reportedSerialOf } from './sessionGateClient';
 
@@ -558,20 +562,183 @@ tmps := SessionTemps current.
       },
     );
 
-    it('a run that writes and then fails keeps its process for the debugger', async () => {
+    /** Free a stopped or failed run's process and exception, as Execute It does once it is done with them. */
+    const releaseAsExecuteItDoes = (err: { context: unknown; exceptionObj: unknown }) =>
+      clearInBackground(session(), err.context, undefined, [err.context, err.exceptionObj]);
+
+    const writeTenThenWaitForGo =
+      waitForGo.replace(
+        'waited := 0. ',
+        "waited := 0. 1 to: 10 do: [:k | Transcript show: 'x']. ",
+      ) + '. 42';
+
+    /** Resolves once `count` writes have reached the client. */
+    const afterWrites = (count: number) => {
+      let seen = 0;
+      let reached: () => void = () => {};
+      const done = new Promise<void>((resolve) => {
+        reached = resolve;
+      });
+      return {
+        done,
+        onTranscript: () => {
+          if (++seen === count) reached();
+        },
+      };
+    };
+
+    it('a long run frees its writes in batches while it runs, not only at its end', async () => {
+      const before = exportSetSize();
+      const writes = 2.5 * RELEASE_EVERY_WRITES;
+
+      // The run itself records the largest the export set got, so nothing
+      // depends on when the test looks.
+      const { result, err } = await executeForwarding(
+        `| most | most := 0. 1 to: ${writes} do: [:k | Transcript show: 'x'. ` +
+          'most := most max: (GsBitmap newForHiddenSet: #PureExportSet) size]. most',
+        () => {},
+        { flags: EXECUTE_IT_FLAGS },
+      );
+
+      expect(err.number).toBe(0);
+      // Each write holds its exception and its argument Array until a batch is freed.
+      expect(Number(gci.oopToInteger(handle, result))).toBeLessThanOrEqual(
+        before + 2 * RELEASE_EVERY_WRITES + 10,
+      );
+      expect(exportSetSize()).toBe(before);
+    }, 30_000);
+
+    it('a run that writes and then fails keeps only its error and process, for the debugger', async () => {
+      const before = exportSetSize();
+
       const { err } = await executeForwarding(
         "1 to: 10 do: [:k | Transcript show: 'before boom']. nil foo",
         () => {},
         { flags: EXECUTE_IT_FLAGS },
       );
-      const context = BigInt(err.context);
 
       expect(err.number).not.toBe(0);
-      expect(isExported(context)).toBe(true);
-
-      gci.GciTsClearStack(handle, context);
-      gci.GciTsReleaseObjs(handle, [context]);
+      expect(isExported(BigInt(err.context))).toBe(true);
+      // The error's own arguments too: Execute It does not free those yet (#826).
+      await clearInBackground(session(), err.context, undefined, [
+        err.context,
+        err.exceptionObj,
+        ...err.args.slice(0, err.argCount),
+      ]);
+      expect(exportSetSize()).toBe(before);
     });
+
+    it('a run stopped after it writes keeps only what the stop holds, and nothing once that is freed', async () => {
+      const before = exportSetSize();
+      const tenWrites = afterWrites(10);
+      let cancel: (() => void) | undefined;
+
+      const run = executeForwarding(writeTenThenWaitForGo, tenWrites.onTranscript, {
+        flags: EXECUTE_IT_FLAGS,
+        onStart: (c) => (cancel = c),
+      });
+      run.catch(() => {});
+      try {
+        await Promise.race([tenWrites.done, run]);
+        // A soft break sent while the process sits between two writes is lost;
+        // this lets the last resume reach the gem first, as the tests below do.
+        await sleep(200);
+        cancel!();
+        const { err } = await run;
+
+        expect(err.number).toBe(SOFT_BREAK_ERROR);
+        expect(isExported(BigInt(err.context))).toBe(true);
+        await releaseAsExecuteItDoes(err);
+        expect(exportSetSize()).toBe(before);
+      } finally {
+        go();
+        await run.catch(() => {});
+        await sessionFree().catch(() => {});
+      }
+    }, 30_000);
+
+    it('a run the user gives up on after it writes leaves nothing behind', async () => {
+      const before = exportSetSize();
+      const tenWrites = afterWrites(10);
+      let cancel: (() => void) | undefined;
+
+      const run = executeForwarding(writeTenThenWaitForGo, tenWrites.onTranscript, {
+        flags: EXECUTE_IT_FLAGS,
+        onStart: (c) => (cancel = c),
+      });
+      run.catch(() => {});
+      try {
+        await Promise.race([tenWrites.done, run]);
+        await sleep(200);
+        // Twice, as when the user presses Cancel again: the runner stops
+        // waiting at once, and the loop clears and frees the run itself.
+        cancel!();
+        cancel!();
+        await expect(run).rejects.toBeInstanceOf(NbCancelledError);
+        await sessionFree();
+
+        expect(exportSetSize()).toBe(before);
+      } finally {
+        go();
+        await run.catch(() => {});
+        await sessionFree().catch(() => {});
+      }
+    }, 30_000);
+
+    it('a run given up on while its fork waits on a write clears and frees the fork', async () => {
+      // Only the fork writes, so the process waiting on each write is the
+      // fork's. Cancel is pressed twice after its first write, as two clicks
+      // are: in an event of their own, never inside the write's callback. Both
+      // processes resume the soft break the first press sends, so what ends the
+      // run is the fork's next write, met by a loop that has given up.
+      const before = exportSetSize();
+      const resumed = vi.spyOn(gci, 'GciTsContinueWithAsync');
+      const cleared = vi.spyOn(gci, 'GciTsClearStackAsync');
+      let cancel: (() => void) | undefined;
+      let pressed = false;
+      const ignoringBreaks = (code: string) => `[${code}] on: Break do: [:e | e resume]`;
+      const code =
+        '| waited | waited := 0. ' +
+        'SessionTemps current at: #JasperTestMain put: Processor activeProcess. ' +
+        `[${ignoringBreaks("1 to: 20 do: [:k | Transcript show: 'f'. (Delay forMilliseconds: 20) wait]")}] fork` +
+        '. ' +
+        ignoringBreaks(waitForGo.replace('| waited | waited := 0. ', '')) +
+        '. 42';
+
+      const run = executeForwarding(
+        code,
+        () => {
+          if (pressed) return;
+          pressed = true;
+          setTimeout(() => {
+            cancel!();
+            cancel!();
+          }, 0);
+        },
+        { flags: EXECUTE_IT_FLAGS, onStart: (c) => (cancel = c) },
+      );
+      run.catch(() => {});
+      try {
+        await expect(run).rejects.toBeInstanceOf(NbCancelledError);
+        // The loop goes on until the fork's next write, after the runner has
+        // given up; a new call would be refused until it lets go.
+        await stoppedRunLetGo(session());
+
+        const fork = BigInt(resumed.mock.calls[0][1]);
+        expect(cleared.mock.calls.map((call) => BigInt(call[1]))).toContain(fork);
+        expect(isExported(fork)).toBe(false);
+        expect(exportSetSize()).toBe(before);
+      } finally {
+        resumed.mockRestore();
+        cleared.mockRestore();
+        await run.catch(() => {});
+        await stoppedRunLetGo(session());
+        // Giving up leaves the run's own process waiting in the gem, where it
+        // would swallow the next test's Cancel: it resumes every break.
+        exec('(SessionTemps current at: #JasperTestMain) terminate. 1 printString');
+        await sessionFree();
+      }
+    }, 30_000);
 
     it('never releases an object an Inspector has pinned', async () => {
       const forwarder = BigInt(

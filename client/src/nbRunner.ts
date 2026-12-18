@@ -1094,22 +1094,49 @@ function clearOnceRunEnds(
   });
 }
 
-/** Unexport what a run left behind. Best-effort: a failure is logged, never thrown. */
-export function releaseExports(session: ActiveSession, oops: readonly unknown[]): void {
-  const exported = oops
-    .filter((oop): oop is bigint | number => typeof oop === 'bigint' || typeof oop === 'number')
-    .map(BigInt)
-    .filter((oop) => oop !== OOP_NIL && oop !== OOP_ILLEGAL && oop !== 0n);
+/** Unexport what a stopped run left behind. Best-effort: a failure is logged, never thrown. */
+function releaseExports(session: ActiveSession, oops: readonly unknown[]): void {
+  const exported = exportedOops(oops);
   if (exported.length === 0) return;
   try {
     const { success, err } = session.GciTsReleaseObjs(exported);
     if (!success) throw new Error(err.message || `GemStone error ${err.number}`);
   } catch (e) {
-    logInfo(
-      `[Session ${session.id}] Could not release a run's objects: ` +
-        (e instanceof Error ? e.message : String(e)),
-    );
+    logReleaseFailure(session, e);
   }
+}
+
+/**
+ * {@link releaseExports} on a worker thread, for a caller that must not hold
+ * the extension host. Never rejects. Await it before the session's next call:
+ * GemStone refuses a call made while this one is still running.
+ */
+export async function releaseExportsAsync(
+  session: ActiveSession,
+  oops: readonly unknown[],
+): Promise<void> {
+  const exported = exportedOops(oops);
+  if (exported.length === 0) return;
+  try {
+    const { success, err } = await session.GciTsReleaseObjsAsync(exported);
+    if (!success) throw new Error(err.message || `GemStone error ${err.number}`);
+  } catch (e) {
+    logReleaseFailure(session, e);
+  }
+}
+
+function exportedOops(oops: readonly unknown[]): bigint[] {
+  return oops
+    .filter((oop): oop is bigint | number => typeof oop === 'bigint' || typeof oop === 'number')
+    .map(BigInt)
+    .filter((oop) => oop !== OOP_NIL && oop !== OOP_ILLEGAL && oop !== 0n);
+}
+
+function logReleaseFailure(session: ActiveSession, e: unknown): void {
+  logInfo(
+    `[Session ${session.id}] Could not release a run's objects: ` +
+      (e instanceof Error ? e.message : String(e)),
+  );
 }
 
 /**
