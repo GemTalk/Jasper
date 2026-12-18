@@ -37,22 +37,14 @@ jobs:
           sw_vers
           sysctl -n machdep.cpu.brand_string
           mkdir -p "$REPRO_DIR"
-      - name: Targeted repro (stop, run ends, debugger closed)
-        if: always()
-        working-directory: client
-        run: REPRO_LOG="$REPRO_DIR/targeted.log" npx vitest run --project default src/__tests__/issue1119Repro.integration.test.ts
-      - name: Probe (what GemStone accepts while an answer is unread)
-        if: always()
-        working-directory: client
-        run: REPRO_LOG="$REPRO_DIR/probe.log" npx vitest run --project default src/__tests__/issue1119Probe.integration.test.ts
-      - name: Stress (Transcript loops stopped and debugged), 3 x 150 iterations
+      - name: Focused (quick stop while an earlier stopped run is in a debugger), 3 passes
         if: always()
         working-directory: client
         run: |
           status=0
           for pass in 1 2 3; do
-            STRESS_ITERATIONS=150 REPRO_LOG="$REPRO_DIR/stress-$pass.log" \
-              npx vitest run --project default src/__tests__/issue1119Stress.integration.test.ts || status=1
+            REPRO_LOG="$REPRO_DIR/focused-$pass.log" \
+              npx vitest run --project default src/__tests__/issue1119Focused.integration.test.ts || status=1
           done
           exit $status
       - name: Summary
@@ -60,7 +52,7 @@ jobs:
         run: |
           for f in "$REPRO_DIR"/*.log; do
             echo "== $(basename "$f")"
-            grep -E "TEST \[attempt|PROBE|seed|STUCK|done" "$f" || true
+            grep "TEST" "$f" | sed 's/^.*TEST //' | sort || true
           done
       - name: Upload logs
         if: always()
