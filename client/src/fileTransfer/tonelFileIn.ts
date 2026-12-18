@@ -45,7 +45,7 @@ import type { ActiveSession } from '../sessionManager';
 import * as fs from 'fs';
 import { FileInNote, FileInOutcome, fileInSucceeded } from './fileIn';
 import { readTonelClass } from '../queries/tonel/readTonelClass';
-import { isTonelAvailable } from '../tonelAvailability';
+import { tonelSupport } from '../tonelAvailability';
 import type { TonelClass } from '../queries/tonel/tonelWire';
 
 /** What applying one Tonel class did. */
@@ -357,14 +357,17 @@ export async function prepareTonelFile(
   outcome.files = 1;
   const prepared: PreparedTonelFile = { filePath, outcome };
 
-  // Silent on purpose. This runs once per selected file, so a guard that raised its
-  // own warning would stack one toast per file; the error below reaches the user
-  // through the single toast and log fileIn.ts already owns.
-  if (!isTonelAvailable(session)) {
+  // Silent on purpose, even when a run holds the session. This runs once per selected
+  // file, so a guard that raised its own warning would stack one toast per file; the
+  // error below reaches the user through the single toast and log fileIn.ts already owns.
+  const support = queries.quietly(() => tonelSupport(session));
+  if (!support.available) {
     outcome.errors.push({
       file: filePath,
       line: 1,
-      message: 'Tonel file in needs GemStone 3.7.5 or later on a rowan3 extent',
+      message: support.refusedAsBusy
+        ? 'The session is busy with a run; file this in again once it ends'
+        : 'Tonel file in needs GemStone 3.7.5 or later on a rowan3 extent',
     });
     return prepared;
   }

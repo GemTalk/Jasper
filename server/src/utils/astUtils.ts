@@ -43,7 +43,7 @@ export function findKeywordSelector(ast: MethodNode, tokenRange: SourceRange): s
 }
 
 function findSelectorInStatement(stmt: StatementNode, range: SourceRange): string | null {
-  if (stmt.kind === 'Return') return findSelectorInExpression(stmt.expression, range);
+  if (stmt.kind === 'Return') return findSelectorInStatement(stmt.expression, range);
   if (stmt.kind === 'Assignment') return findSelectorInStatement(stmt.value, range);
   return findSelectorInExpression(stmt, range);
 }
@@ -105,7 +105,7 @@ function isVarInStatement(stmt: StatementNode, range: SourceRange): boolean {
     if (rangeContains(stmt.variable.range, range)) return true;
     return isVarInStatement(stmt.value, range);
   }
-  if (stmt.kind === 'Return') return isVarInExpression(stmt.expression, range);
+  if (stmt.kind === 'Return') return isVarInStatement(stmt.expression, range);
   return isVarInExpression(stmt, range);
 }
 
@@ -222,7 +222,7 @@ function collectFromStatement(stmt: StatementNode, selectors: Set<string>): void
   if (stmt.kind === 'Assignment') {
     collectFromStatement(stmt.value, selectors);
   } else if (stmt.kind === 'Return') {
-    collectFromExpression(stmt.expression, selectors);
+    collectFromStatement(stmt.expression, selectors);
   } else {
     collectFromExpression(stmt, selectors);
   }

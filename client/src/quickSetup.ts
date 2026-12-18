@@ -6,7 +6,7 @@ import { installOutcomeText, showInstallOutcome, VersionManager } from './manage
 import { DatabaseManager } from './manager/databaseManager';
 import { ProcessManager } from './manager/processManager';
 import { LoginStorage } from './loginStorage';
-import { dataCuratorLoginToCreate } from './loginTypes';
+import { buildDataCuratorLogin, dataCuratorLoginToCreate, sameLoginTarget } from './loginTypes';
 import { GemStoneVersion } from './sysadminTypes';
 import { getSharedMemory } from './sharedMemoryTreeProvider';
 import { appendSysadmin } from './sysadminChannel';
@@ -207,11 +207,8 @@ export async function runQuickSetup(deps: QuickSetupDeps): Promise<void> {
   }
 
   // ── Step 9: Create login ────────────────────────────────
-  const login = dataCuratorLoginToCreate(loginStorage.getLogins(), {
-    version: version.version,
-    stoneName,
-    ldiName,
-  });
+  const stoneConfig = { version: version.version, stoneName, ldiName };
+  const login = dataCuratorLoginToCreate(loginStorage.getLogins(), stoneConfig);
 
   // Auto-detect GCI library path
   const bundledDll = isWindows() ? bundledWindowsClientGciPath(version.version) : undefined;
@@ -268,7 +265,16 @@ export async function runQuickSetup(deps: QuickSetupDeps): Promise<void> {
     return;
   }
   appendSysadmin('Quick Setup complete');
-  vscode.window.showInformationMessage(
+  // A login that already reached this stone was kept rather than duplicated, so
+  // Connect uses whichever one is saved.
+  const target = buildDataCuratorLogin(stoneConfig);
+  const toConnect = loginStorage.getLogins().find((l) => sameLoginTarget(l, target));
+  const connect = 'Connect';
+  const choice = await vscode.window.showInformationMessage(
     `Quick Setup complete! Database "${db.dirName}" is running. Use the login "${loginName}" to connect.`,
+    ...(toConnect ? [connect] : []),
   );
+  if (choice === connect && toConnect) {
+    await vscode.commands.executeCommand('gemstone.login', { login: toConnect });
+  }
 }

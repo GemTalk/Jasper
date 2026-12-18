@@ -78,8 +78,10 @@ export function revealInspect(session: ActiveSession, label: string): boolean {
 
 /**
  * Focus an inspector this session already has open on the object at `oop`, or open one: a
- * reference graph's box clicked again lands on the Inspector it opened. Only the basic Inspector
- * answers, as for {@link revealInspect}; the Enhanced Inspector opens a fresh panel each time.
+ * reference graph's box clicked again lands on the Inspector it opened, and so does an Inspect
+ * from a view that looks an object up (the Explorer's rows, the Globals view). Only the basic
+ * Inspector answers, as for {@link revealInspect}; the Enhanced Inspector opens a fresh panel
+ * each time.
  */
 export function revealOrInspect(session: ActiveSession, oop: bigint, label: string): void {
   if (!revealInspectorOn(session, oop)) routeInspect(session, oop, label);

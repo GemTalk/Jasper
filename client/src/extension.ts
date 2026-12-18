@@ -49,7 +49,7 @@ import {
 import { InFlightGuard } from './inFlightGuard';
 import { LoginEditorPanel } from './loginEditorPanel';
 import { SessionManager, ActiveSession } from './sessionManager';
-import { refreshTonelAvailability } from './tonelAvailability';
+import { watchTonelAvailability } from './tonelAvailability';
 import {
   registerCopyTelemetryIdCommand,
   startActivationTelemetry,
@@ -202,6 +202,12 @@ import {
   syncWordSuggestions,
 } from './completionSetting';
 import { promptComment, openCodeWorkspace, openExampleWorkspace, openWorkspace } from './workspace';
+import {
+  GETTING_STARTED_WALKTHROUGH_ID,
+  openGettingStarted,
+  openWalkthroughPage,
+  runWorkspaceSample,
+} from './walkthroughPage';
 import { HeldDisplay } from './assistant/heldDisplay';
 import { assistantActions } from './assistant/assistantActions';
 import { showWhatApplyCreated } from './assistant/afterApply';
@@ -394,7 +400,6 @@ import {
 } from './wslFs';
 import type { OutputChannel } from 'vscode';
 import { initializeExtensionFolder } from './extensionPath';
-import { JASPER_EXTENSION_ID } from './extensionId';
 import { initializeBundledGci } from './bundledGci';
 import {
   discardEdits,
@@ -882,7 +887,6 @@ export async function handleClassDefinitionCompiled(event: ClassDefinitionCompil
 const proposalOrderKey = (inParts: boolean) =>
   inParts ? 'jasper.assistant.proposalOrderInParts' : 'jasper.assistant.proposalOrder';
 const GETTING_STARTED_SEEN_KEY = 'gemstone.hasSeenGettingStarted';
-const GETTING_STARTED_WALKTHROUGH_ID = `${JASPER_EXTENSION_ID}#gemstoneGettingStarted`;
 
 // Open the Getting Started walkthrough on the first activation after install.
 // Keyed off activation (the extension declares onStartupFinished) rather than a
@@ -1942,12 +1946,7 @@ export function activate(context: vscode.ExtensionContext) {
   // above it is not a latch the user can install: it asks the stone whether the
   // Rowan classes the feature drives are reachable, so switching to a base-extent
   // session hides the Tonel entries and switching back shows them again.
-  context.subscriptions.push(
-    sessionManager.onDidChangeSelection(() =>
-      refreshTonelAvailability(sessionManager.getSelectedSession() ?? undefined),
-    ),
-  );
-  refreshTonelAvailability(sessionManager.getSelectedSession() ?? undefined);
+  context.subscriptions.push(watchTonelAvailability(sessionManager));
 
   // ── Transaction mode ───────────────────────────────────
   // Drive `gemstone.canCommit` / `gemstone.canBegin` off the selected session's
@@ -2692,13 +2691,17 @@ export function activate(context: vscode.ExtensionContext) {
       );
     }),
 
-    vscode.commands.registerCommand('gemstone.openWalkthrough', () => {
-      void vscode.commands.executeCommand(
-        'workbench.action.openWalkthrough',
-        GETTING_STARTED_WALKTHROUGH_ID,
-        false,
-      );
+    vscode.commands.registerCommand('gemstone.openWalkthrough', (step?: unknown) => {
+      void openGettingStarted(step);
     }),
+
+    vscode.commands.registerCommand('gemstone.runWorkspaceSample', (command: unknown) =>
+      runWorkspaceSample(command),
+    ),
+
+    vscode.commands.registerCommand('gemstone.openWalkthroughPage', (page: unknown) =>
+      openWalkthroughPage(context.extensionUri, page),
+    ),
 
     vscode.commands.registerCommand('gemstone.openWorkspace', async () => {
       await openWorkspace();
@@ -3477,6 +3480,12 @@ export function activate(context: vscode.ExtensionContext) {
     GlobalsBrowser.registerCommands({
       reveal: revealInspect,
       inspect: (session, code, label) => codeExecutor.inspectExpressionIn(session, code, label),
+    }),
+    vscode.commands.registerCommand('gemstone.explorer.inspect', (node?: unknown) => {
+      const found = explorer.inspectTargetFor(node);
+      if (!found) return;
+      const { session, target } = found;
+      void codeExecutor.inspectExpressionIn(session, target.code, target.label);
     }),
 
     vscode.commands.registerCommand(
@@ -4970,6 +4979,7 @@ export function activate(context: vscode.ExtensionContext) {
   const rowanRegistry = new RowanRepoRegistry(context.globalState);
   const rowanProvider = new RowanTreeProvider(rowanRegistry, {
     getSession: () => sessionManager.getSelectedSession() ?? null,
+    onDidFreeSession: sessionManager.onDidFreeSession,
   });
   // The Rowan project at the open workspace root, shown as a section in the
   // Explorer (contributed only when gemstone.workspaceIsRowanProject). Its
@@ -5030,6 +5040,8 @@ export function activate(context: vscode.ExtensionContext) {
   const sessionEditorDecorations = new SessionEditorDecorationProvider(sessionManager);
   activeEditorDecorations.setActiveEditor(vscode.window.activeTextEditor?.document.uri);
   context.subscriptions.push(
+    rowanProvider,
+    rowanProjectProvider,
     rowanProjectView,
     // Git-view-style M/A/D badges + label tinting for the rows RowanTreeProvider
     // builds. Nothing renders those rows now that the Rowan sidebar section is

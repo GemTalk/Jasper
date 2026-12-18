@@ -302,6 +302,7 @@
       var cats = categories || [];
       lastCategories = cats;
       lastScopeId = scopeId || null;
+      setMatchMode(matchMode); // its tooltip says when the new scope ignores it
       var filters = settingsOnly ? [] : [{ id: null, label: 'All' }];
       var searches = [];
       for (var i = 0; i < cats.length; i++) {
@@ -1180,9 +1181,20 @@
       if (!matchModeEl) return;
       matchModeEl.textContent = MATCH_MODE_LABEL[matchMode];
       matchModeEl.disabled = regexOn;
+      var scope = currentScope();
       matchModeEl.title = regexOn
         ? 'Has no effect on a regular expression search'
-        : MATCH_MODE_HELP[matchMode] + ' — click to change';
+        : scope && typeof scope.matchRule === 'string'
+          ? MATCH_MODE_LABEL[matchMode] + ' has no effect in ' + scope.label + ' — click to change'
+          : MATCH_MODE_HELP[matchMode] + ' — click to change';
+      matchModeEl.setAttribute('aria-label', 'Match algorithm: ' + MATCH_MODE_LABEL[matchMode]);
+    }
+
+    function currentScope() {
+      for (var i = 0; i < lastCategories.length; i++) {
+        if (lastCategories[i].id === lastScopeId) return lastCategories[i];
+      }
+      return null;
     }
 
     // ── Regular expression search ─────────────────────────────────
@@ -2201,10 +2213,10 @@
      * get four hits. The scope names are buttons, so the fix names the problem AND is the
      * one-click way out of it.
      *
-     * Deliberately silent when a heavy scope IS active — then its own placeholder hint applies and the
-     * search really is running everything the user asked for.
+     * With one scope selected the line says instead what the match algorithm does there (the scope's
+     * `matchRule`), including that it has no effect, since the chip is one control across every scope.
      *
-     * Also silent during a references pivot: the rows there are a fixed list of senders already fetched
+     * Silent during a references pivot: the rows there are a fixed list of senders already fetched
      * from the stone, not a search, so nothing is being "not searched". Worse, each scope name is a
      * button that would start a fresh search and discard the pivot — so the hint would both mislead and
      * invite an unwarned-for exit. (This mirrors the placeholder, which `resultsMessage` already blanks
@@ -2230,10 +2242,17 @@
       for (var i = 0; i < lastCategories.length; i++) {
         if (lastCategories[i].explicitOnly) heavy.push(lastCategories[i]);
       }
-      // Only under All (no scope), never during a pivot, only with a term to search, and only if any
-      // heavy scope is enabled at all — a user who disabled them via `categories` is not missing anything.
-      var show =
-        !inPivot && lastScopeId === null && inputEl.value.trim().length > 0 && heavy.length > 0;
+      var typed = inputEl.value.trim().length > 0;
+      var scope = currentScope();
+      if (!inPivot && typed && scope) {
+        var rule = matchRuleText(scope);
+        scopeHintEl.textContent = rule;
+        scopeHintEl.style.display = rule ? 'block' : 'none';
+        return;
+      }
+      // The skipped-scopes list: only under All, and only if any heavy scope is enabled at all — a
+      // user who disabled them via `categories` is not missing anything.
+      var show = !inPivot && lastScopeId === null && typed && heavy.length > 0;
       if (!show) {
         scopeHintEl.textContent = '';
         scopeHintEl.style.display = 'none';
@@ -2247,6 +2266,12 @@
       }
       scopeHintEl.appendChild(doc.createTextNode(' — click one to search it'));
       scopeHintEl.style.display = 'block';
+    }
+
+    function matchRuleText(scope) {
+      if (regexOn) return 'A regular expression search ignores the match algorithm.';
+      var rule = scope.matchRule;
+      return typeof rule === 'string' ? rule : (rule && rule[matchMode]) || '';
     }
 
     /** One clickable scope name inside the hint; switching scope re-runs the term that's already typed. */
@@ -2294,6 +2319,7 @@
       else caseEl.classList.remove('active');
       caseEl.setAttribute('aria-pressed', on ? 'true' : 'false');
       caseEl.title = on ? 'Case-sensitive matching: ON' : 'Case-sensitive matching: OFF';
+      caseEl.setAttribute('aria-label', caseEl.title);
     }
 
     function setPin(on) {
@@ -2657,6 +2683,9 @@
       pendingEnter = null;
     });
 
+    // The real state arrives with the host's first message; until then a hover still says what these do.
+    setCase(caseSensitive);
+    setMatchMode(matchMode);
     post('ready');
     // The host grows the panel to fit results it shows on another's behalf (the Jasper Assistant),
     // and can only tell how tall the pane is from here.

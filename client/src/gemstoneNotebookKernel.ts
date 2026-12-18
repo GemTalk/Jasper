@@ -280,7 +280,7 @@ export class GemStoneNotebookKernel {
       await this.endWithError(
         execution,
         this.sessionId === undefined
-          ? 'No GemStone session is active. Log in from the GemStone Logins view, then re-run the cell.'
+          ? 'No GemStone session is active. Log in from the Logins & Sessions view, then re-run the cell.'
           : `Session ${this.sessionId} has logged out. Pick another kernel, then re-run the cell.`,
       );
       return 'refused';

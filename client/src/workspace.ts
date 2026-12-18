@@ -2,21 +2,29 @@ import * as vscode from 'vscode';
 import { logInfo } from './gciLog';
 import { SMALLTALK_LANGUAGE } from './languageIds';
 import { nextUntitledUri } from './untitledNames';
+import { SYMBOLS } from './symbolGuide/symbolGuide';
 
 const MOD_KEY = process.platform === 'darwin' ? 'Cmd' : 'Ctrl';
 
+/** The template's sample lines, which the walkthrough's Display It and Inspect It buttons run. */
+export const DISPLAY_IT_SAMPLE = '6 * 7';
+export const INSPECT_IT_SAMPLE = 'System myUserProfile';
+
 export const WORKSPACE_TEMPLATE = `"Workspace — a scratch pad for GemStone Smalltalk.
  Put the cursor on a line (or select an expression), then evaluate it:
-   Display It   <${MOD_KEY}>+<K> then <D>   evaluate and insert the result inline
+   Display It   <${MOD_KEY}>+<K> then <D>   show the result beside the code
+   Execute It   <${MOD_KEY}>+<K> then <E>   run it, showing no result
    Inspect It   <${MOD_KEY}>+<K> then <I>   open the result in the Inspector
- (each is a two-keypress chord). Display It auto-selects the result it inserts,
- so a single Backspace removes it again."
+   Debug It     <${MOD_KEY}>+<K> then <R>   run it in the debugger
+ (each is a two-keypress chord). A change is kept in the database only once it
+ is committed: Commit is on your session's row in Logins & Sessions.
+ To open new workspaces empty, turn off the gemstone.workspace.helpText setting."
 
-"Display It on the next line — it becomes:  6 * 7 42"
-6 * 7
+"Display It on the next line — it shows  ${SYMBOLS.displayItResult.glyph} 42  after it. Enter inserts that, Esc dismisses it."
+${DISPLAY_IT_SAMPLE}
 
 "Inspect It on the next line — opens your user profile in the Inspector"
-System myUserProfile
+${INSPECT_IT_SAMPLE}
 `;
 
 /** Text documents showing in an editor tab, as URI strings. */
@@ -43,7 +51,9 @@ export function workspaceUri(openUris: string[]): vscode.Uri {
  * buffer with content is still "dirty" — only a saved file is ever truly clean
  * — but it no longer multiplies or loses its name.)
  */
-export async function openWorkspace(): Promise<void> {
+export async function openWorkspace(
+  viewColumn?: vscode.ViewColumn,
+): Promise<vscode.TextEditor | undefined> {
   logInfo('[Workspace] opening workspace document');
   try {
     const uri = workspaceUri(openTabUris());
@@ -53,16 +63,21 @@ export async function openWorkspace(): Promise<void> {
     }
     // Seed the template only into a fresh, empty buffer — never into a doc that
     // hot-exit just restored with the user's own content.
-    if (doc.getText().length === 0) {
+    const helpText = vscode.workspace
+      .getConfiguration('gemstone')
+      .get<boolean>('workspace.helpText', true);
+    if (helpText && doc.getText().length === 0) {
       const edit = new vscode.WorkspaceEdit();
       edit.insert(uri, new vscode.Position(0, 0), WORKSPACE_TEMPLATE);
       await vscode.workspace.applyEdit(edit);
     }
-    await vscode.window.showTextDocument(doc, { preview: false });
+    const editor = await vscode.window.showTextDocument(doc, { preview: false, viewColumn });
     logInfo('[Workspace] opened successfully');
+    return editor;
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
     logInfo(`[Workspace] ERROR: ${msg}`);
+    return undefined;
   }
 }
 

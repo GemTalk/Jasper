@@ -3,9 +3,19 @@
 [Non-blocking GemStone calls](non-blocking-gemstone-calls.md) is the hand-off of this work as it
 stood on 2026-11-13, kept as written at
 [`48f11032`](https://github.com/GemTalk/Jasper/blob/48f1103213c44a5edede4cfc7d15c60bb79df3c2/docs/explanation/non-blocking-gemstone-calls.md).
-Read it first: its design principles, contention categories and verified GCI facts still apply.
+Read it first: its design principles, contention categories and verified GCI facts still apply,
+except the fact corrected [below](#facts-corrected-since-the-hand-off).
 This page records what has moved since; read its "Where it stands" and "Remaining work" together
 with the tables below.
+
+## Facts corrected since the hand-off
+
+**N17 is wrong: a call that GemStone refuses can still crash the process.** GemStone takes the session
+for a call on another thread before it refuses it. Polling for or reading a non-blocking result in
+that instant crashes or fails with error 2203, depending on the GemStone version
+([evidence](https://github.com/GemTalk/Jasper/issues/1089#issuecomment-7782335215)). So a worker call
+and a non-blocking call must never overlap, not even to be refused. `ActiveSession` refuses the
+second one itself, without calling GemStone (#1091). Don't remove that check.
 
 ## Already non-blocking at the hand-off
 
@@ -77,3 +87,7 @@ From the hand-off's "Open issues from this work" list.
 | #841  | GemStone Search loads its classes, globals and dictionaries again once a run that refused them ends, in the bottom panel and the editor tab                                                     | #1018 |
 | #770  | Logging out with unsaved method or class tabs asks about them first, offering Save, Commit & Log Out, and a logout that cannot ask says why and leaves the tabs open                            | #1029 |
 | #932  | Go to Symbol in Workspace, step-point numbers and hovers, and GemStone Search's typed searches no longer pop the busy notice during a run; Search says the session is busy in its results list  | #1078 |
+| #842  | The Testing view, the Tonel menu and File In, and the Rowan project section's loaded labels no longer keep a refusal made during a run; each asks again once the run ends                       | #1098 |
+| #806  | A slow call on a session that dies ends with GemStone's own error; a check that never fired is gone                                                                                             | #1099 |
+| #832  | Refactorings, Rowan loads, backup and restore, the installers and the Testing view read back their whole result, with every character intact, and release it                                    | #1099 |
+| #755  | A call stopped on one login never holds up a call on another login, whatever their session ids                                                                                                  | #1100 |

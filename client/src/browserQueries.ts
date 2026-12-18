@@ -395,8 +395,6 @@ export type {
 export type { ClassVersionInfo } from './refactoring/queries/getClassVersions';
 export type { ClassRowContents } from './queries/classRowContents';
 
-const MAX_RESULT = 256 * 1024;
-
 export class BrowserQueryError extends Error {
   constructor(
     message: string,
@@ -479,43 +477,41 @@ function queryFailed(session: ActiveSession, message: string, gciErrorNumber = 0
   return new BrowserQueryError(message, gciErrorNumber);
 }
 
+/** How a non-blocking string query reports the two endings its callers tell apart. */
+interface StringQueryEndings {
+  /** The error for the user's own stop, once the gem answers it with a Break. */
+  stopped: (message: string, gciErrorNumber: number) => Error;
+  /** Whether a busy session is reported as `NbSessionBusyError` rather than a `BrowserQueryError`. */
+  busyAsNbSessionBusyError: boolean;
+}
+
 /**
- * Evaluates `code` and answers its result as a UTF-8 string. Evaluating
- * `code` doesn't block the extension host, and a query that runs past a
- * couple of seconds shows a notification with Cancel. Reading the result
- * back still does: encoding it and fetching its bytes are blocking GCI
- * calls, so the stall grows with the size of the result.
- *
- * Answers the whole result, however large, and releases it in the gem. Use
- * this for a new query that must not block; the older non-blocking executor
- * below caps results at 256 KB and leaves them in the gem (#832).
- *
- * @param title - What that notification says. Defaults to a generic "Running
- * query…".
- * @throws {@link BrowserQueryError} (as a rejection) if the session is busy
- * with another call, another query included, if the code fails to compile or
- * execute, or if the result cannot be resolved to a String.
- * @throws {@link NbCancelledError} (as a rejection) if the user cancels the
- * query or a logout stops it.
- * @throws Error (as a rejection) if polling the session fails or the session
- * ends while the query runs.
+ * The one non-blocking string query both executors below run: evaluates `code` without blocking
+ * the extension host, then answers its result as a UTF-8 string, however large, and releases it in
+ * the gem. Reading the result back still blocks: encoding it and fetching its bytes are blocking
+ * GCI calls, so the stall grows with the size of the result.
  */
-export async function executeFetchStringAsync(
+async function fetchStringNonBlocking(
   session: ActiveSession,
   code: string,
-  title = 'GemStone: Running query…',
-  // Handed this call's own canceller once it starts, for a caller that stops the query from its own
-  // UI. Use it rather than `cancelRunOn`, which stops whatever is running on the session.
-  onStart?: NbRunOptions['onStart'],
-  stopWhileWaitingForSession?: AbortSignal,
+  endings: StringQueryEndings,
+  opts: Pick<
+    NbRunOptions,
+    'title' | 'label' | 'suppressNotification' | 'onStart' | 'stopWhileWaitingForSession'
+  >,
 ): Promise<string> {
+  const refused = (): Error => {
+    const error = refusedAsBusy(session);
+    return endings.busyAsNbSessionBusyError ? new NbSessionBusyError(error.message) : error;
+  };
   try {
     return await runNbCall(
       session,
       () => {
-        // runNbCall already refuses a busy session before calling this, so
-        // these two checks only back it up should that ever change.
-        if (session.isBusy()) throw refusedAsBusy(session);
+        // runNbCall already refuses a busy session before calling this, so this check only backs it
+        // up should that ever change. GemStone's own refusal below still happens: a second
+        // ActiveSession on the same login can hold the session where isBusy() can't see it.
+        if (session.isBusy()) throw refused();
         const started = session.GciTsNbExecute(
           code,
           resolveClassUtf8(session),
@@ -524,7 +520,7 @@ export async function executeFetchStringAsync(
           0,
           0,
         );
-        if (started.err.number === GCI_ERR_OP_IN_PROGRESS) throw refusedAsBusy(session);
+        if (started.err.number === GCI_ERR_OP_IN_PROGRESS) throw refused();
         if (!started.success) {
           throw queryFailed(
             session,
@@ -536,10 +532,14 @@ export async function executeFetchStringAsync(
       },
       () => {
         const { result, err } = session.GciTsNbResult();
-        // The gem answers a Cancel's soft break with a Break error, not a result.
-        if (discardStoppedProcess(session, err)) throw new NbCancelledError();
         if (err.number !== 0) {
-          throw queryFailed(session, explainGciError(err) || `GCI error ${err.number}`, err.number);
+          const msg = explainGciError(err) || `GCI error ${err.number}`;
+          // The gem answers a Cancel's soft break with a Break error, not a result.
+          if (discardStoppedProcess(session, err)) {
+            logInfo(`[Session ${session.id}] Stopped: ${msg}`);
+            throw endings.stopped(msg, err.number);
+          }
+          throw queryFailed(session, msg, err.number);
         }
         try {
           return session.fetchStringAndRelease(result);
@@ -551,22 +551,51 @@ export async function executeFetchStringAsync(
           );
         }
       },
-      {
-        title,
-        label: codeLabel(code),
-        disposableProcess: true,
-        disposableResult: true,
-        onStart,
-        stopWhileWaitingForSession,
-      },
+      { ...opts, disposableProcess: true, disposableResult: true },
     );
   } catch (e) {
     // nbRunner has already told the user what holds the session.
-    if (e instanceof NbSessionBusyError) {
+    if (e instanceof NbSessionBusyError && !endings.busyAsNbSessionBusyError) {
       throw queryFailed(session, e.message, GCI_ERR_OP_IN_PROGRESS);
     }
     throw e;
   }
+}
+
+/**
+ * Evaluates `code` without blocking the extension host and answers its result
+ * as a UTF-8 string; see {@link fetchStringNonBlocking}. A query that runs
+ * past a couple of seconds shows a notification with Cancel.
+ *
+ * Pick this one for a new query. Pick {@link executeFetchStringNb} only when
+ * the caller tells the user's own stop or a busy session apart from other
+ * failures by their error class.
+ *
+ * @param title - What that notification says. Defaults to a generic "Running
+ * query…".
+ * @throws {@link BrowserQueryError} (as a rejection) if the session is busy
+ * with another call, another query included, if the code fails to compile or
+ * execute, or if the result cannot be resolved to a String.
+ * @throws {@link NbCancelledError} (as a rejection) if the user cancels the
+ * query or a logout stops it.
+ * @throws Error (as a rejection) if polling the session fails or the session
+ * ends while the query runs.
+ */
+export function executeFetchStringAsync(
+  session: ActiveSession,
+  code: string,
+  title = 'GemStone: Running query…',
+  // Handed this call's own canceller once it starts, for a caller that stops the query from its own
+  // UI. Use it rather than `cancelRunOn`, which stops whatever is running on the session.
+  onStart?: NbRunOptions['onStart'],
+  stopWhileWaitingForSession?: AbortSignal,
+): Promise<string> {
+  return fetchStringNonBlocking(
+    session,
+    code,
+    { stopped: () => new NbCancelledError(), busyAsNbSessionBusyError: false },
+    { title, label: codeLabel(code), onStart, stopWhileWaitingForSession },
+  );
 }
 
 /** A query in the GCI log: its first line that is neither blank nor its temporaries, cut short. */
@@ -673,19 +702,24 @@ export function queuedNbQueryExecutorUsing(
   };
 }
 
-// Non-blocking variant of executeFetchString for LONG-RUNNING queries (e.g. a
-// Rowan project load, which can take minutes). The synchronous GCI call would
-// freeze the whole extension host for the duration; this one starts the
-// execution with GciTsNbExecute and polls via the shared nb runner, which keeps
-// VS Code responsive and, past ~2s, shows a cancellable progress notification
-// (one Cancel stops it — see nbRunner). The result
-// must be a String, fetched verbatim (no printString quoting) for parity with
-// executeFetchString.
-//
-// Kept for its existing callers: it caps the result at 256 KB, leaves it in the
-// gem, and reports a busy session as NbSessionBusyError, which the Testing view
-// relies on. A new query should use executeFetchStringAsync instead (#832).
-export async function executeFetchStringNb(
+/**
+ * The same query as {@link executeFetchStringAsync}, for a caller that tells
+ * the endings below apart by their error class, such as the Testing view,
+ * Rowan loads, backup and restore, the refactorings and the installers. Takes
+ * a log `label` of its own, and can run without the progress notification.
+ *
+ * @throws {@link StoppedByBreakError} (as a rejection) when the gem answers
+ * the caller's own stop with a Break.
+ * @throws {@link NbSessionBusyError} (as a rejection) when another call holds
+ * the session; nbRunner has already said what holds it.
+ * @throws {@link BrowserQueryError} (as a rejection) if the code fails to
+ * compile or execute, or if the result cannot be resolved to a String.
+ * @throws {@link NbCancelledError} (as a rejection) when the runner stops
+ * waiting for a call the gem won't stop, or a logout stops it.
+ * @throws Error (as a rejection) if polling the session fails or the session
+ * ends while the query runs.
+ */
+export function executeFetchStringNb(
   session: ActiveSession,
   label: string,
   code: string,
@@ -697,51 +731,20 @@ export async function executeFetchStringNb(
   // See NbRunOptions.onStart for its second argument.
   onStart?: NbRunOptions['onStart'],
 ): Promise<string> {
-  const data = await runNbCall(
+  return fetchStringNonBlocking(
     session,
-    // Every GCI call here, the busy check included, goes inside the start, which
-    // runNbCall makes only once the session is free; see whenSessionFree.
-    () => {
-      if (session.isBusy()) throw refusedAsBusy(session);
-      const oopClassUtf8 = resolveClassUtf8(session);
-      return session.GciTsNbExecute(code, oopClassUtf8, OOP_ILLEGAL, OOP_NIL, 0, 0);
-    },
-    () => {
-      const { result: resultOop, err } = session.GciTsNbResult();
-      if (err.number !== 0) {
-        const stopped = discardStoppedProcess(session, err);
-        const msg = err.message || `GCI error ${err.number}`;
-        if (stopped) logInfo(`[Session ${session.id}] Stopped: ${msg}`);
-        else logError(session.id, msg);
-        throw stopped
-          ? new StoppedByBreakError(msg, err.number)
-          : new BrowserQueryError(msg, err.number);
-      }
-      const fetched = session.GciTsFetchChars(resultOop, 1n, MAX_RESULT);
-      if (fetched.err.number !== 0) {
-        const msg = fetched.err.message || `GCI error ${fetched.err.number}`;
-        logError(session.id, msg);
-        throw new BrowserQueryError(msg, fetched.err.number);
-      }
-      return fetched.data;
-    },
+    code,
     {
-      title: progressTitle ?? `GemStone: ${label}…`,
-      label,
-      suppressNotification,
-      onStart,
-      disposableProcess: true,
-      disposableResult: true,
+      stopped: (msg, number) => new StoppedByBreakError(msg, number),
+      busyAsNbSessionBusyError: true,
     },
+    { title: progressTitle ?? `GemStone: ${label}…`, label, suppressNotification, onStart },
   );
-
-  return data;
 }
 
 // Like executeFetchString but with a caller-chosen result-buffer size instead
 // of executeAndFetchString's own paging. The class-sync transport (see
-// client/src/sync/) moves multi-MB chunks well above the 256 KB size used
-// elsewhere in this file, slicing on code-point boundaries so the UTF-8
+// client/src/sync/) moves multi-MB chunks in one call, slicing on code-point boundaries so the UTF-8
 // decode here is always lossless. Result data is not logged — chunks can be
 // megabytes.
 export function executeFetchStringWithLimit(

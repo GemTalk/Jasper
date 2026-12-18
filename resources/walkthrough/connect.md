@@ -2,11 +2,21 @@
 
 Jasper talks to a running GemStone/S 64 stone through the GCI client library.
 
-If you ran **Quick Setup**, a **DataCurator** login is already waiting in the
-**Logins & Sessions** view — just click it to connect.
+If you ran **Quick Setup**, click **Connect** on its finished message. Missed it? Its
+**DataCurator** login is waiting in the **Logins & Sessions** view; click it to
+connect.
 
-To reach a stone you set up yourself, or a remote one, follow these steps in the
-order the login editor presents them:
+## A stone you already have
+
+Connecting to a stone on another machine is the usual way to use Jasper, and on
+Windows it needs no WSL. Ask whoever runs the stone for:
+
+- its **GemStone version** (for example `3.7.4`),
+- the **host** it runs on, its **stone name**, and its **NetLDI** name or port,
+- a **GemStone user and password**, and, if their NetLDI asks for it, an account
+  on that host.
+
+Then follow these steps, in the order the login editor presents them:
 
 1. Open the **GemStone** view in the Activity Bar (the GemStone icon on the left).
 2. In **Logins & Sessions**, click **Add a Login** to open the login editor.
@@ -28,6 +38,28 @@ order the login editor presents them:
      passwords you fill in out of your VS Code `settings.json`.
 4. Click **Save**.
 5. Back in **Logins & Sessions**, click the saved login (the plug) to connect.
+
+The first time you connect with a version, Jasper says it needs a few files for
+it and offers **Download**: the client libraries for that version, not the server
+(about 30 MB on Windows). After that, logins with that version connect straight
+away.
+
+## What your first connect asks
+
+1. **Client libraries.** The first time you use a version, Jasper offers to
+   **Download** its client files (above).
+2. **Recommended server support.** When you connect to a stone without it, Jasper
+   asks **Install recommended GemStone support on "_stone_"?** It names only what
+   that stone is missing, out of the Enhanced Inspector (GemStone 3.7.5 or later),
+   the refactoring engine and regex support. Adding it needs a SystemUser login:
+   Jasper tries SystemUser's default password itself, and asks you for the
+   password only if that one fails.
+   1. **Install** adds it now. **Not Now** asks again at your next connect.
+   2. **Always** and **Never** remember your answer for every stone without it.
+   3. [Install recommended server support](command:gemstone.openWalkthrough?%22serverSupport%22),
+      later in this walkthrough, says more.
+
+## Connected
 
 While connecting, a "Connecting to…" notification appears. On success it reports
 **Connected**, the session appears under its login row, and the status bar (bottom

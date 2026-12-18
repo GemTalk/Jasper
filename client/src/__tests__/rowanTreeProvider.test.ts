@@ -1,11 +1,13 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 
 const listRowanProjectsMock = vi.fn();
 const diffRowanProjectMock = vi.fn();
 const getGemCacheKBMock = vi.fn();
-vi.mock('../browserQueries', () => ({
+vi.mock('../browserQueries', async (importOriginal) => ({
+  BrowserQueryError: (await importOriginal<typeof import('../browserQueries')>()).BrowserQueryError,
+  isBusyRefusal: (await importOriginal<typeof import('../browserQueries')>()).isBusyRefusal,
   listRowanProjects: (...args: unknown[]) => listRowanProjectsMock(...args),
   diffRowanProject: (...args: unknown[]) => diffRowanProjectMock(...args),
   getGemCacheKB: (...args: unknown[]) => getGemCacheKBMock(...args),
@@ -14,7 +16,9 @@ vi.mock('../browserQueries', () => ({
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { __setWorkspaceFolders } from '../__mocks__/vscode';
+import { EventEmitter, __setWorkspaceFolders } from '../__mocks__/vscode';
+import { BrowserQueryError } from '../browserQueries';
+import { GCI_ERR_OP_IN_PROGRESS } from '../gciConstants';
 import {
   RowanTreeProvider,
   RowanSectionItem,
@@ -62,10 +66,29 @@ function makeRepoDir(withSpec: boolean, specName = 'MyProject', minCacheKB?: num
   return dir;
 }
 
-const fakeSession = { id: 1 } as unknown as ActiveSession;
+const fakeSession = {
+  id: 1,
+  isBusy: () => false,
+  isLoggedOut: () => false,
+} as unknown as ActiveSession;
+
+const freed = new EventEmitter<number>();
 
 function makeProvider(registry: RowanRepoRegistry, session: ActiveSession | null) {
-  return new RowanTreeProvider(registry, { getSession: () => session });
+  return new RowanTreeProvider(registry, {
+    getSession: () => session,
+    onDidFreeSession: freed.event,
+  });
+}
+
+function refusedBecauseBusy(): never {
+  throw new BrowserQueryError('Session is busy', GCI_ERR_OP_IN_PROGRESS);
+}
+
+/** The run that refused a query ends, and the session stays free. */
+async function runEnds(): Promise<void> {
+  freed.fire(fakeSession.id);
+  await vi.runAllTimersAsync();
 }
 
 function sectionChildren(
@@ -374,6 +397,96 @@ describe('RowanTreeProvider', () => {
       sectionChildren(provider, 'loaded');
 
       expect(listRowanProjectsMock).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('a query refused while a run holds the session', () => {
+    let redraws: number;
+
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    function watched(provider: RowanTreeProvider): RowanTreeProvider {
+      redraws = 0;
+      provider.onDidChangeTreeData(() => redraws++);
+      return provider;
+    }
+
+    it('tells the project view only when a refused answer is read again, not on every refresh', async () => {
+      listRowanProjectsMock.mockImplementationOnce(refusedBecauseBusy);
+      const provider = makeProvider(registry, fakeSession);
+      let readAgain = 0;
+      provider.onDidReadAgain(() => readAgain++);
+      provider.loadedProjectNames();
+
+      provider.refresh();
+      expect(readAgain).toBe(0);
+      await runEnds();
+
+      expect(readAgain).toBe(1);
+    });
+
+    it('answers the loaded projects once the run ends, and redraws', async () => {
+      listRowanProjectsMock.mockImplementationOnce(refusedBecauseBusy).mockReturnValue({
+        available: true,
+        projects: [{ name: 'Seaside', isDirty: false, isBuiltin: false }],
+      });
+      const provider = watched(makeProvider(registry, fakeSession));
+      expect(provider.loadedProjectNames()).toBeUndefined();
+
+      await runEnds();
+
+      expect(redraws).toBe(1);
+      expect(provider.loadedProjectNames()).toEqual(new Set(['Seaside']));
+    });
+
+    it("shows a project's real diff once the run ends, not the refusal", async () => {
+      listRowanProjectsMock.mockReturnValue({
+        available: true,
+        projects: [{ name: 'Seaside', isDirty: true, isBuiltin: false }],
+      });
+      diffRowanProjectMock.mockImplementationOnce(refusedBecauseBusy);
+      const provider = watched(makeProvider(registry, fakeSession));
+      const [projectNode] = sectionChildren(provider, 'changes') as RowanChangesProjectItem[];
+      provider.getChildren(projectNode);
+
+      await runEnds();
+      const [row] = provider.getChildren(projectNode) as RowanMessageItem[];
+
+      expect(redraws).toBe(1);
+      expect(row.kind).toBe('rowanClean');
+    });
+
+    it('flags a repo the connected gem is too small for once the run ends', async () => {
+      await registry.add({ name: 'seaside', path: makeRepoDir(true, 'Seaside', 500000) });
+      getGemCacheKBMock.mockImplementationOnce(refusedBecauseBusy).mockReturnValue(50000);
+      const provider = watched(makeProvider(registry, fakeSession));
+      sectionChildren(provider, 'repositories');
+
+      await runEnds();
+      const [item] = sectionChildren(provider, 'repositories') as RowanRepoItem[];
+
+      expect(redraws).toBe(1);
+      expect(item.underProvisionedMinKB).toBe(500000);
+    });
+
+    it('keeps a failure that is not a refusal until the next refresh', async () => {
+      listRowanProjectsMock.mockReturnValue({
+        available: true,
+        projects: [{ name: 'Seaside', isDirty: true, isBuiltin: false }],
+      });
+      diffRowanProjectMock.mockImplementationOnce(() => {
+        throw new Error('no repo root');
+      });
+      const provider = watched(makeProvider(registry, fakeSession));
+      const [projectNode] = sectionChildren(provider, 'changes') as RowanChangesProjectItem[];
+      provider.getChildren(projectNode);
+
+      await runEnds();
+      const [row] = provider.getChildren(projectNode) as RowanMessageItem[];
+
+      expect(redraws).toBe(0);
+      expect(row.label).toContain('no repo root');
     });
   });
 

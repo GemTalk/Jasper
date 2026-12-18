@@ -1043,7 +1043,7 @@ describe('debugQueries', () => {
 
     // A frame with no named temps to bind, with the non-blocking calls wired to
     // report "ready immediately" and hand back EVAL_RESULT.
-    function nbEvalSession(id = 1) {
+    function nbEvalSession(handle: object = {}) {
       const gci = {
         GciTsI64ToOop: vi.fn(() => ({ result: 0xaan, err: { ...noErr } })),
         oopToInteger: vi.fn(() => 5n),
@@ -1069,8 +1069,7 @@ describe('debugQueries', () => {
         GciTsNbResult: vi.fn(() => ({ result: EVAL_RESULT, err: { ...noErr } })),
       };
       const session = fakeActiveSession({
-        id,
-        handle: {},
+        handle,
         login: { label: 'T' },
         stoneVersion: '3.7.2',
         gci,
@@ -1090,10 +1089,10 @@ describe('debugQueries', () => {
     ])('%s makes no GCI call while the session still has a run on it', async (_name, action) => {
       vi.useFakeTimers();
       try {
-        const id = 1000 + Math.floor(Math.random() * 1_000_000);
+        // A second wrap of the busy session's login: the runner's hold is the login's.
+        const loginHandle = {};
         const busy = fakeActiveSession({
-          id,
-          handle: {},
+          handle: loginHandle,
           gci: {
             isAvailable: (n: string) => n === 'GciTsNbPoll',
             GciTsNbPoll: vi.fn(() => ({ result: 0, err: { ...noErr } })),
@@ -1107,7 +1106,7 @@ describe('debugQueries', () => {
           { suppressNotification: true },
         );
         running.catch(() => {});
-        const { session, gci } = nbEvalSession(id);
+        const { session, gci } = nbEvalSession(loginHandle);
 
         await expect(action(session)).rejects.toBeInstanceOf(NbSessionBusyError);
 

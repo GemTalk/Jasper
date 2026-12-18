@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
 import { symbolArea } from '../symbolGuide';
 import { renderSymbolLegendHtml } from '../symbolLegendHtml';
@@ -24,13 +25,36 @@ describe("a panel's symbol legend", () => {
     expect(html).toContain('aria-label="Symbols in GemStone Search"');
   });
 
-  it('opens upward when the legend sits at the bottom of a panel', () => {
-    expect(renderSymbolLegendHtml('search', 'up')).toContain('bottom: calc(100% + 4px)');
-    expect(renderSymbolLegendHtml('search')).toContain('top: calc(100% + 4px)');
+  it('is titled with the name of its panel', () => {
+    expect(renderSymbolLegendHtml('debugger')).toContain(
+      '<div class="legend-title">Debugger legend</div>',
+    );
+  });
+
+  it('hangs from its own ?, above it at the bottom of a panel and below it at the top', () => {
+    const up = renderSymbolLegendHtml('search', 'up');
+    expect(up).toContain('#symbol-legend-search-toggle { anchor-name: --symbol-legend-search; }');
+    expect(up).toContain(
+      '#symbol-legend-search { position-anchor: --symbol-legend-search; position-area: block-start',
+    );
+    expect(renderSymbolLegendHtml('debugger')).toContain(
+      '#symbol-legend-debugger { position-anchor: --symbol-legend-debugger; position-area: block-end',
+    );
+  });
+
+  it('closes on a click outside it or Esc, and from its own close button', () => {
+    document.body.innerHTML = renderSymbolLegendHtml('debugger');
+    const toggle = document.querySelector('.symbol-legend-toggle') as HTMLButtonElement;
+    const body = document.getElementById(toggle.getAttribute('popovertarget')!) as HTMLElement;
+    // A popover in automatic mode is what gives the click outside and Esc, with no script.
+    expect(body.getAttribute('popover')).toBe('');
+    const close = body.querySelector('.symbol-legend-close') as HTMLButtonElement;
+    expect(close.getAttribute('popovertarget')).toBe(body.id);
+    expect(close.getAttribute('popovertargetaction')).toBe('hide');
   });
 
   it('appears in the GemStone Search footer', () => {
     const footer = renderOmniHtml({ showPin: false }).split('<div id="footer">')[1];
-    expect(footer).toContain('aria-label="Symbols in GemStone Search"');
+    expect(footer).toContain('aria-label="Buttons and symbols in GemStone Search"');
   });
 });

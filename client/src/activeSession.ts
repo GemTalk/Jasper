@@ -2,9 +2,9 @@
 // which run under `tsx` outside the extension host with only a minimal
 // `vscode` stub (see `install-server-plugin.mjs`), can import it.
 
-import { GCI_ERR_OP_IN_PROGRESS } from './gciConstants';
+import { GCI_ERR_OP_IN_PROGRESS, OOP_ILLEGAL, OOP_NIL } from './gciConstants';
 import type { GciError, GciLibrary } from './gciLibrary';
-import { GciLibraryError } from './gciLibraryError';
+import { GciLibraryError, SESSION_BUSY_MESSAGE } from './gciLibraryError';
 import type { GciOptionalFunctionName } from './gciLibrary/optionalFunctions';
 import { GemStoneLogin, gemNrsFor, stoneNrsFor } from './loginTypes';
 import type { TransactionMode } from './queries/transactionMode';
@@ -12,6 +12,35 @@ import type { TransactionMode } from './queries/transactionMode';
 const loggedOut = (): never => {
   throw GciLibraryError.withMessage('The GemStone session is logged out.');
 };
+
+/** GemStone's refusal of a call on a session that has one outstanding, given without asking it. */
+const refusedAsInProgress = (): GciError => ({
+  category: OOP_NIL,
+  context: OOP_NIL,
+  exceptionObj: OOP_NIL,
+  args: [],
+  number: GCI_ERR_OP_IN_PROGRESS,
+  argCount: 0,
+  fatal: 0,
+  message: SESSION_BUSY_MESSAGE,
+  reason: '',
+});
+
+/** Each login's handle, to the token its sessions answer as their `connection`. */
+const connections = new WeakMap<object, object>();
+
+function connectionOf(handle: unknown): object {
+  // Anything else would give each wrap of one login a token of its own.
+  if (typeof handle !== 'object' || handle === null) {
+    throw new TypeError(`A GemStone session handle is an object, not ${String(handle)}`);
+  }
+  let connection = connections.get(handle);
+  if (connection === undefined) {
+    connection = {};
+    connections.set(handle, connection);
+  }
+  return connection;
+}
 
 export class ActiveSession {
   enhancedInspectorAvailable?: boolean;
@@ -58,6 +87,14 @@ export class ActiveSession {
    */
   private handle: () => unknown;
 
+  /**
+   * A token for the login this wraps, for keying state that belongs to it:
+   * every `ActiveSession` built on one login's handle answers the same token,
+   * and no other login's does. Not the handle itself, so it can never reach the
+   * library, which a freed handle would crash; a logout does not change it.
+   */
+  readonly connection: object;
+
   // Counts down, so a transient login's id never matches a registered session's
   // (those count up from 1) and per-session state keyed by id stays apart.
   private static nextTransientId = -1;
@@ -67,6 +104,8 @@ export class ActiveSession {
   // its own count of what GemStone would refuse a call for. See `isBusy`.
   // The same count keeps the non-blocking poll and read off a session a worker
   // owns, where they crash the process instead: see `handleUnlessAWorkerOwnsIt`.
+  // For that, a worker call and a non-blocking call must never overlap, not even
+  // for GemStone to refuse one: see `trackWorkerCall`.
   private hasUncollectedNonBlockingCall = false;
   private workerCallsInProgress = 0;
   private freedListeners = new Set<() => void>();
@@ -79,6 +118,7 @@ export class ActiveSession {
     public stoneVersion: string,
   ) {
     this.handle = () => handle;
+    this.connection = connectionOf(handle);
   }
 
   /**
@@ -205,10 +245,12 @@ export class ActiveSession {
 
   // Each method below is a pass-through to the GciLibrary method of the same
   // name with this session's handle bound in. The contract lives there: the
-  // GciTsXxx calls return a GciError, the rest throw GciLibraryError. Two
-  // exceptions: after a logout, all of them throw (see `handle`), and the
+  // GciTsXxx calls return a GciError, the rest throw GciLibraryError. Three
+  // exceptions: after a logout, all of them throw (see `handle`); the
   // non-blocking poll and collect also throw while a call on a worker thread
-  // owns the session (see `handleUnlessAWorkerOwnsIt`).
+  // owns the session (see `handleUnlessAWorkerOwnsIt`); and a worker call and a
+  // non-blocking call that would overlap are refused here, with GemStone's own
+  // error number, without reaching the library (see `trackWorkerCall`).
   // Availability guards for optional bindings (e.g. GciTsNbPoll) stay with
   // the caller.
 
@@ -239,7 +281,10 @@ export class ActiveSession {
 
   /** See {@link GciLibrary.GciTsClearStackAsync}. */
   async GciTsClearStackAsync(gsProcess: bigint) {
-    return await this.trackWorkerCall((handle) => this.gci.GciTsClearStackAsync(handle, gsProcess));
+    return await this.trackWorkerCall(
+      (handle) => this.gci.GciTsClearStackAsync(handle, gsProcess),
+      (err) => ({ success: false, err }),
+    );
   }
 
   /** See {@link GciLibrary.GciTsCommit}. */
@@ -270,14 +315,16 @@ export class ActiveSession {
     continueWithError: GciError | null,
     flags: number,
   ) {
-    return this.trackWorkerCall((handle) =>
-      this.gci.GciTsContinueWithAsync(
-        handle,
-        gsProcess,
-        replaceTopOfStack,
-        continueWithError,
-        flags,
-      ),
+    return this.trackWorkerCall(
+      (handle) =>
+        this.gci.GciTsContinueWithAsync(
+          handle,
+          gsProcess,
+          replaceTopOfStack,
+          continueWithError,
+          flags,
+        ),
+      (err) => ({ result: OOP_ILLEGAL, err }),
     );
   }
 
@@ -484,16 +531,18 @@ export class ActiveSession {
     flags: number,
     environmentId: number,
   ) {
-    return this.trackWorkerCall((handle) =>
-      this.gci.GciTsPerformAsync(
-        handle,
-        receiver,
-        selector,
-        selectorStr,
-        args,
-        flags,
-        environmentId,
-      ),
+    return this.trackWorkerCall(
+      (handle) =>
+        this.gci.GciTsPerformAsync(
+          handle,
+          receiver,
+          selector,
+          selectorStr,
+          args,
+          flags,
+          environmentId,
+        ),
+      (err) => ({ result: OOP_ILLEGAL, err }),
     );
   }
 
@@ -574,9 +623,20 @@ export class ActiveSession {
   // Bookkeeping for `isBusy` and the worker guard. Unlike the library-level calls above, these need
   // the session.
 
-  /** Runs `call` on this session's handle, counting it as a worker call until it settles. */
-  private async trackWorkerCall<T>(call: (handle: unknown) => Promise<T>): Promise<T> {
+  /**
+   * Runs `call` on this session's handle, counting it as a worker call until it settles.
+   *
+   * While a non-blocking call is uncollected, answers `refused` instead, which is what GemStone
+   * would answer. GemStone must not be asked: it takes the session for the worker before it
+   * refuses the call, and a non-blocking poll (3.7.x) or read (3.6.2) on the main thread in that
+   * instant crashes the process, while a 3.7.x read fails with 2203.
+   */
+  private async trackWorkerCall<T>(
+    call: (handle: unknown) => Promise<T>,
+    refused: (err: GciError) => T,
+  ): Promise<T> {
     const handle = this.handle();
+    if (this.hasUncollectedNonBlockingCall) return refused(refusedAsInProgress());
     this.workerCallsInProgress++;
     try {
       return await call(handle);
@@ -609,12 +669,9 @@ export class ActiveSession {
    * Guards the native session for calls that crash the process, rather than
    * being refused, while a call on a worker thread owns the session.
    *
-   * While a non-blocking call is uncollected, no worker call can own the
-   * session: GemStone refuses to start the non-blocking call while a worker
-   * call owns it, and a worker call that starts later is either refused or
-   * gets the session only after the collect. So the guard lets the outstanding call be polled and read
-   * whatever worker calls are in flight, and applies again once it is
-   * collected, when a later worker call may take the session.
+   * While a non-blocking call is uncollected, no worker call is in flight to
+   * own the session: `trackWorkerCall` and `trackNonBlockingCall` each refuse
+   * to start one while the other is outstanding.
    *
    * @returns The native session handle.
    * @throws {GciLibraryError} If a worker call may own the session, or the
@@ -622,7 +679,7 @@ export class ActiveSession {
    */
   private handleUnlessAWorkerOwnsIt(): unknown {
     const handle = this.handle();
-    if (this.workerCallsInProgress > 0 && !this.hasUncollectedNonBlockingCall) {
+    if (this.workerCallsInProgress > 0) {
       throw GciLibraryError.withMessage(
         'A call is running on another thread for this GemStone session, and polling for or ' +
           'reading a non-blocking result now would crash the GCI library.',
@@ -631,9 +688,18 @@ export class ActiveSession {
     return handle;
   }
 
-  /** Runs `start` on this session's handle, counting the call as uncollected once it has started. */
-  private trackNonBlockingCall<T extends { success: boolean }>(start: (handle: unknown) => T): T {
-    const started = start(this.handle());
+  /**
+   * Runs `start` on this session's handle, counting the call as uncollected once it has started.
+   * Refused while a worker call is in progress, for the reason in `trackWorkerCall`: started before
+   * the worker reaches GemStone, it would be polled while the worker is being refused.
+   */
+  private trackNonBlockingCall(start: (handle: unknown) => { success: boolean; err: GciError }): {
+    success: boolean;
+    err: GciError;
+  } {
+    const handle = this.handle();
+    if (this.workerCallsInProgress > 0) return { success: false, err: refusedAsInProgress() };
+    const started = start(handle);
     if (started.success) this.hasUncollectedNonBlockingCall = true;
     return started;
   }

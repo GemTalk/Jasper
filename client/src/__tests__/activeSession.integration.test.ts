@@ -3,8 +3,15 @@ import { describe, it, expect, onTestFinished, vi } from 'vitest';
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 
 import type { ActiveSession } from '../activeSession';
-import { OOP_CLASS_UTF8, OOP_ILLEGAL, OOP_NIL, GS_ERR_HALT } from '../gciConstants';
+import {
+  GCI_ERR_OP_IN_PROGRESS,
+  GS_ERR_HALT,
+  OOP_CLASS_UTF8,
+  OOP_ILLEGAL,
+  OOP_NIL,
+} from '../gciConstants';
 import { pollNbResultReady, runNbCall } from '../nbRunner';
+import { GciLibraryError } from '../gciLibraryError';
 import { testActiveSession } from './testActiveSession';
 import { useIntegrationTest } from './useIntegrationTest';
 import { endGemAfterTest, waitUntilOffTheStone, waitUntilSinceLogin } from './leftoverGem';
@@ -197,6 +204,79 @@ describe('logging out never waits for the gem (integration)', () => {
 
     await expectOffTheStone(serial);
   }, 40_000);
+});
+
+describe('a gem stopped during a non-blocking call (integration)', () => {
+  // As endGemAfterTest's: a healthy gem leaves within about 1 s.
+  const RESEND_STOP_AFTER_MS = 2_000;
+  let session: ActiveSession;
+
+  useIntegrationTest(
+    (testContext) => {
+      session = testActiveSession(testContext.gciLibrary, testContext.session);
+    },
+    { sessions: 4 },
+  );
+
+  it("ends the call with GemStone's own error instead of waiting for ever", async () => {
+    const { session: transient, err } = session.transientLogin(session.login);
+    if (!transient) throw new Error(`Transient login failed: ${err.message}`);
+    endGemAfterTest(() => session, transient);
+    onTestFinished(() => {
+      transient.logout();
+    });
+    const serial = reportedSerialOf(transient);
+    const loggedInAt = Date.now();
+    let ended = false;
+    const runningCall = runNbCall(
+      transient,
+      () =>
+        transient.GciTsNbExecute(
+          '(Delay forSeconds: 60) wait',
+          OOP_CLASS_UTF8,
+          OOP_ILLEGAL,
+          OOP_NIL,
+          0,
+          0,
+        ),
+      () => {
+        const { result, err } = transient.GciTsNbResult();
+        if (err.number !== 0) throw GciLibraryError.fromGciError(err);
+        return result;
+      },
+      { suppressNotification: true },
+    );
+    runningCall.then(
+      () => (ended = true),
+      () => (ended = true),
+    );
+    // A stop sent just after login can be missed on 3.6.x; see the stopped-gem test above.
+    await waitUntilSinceLogin(loggedInAt, 1_000);
+
+    // The 3.6.2 stone now and then drops a stopSession:, so it is sent again until the call ends.
+    // Looked up by serial, so a resend can't stop another login that took over the session id.
+    const stop = () =>
+      session.executeAndFetchString(
+        `| now | now := (System descriptionOfSessionSerialNum: ${serial}) at: 10. ` +
+          `now > 0 ifTrue: [System stopSession: now]. 'ok'`,
+      );
+    stop();
+    for (let resendAt = Date.now() + RESEND_STOP_AFTER_MS; !ended;) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      if (!ended && Date.now() >= resendAt) {
+        const annotation = process.env.GITHUB_ACTIONS ? '::warning title=Absorbed flake::' : '';
+        process.stdout.write(
+          `${annotation}[absorbed flake #1002] login ${serial} was still running ${RESEND_STOP_AFTER_MS} ms after it was stopped, possibly a dropped stop; stopped it again\n`,
+        );
+        stop();
+        resendAt = Date.now() + RESEND_STOP_AFTER_MS;
+      }
+    }
+
+    // Measured on 3.6.2 and 3.7.5: the poll turns ready and the result carries GemStone error 4059. Another
+    // release may fail the poll instead; either way the call must end with GemStone's error.
+    await expect(runningCall).rejects.toBeInstanceOf(GciLibraryError);
+  }, 20_000);
 });
 
 describe('whether a session is busy (integration)', () => {
@@ -398,34 +478,38 @@ describe('whether a session is busy (integration)', () => {
     expect(collect).toThrow('would crash the GCI library');
   });
 
-  // The send on the other thread is collected against in the same tick it
-  // starts, so it still counts. Whether GemStone then refuses it or runs it
-  // after the collect depends on when its thread gets there, so the test
-  // doesn't assert either.
-  it('collects a non-blocking result that was outstanding when a send on another thread started', async () => {
+  // The session turns the send away itself. Sent on to GemStone, it could hold the session for the
+  // instant it takes to be refused, which fails this collect or crashes the process (#1089).
+  it('collects a non-blocking result after refusing a send on another thread', async () => {
     const transient = transientSession();
     const delay = delayOn(transient, 300);
     startNonBlocking(transient, '3 + 4');
     await resultReady(transient);
-    void waitBeforeLogout(transient.GciTsPerformAsync(delay, OOP_ILLEGAL, 'wait', [], 0, 0));
+    const send = waitBeforeLogout(
+      transient.GciTsPerformAsync(delay, OOP_ILLEGAL, 'wait', [], 0, 0),
+    );
 
     const { result, err } = transient.GciTsNbResult();
 
     expect(err.number, err.message).toBe(0);
     expect(transient.GciTsOopToI64(result).value).toBe(7n);
+    expect((await send).err.number).toBe(GCI_ERR_OP_IN_PROGRESS);
   });
 
-  it('polls for a non-blocking result that was outstanding when a send on another thread started', async () => {
+  it('polls for a non-blocking result after refusing a send on another thread', async () => {
     const transient = transientSession();
     const delay = delayOn(transient, 300);
     startNonBlocking(transient, '3 + 4');
     await resultReady(transient);
-    void waitBeforeLogout(transient.GciTsPerformAsync(delay, OOP_ILLEGAL, 'wait', [], 0, 0));
+    const send = waitBeforeLogout(
+      transient.GciTsPerformAsync(delay, OOP_ILLEGAL, 'wait', [], 0, 0),
+    );
 
     const { result, err } = pollNbResultReady(transient);
 
     expect(err.number, err.message).toBe(0);
     expect(result).toBe(1);
+    expect((await send).err.number).toBe(GCI_ERR_OP_IN_PROGRESS);
   });
 
   it('polls for and collects a non-blocking result again once a call on another thread finishes', async () => {
