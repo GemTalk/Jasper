@@ -101,6 +101,8 @@
       if (countEl) countEl.textContent = String(n);
       if (selCountEl) selCountEl.textContent = String(n);
       if (applyBtn) applyBtn.disabled = applying || n === 0;
+      // Cancel can't stop an apply that has started.
+      if (cancelBtn) cancelBtn.disabled = applying;
       checkboxes().forEach(function (cb) {
         const li = cb.closest('li.change');
         if (li) li.classList.toggle('deselected', !cb.checked);

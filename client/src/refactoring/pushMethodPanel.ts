@@ -1,9 +1,9 @@
 /**
- * The paginated push-up / push-down method (M7 / M8) preview panel. Shows every staged
- * change (a `methodAdd` on the target + a `methodRemove` on the source, per movable
- * selector), lists any selectors that could not move, fetches further pages on demand,
- * and applies server-side (no commit). Resolves with the apply result, or undefined if
- * cancelled/closed. UI-only: the caller supplies the page/apply/cleanup handlers.
+ * The paginated push-up / push-down method preview panel. Shows every staged change (a
+ * `methodAdd` on the target + a `methodRemove` on the source, per movable selector), lists any
+ * selectors that could not move, fetches further pages on demand, and applies server-side (no
+ * commit). Resolves with the apply result, or undefined if cancelled or closed before applying.
+ * UI-only: the caller supplies the page/apply/cleanup handlers.
  *
  * Thin wrapper over the shared `showMethodRelocationPanel` scaffold, supplying push's
  * view-type, heading, and render functions (which handle push's fresh-add / opt-in
@@ -23,7 +23,7 @@ export interface PushMethodPanelHandlers {
 }
 
 /** Show the paginated preview; resolve with the apply result, or undefined if the
- *  user cancelled/closed it. `heading` names the direction + target. */
+ *  user cancelled or closed it before applying. `heading` names the direction + target. */
 export function showPushMethodPanel(
   heading: string,
   start: StartPushPreview,

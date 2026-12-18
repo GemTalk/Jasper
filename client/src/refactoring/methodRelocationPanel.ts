@@ -1,6 +1,6 @@
 /**
  * The shared paginated preview-panel scaffold for the method-relocation families
- * (move-method M6, push-up / push-down M7 / M8). The two families' panels were
+ * (move-method, push-up / push-down). The two families' panels were
  * line-for-line identical except for the webview view-type, the render functions, and
  * the error-toast prefix; this module holds the one copy. UI-only: the caller supplies
  * the render/page/apply/cleanup handlers.
@@ -11,6 +11,7 @@
  * report an empty set (apply passes it through unchanged).
  */
 import * as vscode from 'vscode';
+import { panelEnding } from './panelEnding';
 import * as crypto from 'crypto';
 import { readPreviewPanelScript } from '../webviewAssets';
 import {
@@ -45,7 +46,7 @@ export interface MethodRelocationPanelConfig<C extends BaseMethodChange> {
 }
 
 /** Show the paginated preview; resolve with the apply result, or undefined if the
- *  user cancelled/closed it. */
+ *  user cancelled or closed it before applying. */
 export function showMethodRelocationPanel<C extends BaseMethodChange>(
   start: StartRelocationPreview<C>,
   config: MethodRelocationPanelConfig<C>,
@@ -69,17 +70,10 @@ export function showMethodRelocationPanel<C extends BaseMethodChange>(
   let done = start.page.done;
 
   return new Promise<RelocationApplyResult | undefined>((resolve) => {
-    let settled = false;
-    const finish = (result: RelocationApplyResult | undefined): void => {
-      if (settled) return;
-      settled = true;
-      handlers.cleanup();
-      resolve(result);
-      panel.dispose();
-    };
+    const ending = panelEnding<RelocationApplyResult>(panel, handlers.cleanup, resolve);
 
     const fetchOne = async (): Promise<boolean> => {
-      const page = await handlers.loadPage(offset);
+      const page = await ending.load(() => handlers.loadPage(offset));
       void panel.webview.postMessage({
         command: 'appendChanges',
         html: config.renderCards(page.changes),
@@ -93,13 +87,14 @@ export function showMethodRelocationPanel<C extends BaseMethodChange>(
     let loading = false;
     // Apply is one-shot per panel: `handlers.apply` performs the change set server-side, so a
     // second dispatch (a double-click on Apply, or a replayed webview message) would apply it a
-    // second time. Cleared only in the catch below, which leaves the panel open for a retry.
+    // second time. Cleared only in the catch below, which leaves the panel open for a retry
+    // unless its tab was closed.
     let applying = false;
     panel.webview.onDidReceiveMessage((message) => {
       void (async () => {
         try {
           if (message?.command === 'loadMore' || message?.command === 'loadAll') {
-            if (loading) return;
+            if (loading || ending.applying) return;
             if (done) {
               void panel.webview.postMessage({ command: 'busyDone' });
               return;
@@ -107,7 +102,7 @@ export function showMethodRelocationPanel<C extends BaseMethodChange>(
             loading = true;
             try {
               if (message.command === 'loadAll') {
-                while (!done) {
+                while (!done && !ending.closed) {
                   await fetchOne();
                 }
               } else {
@@ -117,26 +112,23 @@ export function showMethodRelocationPanel<C extends BaseMethodChange>(
               loading = false;
             }
           } else if (message?.command === 'apply') {
-            if (applying) return;
+            if (applying || loading) return;
             applying = true;
             const deselected: string[] = Array.isArray(message.deselected)
               ? message.deselected
               : [];
-            const result = await handlers.apply(deselected);
-            finish(result);
+            const result = await ending.apply(() => handlers.apply(deselected));
+            ending.finish(result);
           } else if (message?.command === 'cancel') {
-            finish(undefined);
+            ending.cancel();
           }
         } catch (e: unknown) {
           loading = false;
           applying = false;
           const msg = e instanceof Error ? e.message : String(e);
-          void vscode.window.showErrorMessage(`${config.errorPrefix}: ${msg}`);
-          void panel.webview.postMessage({ command: 'busyDone' });
+          ending.failed(() => void vscode.window.showErrorMessage(`${config.errorPrefix}: ${msg}`));
         }
       })();
     });
-
-    panel.onDidDispose(() => finish(undefined));
   });
 }

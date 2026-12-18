@@ -151,10 +151,12 @@ describe('showSplitClassPanel', () => {
     void showSplitClassPanel('Split Person — extract Address', start, handlers);
     lastPanel().__emit({ command: 'loadMore' });
 
-    await vi.waitFor(() => expect(handlers.loadPage).toHaveBeenCalledTimes(1));
-    expect(lastPanel().webview.postMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ command: 'appendChanges', done: true }),
+    await vi.waitFor(() =>
+      expect(lastPanel().webview.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ command: 'appendChanges', done: true }),
+      ),
     );
+    expect(handlers.loadPage).toHaveBeenCalledTimes(1);
   });
 
   it('reports busy-done when asked to load more after every page is in', async () => {
