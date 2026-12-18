@@ -214,6 +214,7 @@ import { showWhatApplyCreated } from './assistant/afterApply';
 import {
   AnswerData,
   AnswerStore,
+  proposalDiagramTitle,
   answerChart,
   answerClasses,
   configurationTitle,
@@ -235,8 +236,10 @@ import { fetchObjectHeaderAsync } from './basicInspector/queries/basicInspectorQ
 import { INSPECTED_PRINT_LIMIT } from './assistant/queries/objectFromCode';
 import { scanExecutor } from './assistant/queries/scanExecutor';
 import { highlightsReply } from './assistant/highlightPlaces';
+import { assistantCodeExecutor, classDiagramExecutor } from './assistant/queries/scanExecutor';
 import { proposalApplyDeps, rereadWhenFree, whileFree } from './assistant/proposalApply';
-import { rereadProposal } from './assistant/queries/proposalSources';
+import { rereadProposal, rereadProposalNb } from './assistant/queries/proposalSources';
+import { connectedTo, proposalClasses, readClassDiagram } from './assistant/queries/classDiagram';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
 import { openScratchNotebook } from './scratchNotebook';
 import {
@@ -880,6 +883,10 @@ export async function handleClassDefinitionCompiled(event: ClassDefinitionCompil
     await closeTextEditorOn(event.previousUri);
   }
 }
+
+/** The key for how the Assistant's proposed changes are listed; proposals in parts keep their own. */
+const proposalOrderKey = (inParts: boolean) =>
+  inParts ? 'jasper.assistant.proposalOrderInParts' : 'jasper.assistant.proposalOrder';
 
 // Getting Started onboarding. The walkthrough auto-opens once per machine the
 // first time the extension activates; this globalState key records that it has
@@ -3963,6 +3970,11 @@ export function activate(context: vscode.ExtensionContext) {
       ),
     editPrompt: (prompt) => draftAssistantPrompt?.(prompt),
     canAsk: () => draftAssistantPrompt !== undefined,
+    openProposal: async (title, className) => {
+      if (!(await proposalPanels?.showClass(title, className))) {
+        throw new Error(`"${title}" is no longer held. Ask the assistant to propose it again.`);
+      }
+    },
     inspect: async (sessionId, what, label) => {
       const session = sessionManager.getSession(sessionId);
       if (!session) throw new Error('The session that graph came from has logged out.');
@@ -4079,6 +4091,37 @@ export function activate(context: vscode.ExtensionContext) {
         return session && describeSession(session);
       },
       openRow: (row) => omniSearch.openAnswerRow(row),
+      listOrder: (inParts) =>
+        context.globalState.get(proposalOrderKey(inParts), inParts ? 'byClass' : 'classes'),
+      setListOrder: (inParts, order) =>
+        void context.globalState.update(proposalOrderKey(inParts), order),
+      showDiagram: async (sessionId, p, others) => {
+        const session = proposalSession(sessionId);
+        const execute = classDiagramExecutor(session);
+        const read = await whileFree(
+          session,
+          async () =>
+            await readClassDiagram(execute, {
+              classNames: [],
+              proposals: await Promise.all(
+                [p, ...others].map((each) => rereadProposalNb(execute, each)),
+              ),
+            }),
+        );
+        const diagram = connectedTo(read.diagram, proposalClasses(p));
+        const chart = answerChart(
+          {
+            kind: 'classDiagram',
+            title: proposalDiagramTitle(p.title),
+            subtitle: diagram.links.some((l) => l.kind === 'holds')
+              ? undefined
+              : 'ask the Assistant for a class diagram to see what each variable holds',
+            ...diagram,
+          },
+          'classDiagram',
+        );
+        if (chart) charts.show(chart, describeSession(session), answers.promptFor(p.title));
+      },
       afterApply: async (sessionId, p, applied) => {
         const session = proposalSession(sessionId);
         await showWhatApplyCreated(
@@ -4138,6 +4181,11 @@ export function activate(context: vscode.ExtensionContext) {
         omniSearch.openAnswerRow({ cells: [], opens: { kind: 'method', method } }),
       );
     };
+    const showFrames = (data: Extract<AnswerData, { kind: 'frames' }>) =>
+      DebuggerPanel.showMarks(data.sessionId, data.stopId, {
+        title: data.title,
+        marks: data.frames,
+      });
     proposalPanels = proposals;
     // The object is held in the session it came from (objectFromCode.ts), so its OOP is still
     // that object there, and means nothing in any other.
@@ -4192,10 +4240,15 @@ export function activate(context: vscode.ExtensionContext) {
         return session ? `${loginLabel(session.login)} (id ${session.id})` : undefined;
       },
       memento: context.globalState,
+      workspaceMemento: context.workspaceState,
       heldDisplay,
       answers,
       selectAnswerTab: (title) => void omniSearch.selectAnswerTab(title),
-      revealChart: (title) => charts.reveal(title) || proposals.reveal(title),
+      revealChart: (title, format) => {
+        if (format === 'changes') return proposals.reveal(title);
+        const ofProposal = format === 'classDiagram' && answers.get(title)?.kind === 'changes';
+        return charts.reveal(ofProposal ? proposalDiagramTitle(title) : title);
+      },
       showAnswerAs: async (data, format) => {
         const prompt = answers.promptFor(data.title);
         const panel = data.kind === 'table' ? data.panel : undefined;
@@ -4215,6 +4268,7 @@ export function activate(context: vscode.ExtensionContext) {
         if (format === 'highlights' && data.kind === 'highlights') {
           return await showHighlights(data);
         }
+        if (format === 'frames' && data.kind === 'frames') return showFrames(data);
         if (format === 'changes' && data.kind === 'changes') {
           return proposals.show(
             rereadProposal(
@@ -4223,6 +4277,9 @@ export function activate(context: vscode.ExtensionContext) {
             ),
             data.sessionId,
           );
+        }
+        if (format === 'classDiagram' && data.kind === 'changes') {
+          return await proposals.drawDiagram(data, data.sessionId);
         }
         const chart = answerChart(data, format);
         if (chart) return charts.show(chart, chartSource(), prompt);
@@ -4370,6 +4427,26 @@ export function activate(context: vscode.ExtensionContext) {
           return `Highlighting ${what}:\n${listed}`;
         }, `Will highlight ${what}, ${whenAnswered}:\n${listed}`);
       },
+      readDebuggerStack: async (sessionId, stopId, frame) => {
+        const session = sessionManager.getSession(sessionId);
+        if (!session) throw new Error('That session has logged out.');
+        return await DebuggerPanel.readForAssistant(sessionId, assistantCodeExecutor(session), {
+          stopId,
+          frame,
+        });
+      },
+      markDebuggerFrames: async (title, stopId, marks, sessionId) => {
+        const { found, missing } = DebuggerPanel.resolveMarks(sessionId, stopId, marks);
+        const notThere = missing.length ? ` Not in the stack: frame ${missing.join(', ')}.` : '';
+        if (found.length === 0) return `Nothing was marked.${notThere}`;
+        const data: AnswerData = { kind: 'frames', title, sessionId, stopId, frames: found };
+        answers.remember(data, heldDisplay.question);
+        const what = `${found.length} ${found.length === 1 ? 'frame' : 'frames'} in the Debugger's stack`;
+        return await heldDisplay.show(async () => {
+          showFrames(data);
+          return `Marked ${what}.${notThere}`;
+        }, `Will mark ${what}, ${whenAnswered}.${notThere}`);
+      },
       showReferences: async (title, found) => {
         const data: AnswerData = { kind: 'references', title, ...found };
         answers.remember(data, heldDisplay.question);
@@ -4415,6 +4492,19 @@ export function activate(context: vscode.ExtensionContext) {
           return `Showing ${what} ${inTab}.`;
         }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
       },
+      showClassDiagram: async (title, subtitle, diagram) => {
+        const data: AnswerData = { kind: 'classDiagram', title, subtitle, ...diagram };
+        answers.remember(data, heldDisplay.question);
+        const inTab = `in an editor tab titled "${title}"`;
+        const n = diagram.classes.length;
+        const what = `a class diagram of ${n} ${n === 1 ? 'class' : 'classes'}`;
+        return await heldDisplay.show(async () => {
+          const chart = answerChart(data, 'classDiagram');
+          if (chart) charts.show(chart, chartSource(), heldDisplay.question);
+          return `Showing ${what} ${inTab}.`;
+        }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
+      },
+      proposals: (sessionId) => answers.proposals(sessionId),
       startRefactoring: (refactoring, sessionId) =>
         assistantActs.startRefactoring(refactoring, sessionId),
       undoLast: (sessionId) => assistantActs.undoLast(sessionId),

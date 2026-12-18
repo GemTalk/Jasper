@@ -17,8 +17,10 @@
     'show_timeline_in_jasper',
     'profile_in_jasper',
     'show_call_graph_in_jasper',
+    'show_class_diagram_in_jasper',
     'propose_changes_in_jasper',
     'highlight_code_in_jasper',
+    'mark_frames_in_jasper',
     'inspect_in_jasper',
     'show_references_in_jasper',
     'show_path_to_root_in_jasper',
@@ -55,8 +57,10 @@
     show_timeline_in_jasper: () => 'timeline',
     profile_in_jasper: () => 'profile',
     show_call_graph_in_jasper: () => 'callGraph',
+    show_class_diagram_in_jasper: () => 'classDiagram',
     propose_changes_in_jasper: () => 'changes',
     highlight_code_in_jasper: () => 'highlights',
+    mark_frames_in_jasper: () => 'frames',
     inspect_in_jasper: () => 'object',
     show_references_in_jasper: () => 'references',
     show_path_to_root_in_jasper: () => 'rootPath',
@@ -85,7 +89,7 @@
     '- `/clear` or `/new` starts a fresh conversation, the same as **Clear**.',
     '### Keys',
     '- **Enter** sends; **Shift+Enter** starts a new line.',
-    '- **Up** and **Down** bring back earlier messages (on the first or last line of the box).',
+    '- **Up** and **Down** bring back earlier messages (on the first or last line of the box). They last until VS Code closes; tick **Save my prompts between sessions** to keep the last 200 on disk, in plain text, for this workspace. **Clear history** forgets them all.',
     '### Buttons',
     '- **Clear** starts a fresh conversation; the assistant forgets the earlier questions. Until then, closing this panel and opening it again keeps the conversation.',
     '- **Stop** cancels the answer in progress; your next message continues the same conversation.',
@@ -97,7 +101,7 @@
     '- Every list and chart remembers the prompt that made it. Its **Prompt** button shows it in full, with **Copy**, and **Edit in Assistant**, which puts it back in this box to change and send again. A Workspace the assistant opens starts with the prompt as a comment.',
     '- A regular-expression search opens in GemStone Search instead.',
     '- A blue card under the answer names each list and its size.',
-    '- On that card, **Show Answer As** shows the list another way: **List**, **By Class**, **By Hierarchy** (each class under its superclass), **Steps**, **Table**, **Bar Chart**, **Line Chart**, **Flame Graph**, **Timeline**, **Reference Graph**, **Path to Root**, **Highlights**, **Inspector**, or **Text in Chat** to write it out here. The pressed button is the way its tab shows it now; click it to bring that tab up. **More…** offers the ways that fit it less well. When Jasper does not have what one needs (steps from a list of classes alone), it asks the assistant to do its best.',
+    '- On that card, **Show Answer As** shows the list another way: **List**, **By Class**, **By Hierarchy** (each class under its superclass), **Steps**, **Table**, **Bar Chart**, **Line Chart**, **Flame Graph**, **Timeline**, **Reference Graph**, **Path to Root**, **Highlights**, **Debugger Frames**, **Inspector**, or **Text in Chat** to write it out here. The pressed button is the way its tab shows it now; click it to bring that tab up. **More…** offers the ways that fit it less well. When Jasper does not have what one needs (steps from a list of classes alone), it asks the assistant to do its best.',
     '- Lists, charts, the Explorer and example Workspaces change when the answer is finished, all at once. A regular-expression search shows straight away.',
     '- A class you ask to see opens in the GemStone Explorer with its definition.',
     '- New classes the assistant proposes appear once you apply them: one opens in the GemStone Explorer, with its methods listed in Assistant Results; several are listed in Assistant Results, each with its methods under it. Then the example the assistant wrote opens in a Workspace, with a note at its top if Jasper found something wrong with it. An Apply that creates no class shows the class it moved in the Explorer, in its new dictionary and under its new class category, or else selects the first method it added or changed.',
@@ -106,13 +110,17 @@
     '- On any chart, right-click a bar, frame, event or method box for **Copy name** or **Ask about this**, and save the chart with **Save PNG** or **Save SVG**.',
     '- Ask how something works, and the assistant lists the methods to read, in order, in Assistant Results, each with a note on its part. A card under the first step explains it; **Next** and **Back** walk the steps, **Open** opens one in an editor, and **Ask about this** brings you back here to ask about that step; asking how it works as a whole also brings a new trail into it.',
     '- Ask about call chains ("what calls OrderLine>>price?", "how does commit reach the transaction log?") and they open as a call graph in an editor tab: a box for each method, an arrow from each caller to what it calls. Hover a box or an arrow for its note; click a box to open the method. Drag the graph to move it around when it is bigger than the tab, and switch between **Left to right** and **Top down** above it. A dashed arrow is a call Jasper could not find in the caller\'s code.',
+    '- Ask for a class diagram ("draw the warehouse classes", "how do these new classes fit together?") and it opens in an editor tab: a box for each class, with lines for what it inherits from, holds and uses. It draws classes the assistant has proposed before you apply them, marked **new** or **changed**; click one to see its changes. The **Class Diagram** button on a tab of proposed changes draws them too.',
     '- Ask for new classes, a fix, a change to your code or a deletion ("create a class for order lines", "fix the rounding in Order>>total", "delete OrderLine") and the assistant proposes it rather than compiling it, even when you ask it to make the change: an editor tab lists each new, changed or deleted method, class definition and class comment, and each deleted class, with its diff. Click a change to see its diff or its name to open it, untick what you do not want and press **Apply**, or press **Open diff in new tab** on one to edit it in the diff editor and apply it from the ' +
       JasperSymbols.done +
-      ' in its title bar. Nothing is compiled until you apply it, and you commit as usual. A changed class definition brings its methods with it to the new version of the class. One Undo takes back everything one Apply did. The tab closes once everything in it is applied; after a partial Apply it stays, for the rest.',
+      ' in its title bar. Nothing is compiled until you apply it, and you commit as usual. A changed class definition brings its methods with it to the new version of the class. One Undo takes back everything one Apply did. The tab closes once everything in it is applied; after a partial Apply it stays, for the rest. **By class** lists each class with its own changes, folded. A model too big to send at once comes in parts, all in one tab with one Apply; **By functionality** lists them that way, and the tab says so if a part did not come.',
     '- Ask to move a class to another dictionary or class category ("move OrderLine to Sales") and the move opens the same way, as the class definition before and after, for you to apply. The class keeps its methods and instances.',
     '- Ask where in a method something happens ("show me the code in testAddAll that adds to the collection") and the method opens with that code outlined, its note at the end of the line and on hover. Its tab is marked ' +
       JasperSymbols.assistantHighlightedTab +
       ", and a line above the method says what the highlights show. **Next**, **Previous** and **Clear** there, or the buttons in the editor's title bar, step through them and clear them; editing the method clears them too. Something wrong that the assistant has no fix for also gets a squiggle and a row in the **Problems** panel.",
+    '- When your code stops in the Debugger, ask why ("why did this stop?", "where did the nil come from?"). The assistant reads the stack and marks the frames that explain it, each with a ' +
+      JasperSymbols.assistantMarkedFrame +
+      ' and a note under it. **Next**, above the stack, walks them. The marks are its opinion and can be wrong: **Clear** takes them all away, and right-click a frame for **Dismiss Assistant Mark**. They also go when you step or resume; until then, **Debugger Frames** on the card marks them again.',
     '- Ask to rename a method, an instance variable, a class variable or a class, to change a method\'s arguments, to push or move methods, to add, remove or move an instance variable, to extract a superclass, or to split a class ("rename OrderLine>>total to sum", "add a currency: argument to Order>>total", "push OrderLine>>tax up", "split the address fields out of Person into Address") and Jasper opens its own refactoring, as the Explorer does, with the assistant\'s choices filled in. A rename or a signature change opens with the assistant\'s choice and the scope it chose, and why; change either, then preview. You see every change before you apply it; the assistant never applies a refactoring itself. Refactoring needs Jasper\'s server support installed in the stone.',
     '- Ask to undo what was just done ("undo that") and Jasper undoes the newest change in your session as its own Undo does: a refactoring shows what it reverses for you to apply, anything else asks you first.',
     '- Ask about one object ("what is in UserGlobals at: #Config?", "show me the first order") and it opens in the Inspector you chose in Jasper\'s settings, where you can click into its slots and elements. **Text in Chat** and **Table** on its card list what it holds.',
@@ -269,6 +277,8 @@
     const stopBtn = doc.getElementById('stop');
     const newBtn = doc.getElementById('newConversation');
     const guiUpdates = doc.getElementById('guiUpdates');
+    const savePrompts = doc.getElementById('savePrompts');
+    const clearHistory = doc.getElementById('clearHistory');
     const about = doc.getElementById('about');
     const aboutLabel = doc.getElementById('aboutLabel');
     const aboutClear = doc.getElementById('aboutClear');
@@ -282,8 +292,16 @@
     let formatMenu = {};
     // The cards of the answer in progress, moved under its text when it ends.
     let answerCards = [];
+    // The panel's own state outlives a hidden panel but not VS Code; with Save my prompts ticked
+    // the extension keeps them on disk too, and sends them back when the panel opens.
+    const HISTORY_LIMIT = 200;
     const history = ((vscode.getState() || {}).history || []).slice();
     let historyIndex = history.length;
+    const setHistory = (prompts) => {
+      history.splice(0, history.length, ...prompts.slice(-HISTORY_LIMIT));
+      historyIndex = history.length;
+      vscode.setState({ history: history.slice() });
+    };
     let draft = '';
     let live = null;
     let busy = false;
@@ -516,12 +534,14 @@
       // so does a tool that stored nothing to show again.
       const found =
         (!named || /\d+ (versions?|parameters?)/.test(text)) &&
-        !/nothing was (shown|highlighted)/i.test(text);
+        !/nothing was (shown|highlighted|marked)/i.test(text);
       if (menu && title && found) {
         // "Will show 40 classes… when your answer is finished" stops being true once it is, so the
         // card names the list and its size instead.
         const count =
-          /(\d+) (classes|methods|steps|rows|samples|places|versions?|parameters?)/.exec(text);
+          /(\d+) (classes|methods|steps|rows|samples|places|frames?|versions?|parameters?)/.exec(
+            text,
+          );
         banner.classList.add('answer-card');
         banner.innerHTML =
           '<span>' +
@@ -550,6 +570,15 @@
             .querySelector('button')
             .addEventListener('click', () => vscode.postMessage({ command: reveal.command }));
         }
+      }
+      // The parts of one proposal share a tab, so they share a card: the last one's.
+      if (input.part) {
+        answerCards = answerCards.filter((each) => {
+          if (each.dataset.parts !== title) return true;
+          each.remove();
+          return false;
+        });
+        banner.dataset.parts = title;
       }
       card.after(banner);
       answerCards.push(banner);
@@ -755,9 +784,11 @@
       }
       appendUser(text, about && !about.hidden ? aboutLabel.textContent : undefined);
       showAbout(null);
-      if (history[history.length - 1] !== text) history.push(text);
+      if (history[history.length - 1] !== text) setHistory(history.concat(text));
       historyIndex = history.length;
-      vscode.setState({ history: history.slice(-100) });
+      if (savePrompts && savePrompts.checked) {
+        vscode.postMessage({ command: 'savePrompts', prompts: history.slice() });
+      }
       input.value = '';
       setBusy(true);
       setActivity(started ? 'Thinking…' : 'Starting Claude Code…');
@@ -811,6 +842,21 @@
     guiUpdates.addEventListener('change', () =>
       vscode.postMessage({ command: 'setGuiUpdates', on: guiUpdates.checked }),
     );
+    if (savePrompts) {
+      // Unticked until the extension says the user agreed to its warning.
+      savePrompts.addEventListener('change', () => {
+        const on = savePrompts.checked;
+        savePrompts.checked = false;
+        vscode.postMessage({ command: 'setSavePrompts', on, prompts: history.slice() });
+      });
+    }
+    if (clearHistory) {
+      clearHistory.addEventListener('click', () => {
+        setHistory([]);
+        vscode.postMessage({ command: 'clearPromptHistory' });
+        input.focus();
+      });
+    }
 
     window.addEventListener('message', (e) => onMessage(e.data || {}));
 
@@ -841,6 +887,10 @@
           return;
         case 'guiUpdates':
           guiUpdates.checked = msg.on;
+          return;
+        case 'promptHistory':
+          if (savePrompts) savePrompts.checked = !!msg.save;
+          if (msg.prompts && msg.prompts.length > 0) setHistory(msg.prompts);
           return;
         case 'answerFormats':
           formatMenu = msg.menu || {};

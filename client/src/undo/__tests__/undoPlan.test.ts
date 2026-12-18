@@ -48,6 +48,52 @@ describe('planUndo', () => {
     expect(plan.rows[0].target).toBe('Account class >> #total');
   });
 
+  it('files every row of an Apply under the class it acts on, and marks a class it removes', () => {
+    const method = { dict: 7, className: 'Book', isMeta: true, selector: 'new', environmentId: 0 };
+    const plan = planUndo(
+      {
+        ...base,
+        kind: 'group',
+        label: 'Apply "Library"',
+        entries: [
+          {
+            ...base,
+            kind: 'classEdit',
+            label: 'Define Book and Loan',
+            slots: [
+              { dict: 7, className: 'Book' },
+              { dict: 7, className: 'Loan' },
+            ],
+            before: [
+              { bound: false, oop: null, selectors: [] },
+              { bound: true, oop: '1', selectors: [] },
+            ],
+            after: [
+              { bound: true, oop: '2', selectors: [] },
+              { bound: true, oop: '3', selectors: [] },
+            ],
+            stashKeys: ['k1'],
+          },
+          {
+            ...base,
+            kind: 'methodEdit',
+            label: 'Book class>>new',
+            slots: [method],
+            before: [absent],
+            after: [present('new\n\t^super new')],
+          },
+        ],
+      },
+      (dict) => (dict === 7 ? 'UserGlobals' : undefined),
+    )!;
+
+    expect(plan.rows.map((r) => [r.target, r.className, r.removesClass])).toEqual([
+      ['Book (UserGlobals) class >> #new', 'Book (UserGlobals)', undefined],
+      ['Book (UserGlobals)', 'Book (UserGlobals)', true],
+      ['Loan (UserGlobals)', 'Loan (UserGlobals)', undefined],
+    ]);
+  });
+
   it('calls a class edit a Revert and says the newer version goes', () => {
     const plan = planUndo({
       ...base,

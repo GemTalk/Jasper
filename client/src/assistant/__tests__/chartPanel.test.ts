@@ -383,6 +383,46 @@ describe('the menu on a right-clicked bar, frame or event', () => {
     expect(about.context).toContain('Order points at it');
   });
 
+  it("shows a proposed class's changes on a click, and tells the assistant how it relates", async () => {
+    const openRow = vi.fn();
+    const openProposal = vi.fn(async () => {});
+    const entry = { dictIndex: 0, dictName: 'UserGlobals', className: 'Line' };
+    const graph: Chart = {
+      type: 'callGraph',
+      classes: true,
+      title: 'Orders',
+      nodes: [
+        {
+          name: 'Order',
+          box: { vars: [], methods: [], state: 'new' },
+          proposal: { title: 'Add orders', className: 'Order' },
+        },
+        { name: 'Line', opens: { kind: 'class', entry } },
+      ],
+      calls: [{ from: 0, to: 1, found: true, link: 'uses', says: ['Order uses Line in add:'] }],
+    };
+    charts = new ChartPanels({
+      openRow,
+      openWorkspace: vi.fn(),
+      editPrompt: vi.fn(),
+      openProposal,
+    });
+    charts.show(graph, 's');
+
+    await lastPanel().send({ command: 'open', index: 0 });
+    await lastPanel().send({ command: 'open', index: 1 });
+    await lastPanel().send({ command: 'markMenu', action: 'ask', kind: 'node', index: 0 });
+
+    expect(openProposal.mock.calls).toEqual([['Add orders', 'Order']]);
+    expect(openRow.mock.calls).toEqual([[{ cells: [], opens: { kind: 'class', entry } }]]);
+    const [, about] = vi.mocked(vscode.commands.executeCommand).mock.calls[0] as [
+      string,
+      { context: string },
+    ];
+    expect(about.context).toContain('it is new by changes proposed and not applied yet');
+    expect(about.context).toContain('Order uses Line in add:');
+  });
+
   it("opens, copies or asks about a call graph's method, telling the assistant its calls", async () => {
     const m = (className: string, selector: string) => ({
       name: `${className}>>${selector}`,

@@ -1,11 +1,25 @@
 import type { TableRow } from './answerFormats';
 import type { PreviewCard } from '../refactoring/renameInstVarPanelHtml';
+import { shapeOfDefinition } from './queries/classDiagram';
+
+/** An instance variable and the class of what it holds, or of each thing it holds (`many`). */
+export interface HeldClass {
+  variable: string;
+  className: string;
+  many?: boolean;
+  note?: string;
+}
 
 /**
  * A change the Jasper Assistant proposes to the user's code, with the source it replaces as the
  * stone had it when the proposal was read. Nothing is compiled until the user applies it.
  */
-export type ProposedChange =
+export type ProposedChange = ChangeTo & {
+  /** The part of its proposal it came in, for one sent in parts. */
+  part?: number;
+};
+
+type ChangeTo =
   | {
       kind: 'method';
       className: string;
@@ -38,6 +52,8 @@ export type ProposedChange =
       oldSource: string;
       newSource: string;
       why?: string;
+      /** What its instance variables hold, as the assistant says: for the class diagram. */
+      holds?: readonly HeldClass[];
     }
   | {
       kind: 'classComment';
@@ -94,10 +110,85 @@ export interface Proposal {
   /** For a proposal that creates classes: expressions using one of them, opened in a Workspace
    *  once it is applied, as show_example_in_workspace takes them. */
   example?: { className: string; code: string };
+  /** For one too big for a single call: how many parts the assistant said there are, and those
+   *  that have come, in order. */
+  parts?: { total: number; sent: ProposalPart[] };
 }
 
-/** The most changes one proposal holds. */
+/** One call's share of a proposal, numbered from 1. */
+export interface ProposalPart {
+  number: number;
+  name?: string;
+}
+
+/** The most changes the assistant sends in one call; a bigger proposal comes in parts. */
 export const PROPOSAL_LIMIT = 40;
+
+/** The parts the assistant said there are that have not come. */
+export function missingParts(p: Proposal): number[] {
+  const sent = new Set((p.parts?.sent ?? []).map((s) => s.number));
+  return Array.from({ length: p.parts?.total ?? 0 }, (_, i) => i + 1).filter((n) => !sent.has(n));
+}
+
+/** "part 3", "parts 2 and 3". */
+export function partsNamed(numbers: readonly number[]): string {
+  const last = String(numbers.at(-1));
+  if (numbers.length < 2) return `part ${last}`;
+  return `parts ${numbers.slice(0, -1).join(', ')} and ${last}`;
+}
+
+/**
+ * `sent`, which is part `part.number` of `part.of`, with the parts that came before it. A part
+ * sent again takes the place of its earlier self, and a change takes the place of one an earlier
+ * part makes to the same thing: applied one after the other, the second would be refused, its
+ * source having changed. Part 1 starts over, so the same request made again later does not join
+ * what was proposed the first time.
+ */
+export function joinPart(
+  earlier: Proposal | undefined,
+  sent: Proposal,
+  part: ProposalPart & { of: number },
+): Proposal {
+  const { number, name } = part;
+  const before = number > 1 && earlier?.parts ? earlier : undefined;
+  const target = (c: ProposedChange) => `${c.dictName} ${changeName(c)}`;
+  const again = new Set(sent.changes.map(target));
+  const parts = [
+    ...(before?.parts?.sent ?? []).filter((s) => s.number !== number),
+    { number, ...(name ? { name } : {}) },
+  ].sort((a, b) => a.number - b.number);
+  const reason = before?.reason ?? sent.reason;
+  const example = sent.example ?? before?.example;
+  return {
+    title: before?.title ?? sent.title,
+    ...(reason ? { reason } : {}),
+    changes: [
+      ...(before?.changes ?? []).filter((c) => c.part !== number && !again.has(target(c))),
+      ...sent.changes.map((c) => ({ ...c, part: number })),
+    ],
+    ...(example ? { example } : {}),
+    parts: { total: Math.max(part.of, parts[parts.length - 1].number), sent: parts },
+  };
+}
+
+/** A change as the assistant made it, without the stone's side, which a reread replaces. */
+const changeKey = (c: ProposedChange) => JSON.stringify({ ...c, oldSource: undefined });
+
+/** Where each change of `from` is in `to`, by index, to keep what the user did with it. Nothing
+ *  is kept from a different proposal under the same title, unless `to` is the same model with
+ *  more of its parts. */
+export function keptChanges(from: Proposal, to: Proposal): Map<number, number> {
+  const was = from.changes.map(changeKey);
+  const is = to.changes.map(changeKey);
+  const same = was.length === is.length && was.every((key, i) => key === is[i]);
+  if (!same && !(from.parts && to.parts)) return new Map();
+  return new Map(
+    was.flatMap((key, i): [number, number][] => {
+      const at = same ? i : is.indexOf(key);
+      return at < 0 ? [] : [[i, at]];
+    }),
+  );
+}
 
 /** The selector a method's source defines, read from its first line: `size`, `+ other`,
  *  `at: i put: v`. Undefined when the source starts with none. */
@@ -137,8 +228,29 @@ export function changeAction(c: ProposedChange): string {
   return c.oldSource ? 'changed' : 'new method';
 }
 
-/** The order changes are applied in: class definitions first, so a method that uses a new
- *  instance variable compiles; then class comments and methods; deletions last, so a method a change still
+/** The places of the class definitions, each after its superclass's when that is defined too:
+ *  otherwise in the order given. */
+function definitionOrder(changes: readonly ProposedChange[]): number[] {
+  const at = new Map<string, number>();
+  changes.forEach((c, i) => {
+    if (c.kind === 'classDefinition' && !at.has(c.className)) at.set(c.className, i);
+  });
+  const ordered = new Set<number>();
+  const visiting = new Set<number>();
+  const place = (i: number) => {
+    const c = changes[i];
+    if (c.kind !== 'classDefinition' || ordered.has(i) || visiting.has(i)) return;
+    visiting.add(i);
+    const above = at.get(shapeOfDefinition(c.newSource).superclassName);
+    if (above !== undefined) place(above);
+    ordered.add(i);
+  };
+  changes.forEach((_, i) => place(i));
+  return [...ordered];
+}
+
+/** The order changes are applied in: class definitions first, a superclass before its
+ *  subclasses, so a method that uses a new instance variable compiles; then class comments and methods; deletions last, so a method a change still
  *  calls is not gone before the change that stops calling it, and a class last of all, after
  *  the changes that stop using it. */
 export function applyOrder(changes: readonly ProposedChange[]): number[] {
@@ -150,9 +262,10 @@ export function applyOrder(changes: readonly ProposedChange[]): number[] {
     moveClass: 4,
     deleteClass: 5,
   };
+  const definitions = new Map(definitionOrder(changes).map((i, place) => [i, place]));
   return changes
-    .map((c, i) => ({ i, r: rank[c.kind] }))
-    .sort((a, b) => a.r - b.r || a.i - b.i)
+    .map((c, i) => ({ i, r: rank[c.kind], place: definitions.get(i) ?? i }))
+    .sort((a, b) => a.r - b.r || a.place - b.place)
     .map((e) => e.i);
 }
 
@@ -196,6 +309,11 @@ export function stillApplied(
   return new Map([...applied].filter(([i, done]) => p.changes[i]?.oldSource !== done.before));
 }
 
+function partLabel(p: Proposal, number: number): string {
+  const name = p.parts?.sent.find((s) => s.number === number)?.name;
+  return `Part ${number}${name ? `: ${name}` : ''}`;
+}
+
 /** The changes as the refactorings' preview draws them, in the order they are applied. One still
  *  to apply is optional and can be opened in the diff editor. One already applied (`applied`,
  *  by index) stays, to show what it changed, but cannot be ticked; so does one the stone already
@@ -210,6 +328,8 @@ export function proposalCards(
     const common = {
       id: String(i),
       label: changeName(c),
+      group: c.className,
+      ...(c.part ? { part: { number: c.part, label: partLabel(p, c.part) } } : {}),
       ...(c.why ? { note: c.why } : {}),
       required: false,
       opens: !!changeOpens(c),

@@ -272,6 +272,55 @@
     dnuBarEl.appendChild(btn);
   }
 
+  // Draw the frames the Jasper Assistant marked (frameMarks.ts) on an already rendered stack, in
+  // place of any drawn before, and the bar above it that says whose marks they are. `marks` is
+  // { title, marks: [{frame, note}] }, or null/undefined for none. `handlers` is { next, clear }.
+  function renderMarks(listEl, barEl, marks, handlers) {
+    listEl.querySelectorAll('.mark-note').forEach((n) => n.remove());
+    listEl.querySelectorAll('.frame.marked').forEach((f) => f.classList.remove('marked'));
+    if (barEl) {
+      barEl.innerHTML = '';
+      barEl.style.display = marks ? '' : 'none';
+    }
+    if (!marks) return;
+    const glyph = () => {
+      const g = document.createElement('span');
+      g.className = 'mark-glyph';
+      g.textContent = JasperSymbols.assistantMarkedFrame;
+      return g;
+    };
+    for (const m of marks.marks) {
+      const li = listEl.querySelector('.frame[data-level="' + m.frame + '"]');
+      if (!li) continue;
+      li.classList.add('marked');
+      const note = document.createElement('div');
+      note.className = 'mark-note';
+      note.append(glyph(), ' Assistant: ' + m.note);
+      li.appendChild(note);
+    }
+    if (!barEl) return;
+    const n = marks.marks.length;
+    const title = document.createElement('span');
+    title.className = 'marks-title';
+    const says = 'Jasper Assistant: ' + marks.title + ' (' + n + (n === 1 ? ' frame)' : ' frames)');
+    title.append(glyph(), ' ' + says);
+    title.title = says;
+    const button = (text, tip, run) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = text;
+      b.title = tip;
+      b.setAttribute('aria-label', tip);
+      b.addEventListener('click', run);
+      return b;
+    };
+    barEl.append(
+      title,
+      button('Next', 'Select the next frame the Assistant marked', handlers.next),
+      button('Clear', 'Clear Assistant Marks', handlers.clear),
+    );
+  }
+
   // Mark the frame with the given level selected, clearing any prior selection.
   // Returns the selected <li>, or null when no frame carries that level.
   function selectFrame(listEl, level) {
@@ -282,11 +331,14 @@
     return li;
   }
 
-  // Show the custom context menu at the cursor; hide it.
+  // Show the custom context menu at the cursor, moved up and left as far as it takes to fit: the
+  // panel is often short, and whatever runs past its edge is cut off. Shown first, since a hidden
+  // menu has no size.
   function showMenu(menuEl, x, y) {
-    menuEl.style.left = x + 'px';
-    menuEl.style.top = y + 'px';
     menuEl.classList.add('show');
+    const fit = (at, size, room) => Math.max(0, Math.min(at, room - size));
+    menuEl.style.left = fit(x, menuEl.offsetWidth, window.innerWidth) + 'px';
+    menuEl.style.top = fit(y, menuEl.offsetHeight, window.innerHeight) + 'px';
   }
   function hideMenu(menuEl) {
     menuEl.classList.remove('show');
@@ -336,6 +388,8 @@
       evalbar,
       evalToolbar,
       frameEvalItem,
+      dismissMarkItem,
+      marksBar,
       main,
       splitter,
       varMenu,
@@ -472,6 +526,25 @@
     // a frame's `overridable` / `receiverClass` to decide whether to offer the
     // "Implement in <receiverClass>" override action.
     let currentStack = [];
+    let currentMarks = null;
+
+    function scrollToFrame(level) {
+      const li = list.querySelector('.frame[data-level="' + level + '"]');
+      if (li && li.scrollIntoView) li.scrollIntoView({ block: 'nearest' });
+    }
+
+    function showMarks(marks) {
+      currentMarks = marks || null;
+      renderMarks(list, marksBar, currentMarks, {
+        next: () => {
+          const levels = currentMarks.marks.map((m) => m.frame);
+          const level = levels.find((l) => l > selectedLevel) ?? levels[0];
+          select(level);
+          scrollToFrame(level);
+        },
+        clear: () => post({ command: 'clearMarks' }),
+      });
+    }
     // The currently-open variable evaluator (so setVariableResult can flag an
     // error on it, and opening another closes it) + the row a right-click menu
     // targets.
@@ -577,8 +650,20 @@
           frameImplItem.style.display = 'none';
         }
       }
+      if (dismissMarkItem) {
+        const marked = !!currentMarks && currentMarks.marks.some((m) => m.frame === level);
+        dismissMarkItem.style.display = marked ? '' : 'none';
+      }
       showMenu(menu, e.clientX, e.clientY);
     });
+
+    if (dismissMarkItem) {
+      dismissMarkItem.addEventListener('click', (e) => {
+        e.stopPropagation();
+        post({ command: 'dismissMark', level: selectedLevel });
+        hideMenu(menu);
+      });
+    }
 
     copyFrameItem.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -918,7 +1003,14 @@
       e.preventDefault();
     });
     document.addEventListener('click', hideMenus);
-    window.addEventListener('scroll', hideMenus, true);
+    window.addEventListener(
+      'scroll',
+      (e) => {
+        // A menu taller than the panel scrolls, and must stay open for it.
+        if (e.target !== menu && e.target !== varMenu) hideMenus();
+      },
+      true,
+    );
     window.addEventListener('blur', hideMenus);
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') hideMenus();
@@ -937,6 +1029,12 @@
         // The session mode changed; not a reply, so it must not end a busy span.
         const subtitle = document.getElementById('subtitle');
         if (subtitle) subtitle.textContent = msg.text || '';
+        return;
+      }
+      if (msg.command === 'marks') {
+        // The Assistant's, or the user's Clear: not a reply, so it must not end a busy span.
+        showMarks(msg.marks);
+        if (msg.reveal && currentMarks) scrollToFrame(currentMarks.marks[0].frame);
         return;
       }
       if (msg.command === 'cancellable') {
@@ -971,6 +1069,7 @@
         showAnswer(null);
         currentStack = msg.stack || [];
         renderStack(list, msg.stack);
+        showMarks(msg.marks);
         // Default-select the top frame so the debugger opens focused on a frame.
         if (msg.stack && msg.stack.length > 0) select(msg.stack[0].level);
         reportFit();
@@ -1025,6 +1124,7 @@
     renderVariables,
     renderDnu,
     renderSubclassResp,
+    renderMarks,
     selectFrame,
     showMenu,
     hideMenu,

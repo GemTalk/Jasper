@@ -688,16 +688,18 @@ export function answerResults(
     case 'flameGraph':
     case 'timeline':
     case 'callGraph':
+    case 'classDiagram':
     case 'referenceGraph':
     case 'rootPath':
     case 'changes':
     case 'highlights':
+    case 'frames':
     case 'inspector':
     case 'historyPanel':
     case 'configPanel':
       // A chart opens in a chart tab of its own (see chartPanel.ts), a panel in its own panel,
-      // highlights in the method's editor, and an object in the Inspector; their rows here are
-      // their table.
+      // highlights in the method's editor, frames in the Debugger, and an object in the Inspector;
+      // their rows here are their table.
       return tableResults(answerTable(data).rows, sessionId);
     case 'text':
       if (data.kind === 'table') return tableResults(data.rows, sessionId);

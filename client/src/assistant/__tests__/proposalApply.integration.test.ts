@@ -14,8 +14,13 @@ import * as q from '../../browserQueries';
 import type { ActiveSession, SessionManager } from '../../sessionManager';
 import { GemStoneFileSystemProvider, buildNewMethodUri } from '../../gemstoneFileSystemProvider';
 import { proposalApplyDeps } from '../proposalApply';
-import { applyChanges, outcomeText } from '../proposedChanges';
-import { readClassMove, readProposal, type ChangeSpec } from '../queries/proposalSources';
+import { applyChanges, joinPart, outcomeText } from '../proposedChanges';
+import {
+  readClassMove,
+  readProposal,
+  rereadProposal,
+  type ChangeSpec,
+} from '../queries/proposalSources';
 import { showWhatApplyCreated, type AfterApplyHooks } from '../afterApply';
 import type { QueryExecutor } from '../../queries/types';
 import { recordAsOne, clearUndoStack, peekUndoEntry } from '../../undo/undoStack';
@@ -269,6 +274,75 @@ describe('applying proposed changes that reshape a class (integration)', () => {
       await undoLastCommand({ getSelectedSession: () => session } as unknown as SessionManager);
 
       expect(ask(`${DICT} includesKey: #${NEW}`)).toBe('false');
+    });
+
+    it('says it was undone in one notice, however many class comments it takes back', async () => {
+      clearUndoStack(session.id);
+      const names = [NEW, `${NEW}2`];
+      await apply(
+        names.flatMap((name): ChangeSpec[] => [
+          { kind: 'classDefinition', definition: newDefinition.replace(NEW, name) },
+          { kind: 'classComment', className: name, comment: 'One line of an order.' },
+        ]),
+      );
+      vi.mocked(vscode.window.showInformationMessage).mockClear();
+
+      await undoLastCommand({ getSelectedSession: () => session } as unknown as SessionManager);
+
+      const notices = vi.mocked(vscode.window.showInformationMessage).mock.calls.map(([m]) => m);
+      expect(notices).toEqual([expect.stringMatching(/^Undid /)]);
+    });
+
+    it('applies a model sent in parts at once, its superclass in the last part, and undoes it at once', async () => {
+      clearUndoStack(session.id);
+      const part = (n: number) => `JfpApplyPart${n}`;
+      const define = (name: string, superclass: string): ChangeSpec => ({
+        kind: 'classDefinition',
+        definition: newDefinition.replace(NEW, name).replace('Object', superclass),
+      });
+      const method = (className: string, source: string): ChangeSpec => ({
+        kind: 'method',
+        className,
+        category: 'accessing',
+        source,
+      });
+      const many = Array.from({ length: 38 }, (_, i) => method(part(1), `m${i}\n\t^${i}`));
+      const first = readProposal(exec, 'Model', undefined, [define(part(1), part(2)), ...many]);
+      const one = joinPart(undefined, first.proposal, { number: 1, of: 2 });
+
+      const second = readProposal(
+        exec,
+        'Model',
+        undefined,
+        [
+          {
+            kind: 'classDefinition',
+            definition: newDefinition.replace(NEW, part(2)).replace('qty', ''),
+          },
+          method(part(1), `other\n\t^${part(2)}`),
+        ],
+        one.changes,
+      );
+      const model = joinPart(one, second.proposal, { number: 2, of: 2 });
+      const { result } = await recordAsOne(session.id, 'Apply', (c) =>
+        applyChanges(
+          model,
+          model.changes.map((_, i) => i),
+          proposalApplyDeps(session, c, model),
+        ),
+      );
+
+      expect([...first.problems, ...second.problems]).toEqual([]);
+      expect(outcomeText(result)).toBe('Applied all 41 changes.');
+      expect(ask(`${part(1)} superclass == ${part(2)}`)).toBe('true');
+      expect(ask(`${part(1)} new other == ${part(2)}`)).toBe('true');
+      expect(rereadProposal(exec, model).changes.every((c) => c.oldSource)).toBe(true);
+
+      await undoLastCommand({ getSelectedSession: () => session } as unknown as SessionManager);
+
+      expect(ask(`{ #${part(1)}. #${part(2)} } anySatisfy: [:n | ${DICT} includesKey: n]`)).toBe(
+        'false',
+      );
     });
 
     /** UI hooks that record what they were asked to show. */

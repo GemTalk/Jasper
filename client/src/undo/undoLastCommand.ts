@@ -151,7 +151,8 @@ async function reverseTopEntry(sessions: SessionManager, session: ActiveSession)
   }
 }
 
-/** Reverse one entry recorded on the client; `quiet` leaves out its own success notice. */
+/** Reverse one entry recorded on the client; `quiet` leaves out its own success notice. The kinds
+ *  that take no `quiet` are never recorded in a group. */
 async function reverseRecorded(
   session: ActiveSession,
   entry: Exclude<UndoEntry, GroupUndoEntry | RefactoringUndoEntry>,
@@ -163,7 +164,7 @@ async function reverseRecorded(
     case 'classEdit':
       return await reverseClassEdit(session, entry, { quiet });
     case 'classComment':
-      return await reverseClassComment(session, entry);
+      return await reverseClassComment(session, entry, { quiet });
     case 'classVarEdit':
       return await reverseClassVarEdit(session, entry);
     case 'methodCategoryEdit':
@@ -171,7 +172,7 @@ async function reverseRecorded(
     case 'dictionaryEdit':
       return await reverseDictionaryEdit(session, entry);
     case 'classCategoryEdit':
-      return await reverseClassCategoryEdit(session, entry);
+      return await reverseClassCategoryEdit(session, entry, { quiet });
   }
 }
 

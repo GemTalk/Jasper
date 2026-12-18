@@ -62,6 +62,7 @@ Not listed: symbols whose hover already says what they mean, such as the buttons
 | `<frame 4>` a frame | A frame whose method could not be read. |
 | dim `@3 line 7` after a frame | The step point and line where the frame is stopped. |
 | dim `2` before a frame | The frame level; 1 is the top. |
+| gold `✦` a frame, and above the stack | A frame the Jasper Assistant pointed out, with its note. It is the Assistant's opinion, and can be wrong: Clear, above the stack, takes every mark away; right-click a frame to dismiss one. |
 | `.t1` a variable | A temporary with no name. |
 | italic `self` a variable | The receiver. It cannot be changed here. |
 | dim `154369` at the end of a variable | The object's OOP. |

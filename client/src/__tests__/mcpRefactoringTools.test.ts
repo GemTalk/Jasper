@@ -102,6 +102,13 @@ describe('what the assistant does when the user leaves out what a refactoring ne
     );
   });
 
+  it('the system prompt keeps a new instance variable or a class move in the one proposal with the code that needs it', () => {
+    expect(SYSTEM_PROMPT).toContain(
+      "Everything one request needs goes in that one proposal, so one Apply does it all in the right order: an instance variable the new code uses goes in its class's definition, and a class moved to another dictionary or class category is a moveClass change.",
+    );
+    expect(SYSTEM_PROMPT).toContain('When the request is only a refactoring, nothing else,');
+  });
+
   it('the system prompt says to ask in the chat before refactoring with a missing name', () => {
     expect(SYSTEM_PROMPT).toContain(
       "When the user has not said the new name, the new arguments, the new class's name, or where methods should move to, ask in the chat before calling the tool; never make one up.",

@@ -13,6 +13,7 @@ const PAGE =
   '<div id="about" hidden><span id="aboutLabel"></span><button id="aboutClear"></button></div>' +
   '<div id="working" hidden><span id="workingLabel"></span><span id="workingTime"></span></div>' +
   '<input type="checkbox" id="guiUpdates" checked>' +
+  '<input type="checkbox" id="savePrompts"><button id="clearHistory"></button>' +
   '<form id="composer"><textarea id="input"></textarea><button id="newConversation"></button>' +
   '<button id="stop" hidden></button><button id="send"></button></form>';
 
@@ -91,7 +92,11 @@ describe('a reopened assistant panel', () => {
 });
 
 describe('the banner under a result shown in Jasper', () => {
-  function showResult(tool: string, input: Record<string, unknown> = {}): HTMLButtonElement | null {
+  function showResult(
+    tool: string,
+    input: Record<string, unknown> = {},
+    reply = 'Showing 3.',
+  ): HTMLButtonElement | null {
     post({
       command: 'event',
       event: {
@@ -105,7 +110,7 @@ describe('the banner under a result shown in Jasper', () => {
       command: 'event',
       event: {
         type: 'user',
-        message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'Showing 3.' }] },
+        message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: reply }] },
       },
     });
     return document.querySelector<HTMLButtonElement>('.gui-result button');
@@ -164,6 +169,40 @@ describe('the banner under a result shown in Jasper', () => {
 
     const pressed = document.querySelector('.show-as button[aria-pressed="true"]');
     expect(pressed!.textContent).toBe('Timeline');
+  });
+
+  it('offers Show Answer As for marked frames, saying how many', () => {
+    mount();
+    post({
+      command: 'answerFormats',
+      menu: { frames: { suggested: [{ id: 'frames', label: 'Debugger Frames' }], more: [] } },
+    });
+
+    showResult(
+      'mark_frames_in_jasper',
+      { title: 'Why nil' },
+      "Will mark 2 frames in the Debugger's stack, when your answer is finished.",
+    );
+
+    const card = document.querySelector('.answer-card')!;
+    expect(card.querySelector('[aria-pressed="true"]')!.textContent).toBe('Debugger Frames');
+    expect(card.querySelector('.count')!.textContent).toBe('2 frames');
+  });
+
+  it('shows one card for the parts of one proposal, and one each for separate proposals', () => {
+    mount();
+    post({
+      command: 'answerFormats',
+      menu: { changes: { suggested: [{ id: 'changes', label: 'Proposed Changes' }], more: [] } },
+    });
+    const of = (number: number) => ({ title: 'Model', part: { number, of: 2 } });
+
+    showResult('propose_changes_in_jasper', of(1));
+    showResult('propose_changes_in_jasper', { title: 'Fix' });
+    showResult('propose_changes_in_jasper', of(2));
+
+    const titles = [...document.querySelectorAll('.answer-card .headline')];
+    expect(titles.map((t) => t.textContent)).toEqual(['Fix', 'Model']);
   });
 
   it('offers Show Answer As for highlighted code, with Highlights pressed', () => {
@@ -870,5 +909,65 @@ describe('which Claude Code the chat runs', () => {
 
     const line = document.querySelector('.msg.meta')!;
     expect(line.textContent).toBe('Using Claude Code at /x/claude (from the PATH).');
+  });
+});
+
+describe('saved prompts', () => {
+  const input = () => document.getElementById('input') as HTMLTextAreaElement;
+  const savePrompts = () => document.getElementById('savePrompts') as HTMLInputElement;
+  const up = () =>
+    input().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+  const type = (text: string) => {
+    input().value = text;
+    input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  };
+  const sent = (vscode: { postMessage: ReturnType<typeof vi.fn> }, command: string) =>
+    vscode.postMessage.mock.calls.map((c) => c[0]).filter((m) => m.command === command);
+
+  it('brings back with Up the prompts the extension kept, once the panel opens', () => {
+    mount();
+
+    post({ command: 'promptHistory', save: true, prompts: ['older', 'newest'] });
+    up();
+
+    expect(input().value).toBe('newest');
+    expect(savePrompts().checked).toBe(true);
+  });
+
+  it('leaves the box unticked until the extension says the user agreed, sending what Up holds', () => {
+    const vscode = mount();
+    type('first');
+
+    savePrompts().checked = true;
+    savePrompts().dispatchEvent(new Event('change'));
+
+    expect(savePrompts().checked).toBe(false);
+    expect(sent(vscode, 'setSavePrompts')).toEqual([
+      { command: 'setSavePrompts', on: true, prompts: ['first'] },
+    ]);
+  });
+
+  it('hands each prompt to the extension to keep only while the box is ticked', () => {
+    const vscode = mount();
+
+    type('kept nowhere');
+    post({ command: 'stopped' });
+    post({ command: 'promptHistory', save: true });
+    type('kept');
+
+    expect(sent(vscode, 'savePrompts')).toEqual([
+      { command: 'savePrompts', prompts: ['kept nowhere', 'kept'] },
+    ]);
+  });
+
+  it('forgets every earlier prompt on Clear history, and tells the extension', () => {
+    const vscode = mount();
+    post({ command: 'promptHistory', save: true, prompts: ['secret'] });
+
+    document.getElementById('clearHistory')!.click();
+    up();
+
+    expect(input().value).toBe('');
+    expect(sent(vscode, 'clearPromptHistory')).toHaveLength(1);
   });
 });

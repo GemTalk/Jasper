@@ -975,6 +975,28 @@ describe('a call graph in its own tab', () => {
     );
   });
 
+  it('picks out the arrow under the pointer and the boxes it joins, and puts them back after', () => {
+    const line = (k: number) => document.querySelector(`#plot [data-call="${k}"] path`)!;
+    const look = () => [
+      ...[0, 1].map((k) => [
+        line(k).getAttribute('stroke-width'),
+        line(k).getAttribute('opacity') ?? '1',
+      ]),
+      ...[0, 1, 2].map((i) =>
+        document.querySelector(`#plot [data-node="${i}"] rect`)!.getAttribute('stroke-width'),
+      ),
+    ];
+    const before = look();
+    const arrow = document.querySelector('#plot [data-call="1"]')!;
+
+    arrow.dispatchEvent(new MouseEvent('mouseenter'));
+    const during = look();
+    arrow.dispatchEvent(new MouseEvent('mouseleave'));
+
+    expect(during).toEqual([['1.3', '0.35'], ['2.2', '1'], '2', '2.5', '2.5']);
+    expect(look()).toEqual(before);
+  });
+
   it('opens a method on a click', () => {
     document
       .querySelector<SVGGElement>('#plot [data-node="1"]')!
@@ -1272,5 +1294,157 @@ describe('a call graph in its own tab', () => {
     expect(document.querySelector('[data-graphdir="across"]')!.getAttribute('aria-pressed')).toBe(
       'true',
     );
+  });
+});
+
+describe('a class diagram in its own tab', () => {
+  const box = (name: string, over: object = {}) => ({
+    name,
+    lines: ['subclass of Object', name] as [string, string],
+    box: { vars: [] as string[], methods: [] as string[], state: 'existing' as const },
+    ...over,
+  });
+  const diagram: Chart = {
+    type: 'callGraph',
+    classes: true,
+    title: 'Orders',
+    counts: '4 classes',
+    nodes: [
+      box('Order', {
+        box: { vars: ['lines: Line (many)'], methods: ['add:', 'total'], state: 'new' },
+        proposal: { title: 'Orders', className: 'Order' },
+      }),
+      box('RushOrder'),
+      box('Line'),
+      box('OrderTest', { test: true }),
+    ],
+    calls: [
+      { from: 0, to: 1, found: true, link: 'inherits', says: ['RushOrder inherits from Order'] },
+      { from: 0, to: 2, found: true, link: 'holds', says: ['Order holds many Line in lines'] },
+      { from: 1, to: 2, found: true, link: 'uses', says: ['RushOrder uses Line in add:'] },
+      { from: 3, to: 0, found: true, link: 'uses', says: ['OrderTest uses Order in testAdd'] },
+    ],
+  };
+  const drawn = (i: number) =>
+    [...document.querySelectorAll(`#plot [data-node="${i}"] text`)].map((t) => t.textContent);
+  const boxes = () =>
+    [...document.querySelectorAll('#plot [data-node]')].map((b) => b.getAttribute('data-node'));
+  const lines = () => document.querySelectorAll('#plot [data-call]').length;
+  const press = (id: string) => document.getElementById(id)!.click();
+  const click = (selector: string) =>
+    document.querySelector(selector)!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+  beforeEach(() => mount(diagram));
+
+  it('lists what each class holds, and its methods once they are asked for', () => {
+    const before = drawn(0);
+    click('[data-methods-of="0"]');
+
+    expect(before).toEqual([
+      'new',
+      'subclass of Object',
+      'Order',
+      'lines: Line (many)',
+      expect.stringContaining('2 methods'),
+    ]);
+    expect(drawn(0).slice(-2)).toEqual(['add:', 'total']);
+    expect(posted.filter((m) => m.command === 'open')).toEqual([]);
+  });
+
+  it('puts the inheritance arrowhead at the superclass, and dashes what the Assistant says', () => {
+    const line = (k: number) => document.querySelector(`#plot [data-call="${k}"] path`)!;
+
+    expect(line(0).getAttribute('marker-start')).toContain('cg-super');
+    expect(line(0).getAttribute('marker-end')).toBeNull();
+    expect(line(1).getAttribute('stroke-dasharray')).toBe('5 4');
+    expect(line(2).getAttribute('stroke-dasharray')).toBeNull();
+    expect(document.querySelector('#plot .graph-key')!.textContent).toBe(
+      'inherits fromholds oneuses in its code',
+    );
+  });
+
+  it('ends a line at what it holds many of unlike one at what it holds one of, and keys both', () => {
+    const [inherits, one] = diagram.calls as { from: number; to: number; found: boolean }[];
+    mount({ ...diagram, calls: [inherits, one, { ...one, from: 1, many: true }] });
+    const end = (k: number) =>
+      document.querySelector(`#plot [data-call="${k}"] path`)!.getAttribute('marker-end');
+
+    expect([end(1), end(2)]).toEqual(['url(#cg-arrow-unfound)', 'url(#cg-many)']);
+    expect(document.querySelector('#plot .graph-key')!.textContent).toBe(
+      'inherits fromholds oneholds many',
+    );
+  });
+
+  it('ends every line at a place of its own on the box, so no end is drawn over another', () => {
+    const ends = [1, 2].map((k) =>
+      document
+        .querySelector(`#plot [data-call="${k}"] path`)!
+        .getAttribute('d')!
+        .split(/[ ,]/)
+        .slice(-2)
+        .join(),
+    );
+
+    expect(new Set(ends).size).toBe(2);
+  });
+
+  it('leaves test classes out, saying so, until they are asked for', () => {
+    const before = boxes();
+    const said = texts().some((t) => t.includes('1 test class not shown'));
+    press('showTests');
+
+    expect(before).toEqual(['0', '1', '2']);
+    expect(said).toBe(true);
+    expect(boxes()).toEqual(['0', '1', '2', '3']);
+    expect(lines()).toBe(4);
+  });
+
+  it('draws test classes at once when there is nothing else to draw', () => {
+    mount({ ...diagram, nodes: [diagram.nodes[3]], calls: [] });
+
+    expect(boxes()).toEqual(['0']);
+    expect(document.getElementById('showTests')!.hidden).toBe(true);
+  });
+
+  it('hides the lines for what code uses, and brings them back', () => {
+    press('showUses');
+    const without = lines();
+    press('showUses');
+
+    expect([without, lines()]).toEqual([2, 3]);
+  });
+
+  it("keeps a test class's lines when Uses is off, since they are all that ties it to the rest", () => {
+    press('showTests');
+    press('showUses');
+
+    expect(boxes()).toEqual(['0', '1', '2', '3']);
+    expect(lines()).toBe(3);
+  });
+
+  it('does not offer Uses when only test classes have lines for it to hide', () => {
+    const testUses = diagram.calls.filter((c) => c.link !== 'uses' || diagram.nodes[c.from].test);
+    mount({ ...diagram, calls: testUses });
+
+    expect(document.getElementById('showUses')!.hidden).toBe(true);
+    expect(document.getElementById('showTests')!.hidden).toBe(false);
+  });
+
+  it('says on hover that a class is only proposed, and how it relates to the others', () => {
+    document
+      .querySelector('#plot [data-node="0"]')!
+      .dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    const tip = document.getElementById('tip')!.textContent;
+
+    expect(tip).toContain('not in the stone until you apply it');
+    expect(tip).toContain('RushOrder inherits from Order');
+    expect(tip).toContain('Click to see its changes');
+  });
+
+  it('offers neither Uses nor Tests on a call graph', () => {
+    mount({ type: 'callGraph', title: 'Calls', nodes: [box('A')], calls: [] });
+
+    expect(document.getElementById('showUses')!.hidden).toBe(true);
+    expect(document.getElementById('showTests')!.hidden).toBe(true);
   });
 });

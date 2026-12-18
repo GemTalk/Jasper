@@ -1,15 +1,16 @@
 /**
- * The paginated extract-superclass (V6 / V7) preview panel. Shows every staged change (the new
- * superclass, each re-parented/reversioned class, each hoisted method) as a required row,
- * fetches further pages on demand, and applies server-side (no commit). Resolves with the apply
- * result, or undefined if cancelled/closed. UI-only: the caller supplies the page/apply/cleanup
- * handlers.
+ * The paginated extract-superclass preview panel. Shows every staged change (the new
+ * superclass, each re-parented/reversioned class, each hoisted method) as a required row, fetches
+ * further pages on demand, and applies server-side (no commit). Resolves with the apply result, or
+ * undefined if cancelled or closed before applying. UI-only: the caller supplies the
+ * page/apply/cleanup handlers.
  *
  * Reuses Jasper's webview convention and the shared renameMethodPanelView.js (read at runtime,
  * injected under a nonce). Every row is required (checked + disabled), so the deselected set the
  * view reports is always empty.
  */
 import * as vscode from 'vscode';
+import { panelEnding } from './panelEnding';
 import * as crypto from 'crypto';
 import {
   StartExtractSuperPreview,
@@ -28,7 +29,7 @@ export interface ExtractSuperPanelHandlers {
 }
 
 /** Show the paginated preview; resolve with the apply result, or undefined if the user
- *  cancelled/closed it. `heading` names the operation + target. */
+ *  cancelled or closed it before applying. `heading` names the operation + target. */
 export function showExtractSuperclassPanel(
   heading: string,
   start: StartExtractSuperPreview,
@@ -56,17 +57,10 @@ export function showExtractSuperclassPanel(
   let done = start.page.done;
 
   return new Promise<ExtractSuperApplyResult | undefined>((resolve) => {
-    let settled = false;
-    const finish = (result: ExtractSuperApplyResult | undefined): void => {
-      if (settled) return;
-      settled = true;
-      handlers.cleanup();
-      resolve(result);
-      panel.dispose();
-    };
+    const ending = panelEnding<ExtractSuperApplyResult>(panel, handlers.cleanup, resolve);
 
     const fetchOne = async (): Promise<boolean> => {
-      const page = await handlers.loadPage(offset);
+      const page = await ending.load(() => handlers.loadPage(offset));
       void panel.webview.postMessage({
         command: 'appendChanges',
         html: renderExtractSuperCards(page.changes),
@@ -82,13 +76,13 @@ export function showExtractSuperclassPanel(
     // server-side, so a second dispatch (a double-click on Apply, or a replayed/synthetic webview
     // message that bypasses the view's own guard) would re-apply it — hitting "class already
     // exists" and surfacing a spurious failure after a real success. Cleared only in the catch
-    // below, which leaves the panel open for a retry.
+    // below, which leaves the panel open for a retry unless its tab was closed.
     let applying = false;
     panel.webview.onDidReceiveMessage((message) => {
       void (async () => {
         try {
           if (message?.command === 'loadMore' || message?.command === 'loadAll') {
-            if (loading) return;
+            if (loading || ending.applying) return;
             if (done) {
               void panel.webview.postMessage({ command: 'busyDone' });
               return;
@@ -96,7 +90,7 @@ export function showExtractSuperclassPanel(
             loading = true;
             try {
               if (message.command === 'loadAll') {
-                while (!done) {
+                while (!done && !ending.closed) {
                   await fetchOne();
                 }
               } else {
@@ -106,26 +100,25 @@ export function showExtractSuperclassPanel(
               loading = false;
             }
           } else if (message?.command === 'apply') {
-            if (applying) return;
+            if (applying || loading) return;
             applying = true;
             const deselected: string[] = Array.isArray(message.deselected)
               ? message.deselected
               : [];
-            const result = await handlers.apply(deselected);
-            finish(result);
+            const result = await ending.apply(() => handlers.apply(deselected));
+            ending.finish(result);
           } else if (message?.command === 'cancel') {
-            finish(undefined);
+            ending.cancel();
           }
         } catch (e: unknown) {
           loading = false;
           applying = false;
           const msg = e instanceof Error ? e.message : String(e);
-          void vscode.window.showErrorMessage(`Extract-superclass preview: ${msg}`);
-          void panel.webview.postMessage({ command: 'busyDone' });
+          ending.failed(
+            () => void vscode.window.showErrorMessage(`Extract-superclass preview: ${msg}`),
+          );
         }
       })();
     });
-
-    panel.onDidDispose(() => finish(undefined));
   });
 }

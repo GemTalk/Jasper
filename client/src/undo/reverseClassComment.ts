@@ -23,6 +23,7 @@ import { refreshExplorer, refreshSearch, reloadGemstoneEditors } from './afterUn
 export async function reverseClassComment(
   session: ActiveSession,
   entry: ClassCommentUndoEntry,
+  { quiet = false }: { quiet?: boolean } = {},
 ): Promise<boolean> {
   let now: string;
   try {
@@ -72,6 +73,8 @@ export async function reverseClassComment(
   await refreshSearch(session.id);
   await reloadGemstoneEditors();
 
+  // A group says it once for all its parts.
+  if (quiet) return true;
   void vscode.window.showInformationMessage(
     `Undid ${entry.label} — ${entry.before.length === 0 ? 'the comment is empty again' : 'the earlier comment is back'}. ` +
       commitStateNote(session.id, 'Written but NOT committed — commit when ready.'),

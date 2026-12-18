@@ -1,13 +1,14 @@
 /**
- * The paginated add / remove instance-variable (V1) preview panel. Shows every staged
+ * The paginated add / remove instance-variable preview panel. Shows every staged
  * class change (a definition edit or a reparent) as a required row, a prominent list of
  * methods that will not recompile, and migrate / delete-history checkboxes. Fetches
  * further pages on demand and applies
  * server-side. Applying with neither migrate nor delete-history does NOT commit; with
  * either, it commits — so the host confirms first. Resolves with the apply result, or
- * undefined if cancelled/closed. UI-only: the caller supplies the handlers.
+ * undefined if cancelled or closed before applying. UI-only: the caller supplies the handlers.
  */
 import * as vscode from 'vscode';
+import { panelEnding } from './panelEnding';
 import * as crypto from 'crypto';
 import {
   StartInstVarPreview,
@@ -50,7 +51,7 @@ export interface InstVarPanelHandlers {
 }
 
 /** Show the paginated preview; resolve with the apply result, or undefined if the user
- *  cancelled/closed it. */
+ *  cancelled or closed it before applying. */
 export function showInstVarRefactorPanel(
   title: string,
   start: StartInstVarPreview,
@@ -80,17 +81,10 @@ export function showInstVarRefactorPanel(
   let done = start.page.done;
 
   return new Promise<ApplyResult | undefined>((resolve) => {
-    let settled = false;
-    const finish = (result: ApplyResult | undefined): void => {
-      if (settled) return;
-      settled = true;
-      handlers.cleanup();
-      resolve(result);
-      panel.dispose();
-    };
+    const ending = panelEnding<ApplyResult>(panel, handlers.cleanup, resolve);
 
     const fetchOne = async (): Promise<boolean> => {
-      const page = await handlers.loadPage(offset);
+      const page = await ending.load(() => handlers.loadPage(offset));
       void panel.webview.postMessage({
         command: 'appendChanges',
         html: renderInstVarCards(page.changes),
@@ -111,7 +105,7 @@ export function showInstVarRefactorPanel(
       void (async () => {
         try {
           if (message?.command === 'loadMore' || message?.command === 'loadAll') {
-            if (loading) return;
+            if (loading || ending.applying) return;
             if (done) {
               void panel.webview.postMessage({ command: 'busyDone' });
               return;
@@ -119,7 +113,7 @@ export function showInstVarRefactorPanel(
             loading = true;
             try {
               if (message.command === 'loadAll') {
-                while (!done) await fetchOne();
+                while (!done && !ending.closed) await fetchOne();
               } else {
                 await fetchOne();
               }
@@ -127,7 +121,7 @@ export function showInstVarRefactorPanel(
               loading = false;
             }
           } else if (message?.command === 'apply') {
-            if (applying) return;
+            if (applying || loading) return;
             applying = true;
             const options: string[] | null = Array.isArray(message.options)
               ? message.options.filter((o: unknown): o is string => typeof o === 'string')
@@ -156,17 +150,26 @@ export function showInstVarRefactorPanel(
               );
               if (ok !== 'Apply & Commit') {
                 applying = false;
-                void panel.webview.postMessage({ command: 'busyDone' });
+                ending.recover();
                 return;
               }
+              if (ending.settled) return;
             }
-            const result = await handlers.apply(options, migrate, deleteHistory);
+            const result = await ending.apply(() =>
+              handlers.apply(options, migrate, deleteHistory),
+            );
             const failure = describeApplyFailure(
               result,
               start.outOfScope.sessionHasUncommittedChanges,
             );
             if (!failure) {
-              finish(result);
+              ending.finish(result);
+              return;
+            }
+            if (ending.closed) {
+              // No panel left to hold the banner; the caller warns about any stranded reshape.
+              void vscode.window.showErrorMessage(failure.message);
+              ending.finish(undefined);
               return;
             }
             // Apply failed. Keep the panel up with a prominent banner instead of a toast, and
@@ -193,18 +196,17 @@ export function showInstVarRefactorPanel(
               });
             }
           } else if (message?.command === 'cancel') {
-            finish(undefined);
+            ending.cancel();
           }
         } catch (e: unknown) {
           loading = false;
           applying = false;
           const msg = e instanceof Error ? e.message : String(e);
-          void vscode.window.showErrorMessage(`Instance-variable preview: ${msg}`);
-          void panel.webview.postMessage({ command: 'busyDone' });
+          ending.failed(
+            () => void vscode.window.showErrorMessage(`Instance-variable preview: ${msg}`),
+          );
         }
       })();
     });
-
-    panel.onDidDispose(() => finish(undefined));
   });
 }
