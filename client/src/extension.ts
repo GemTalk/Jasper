@@ -388,8 +388,7 @@ import {
   isWindows,
   getWslInfoAsync,
   invalidateWslCache,
-  getWslNetworkInfoCached,
-  refreshWslNetworkInfo,
+  ensureWslNetworkInfo,
   wslExec,
   wslExecSync,
 } from './wslBridge';
@@ -6317,7 +6316,7 @@ export function activate(context: vscode.ExtensionContext) {
       // Only NetLDI items surface this command (package.json menu filter),
       // but guard anyway since commands can be invoked programmatically.
       if (!item || item.process.type !== 'netldi') return;
-      const net = getWslNetworkInfoCached() ?? (await refreshWslNetworkInfo());
+      const net = await ensureWslNetworkInfo();
       const host = net.netldiHost;
       if (!host) {
         vscode.window.showWarningMessage(
@@ -6374,8 +6373,7 @@ export function activate(context: vscode.ExtensionContext) {
         // Either way this runs against one live session — copying live extents
         // needs host-filesystem access to them, so it only works for a
         // Jasper-managed local stone.
-        // Before the first WSL probe, a WSL stone's address reads as another host.
-        if (!getWslNetworkInfoCached()) await refreshWslNetworkInfo();
+        await ensureWslNetworkInfo();
         const resolved = resolveExtentBackupSession(
           item,
           sessionManager.getSessions(),
@@ -6451,9 +6449,8 @@ export function activate(context: vscode.ExtensionContext) {
         }
 
         // Restore also needs a locally-managed database (it must run on the
-        // stone's own host). Before the first WSL probe, a WSL stone's address
-        // reads as another host.
-        if (!getWslNetworkInfoCached()) await refreshWslNetworkInfo();
+        // stone's own host).
+        await ensureWslNetworkInfo();
         const db = databaseOnThisMachine(session.login, sysadminStorage.getDatabases());
         if (!db) {
           vscode.window.showErrorMessage(

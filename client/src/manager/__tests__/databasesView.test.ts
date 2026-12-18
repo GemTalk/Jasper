@@ -331,9 +331,9 @@ describe('when the host says an action failed', () => {
 });
 
 describe('a login with no database of its own', () => {
-  // Logins are drawn under the database they target, matched by stone name, so a
-  // login to a stone this machine has no database for matched no row and was
-  // shown nowhere — it had saved, it was in the settings, and the panel simply
+  // Logins are drawn under the database they target, matched by host, stone name
+  // and version, so a login to a stone this machine has no database for matched
+  // no row and was shown nowhere — it had saved, it was in the settings, and the panel simply
   // had no place to put it.
   function remoteLogin(overrides: Record<string, unknown> = {}): Record<string, unknown> {
     return {

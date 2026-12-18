@@ -49,19 +49,18 @@ export function findDatabaseForLogin(
 /**
  * The sessions logged into a database — the ones stopping its stone kills.
  *
- * Paired through `findDatabaseForLogin`, so a session inherits its care about
+ * Paired through `databaseOnThisMachine`, so a session inherits its care about
  * host and version: a login on a remote host, or on a same-named stone of a
  * different installed version, is not a session on *this* database and must not
- * be reaped when it stops.
- *
- * Pure (no vscode / fs) so it can be unit-tested directly.
+ * be reaped when it stops. A login that names this machine by its host name or
+ * an address of its own is one, and must be.
  */
 export function sessionsOnDatabase<T extends { login: GemStoneLogin }>(
   db: GemStoneDatabase,
   sessions: T[],
   databases: GemStoneDatabase[],
 ): T[] {
-  return sessions.filter((s) => findDatabaseForLogin(s.login, databases)?.path === db.path);
+  return sessions.filter((s) => databaseOnThisMachine(s.login, databases)?.path === db.path);
 }
 
 /**

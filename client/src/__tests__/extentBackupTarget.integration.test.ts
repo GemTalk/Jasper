@@ -121,7 +121,7 @@ describe('extent backup and logical restore pair a session with its own database
     30000,
   );
 
-  it('does not back up or restore this machine’s database from a session on another host’s stone of the same name', () => {
+  it('never pairs this machine’s database with a session on another host’s stone of the same name', () => {
     const teamServer = sessionOnAnotherHost();
     const db = localDatabase();
 

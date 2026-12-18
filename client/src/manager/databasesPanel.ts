@@ -1730,7 +1730,7 @@ export class DatabasesPanel {
         responding: p.responding,
       }));
       const dbLogins: LoginInfo[] = logins
-        .filter((l) => l.stone === cfg.stoneName && versionsMatch(l.version, cfg.version))
+        .filter((l) => pairsWithDatabase(l, cfg))
         .map((l) => {
           const label = loginLabel(l);
           // Matched by label, the same rule the Logins & Sessions tree uses — so
