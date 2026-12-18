@@ -158,6 +158,31 @@ describe('Find Class', () => {
     expect(offered.map((i) => i.label)).toEqual(['Account', 'Ledger', 'Account']);
   });
 
+  it('falls back to every class name when looking up the named class fails', async () => {
+    const ctl = makeController();
+    vi.mocked(getClassNameEntriesForAsync).mockRejectedValue(new Error('lookup broke'));
+
+    await ctl.findClass('Account', SESSION_ID);
+
+    expect(getAllClassNamesAsync).toHaveBeenCalledTimes(1);
+    expect(ctl.state.className).toBe('Account');
+    expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+  });
+
+  it('reports the failure once when both the named lookup and the full list fail', async () => {
+    const ctl = makeController();
+    vi.mocked(getClassNameEntriesForAsync).mockRejectedValue(new Error('lookup broke'));
+    vi.mocked(getAllClassNamesAsync).mockRejectedValue(new Error('stone gone'));
+
+    await ctl.findClass('Account', SESSION_ID);
+
+    expect(ctl.state.className).toBeUndefined();
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledTimes(1);
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+      'Failed to load classes: stone gone',
+    );
+  });
+
   it('stays put with no second message when the session is busy', async () => {
     const ctl = makeController();
     vi.mocked(getClassNameEntriesForAsync).mockRejectedValue(BUSY);

@@ -34,10 +34,11 @@ export async function getAllClassNamesAsync(execute: NbQueryExecutor): Promise<C
 /**
  * The `ClassNameEntry` rows for a SINGLE class name — every dictionary that registers that name
  * under a class value, without enumerating the whole image (`getAllClassNames`): for folding a
- * freshly compiled class into the GemStone Search cache, or finding one class by name. Looks the name up as an interned Symbol key
- * (`dict at: #'Name'`), which is O(dictionaries) and sidesteps the 3.6.x Unicode7 literal-compare
- * gotcha (see `util.ts`) — never a `= 'name'` against an image value. The Symbol is built by
- * `symbolExpression`, so a non-ASCII name never reaches the 3.6.x compiler as a literal.
+ * freshly compiled class into the GemStone Search cache, or finding one class by name. Looks the
+ * name up as an interned Symbol key (`dict at: #'Name'`), which is O(dictionaries) and sidesteps
+ * the 3.6.x Unicode7 literal-compare gotcha (see `util.ts`) — never a `= 'name'` against an image
+ * value. The Symbol is built by `symbolExpression`, so a non-ASCII name never reaches the 3.6.x
+ * compiler as a literal.
  */
 export function getClassNameEntriesFor(
   execute: QueryExecutor,

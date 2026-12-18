@@ -2936,7 +2936,7 @@ export class ExplorerController {
         item.dictName,
         item.dictIndex,
       );
-      if (resolved === null) return undefined;
+      if (resolved === null) return;
       dictName = resolved?.dictName;
       dictIndex = resolved?.dictIndex;
     } else if (this.state.className) {
@@ -6868,6 +6868,7 @@ export class ExplorerController {
         exact = await queries.getClassNameEntriesForAsync(session, name);
       } catch (e) {
         if (queries.isQuietEnding(e)) return undefined;
+        // A failed exact lookup falls back to the full list, which reports its own failure.
         exact = [];
       }
       if (exact.some((e) => !dictName || e.dictName === dictName)) return exact;
