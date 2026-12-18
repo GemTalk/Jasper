@@ -13,12 +13,13 @@ import {
  * `var(--vscode-…)` for a VS Code theme colour id such as `charts.blue`.
  *
  * A panel gets its colours with only the first dot of the id made a dash, so a longer id such as
- * `jasper.assistantHighlight.border` keeps its other dots, escaped here. The fully dashed name VS
- * Code uses for its own window is the fallback, should panels ever get that one.
+ * `jasper.assistantHighlight.border` keeps its other dots, escaped here (as is any backslash).
+ * The fully dashed name VS Code uses for its own window is the fallback, should panels ever get
+ * that one.
  */
 export function themeColorVar(id: string): string {
   const dashed = `--vscode-${id.replace(/\./g, '-')}`;
-  const inPanel = `--vscode-${id.replace('.', '-').replace(/\./g, '\\.')}`;
+  const inPanel = `--vscode-${id.replace('.', '-').replace(/[\\.]/g, '\\$&')}`;
   return inPanel === dashed ? `var(${dashed})` : `var(${inPanel}, var(${dashed}))`;
 }
 
