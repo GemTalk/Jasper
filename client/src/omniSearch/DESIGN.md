@@ -163,10 +163,12 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
      Source, 0 under All. So while the All scope is active **and** something is typed, the view shows a
      hint under the field naming the skipped scopes, each one a button that switches to it:
      `Not searched here: Source · Literals · Class Categories — click one to search it` (`updateScopeHint` in
-     `omniSearchView.js`). It stays silent when a heavy scope is already active (its own
-     placeholder hint applies then), when the field is empty, when the user has disabled the heavy
-     scopes via the `categories` setting, and **during a references pivot** — the pivot's rows are a
-     fixed list of senders already fetched from the stone, not a search, so nothing is being skipped;
+     `omniSearchView.js`). With one scope selected, the same line says instead what the match
+     algorithm does in that scope (see "Match algorithm" below). Both stay silent when the field is
+     empty (the scope's placeholder speaks then) and **during a references pivot**; the skipped-scopes
+     list is also silent when the user has disabled the heavy scopes via the `categories` setting.
+     In a pivot the rows are a fixed list of senders already fetched from the stone, not a search, so
+     nothing is being skipped;
      clicking a scope name there would only start a fresh search and silently discard the pivot (this
      mirrors the placeholder, which `resultsMessage` already blanks for a pivot). Enter was deliberately
      left alone — it activates the selected row, and making it scope-dependent would trade one surprise
@@ -392,6 +394,10 @@ Both hosts render the same DOM (`omniSearchView.js`, read at runtime and jsdom-t
 - labeled scope **tabs**, a **flat relevance-ranked** row list (see below), OUR case-correct
   **highlighting** (`<mark>`), an always-on **case indicator** chip, a **`.*` regex** toggle beside it,
   a **source-preview pane** (fills as the active row moves), a **clear (×)** button, and an elegant footer **count + Load more/all**.
+- the search bar's controls are glyphs or one word, so the footer's `?` legend names each of them
+  (`searchControls` in `omniSearchShared.ts`) above the panel's symbols. The Symbol Guide leaves
+  out anything with a hover, so this list is the panel's own, not a guide area. The row ↗ is outlined
+  so it reads as a button, not as part of the row's text (#589).
 - `omniSearchViewProvider.ts` (`ui: "panel"`) is a docked tool: no pin, no auto-close, no open-beside.
 - `omniSearchPanel.ts` (`ui: "spotter"`) behaves like a dialog: unpinned it closes on focus-out and on
   picking a result; the **📌 pin** keeps it open and switches activation to open-beside.
@@ -584,8 +590,8 @@ that persisted itself would pay a stone round-trip for a cosmetic change.
 - **Match algorithm (the `Fuzzy`/`Substring`/`Prefix` chip, `gemstone.omniSearch.matchMode`).** The
   algorithm was settings-only, so comparing two of them meant leaving the search, editing
   settings.json and starting over — for a choice whose whole point is that the right answer depends
-  on what you are hunting for. The chip shows the current algorithm as its own label (no legend
-  needed) and cycles on click. The engine owns the live value, exactly as it owns case sensitivity,
+  on what you are hunting for. The chip shows the current algorithm as its own label and cycles
+  on click. The engine owns the live value, exactly as it owns case sensitivity,
   and echoes it on every results message.
 
   ⚠️ **The chip is global, so a scope that ignores it tells the user something untrue.** Every
@@ -612,9 +618,16 @@ that persisted itself would pay a stone round-trip for a cosmetic change.
   which reads as "the text is not in the image" rather than "that mode cannot express this". Nor
   does stripping the term rescue it: the source token is broken at the colon too, so `atput` cannot
   span `at:put:`. The per-identifier reading simply does not apply, so those terms run as substring
-  and the chip's help text says so.
-  **Literals still ignores the chip** — that half is #471, and it wants #479's `exact` mode first so
-  that honouring the chip does not cost the scope its precision.
+  and the line under the search box says so.
+  **Literals and Settings ignore the chip**: Literals matches the exact `#symbol` or `'string'`, and
+  Settings finds each word anywhere in a setting's text. Honouring it in Literals is #471, and it
+  wants #479's `exact` mode first so that it does not cost the scope its precision.
+
+  Each category's `matchRule` (`omniTypes.ts`) says what the chip does there, one sentence per
+  position, or one sentence in all, for a scope that ignores it. The view shows it in `#scopehint`
+  whenever one scope is selected and something is typed, since the chip itself cannot show which
+  reading applies; where the rule is one sentence, the chip's tooltip also says it has no effect
+  (#589).
   ⚠️ **A live algorithm has to reach `filterPivot` too.** That function read `config.matchMode` — the
   value baked in when the engine was constructed — so switching algorithms did nothing while a
   references list was open. It now reads the engine's live `matchMode`; there is a test pinning it.

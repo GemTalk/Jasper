@@ -49,7 +49,8 @@ export type StatementNode = AssignmentNode | ReturnNode | ExpressionNode;
 
 export interface ReturnNode extends ASTNode {
   kind: 'Return';
-  expression: ExpressionNode;
+  /** What is returned: an expression, or an assignment as in `^cache := self compute`. */
+  expression: StatementNode;
 }
 
 export interface AssignmentNode extends ASTNode {

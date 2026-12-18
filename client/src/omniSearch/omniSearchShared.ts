@@ -8,11 +8,11 @@
 import * as crypto from 'crypto';
 import { codePointMatchesToUtf16 } from '../matchOffsets';
 import { readWebviewScript } from '../webviewAssets';
-import { CATEGORY_BY_ID, OmniCategoryId, OmniConfig, OmniResult } from './omniTypes';
+import { CATEGORY_BY_ID, OmniCategory, OmniCategoryId, OmniConfig, OmniResult } from './omniTypes';
 import { MatchMode } from './omniMatch';
 import { OmniEngine, OmniViewData } from './omniEngine';
 import type { OmniPanelDeps } from './omniSearchPanel';
-import { renderSymbolLegendHtml } from '../symbolGuide/symbolLegendHtml';
+import { LegendControl, renderSymbolLegendHtml } from '../symbolGuide/symbolLegendHtml';
 import { SEARCH_BUSY_BACKGROUND, STEP_LINES_BACKGROUND, SYMBOLS } from '../symbolGuide/symbolGuide';
 
 // The Alt+Enter (references) gesture, rendered per platform. On macOS the Alt key is Option, shown
@@ -86,13 +86,14 @@ const SCOPE_LABEL: Record<string, string> = {
   settings: 'settings',
 };
 
-/** The enabled categories shaped for the webview's tab row (label + explicit flag + search hint). */
+/** The enabled categories shaped for the webview's tab row and the line under the search box. */
 export function tabCategoriesFrom(enabled: readonly OmniCategoryId[]): Array<{
   id: string;
   label: string;
   explicitOnly: boolean;
   searchHint?: string;
   cheap?: boolean;
+  matchRule: OmniCategory['matchRule'];
 }> {
   return enabled.map((id) => {
     const cat = CATEGORY_BY_ID[id];
@@ -102,6 +103,7 @@ export function tabCategoriesFrom(enabled: readonly OmniCategoryId[]): Array<{
       explicitOnly: cat.explicitOnly === true,
       searchHint: cat.searchHint,
       cheap: cat.cheap,
+      matchRule: cat.matchRule,
     };
   });
 }
@@ -270,6 +272,52 @@ export function dispatchEngineMessage(
     default:
       return undefined;
   }
+}
+
+/** The search bar's controls, named in the footer's `?` legend so none needs a hover to identify. */
+function searchControls(showPin: boolean): LegendControl[] {
+  return [
+    {
+      look: SYMBOLS.rebuildLists.glyph,
+      name: 'Rebuild',
+      meaning:
+        SYMBOLS.rebuildLists.meaning +
+        ' Press it after creating a class, global or method by executing code in a workspace.',
+    },
+    { look: SYMBOLS.matchCase.glyph, name: 'Match case', meaning: SYMBOLS.matchCase.meaning },
+    {
+      look: '.*',
+      name: 'Regular expression',
+      meaning: 'Search method source with a regular expression. Press Enter to run it.',
+    },
+    { look: SYMBOLS.sourcePreview.glyph, name: 'Preview', meaning: SYMBOLS.sourcePreview.meaning },
+    { look: 'Scopes', name: 'Scopes', meaning: 'Choose which scopes the All tab searches.' },
+    {
+      look: 'Fuzzy',
+      name: 'Match algorithm',
+      meaning:
+        'Fuzzy, Substring or Prefix; click to change. The line under the search box says how it works in the scope you are on.',
+    },
+    {
+      look: `${SYMBOLS.findReferences.glyph} References`,
+      name: 'References',
+      meaning: 'Shown while you are looking at references. Click it to go back to the search.',
+    },
+    ...(showPin
+      ? [
+          {
+            look: SYMBOLS.keepOpen.glyph,
+            name: 'Keep open',
+            meaning: 'Keep GemStone Search open in its tab.',
+          },
+        ]
+      : []),
+    {
+      look: SYMBOLS.findReferences.glyph,
+      name: 'On a row',
+      meaning: `${SYMBOLS.findReferences.meaning} The key is ${REFERENCES_KEY_HINT}.`,
+    },
+  ];
 }
 
 /**
@@ -642,8 +690,9 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
     .table-head .cell.num, .table-row .cell.num { text-align: right; font-variant-numeric: tabular-nums; }
     .row mark { background: transparent; color: var(--vscode-list-highlightForeground, var(--vscode-textLink-foreground)); font-weight: 700; }
     .row.active mark { color: inherit; text-decoration: underline; }
-    .refbtn { flex: 0 0 auto; background: transparent; border: none; color: inherit; cursor: pointer; opacity: 0.6; font-size: 1em; }
-    .refbtn:hover { opacity: 1; }
+    /* Outlined so it reads as a button and not as part of the row's text. */
+    .refbtn { flex: 0 0 auto; background: transparent; border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); border-radius: 3px; padding: 0 5px; color: inherit; cursor: pointer; opacity: 0.75; font-size: 1em; line-height: 1.3; }
+    .refbtn:hover, .refbtn:focus-visible { opacity: 1; background: var(--vscode-toolbar-hoverBackground, rgba(90,93,94,0.31)); }
     #footer {
       display: flex;
       align-items: center;
@@ -820,14 +869,14 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
            search looks simply wrong. Two lines, split on &#10;, because the first
            is what the button does and the second is when to reach for it. -->
       <button id="refresh" title="Rebuild the search lists from the stone&#10;&#10;A class, global or method created by executing code in a workspace announces nothing, so it will not turn up in a search until this is pressed. Changes committed by another session are picked up on your next commit or abort." aria-label="Rebuild the search from the stone">${SYMBOLS.rebuildLists.glyph}</button>
-      <button id="case" title="Case sensitivity" aria-pressed="false">${SYMBOLS.matchCase.glyph}</button>
+      <button id="case" title="Case-sensitive matching: OFF" aria-label="Case-sensitive matching: OFF" aria-pressed="false">${SYMBOLS.matchCase.glyph}</button>
       <button id="regex" title="Regular expression search" aria-label="Regular expression search" aria-pressed="false" disabled>.*</button>
       <button id="previewToggle" title="Show the source preview" aria-label="Show the source preview" aria-pressed="true">${SYMBOLS.sourcePreview.glyph}</button>
       <span id="scopeFilterWrap">
         <button id="scopeFilter" title="Choose which scopes the All search runs" aria-label="Choose which scopes the All search runs" aria-haspopup="true" aria-expanded="false">Scopes</button>
         <div id="scopeFilterMenu" role="menu" hidden></div>
       </span>
-      <button id="matchMode" title="Match algorithm" aria-label="Match algorithm">Fuzzy</button>
+      <button id="matchMode" title="Match algorithm" aria-label="Match algorithm: Fuzzy">Fuzzy</button>
       ${pinButton}
     </div>
     <div id="scopehint" style="display:none"></div>
@@ -845,7 +894,7 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
       <span id="capnote" role="status" style="visibility:hidden"></span>
       <button id="loadMore" title="Load more results" style="display:none">Load more</button>
       <button id="loadAll" title="Load all results (up to the server limit)" style="display:none">Load all</button>
-      ${renderSymbolLegendHtml('search', 'up')}
+      ${renderSymbolLegendHtml('search', 'up', opts.resultsOnly ? [] : searchControls(opts.showPin))}
     </div>
   </div>
   <script nonce="${nonce}">${script}</script>
