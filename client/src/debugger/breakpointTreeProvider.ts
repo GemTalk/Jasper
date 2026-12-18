@@ -8,6 +8,7 @@ import { loginLabel } from '../loginTypes';
 import { compareNames } from '../methodOrder';
 import { RuleParts, appendRuleMarkdown, rowDescription } from './breakpointRuleText';
 import { SYMBOLS } from '../symbolGuide/symbolGuide';
+import { RetryWhenFree } from '../retryWhenFree';
 
 /**
  * The session heading, a class (or metaclass) heading under it, or one
@@ -99,10 +100,15 @@ export class BreakpointTreeProvider implements vscode.TreeDataProvider<Breakpoin
   /** Pending coalesced refresh — see `refresh`. */
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
 
+  /** Reads again once a run that refused this view's read ends; nothing else would. */
+  private refusals: RetryWhenFree;
+
   constructor(
     private sessionManager: SessionManager,
     private breakpoints: BreakpointManager,
-  ) {}
+  ) {
+    this.refusals = new RetryWhenFree(sessionManager, { retry: () => this.refresh() });
+  }
 
   register(context: vscode.ExtensionContext): void {
     const view = vscode.window.createTreeView('gemstoneBreakpoints', {
@@ -112,6 +118,7 @@ export class BreakpointTreeProvider implements vscode.TreeDataProvider<Breakpoin
     context.subscriptions.push(
       view,
       this._onDidChangeTreeData,
+      this.refusals,
       // A pending refresh must not outlive the view it would redraw.
       {
         dispose: () => {
@@ -252,6 +259,7 @@ export class BreakpointTreeProvider implements vscode.TreeDataProvider<Breakpoin
       this.lastFetch = queries.getAllBreakpoints(session);
     } catch (e) {
       this.lastFetch = [];
+      if (queries.isBusyRefusal(e)) this.refusals.refused(session.id);
       return [
         {
           kind: 'notice',

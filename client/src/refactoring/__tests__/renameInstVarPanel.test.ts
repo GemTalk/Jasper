@@ -461,6 +461,16 @@ describe('the preview page shared with other previews', () => {
     expect(button('untickAll').disabled).toBe(true);
   });
 
+  it('turns Cancel off once Apply is pressed, since the stone finishes the apply anyway', () => {
+    const vscode = mountPage(many(3), true);
+
+    apply();
+    button('cancel').click();
+
+    expect(button('cancel').disabled).toBe(true);
+    expect(vscode.postMessage).not.toHaveBeenCalledWith({ command: 'cancel' });
+  });
+
   it('moves the focus to the other button when the one pressed hides itself', () => {
     mountPage(many(3), true);
 

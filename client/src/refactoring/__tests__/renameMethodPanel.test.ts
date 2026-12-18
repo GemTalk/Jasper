@@ -452,3 +452,73 @@ describe('paginated rename-method panel', () => {
     });
   });
 });
+
+describe('Cancel while a refactoring applies', () => {
+  it('is disabled while the apply runs, since the stone finishes it anyway', () => {
+    const { vscode } = mount([change('1', 'a')], 1, true);
+    const cancel = document.getElementById('cancel') as HTMLButtonElement;
+
+    (document.getElementById('apply') as HTMLButtonElement).click();
+    expect(cancel.disabled).toBe(true);
+
+    cancel.click();
+    const cancels = vscode.postMessage.mock.calls.filter(
+      (c) => (c[0] as { command: string }).command === 'cancel',
+    );
+    expect(cancels).toHaveLength(0);
+  });
+
+  it('turns More and Load all off too, since a page load would be refused mid-apply', () => {
+    mount([change('1', 'a')], 3, false);
+
+    (document.getElementById('apply') as HTMLButtonElement).click();
+
+    expect((document.getElementById('more') as HTMLButtonElement).disabled).toBe(true);
+    expect((document.getElementById('loadAll') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('comes back when a failed apply leaves the panel open', () => {
+    const { handle } = mount([change('1', 'a')], 1, true);
+    const cancel = document.getElementById('cancel') as HTMLButtonElement;
+    (document.getElementById('apply') as HTMLButtonElement).click();
+
+    handle.handleMessage({ command: 'busyDone' });
+
+    expect(cancel.disabled).toBe(false);
+  });
+});
+
+describe('Apply while a page loads', () => {
+  const apply = (): HTMLButtonElement => document.getElementById('apply') as HTMLButtonElement;
+
+  it('is off until the page More asked for arrives, since the apply would be refused', () => {
+    const { handle } = mount([change('1', 'a')], 5, false);
+    (document.getElementById('more') as HTMLButtonElement).click();
+    expect(apply().disabled).toBe(true);
+
+    handle.appendChanges(renderMethodCards([change('2', 'c')]), false);
+
+    expect(apply().disabled).toBe(false);
+  });
+
+  it('stays off through Load all until its last page arrives', () => {
+    const { handle } = mount([change('1', 'a')], 5, false);
+    (document.getElementById('loadAll') as HTMLButtonElement).click();
+
+    handle.appendChanges(renderMethodCards([change('2', 'c')]), false);
+    expect(apply().disabled).toBe(true);
+    expect((document.getElementById('more') as HTMLButtonElement).disabled).toBe(true);
+
+    handle.appendChanges(renderMethodCards([change('3', 'd')]), true);
+    expect(apply().disabled).toBe(false);
+  });
+
+  it('comes back when a page load fails', () => {
+    const { handle } = mount([change('1', 'a')], 5, false);
+    (document.getElementById('loadAll') as HTMLButtonElement).click();
+
+    handle.handleMessage({ command: 'busyDone' });
+
+    expect(apply().disabled).toBe(false);
+  });
+});

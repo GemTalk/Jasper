@@ -227,6 +227,58 @@ describe('editing objects from the Inspector (integration)', () => {
       expect(print(oop)).toBe('anOrderedCollection( 4)');
     });
 
+    it('compares typed accented text with an ordinary String without a Unicode error', async () => {
+      const oop = make('OrderedCollection new');
+
+      const result = await addElement(
+        nb(),
+        oop,
+        "'ü' = (String with: (Character codePoint: 252))",
+        null,
+      );
+
+      expect(result.ok).toBe(true);
+      expect(print(oop)).toBe('anOrderedCollection( true)');
+    });
+
+    // ASCII text stays a literal, so it is the class a workspace's literals are;
+    // where those are Unicode (3.6.x, 3.7.2) comparing one with a String raises 2718.
+    const workspaceRaisesOnStringUnicode = (): boolean => {
+      try {
+        run("(3 printString = '3') printString");
+        return false;
+      } catch {
+        return true;
+      }
+    };
+
+    it('compares plain-ASCII text with a String, where a workspace does', async (ctx) => {
+      if (workspaceRaisesOnStringUnicode()) {
+        return ctx.skip('a workspace on this release raises on a String = Unicode comparison');
+      }
+      const oop = make('OrderedCollection new');
+
+      const result = await addElement(nb(), oop, "3 printString = '3'", null);
+
+      expect(result.ok).toBe(true);
+      expect(print(oop)).toBe('anOrderedCollection( true)');
+    });
+
+    it('reports the Unicode comparison error for plain-ASCII text, where a workspace does', async (ctx) => {
+      if (!workspaceRaisesOnStringUnicode()) {
+        return ctx.skip('a workspace on this release compares a String with a literal');
+      }
+      const oop = make('OrderedCollection new');
+
+      const result = await addElement(nb(), oop, "3 printString = '3'", null);
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: expect.stringContaining('Unicode argument disallowed'),
+      });
+      expect(print(oop)).toBe('anOrderedCollection( )');
+    });
+
     it('changes nothing when the expression will not compile', async () => {
       const oop = make('OrderedCollection with: 1');
 
@@ -496,6 +548,17 @@ describe('editing objects from the Inspector (integration)', () => {
       await writeSlot(nb(), oop, { kind: 'instvar', index: 2 }, 'self key * 10', null);
 
       expect(print(oop)).toBe('3->30');
+    });
+
+    it('writes accented text into a slot as typed, as an ordinary String', async () => {
+      const oop = make('3 -> 4');
+
+      await writeSlot(nb(), oop, { kind: 'instvar', index: 2 }, "'Z\u00fcrich'", null);
+
+      expect(run(`(Object _objectForOop: ${oop}) value size printString`)).toBe('6');
+      expect(run(`((Object _objectForOop: ${oop}) value class == String) printString`)).toBe(
+        'true',
+      );
     });
 
     it('writes a dictionary value at its key', async () => {

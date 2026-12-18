@@ -3,6 +3,7 @@ import {
   OOP_NIL,
   OOP_TRUE,
   OOP_ILLEGAL,
+  OOP_CLASS_STRING,
   GCI_PERFORM_FLAG_ENABLE_DEBUG,
   GCI_PERFORM_FLAG_INTERPRETED,
   toBigInt,
@@ -23,7 +24,7 @@ import {
   splitDumpRows,
   unescapeDumpField,
 } from '../queries/dumpPayload';
-import { homeDictionaryNameExpr } from '../queries/util';
+import { homeDictionaryNameExpr, isAscii, textExpression } from '../queries/util';
 import { cappedPrintExpr } from '../queries/resultPrint';
 import { executeFetchStringAsync, executeFetchStringWithLimit } from '../browserQueries';
 
@@ -55,6 +56,29 @@ function gciPerformFetchString(
     throw new Error(explainGciError(err) || `GCI error ${err.number} in ${selector}`);
   }
   return data;
+}
+
+/**
+ * The typed `expression` as a string on the server, ready for
+ * `evaluateInContext:symbolList:`. `GciTsNewString` stores the UTF-8 bytes one
+ * per character (`'Zürich'` arrives as `'ZÃ¼rich'`), so non-ASCII text is
+ * built on the server instead; see {@link textExpression} for why not as Unicode.
+ */
+function newExpressionString(session: ActiveSession, expression: string): bigint {
+  const { result, err } = isAscii(expression)
+    ? session.GciTsNewString(expression)
+    : session.GciTsExecute(
+        textExpression(expression),
+        OOP_CLASS_STRING,
+        OOP_ILLEGAL,
+        OOP_NIL,
+        0,
+        0,
+      );
+  if (err.number !== 0) {
+    throw new Error(explainGciError(err) || 'Cannot create expression string');
+  }
+  return result;
 }
 
 function oopToInt(session: ActiveSession, oop: bigint): number {
@@ -1481,10 +1505,7 @@ export async function evaluateInFrameNb(
       const context = getFrameEvalContext(session, gsProcess, level);
       selfIsUnavailable = context.selfIsUnavailable;
 
-      const { result: exprOop, err: strErr } = session.GciTsNewString(expression);
-      if (strErr.number !== 0) {
-        throw new Error(strErr.message || 'Cannot create expression string');
-      }
+      const exprOop = newExpressionString(session, expression);
 
       const symbolListOop =
         buildFrameSymbolList(session, context.names, context.oops) ?? sessionSymbolListOop(session);
@@ -1549,10 +1570,7 @@ export function evaluateInFrameToOop(
     level,
   );
 
-  const { result: exprOop, err: strErr } = session.GciTsNewString(expression);
-  if (strErr.number !== 0) {
-    throw new Error(strErr.message || 'Cannot create expression string');
-  }
+  const exprOop = newExpressionString(session, expression);
 
   // Bind the frame's named args/temps on top of the session's own symbol list;
   // with nothing to bind, that list alone. See {@link sessionSymbolListOop} for
@@ -1760,14 +1778,12 @@ export function evaluateWithReceiverToOop(
   receiverOop: bigint,
   expression: string,
 ): bigint {
-  const { result: exprOop, err } = session.GciTsNewString(expression);
-  if (err.number !== 0) {
-    throw new Error(explainGciError(err) || 'Cannot create expression string');
-  }
-  return gciPerform(session, exprOop, 'evaluateInContext:symbolList:', [
-    receiverOop,
-    sessionSymbolListOop(session),
-  ]);
+  return gciPerform(
+    session,
+    newExpressionString(session, expression),
+    'evaluateInContext:symbolList:',
+    [receiverOop, sessionSymbolListOop(session)],
+  );
 }
 
 /**
