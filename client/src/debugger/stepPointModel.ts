@@ -53,6 +53,8 @@ export class StepPointModel {
   /** Why the last `fetch` returned null, for `explain` to pass on. */
   private lastError: string | undefined;
 
+  private lastRefusedAsBusy = false;
+
   constructor(private sessionManager: SessionManager) {}
 
   /**
@@ -142,10 +144,12 @@ export class StepPointModel {
       // opened. Callers treat null as "no step points known"; `explain` reports
       // the stone's own words, which say which of those it was.
       this.lastError = e instanceof Error ? e.message : String(e);
+      this.lastRefusedAsBusy = queries.isBusyRefusal(e);
       return null;
     }
 
     this.lastError = undefined;
+    this.lastRefusedAsBusy = false;
     const info: StepPointInfo = {
       source: bundle.source,
       // _sourceOffsets is 1-based; every consumer here works in 0-based offsets.
@@ -155,6 +159,14 @@ export class StepPointModel {
     };
     this.cache.set(key, info);
     return info;
+  }
+
+  /**
+   * Whether the last `fetch` returned null only because a run held the session,
+   * so the method's step points may well be readable once it ends.
+   */
+  lastFetchRefusedAsBusy(): boolean {
+    return this.lastRefusedAsBusy;
   }
 
   /** Drop the cache for one method — call after it is recompiled. */

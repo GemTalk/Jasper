@@ -25,6 +25,7 @@ import {
   rangesForStepPoint,
 } from './stepPointModel';
 import { SYMBOLS } from '../symbolGuide/symbolGuide';
+import { RetryWhenFree } from '../retryWhenFree';
 
 /** A breakpoint as it now stands in the gem, for one method. */
 export interface AppliedBreakpoint {
@@ -262,6 +263,19 @@ export class BreakpointManager {
    */
   private replacing = false;
 
+  /**
+   * Methods whose change a run refused, per session id, then per `methodKey`
+   * (holding the URI to apply through). VS Code's list already shows what the
+   * developer asked for, so the gem catches up once the run ends
+   * (`catchUp`); until then Jasper's record keeps describing what the gem holds.
+   */
+  private waitingMethods = new Map<number, Map<string, string>>();
+
+  /** Gem-wide sweeps a run refused, per session id, in the order they were asked for. */
+  private waitingSweeps = new Map<number, Sweep[]>();
+
+  private refusals: RetryWhenFree;
+
   private _onDidApply = new vscode.EventEmitter<void>();
   /** Fires after breakpoints are pushed to the gem, so views can refresh. */
   readonly onDidApply = this._onDidApply.event;
@@ -278,11 +292,17 @@ export class BreakpointManager {
     private stepPoints: StepPointModel,
   ) {
     this.functionBreakpoints = new FunctionBreakpointResolver(sessionManager);
+    this.refusals = new RetryWhenFree(sessionManager, {
+      retry: (id) => this.catchUp(id),
+      gone: (id) => this.forgetWaiting(id),
+    });
   }
 
   register(context: vscode.ExtensionContext): void {
     context.subscriptions.push(
       this._onDidApply,
+      this.refusals,
+      this.functionBreakpoints,
       vscode.debug.onDidChangeBreakpoints((e) => this.onBreakpointsChanged(e)),
       vscode.workspace.onDidChangeTextDocument((e) => this.thawIfClean(e.document)),
       vscode.window.onDidChangeActiveTextEditor((editor) => {
@@ -353,6 +373,9 @@ export class BreakpointManager {
     this.applying.add(inFlight);
     try {
       this.applyNow(session, uri);
+    } catch (e) {
+      if (!(e instanceof RefusedWhileBusy)) throw e;
+      this.waitForFree(session.id, uri);
     } finally {
       this.applying.delete(inFlight);
     }
@@ -366,6 +389,8 @@ export class BreakpointManager {
     // and what can honour it cannot disagree.
     const method = methodSourceRef(uri);
     if (!method) return;
+    // Refused before anything is recorded, so the record still describes the gem.
+    if (session.isBusy()) throw new RefusedWhileBusy();
 
     const wanted = breakpointsOnMethod(uri);
     const key = methodKey(uri.toString());
@@ -385,14 +410,17 @@ export class BreakpointManager {
     // leaving stale ones behind would be the worse failure, since a breakpoint
     // the developer removed would keep stopping execution.
     try {
-      queries.clearAllBreaks(
-        session,
-        method.className,
-        method.isMeta,
-        method.selector,
-        method.environmentId,
+      inGem(() =>
+        queries.clearAllBreaks(
+          session,
+          method.className,
+          method.isMeta,
+          method.selector,
+          method.environmentId,
+        ),
       );
-    } catch {
+    } catch (e) {
+      if (e instanceof RefusedWhileBusy) throw e;
       /* the method may no longer exist — nothing to clear */
     }
 
@@ -406,7 +434,8 @@ export class BreakpointManager {
       return;
     }
 
-    const info = this.stepPoints.fetch(session, uri, method);
+    const info = queries.quietly(() => this.stepPoints.fetch(session, uri, method));
+    if (!info && this.stepPoints.lastFetchRefusedAsBusy()) throw new RefusedWhileBusy();
     if (!info) {
       // `clearAllBreaks` has already emptied the method, so drop the record as
       // the "nothing wanted" path does; returning early would leave markers for
@@ -455,15 +484,18 @@ export class BreakpointManager {
 
     for (const bp of byStepPoint) {
       try {
-        queries.setBreakAtStepPoint(
-          session,
-          method.className,
-          method.isMeta,
-          method.selector,
-          bp.stepPoint,
-          method.environmentId,
+        inGem(() =>
+          queries.setBreakAtStepPoint(
+            session,
+            method.className,
+            method.isMeta,
+            method.selector,
+            bp.stepPoint,
+            method.environmentId,
+          ),
         );
       } catch (e) {
+        if (e instanceof RefusedWhileBusy) throw e;
         failures.push(
           `Could not set the breakpoint at step point ${bp.stepPoint} in ` +
             `${describeMethodResult(method)}: ${messageOf(e)}`,
@@ -481,15 +513,18 @@ export class BreakpointManager {
       // marker reading "disabled" over a break that still stops execution is the
       // worst state this code can produce, so take the break back out.
       try {
-        queries.disableBreakAtStepPoint(
-          session,
-          method.className,
-          method.isMeta,
-          method.selector,
-          bp.stepPoint,
-          method.environmentId,
+        inGem(() =>
+          queries.disableBreakAtStepPoint(
+            session,
+            method.className,
+            method.isMeta,
+            method.selector,
+            bp.stepPoint,
+            method.environmentId,
+          ),
         );
       } catch (e) {
+        if (e instanceof RefusedWhileBusy) throw e;
         let stillArmed = ' It is still armed in the gem and will stop execution.';
         try {
           queries.clearBreakAtStepPoint(
@@ -1312,14 +1347,10 @@ export class BreakpointManager {
     // are one list spanning all of them, so sweeping a single gem would leave
     // another session's breaks armed behind rows that read "disabled" — the
     // gutter would say one thing and execution would do another.
-    const failures = this.sweepEveryGem((session) =>
-      enabled ? queries.enableAllBreakpoints(session) : queries.disableAllBreakpoints(session),
+    this.reportSweepFailures(
+      enabled ? 'enable' : 'disable',
+      this.sweepEveryGem(enabled ? 'enable' : 'disable'),
     );
-    if (failures.length > 0) {
-      vscode.window.showErrorMessage(
-        `Could not ${enabled ? 'enable' : 'disable'} breakpoints in ${failures.join('; ')}`,
-      );
-    }
     this._onDidApply.fire();
   }
 
@@ -1331,10 +1362,7 @@ export class BreakpointManager {
     // Every live gem, for the same reason as `setAllEnabled`: the rows removed
     // above span all of them, and a gem left un-swept would keep stopping
     // execution at a breakpoint with no marker left anywhere to explain it.
-    const failures = this.sweepEveryGem((session) => queries.removeAllBreakpoints(session));
-    if (failures.length > 0) {
-      vscode.window.showErrorMessage(`Could not remove breakpoints in ${failures.join('; ')}`);
-    }
+    this.reportSweepFailures('remove', this.sweepEveryGem('remove'));
     this.applied.clear();
     // Nothing is left to wait, and nothing is left to catch up to.
     this.triggers.clear();
@@ -1346,23 +1374,97 @@ export class BreakpointManager {
 
   /**
    * Run a gem-wide breakpoint operation on every live session, and answer the
-   * ones that failed, already phrased for a message.
+   * ones that failed, already phrased for a message. A session a run holds is
+   * not a failure: its sweep waits for the run to end (`catchUp`).
    *
    * One failing session does not stop the others: with several sessions live,
    * abandoning the sweep half way would leave the remaining gems armed behind
    * rows that say otherwise, which is the very state the caller is trying to
    * avoid.
    */
-  private sweepEveryGem(operation: (session: ActiveSession) => void): string[] {
+  private sweepEveryGem(sweep: Sweep): string[] {
     const failures: string[] = [];
     for (const session of this.sessionManager.getSessions()) {
-      try {
-        operation(session);
-      } catch (e) {
-        failures.push(`session ${session.id}: ${messageOf(e)}`);
-      }
+      const failure = this.sweepGem(session, sweep);
+      if (failure) failures.push(failure);
     }
     return failures;
+  }
+
+  /**
+   * Run `sweep` on one session's gem, or queue it behind the run holding it.
+   * Answers the failure, phrased for a message, or undefined.
+   *
+   * Queued in order, and behind any sweep already waiting, so Remove All then
+   * Enable All reaches the gem in that order.
+   */
+  private sweepGem(session: ActiveSession, sweep: Sweep): string | undefined {
+    const queued = this.waitingSweeps.get(session.id);
+    if (!queued && !session.isBusy()) {
+      try {
+        inGem(() => SWEEPS[sweep](session));
+        return undefined;
+      } catch (e) {
+        if (!(e instanceof RefusedWhileBusy)) return `session ${session.id}: ${messageOf(e)}`;
+      }
+    }
+    if (queued) queued.push(sweep);
+    else this.waitingSweeps.set(session.id, [sweep]);
+    this.refusals.refused(session.id);
+    return undefined;
+  }
+
+  private reportSweepFailures(sweep: Sweep, failures: string[]): void {
+    if (failures.length === 0) return;
+    vscode.window.showErrorMessage(`Could not ${sweep} breakpoints in ${failures.join('; ')}`);
+  }
+
+  // ── Catching up after a run ─────────────────────────────
+
+  /** Apply `uri`'s method once session `sessionId` is free; see `waitingMethods`. */
+  private waitForFree(sessionId: number, uri: vscode.Uri): void {
+    let methods = this.waitingMethods.get(sessionId);
+    if (!methods) this.waitingMethods.set(sessionId, (methods = new Map()));
+    methods.set(methodKey(uri.toString()), uri.toString());
+    this.refusals.refused(sessionId);
+  }
+
+  /**
+   * Session `sessionId` is free: bring its gem up to what VS Code's list shows.
+   *
+   * Sweeps first, then methods: a breakpoint set after a waiting Remove All has
+   * to survive it. Anything refused again (a new run started) waits for that run.
+   */
+  private catchUp(sessionId: number): void {
+    const session = this.sessionManager.getSessions().find((s) => s.id === sessionId);
+    if (!session) {
+      this.forgetWaiting(sessionId);
+      return;
+    }
+
+    const sweeps = this.waitingSweeps.get(sessionId) ?? [];
+    this.waitingSweeps.delete(sessionId);
+    for (const sweep of sweeps) {
+      const failure = this.sweepGem(session, sweep);
+      if (failure) this.reportSweepFailures(sweep, [failure]);
+    }
+
+    const methods = this.waitingMethods.get(sessionId) ?? new Map<string, string>();
+    this.waitingMethods.delete(sessionId);
+    for (const uriStr of methods.values()) {
+      const uri = vscode.Uri.parse(uriStr);
+      // Edited during the run: held as any dirty method is, until it is clean.
+      if (isDirty(uri)) this.frozen.add(uriStr);
+      else this.applyToUri(session, uri);
+    }
+    this._onDidApply.fire();
+  }
+
+  /** Drop what session `sessionId` was waiting to apply. */
+  private forgetWaiting(sessionId: number): void {
+    this.waitingMethods.delete(sessionId);
+    this.waitingSweeps.delete(sessionId);
+    this.refusals.forget(sessionId);
   }
 
   // ── Acting on what the gem reports ───────────────────────
@@ -1523,6 +1625,7 @@ export class BreakpointManager {
     for (const key of [...this.frozen]) {
       if (key.startsWith(prefix)) this.frozen.delete(key);
     }
+    this.forgetWaiting(sessionId);
     this.stepPoints.invalidateSession(sessionId);
     for (const editor of vscode.window.visibleTextEditors) {
       if (editor.document.uri.toString().startsWith(prefix)) {
@@ -1732,6 +1835,31 @@ export class BreakpointManager {
 }
 
 // ── Helpers ────────────────────────────────────────────────
+
+/** A gem call refused because a run holds the session: the change waits for the run to end. */
+class RefusedWhileBusy extends Error {}
+
+/**
+ * Make a gem call, refused without the busy notice: a refused change is applied
+ * by itself once the run ends, so "wait for it to finish, or stop it" would be
+ * wrong advice.
+ */
+function inGem<T>(call: () => T): T {
+  try {
+    return queries.quietly(call);
+  } catch (e) {
+    if (queries.isBusyRefusal(e)) throw new RefusedWhileBusy();
+    throw e;
+  }
+}
+
+type Sweep = 'enable' | 'disable' | 'remove';
+
+const SWEEPS: Record<Sweep, (session: ActiveSession) => unknown> = {
+  enable: (session) => queries.enableAllBreakpoints(session),
+  disable: (session) => queries.disableAllBreakpoints(session),
+  remove: (session) => queries.removeAllBreakpoints(session),
+};
 
 const isSourceBreakpoint = (bp: vscode.Breakpoint): bp is vscode.SourceBreakpoint =>
   bp instanceof vscode.SourceBreakpoint;
