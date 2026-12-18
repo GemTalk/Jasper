@@ -43,6 +43,19 @@ import { useIntegrationTest } from './useIntegrationTest';
 import { forceStopSupport } from './forceStopSupport';
 
 const FLAGS = GCI_PERFORM_FLAG_ENABLE_DEBUG | GCI_PERFORM_FLAG_INTERPRETED;
+
+// Imitates macOS bunching an app's timers while it isn't in front: every timer fires only at the
+// next multiple of TIMER_QUANTUM_MS, so timers due close together still fire in order.
+const quantum = Number(process.env.TIMER_QUANTUM_MS ?? 0);
+if (quantum > 0) {
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: (...a: unknown[]) => void, ms = 0, ...args: unknown[]) => {
+    const due = Date.now() + Math.max(0, Number(ms));
+    const at = Math.ceil(due / quantum) * quantum;
+    return realSetTimeout(fn, at - Date.now(), ...args);
+  }) as typeof globalThis.setTimeout;
+}
+const STUCK_AFTER_MS = Number(process.env.STUCK_AFTER_MS ?? 40_000);
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const ITERATIONS = Number(process.env.STRESS_ITERATIONS ?? 30);
 let seed = Number(process.env.STRESS_SEED ?? Date.now() % 1_000_000);
@@ -136,7 +149,7 @@ describe('issue 1119 stress: Transcript loops stopped and debugged, as the custo
   }
 
   it('never leaves the session busy once nothing runs', async () => {
-    note(`seed ${firstSeed}, ${ITERATIONS} iterations`);
+    note(`seed ${firstSeed}, ${ITERATIONS} iterations, timer quantum ${quantum} ms`);
     const own = armedSession();
     installTranscriptSink(own);
     let openDebugger: bigint | undefined;
@@ -198,7 +211,7 @@ describe('issue 1119 stress: Transcript loops stopped and debugged, as the custo
       }
 
       // Nothing the user started is running now, except a debugger left open.
-      const deadline = Date.now() + 40_000;
+      const deadline = Date.now() + STUCK_AFTER_MS;
       while (Date.now() < deadline && (stoppedRunHolds(own) || own.isBusy())) await sleep(250);
       if (own.isBusy() || stoppedRunHolds(own)) {
         note(`  STUCK after #${i}: ${counts(own)} holds=${stoppedRunHolds(own)}`);
