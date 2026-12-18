@@ -1,5 +1,6 @@
 import type { GciError } from './gciLibrary';
-import { clearInBackground } from './nbRunner';
+import { clearInBackground, releaseExportsAsync } from './nbRunner';
+import { pinCount } from './exportSetPins';
 import type { ActiveSession } from './sessionManager';
 import { OOP_ILLEGAL, toBigInt } from './gciConstants';
 import { logError, logInfo } from './gciLog';
@@ -65,6 +66,13 @@ export const CLIENT_FORWARDER_SEND_ERR = 2336;
  * Transcript; keeping the same id makes the wire behavior mutually intelligible.
  */
 export const TRANSCRIPT_CLIENT_OBJECT = 2;
+
+/**
+ * How many writes a run makes between frees of what they left in the export
+ * set. Batching keeps the free off the per-write path; the bound keeps a long
+ * run that writes a lot from holding all of it until it ends.
+ */
+export const RELEASE_EVERY_WRITES = 1000;
 
 /** Upper bound on a single forwarded/drained transcript chunk. */
 const MAX_TRANSCRIPT_FETCH = 1024 * 1024;
@@ -430,6 +438,15 @@ export async function settleNbResult(
  * cleared too —
  * stopped inside a write, it holds the semaphore just the same (measured on
  * 3.6.2 and 3.7.5).
+ *
+ * Each send puts its exception, its arguments and the writing process (the run's
+ * own, or a fork's) in the export set, where they would stay until logout
+ * ([#1103](https://github.com/GemTalk/Jasper/issues/1103)). They are freed in
+ * batches on a worker thread: every {@link RELEASE_EVERY_WRITES} writes, and
+ * the rest however the loop ends, in a `finally`. Two kinds are kept: the
+ * process a final error names, which the debugger needs (unless the runner
+ * gave up on the run, when it is cleared and freed too), and anything an
+ * Inspector or debugger has pinned.
  */
 export async function continueThroughForwarderSends(
   session: ActiveSession,
@@ -439,25 +456,63 @@ export async function continueThroughForwarderSends(
   abandoned?: AbortSignal,
 ): Promise<{ result: bigint; err: GciError }> {
   let { result, err } = first;
-  while (isForwarderSendError(err)) {
-    const suspended = toBigInt(err.context);
-    if (abandoned?.aborted) {
-      await clearSuspendedWriter(session, suspended);
-      return { result, err };
+  const writers = new Set<bigint>();
+  let sent: unknown[] = [];
+  let writes = 0;
+  let forTheDebugger: bigint | undefined;
+  const release = (oops: readonly unknown[]) =>
+    releaseExportsAsync(
+      session,
+      oops.filter(
+        (oop) =>
+          (typeof oop !== 'bigint' && typeof oop !== 'number') ||
+          pinCount(session.id, BigInt(oop)) === 0,
+      ),
+    );
+  try {
+    while (isForwarderSendError(err)) {
+      const suspended = toBigInt(err.context);
+      writers.add(suspended);
+      sent.push(err.exceptionObj, ...exportedArgs(err));
+      if (abandoned?.aborted) {
+        await clearSuspendedWriter(session, suspended);
+        return { result, err };
+      }
+      try {
+        const text = decodeTranscriptForwarderSend(session, err);
+        if (text !== null && text.length > 0) onTranscript(text);
+        if (++writes % RELEASE_EVERY_WRITES === 0) {
+          await release(sent);
+          sent = [];
+        }
+        ({ result, err } = await session.GciTsContinueWithAsync(
+          suspended,
+          OOP_ILLEGAL,
+          null,
+          flags,
+        ));
+      } catch (e) {
+        await clearSuspendedWriter(session, suspended);
+        throw e;
+      }
     }
-    try {
-      const text = decodeTranscriptForwarderSend(session, err);
-      if (text !== null && text.length > 0) onTranscript(text);
-      ({ result, err } = await session.GciTsContinueWithAsync(suspended, OOP_ILLEGAL, null, flags));
-    } catch (e) {
-      await clearSuspendedWriter(session, suspended);
-      throw e;
+    if (abandoned?.aborted && err.number !== 0) {
+      writers.add(toBigInt(err.context));
+      sent.push(err.exceptionObj);
+      await clearSuspendedWriter(session, toBigInt(err.context));
+    } else if (err.number !== 0) {
+      forTheDebugger = toBigInt(err.context);
     }
+    return { result, err };
+  } finally {
+    await release([...sent, ...[...writers].filter((p) => p !== forTheDebugger)]);
   }
-  if (abandoned?.aborted && err.number !== 0) {
-    await clearSuspendedWriter(session, toBigInt(err.context));
-  }
-  return { result, err };
+}
+
+/** A forwarder send's arguments that are real objects: the clientObject at `args[1]` is a SmallInteger. */
+function exportedArgs(err: GciError): bigint[] {
+  if (!Array.isArray(err.args)) return [];
+  return err.args.slice(0, err.argCount).filter((_, i) => i !== 1);
 }
 
 /**
