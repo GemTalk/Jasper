@@ -97,7 +97,7 @@ export function forgetSession(sessionId: number): void {
   pinsBySession.delete(sessionId);
 }
 
-/** How many holders currently pin `oop` on this session. For tests. */
+/** How many holders currently pin `oop` on this session. */
 export function pinCount(sessionId: number, oop: bigint): number {
   return pinsBySession.get(sessionId)?.get(oop) ?? 0;
 }
