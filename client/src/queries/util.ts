@@ -15,9 +15,10 @@ export function isAscii(text: string): boolean {
  * out of range"). That builds a String, DoubleByteString or QuadByteString,
  * whichever the widest character needs, never Unicode: source compiled from a
  * Unicode string makes every literal in it Unicode, and comparing one with a
- * String raises error 2718 ("...disallowed in Unicode comparison"). ASCII text
- * stays a literal, the class a workspace gives it: Unicode7 on 3.6.x and 3.7.2
- * (see the Unicode7 gotcha below).
+ * String raises error 2718: "Unicode argument disallowed in String comparison",
+ * or "String argument disallowed in Unicode comparison" when the receiver is
+ * the Unicode one. ASCII text stays a literal, the class a workspace gives it:
+ * Unicode7 on 3.6.x and 3.7.2 (see the Unicode7 gotcha below).
  */
 export function textExpression(text: string): string {
   if (isAscii(text)) return `'${escapeString(text)}'`;
