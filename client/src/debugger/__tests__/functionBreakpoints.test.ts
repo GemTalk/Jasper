@@ -3,6 +3,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
 vi.mock('../../browserQueries', () => ({
+  quietly: <T>(query: () => T): T => query(),
+  isBusyRefusal: vi.fn(() => false),
   implementorsOf: vi.fn(() => []),
   getSourceOffsets: vi.fn(() => []),
   getMethodSource: vi.fn(() => ''),
@@ -19,6 +21,8 @@ import {
 import { FunctionBreakpointResolver, parseFunctionName } from '../functionBreakpoints';
 import { SessionManager } from '../../sessionManager';
 import { implementorsOf, getSourceOffsets, getMethodSource } from '../../browserQueries';
+import { EventEmitter } from '../../__mocks__/vscode';
+import { RETRY_AFTER_FREE_MS } from '../../retryWhenFree';
 import { fakeActiveSession } from '../../__tests__/fakeActiveSession';
 
 const mockImplementors = vi.mocked(implementorsOf);
@@ -184,6 +188,44 @@ describe('FunctionBreakpointResolver', () => {
   /** The SourceBreakpoint the resolver added, if any. */
   const addedSourceBreakpoint = () =>
     added().mock.calls.at(-1)?.[0]?.[0] as SourceBreakpoint | undefined;
+
+  it('keeps a breakpoint named during a run, and sets it once the run ends', async () => {
+    vi.useFakeTimers();
+    try {
+      mockImplementors.mockReturnValue([account]);
+      const session = fakeActiveSession({
+        id: 1,
+        gci: {},
+        handle: 'h',
+        login: {},
+        stoneVersion: '3.7.5',
+      });
+      let busy = true;
+      vi.spyOn(session, 'isBusy').mockImplementation(() => busy);
+      const freed = new EventEmitter<number>();
+      const sessionManager = {
+        getSelectedSession: () => session,
+        getSession: () => session,
+        onDidFreeSession: freed.event,
+      } as unknown as SessionManager;
+      const bp = new FunctionBreakpoint('balance');
+      debug.breakpoints = [bp];
+
+      await new FunctionBreakpointResolver(sessionManager).handle([bp]);
+
+      expect(removed()).not.toHaveBeenCalled();
+      expect(warn()).not.toHaveBeenCalled();
+
+      busy = false;
+      freed.fire(session.id);
+      await vi.advanceTimersByTimeAsync(RETRY_AFTER_FREE_MS);
+
+      expect(removed()).toHaveBeenCalledWith([bp]);
+      expect(addedSourceBreakpoint()).toBeInstanceOf(SourceBreakpoint);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('converts a single implementor into a located breakpoint on entry', async () => {
     mockImplementors.mockReturnValue([account]);

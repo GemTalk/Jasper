@@ -43,6 +43,7 @@ vi.mock('../../browserQueries', () => {
     disableAllBreakpoints: vi.fn(),
     removeAllBreakpoints: vi.fn(),
     breakpointByOop: vi.fn(),
+    isBusyRefusal: vi.fn(() => false),
   };
 });
 
@@ -55,6 +56,7 @@ import {
   Position,
   SourceBreakpoint,
   FunctionBreakpoint,
+  EventEmitter,
 } from '../../__mocks__/vscode';
 import type * as vscodeApi from 'vscode';
 import * as vscode from 'vscode';
@@ -78,6 +80,8 @@ import {
   breakpointByOop,
 } from '../../browserQueries';
 import { fakeActiveSession } from '../../__tests__/fakeActiveSession';
+import { RETRY_AFTER_FREE_MS } from '../../retryWhenFree';
+import { isBusyRefusal } from '../../browserQueries';
 
 const mockGetMethodSource = vi.mocked(getMethodSource);
 const mockGetSourceOffsets = vi.mocked(getSourceOffsets);
@@ -2929,6 +2933,220 @@ describe('BreakpointManager', () => {
       expect(manager.appliedFor(uri)).toHaveLength(0);
       expect(fired).toBeGreaterThan(0);
       expect(vi.mocked(window.showWarningMessage)).toHaveBeenCalled();
+    });
+  });
+
+  // A run (Execute It, a test, a method search) holds the session, and the gem
+  // refuses every other call until it ends. VS Code's list already shows what
+  // the developer asked for, so the gem has to catch up by itself afterwards.
+  describe('when a run refuses a breakpoint change', () => {
+    const freed = new EventEmitter<number>();
+    let busy = false;
+    const REFUSED = new Error('Another run is still in progress on this session.');
+    /** The calls the gem accepted, in order. */
+    let reached: string[] = [];
+    const refuseWhileBusy = (name: string) => () => {
+      if (busy) throw REFUSED;
+      reached.push(name);
+      return '';
+    };
+
+    function managerOverBusySession(): BreakpointManager {
+      const sessionManager = {
+        ...makeSessionManager(true),
+        onDidFreeSession: freed.event,
+        getSession: vi.fn(() => TEST_SESSION),
+      } as unknown as SessionManager;
+      return new BreakpointManager(sessionManager, new StepPointModel(sessionManager));
+    }
+
+    function endRun(): void {
+      busy = false;
+      freed.fire(TEST_SESSION.id);
+      vi.advanceTimersByTime(RETRY_AFTER_FREE_MS);
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      busy = false;
+      vi.spyOn(TEST_SESSION, 'isBusy').mockImplementation(() => busy);
+      mockGetMethodSource.mockReturnValue('at: index\n^ self basicAt: index');
+      mockGetSourceOffsets.mockReturnValue([1, 13]);
+      mockRemoveAll.mockReset();
+      // The gem refuses every call while the run holds it, as the real one does.
+      vi.mocked(isBusyRefusal).mockImplementation((e) => e === REFUSED);
+      reached = [];
+      mockClearAllBreaks.mockImplementation(refuseWhileBusy('clear'));
+      mockSetBreakAtStepPoint.mockImplementation(refuseWhileBusy('set'));
+      mockRemoveAll.mockImplementation(refuseWhileBusy('remove all'));
+      mockEnableAll.mockImplementation(refuseWhileBusy('enable all'));
+      mockDisableBreakAtStepPoint.mockImplementation(refuseWhileBusy('disable'));
+      vi.mocked(window.showErrorMessage).mockClear();
+      vi.mocked(window.showInformationMessage).mockClear();
+      vi.mocked(window.showWarningMessage).mockClear();
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.mocked(isBusyRefusal).mockReset();
+      vi.useRealTimers();
+      freed.dispose();
+    });
+
+    it('keeps showing a removed breakpoint as armed until the run ends, then clears it in the gem', () => {
+      const manager = managerOverBusySession();
+      const uri = Uri.parse(METHOD_URI);
+      applyWith(manager, METHOD_URI, [{ line: 1 }]);
+      mockClearAllBreaks.mockClear();
+
+      busy = true;
+      applyWith(manager, METHOD_URI, []);
+
+      expect(mockClearAllBreaks).not.toHaveBeenCalled();
+      expect(manager.appliedFor(uri)).toHaveLength(1);
+
+      endRun();
+
+      expect(mockClearAllBreaks).toHaveBeenCalledTimes(1);
+      expect(manager.appliedFor(uri)).toHaveLength(0);
+    });
+
+    it('arms a breakpoint set during a run once the run ends', () => {
+      const manager = managerOverBusySession();
+      busy = true;
+      applyWith(manager, METHOD_URI, [{ line: 2 }]);
+
+      expect(mockSetBreakAtStepPoint).not.toHaveBeenCalled();
+
+      endRun();
+
+      expect(armedStepPoints()).toEqual([2]);
+      expect(manager.appliedFor(Uri.parse(METHOD_URI))).toHaveLength(1);
+    });
+
+    it('says nothing while a change waits for the run', () => {
+      const manager = managerOverBusySession();
+      busy = true;
+      applyWith(manager, METHOD_URI, [{ line: 1 }]);
+      endRun();
+
+      expect(window.showErrorMessage).not.toHaveBeenCalled();
+      expect(window.showWarningMessage).not.toHaveBeenCalled();
+    });
+
+    it('waits when the gem refuses a call the session did not know was busy', () => {
+      // Another ActiveSession on the same login can hold the session where
+      // isBusy() can't see it; the gem's own refusal must not read as "gone".
+      const manager = managerOverBusySession();
+      const uri = Uri.parse(METHOD_URI);
+      applyWith(manager, METHOD_URI, [{ line: 1 }]);
+      mockSetBreakAtStepPoint.mockImplementationOnce(() => {
+        throw REFUSED;
+      });
+
+      applyWith(manager, METHOD_URI, [{ line: 1 }, { line: 2 }]);
+
+      expect(manager.appliedFor(uri)).toHaveLength(1);
+      expect(window.showErrorMessage).not.toHaveBeenCalled();
+
+      endRun();
+
+      expect(manager.appliedFor(uri)).toHaveLength(2);
+    });
+
+    it('sweeps a busy gem for Remove All once the run ends, and reports no failure meanwhile', () => {
+      const manager = managerOverBusySession();
+      busy = true;
+      manager.removeAll();
+
+      expect(mockRemoveAll).not.toHaveBeenCalled();
+      expect(window.showErrorMessage).not.toHaveBeenCalled();
+
+      endRun();
+
+      expect(mockRemoveAll).toHaveBeenCalledTimes(1);
+    });
+
+    it('applies a breakpoint set after Remove All during the same run, after the sweep', () => {
+      const manager = managerOverBusySession();
+      busy = true;
+      manager.removeAll();
+      applyWith(manager, METHOD_URI, [{ line: 2 }]);
+
+      endRun();
+
+      expect(reached).toEqual(['remove all', 'clear', 'set']);
+    });
+
+    it('applies a breakpoint set as the run ends after the Remove All still waiting', () => {
+      const manager = managerOverBusySession();
+      busy = true;
+      manager.removeAll();
+      busy = false;
+      freed.fire(TEST_SESSION.id);
+
+      applyWith(manager, METHOD_URI, [{ line: 2 }]);
+      vi.advanceTimersByTime(RETRY_AFTER_FREE_MS);
+
+      expect(reached).toEqual(['remove all', 'clear', 'set']);
+    });
+
+    it('disables a breakpoint disabled as the run ends after the Enable All still waiting', () => {
+      const manager = managerOverBusySession();
+      busy = true;
+      manager.setAllEnabled(true);
+      busy = false;
+      freed.fire(TEST_SESSION.id);
+
+      applyWith(manager, METHOD_URI, [{ line: 1, enabled: false }]);
+      vi.advanceTimersByTime(RETRY_AFTER_FREE_MS);
+
+      expect(reached).toEqual(['enable all', 'clear', 'set', 'disable']);
+    });
+
+    it('tells the user that breakpoints stay in effect when Remove All waits for a run', () => {
+      const manager = managerOverBusySession();
+      busy = true;
+
+      manager.removeAll();
+
+      expect(window.showInformationMessage).toHaveBeenCalledWith(
+        'Breakpoints stay in effect until the current run ends, then they are removed.',
+      );
+    });
+
+    it('says nothing when Remove All reaches the gem at once', () => {
+      const manager = managerOverBusySession();
+
+      manager.removeAll();
+
+      expect(window.showInformationMessage).not.toHaveBeenCalled();
+    });
+
+    it('drops what was waiting when the session logs out', () => {
+      const manager = managerOverBusySession();
+      busy = true;
+      applyWith(manager, METHOD_URI, [{ line: 1 }]);
+      manager.removeAll();
+      manager.clearAllForSession(TEST_SESSION.id);
+
+      endRun();
+
+      expect(mockSetBreakAtStepPoint).not.toHaveBeenCalled();
+      expect(mockRemoveAll).not.toHaveBeenCalled();
+    });
+
+    it('waits for the next run to end when another has started by catch-up time', () => {
+      const manager = managerOverBusySession();
+      busy = true;
+      applyWith(manager, METHOD_URI, [{ line: 1 }]);
+
+      freed.fire(TEST_SESSION.id);
+      vi.advanceTimersByTime(RETRY_AFTER_FREE_MS);
+      expect(mockSetBreakAtStepPoint).not.toHaveBeenCalled();
+
+      endRun();
+      expect(armedStepPoints()).toEqual([1]);
     });
   });
 });

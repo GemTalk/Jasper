@@ -8,6 +8,7 @@ import { describeMethodResult } from '../methodResultsPicker';
 import { compareMethods } from '../methodOrder';
 import { logInfo } from '../gciLog';
 import { parseMethodReference } from '../methodReference';
+import { RetryWhenFree } from '../retryWhenFree';
 
 /** A method name typed into the Breakpoints panel, taken apart. */
 export interface ParsedFunctionName {
@@ -59,7 +60,7 @@ export function parseFunctionName(raw: string): ParsedFunctionName | null {
  * GemStone Breakpoints view — with no chance of the two kinds fighting over
  * which one owns a method's breakpoints.
  */
-export class FunctionBreakpointResolver {
+export class FunctionBreakpointResolver implements vscode.Disposable {
   /**
    * Names being resolved right now. Choosing a class is a prompt, so a second
    * change event can arrive mid-await; without this the same name would be
@@ -67,7 +68,30 @@ export class FunctionBreakpointResolver {
    */
   private inFlight = new Set<string>();
 
-  constructor(private sessionManager: SessionManager) {}
+  /**
+   * Breakpoints a run refused to look up, per session id. Kept in the panel and
+   * resolved once the run ends, as a located breakpoint's change is.
+   */
+  private waiting = new Map<number, Set<vscode.FunctionBreakpoint>>();
+
+  private refusals: RetryWhenFree;
+
+  constructor(private sessionManager: SessionManager) {
+    this.refusals = new RetryWhenFree(sessionManager, {
+      retry: (id) => {
+        const due = [...(this.waiting.get(id) ?? [])];
+        this.waiting.delete(id);
+        // One deleted from the panel during the run is gone for good.
+        void this.handle(due.filter((bp) => vscode.debug.breakpoints.includes(bp)));
+      },
+      gone: (id) => this.waiting.delete(id),
+    });
+  }
+
+  dispose(): void {
+    this.refusals.dispose();
+    this.waiting.clear();
+  }
 
   /**
    * Resolve and convert every function breakpoint among `breakpoints`.
@@ -97,6 +121,10 @@ export class FunctionBreakpointResolver {
       try {
         await this.convert(bp);
       } catch (e) {
+        if (e instanceof RefusedWhileBusy) {
+          this.waitForFree(e.sessionId, bp);
+          continue;
+        }
         logInfo(`[breakpoints] resolving "${bp.functionName}" failed: ${message(e)}`);
         this.reject(bp, `Could not set a breakpoint for ${bp.functionName}: ${message(e)}`);
       } finally {
@@ -111,6 +139,7 @@ export class FunctionBreakpointResolver {
       this.reject(bp, 'No active GemStone session — log in, then add the breakpoint again.');
       return;
     }
+    if (session.isBusy()) throw new RefusedWhileBusy(session.id);
 
     const parsed = parseFunctionName(bp.functionName);
     if (!parsed) {
@@ -124,8 +153,9 @@ export class FunctionBreakpointResolver {
 
     let candidates: MethodSearchResult[];
     try {
-      candidates = this.findCandidates(session, parsed);
+      candidates = quietlyInGem(session, () => this.findCandidates(session, parsed));
     } catch (e) {
+      if (e instanceof RefusedWhileBusy) throw e;
       this.reject(bp, `Could not look up ${bp.functionName}: ${message(e)}`);
       return;
     }
@@ -167,7 +197,7 @@ export class FunctionBreakpointResolver {
       return;
     }
 
-    const entry = this.entryPosition(session, target);
+    const entry = quietlyInGem(session, () => this.entryPosition(session, target));
     if (!entry) {
       this.reject(bp, `${describeMethodResult(target)} has no step points to break at.`);
       return;
@@ -307,15 +337,40 @@ export class FunctionBreakpointResolver {
       const offset = offsets[0] - 1; // _sourceOffsets is 1-based
       const line = lineOfOffset(lineStarts, offset);
       return { line, character: offset - lineStarts[line], environmentId };
-    } catch {
+    } catch (e) {
+      if (queries.isBusyRefusal(e)) throw e;
       return null;
     }
+  }
+
+  private waitForFree(sessionId: number, bp: vscode.FunctionBreakpoint): void {
+    let due = this.waiting.get(sessionId);
+    if (!due) this.waiting.set(sessionId, (due = new Set()));
+    due.add(bp);
+    this.refusals.refused(sessionId);
   }
 
   /** Drop a function breakpoint that cannot be honoured, and say why. */
   private reject(bp: vscode.FunctionBreakpoint, reason: string): void {
     vscode.debug.removeBreakpoints([bp]);
     vscode.window.showWarningMessage(reason);
+  }
+}
+
+/** A lookup a run refused: the breakpoint waits for the run to end. */
+class RefusedWhileBusy extends Error {
+  constructor(readonly sessionId: number) {
+    super('refused while a run holds the session');
+  }
+}
+
+/** Run gem lookups without the busy notice, since a refused one is retried by itself. */
+function quietlyInGem<T>(session: ActiveSession, call: () => T): T {
+  try {
+    return queries.quietly(call);
+  } catch (e) {
+    if (queries.isBusyRefusal(e)) throw new RefusedWhileBusy(session.id);
+    throw e;
   }
 }
 

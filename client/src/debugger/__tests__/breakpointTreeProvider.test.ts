@@ -3,11 +3,18 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
 vi.mock('../../browserQueries', () => ({
+  isBusyRefusal: vi.fn(() => false),
   getAllBreakpoints: vi.fn(() => []),
   getSourceOffsets: vi.fn(() => []),
 }));
 
-import { TreeItemCheckboxState, Uri, window, workspace } from '../../__mocks__/vscode';
+import {
+  EventEmitter,
+  TreeItemCheckboxState,
+  Uri,
+  window,
+  workspace,
+} from '../../__mocks__/vscode';
 import {
   BreakpointTreeProvider,
   BreakpointNode,
@@ -20,7 +27,8 @@ import {
 import { rowDescription } from '../breakpointRuleText';
 import { SessionManager } from '../../sessionManager';
 import { BreakpointManager } from '../breakpointManager';
-import { getAllBreakpoints, GemStoneBreakpoint } from '../../browserQueries';
+import { getAllBreakpoints, GemStoneBreakpoint, isBusyRefusal } from '../../browserQueries';
+import { RETRY_AFTER_FREE_MS } from '../../retryWhenFree';
 import { fakeActiveSession } from '../../__tests__/fakeActiveSession';
 
 const mockGetAll = vi.mocked(getAllBreakpoints);
@@ -214,6 +222,40 @@ describe('BreakpointTreeProvider', () => {
       kind: 'notice',
       text: expect.stringContaining('session busy'),
     });
+  });
+
+  it('reads the gem again once the run that refused it ends', () => {
+    // Nothing else redraws the view when a run ends, so without this it would
+    // keep showing the refusal over breakpoints the gem may hold.
+    vi.useFakeTimers();
+    try {
+      const refused = new Error('Another run is still in progress on this session.');
+      mockGetAll.mockImplementation(() => {
+        throw refused;
+      });
+      vi.mocked(isBusyRefusal).mockImplementation((e) => e === refused);
+      const freed = new EventEmitter<number>();
+      const sessionManager = makeSessionManager();
+      const session = sessionManager.getSelectedSession()!;
+      vi.spyOn(session, 'isBusy').mockReturnValue(false);
+      Object.assign(sessionManager, {
+        getSelectedSession: () => session,
+        getSession: () => session,
+        onDidFreeSession: freed.event,
+      });
+      const provider = new BreakpointTreeProvider(sessionManager, manager);
+      const fired = vi.fn();
+      provider.onDidChangeTreeData(fired);
+
+      provider.getChildren();
+      freed.fire(session.id);
+      vi.advanceTimersByTime(RETRY_AFTER_FREE_MS + 50);
+
+      expect(fired).toHaveBeenCalled();
+    } finally {
+      vi.mocked(isBusyRefusal).mockReset();
+      vi.useRealTimers();
+    }
   });
 
   it('puts the gem breakpoints under a heading naming the session', () => {
