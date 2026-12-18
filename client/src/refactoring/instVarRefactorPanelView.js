@@ -102,9 +102,22 @@
     // for an already-done loadMore) must NOT re-enable Apply in that state, or the button would
     // look live under the ✖ banner while clicking it does nothing.
     let terminated = false;
+    // A More or Load all is fetching. Apply waits for it: the apply would be refused while a page
+    // load holds the session. Load all stays busy until its last page lands.
+    let loadingPages = false;
+    let loadingAll = false;
+    const syncApplyBtn = function () {
+      if (applyBtn) applyBtn.disabled = applying || terminated || loadingPages;
+    };
+    const setLoading = function (on, all) {
+      loadingPages = on;
+      loadingAll = on && all;
+      setBusy(on);
+      syncApplyBtn();
+    };
     const setApplying = function (busy) {
       applying = busy;
-      if (applyBtn) applyBtn.disabled = busy || terminated;
+      syncApplyBtn();
       // Cancel can't stop an apply that has started, and a page load would be refused while it
       // runs.
       if (cancelBtn) cancelBtn.disabled = busy && !terminated;
@@ -113,13 +126,13 @@
 
     if (moreBtn) {
       moreBtn.addEventListener('click', function () {
-        setBusy(true);
+        setLoading(true, false);
         vscode.postMessage({ command: 'loadMore' });
       });
     }
     if (loadAllBtn) {
       loadAllBtn.addEventListener('click', function () {
-        setBusy(true);
+        setLoading(true, true);
         vscode.postMessage({ command: 'loadAll' });
       });
     }
@@ -210,14 +223,15 @@
       qualifyRows();
       wireCards();
       updatePager(done);
-      setBusy(false);
+      if (!loadingAll || done) setLoading(false, false);
       syncToggleAll();
     };
     const handleMessage = function (msg) {
       if (!msg) return;
       if (msg.command === 'appendChanges') appendChanges(msg.html, msg.done === true);
       else if (msg.command === 'busyDone') {
-        setBusy(false);
+        loadingPages = false;
+        loadingAll = false;
         // The host declined/aborted the apply (or a page load settled) and the panel is
         // staying open — let Apply be pressed again.
         setApplying(false);

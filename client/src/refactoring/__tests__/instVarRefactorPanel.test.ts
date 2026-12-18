@@ -330,3 +330,38 @@ describe('Cancel while an instance-variable refactoring applies', () => {
     expect((document.getElementById('cancel') as HTMLButtonElement).disabled).toBe(false);
   });
 });
+
+describe('Apply while a page loads', () => {
+  const apply = (): HTMLButtonElement => document.getElementById('apply') as HTMLButtonElement;
+
+  it('is off until the page More asked for arrives, since the apply would be refused', () => {
+    const { handle } = mount(false);
+    (document.getElementById('more') as HTMLButtonElement).click();
+    expect(apply().disabled).toBe(true);
+
+    handle.appendChanges(appended, false);
+
+    expect(apply().disabled).toBe(false);
+  });
+
+  it('stays off through Load all until its last page arrives', () => {
+    const { handle } = mount(false);
+    (document.getElementById('loadAll') as HTMLButtonElement).click();
+
+    handle.appendChanges(appended, false);
+    expect(apply().disabled).toBe(true);
+    expect((document.getElementById('more') as HTMLButtonElement).disabled).toBe(true);
+
+    handle.appendChanges(appended, true);
+    expect(apply().disabled).toBe(false);
+  });
+
+  it('comes back when a page load fails', () => {
+    const { handle } = mount(false);
+    (document.getElementById('loadAll') as HTMLButtonElement).click();
+
+    handle.handleMessage({ command: 'busyDone' });
+
+    expect(apply().disabled).toBe(false);
+  });
+});

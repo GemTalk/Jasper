@@ -113,7 +113,7 @@ export function showInstVarRefactorPanel(
             loading = true;
             try {
               if (message.command === 'loadAll') {
-                while (!done) await fetchOne();
+                while (!done && !ending.closed) await fetchOne();
               } else {
                 await fetchOne();
               }
@@ -121,7 +121,7 @@ export function showInstVarRefactorPanel(
               loading = false;
             }
           } else if (message?.command === 'apply') {
-            if (applying) return;
+            if (applying || loading) return;
             applying = true;
             const options: string[] | null = Array.isArray(message.options)
               ? message.options.filter((o: unknown): o is string => typeof o === 'string')

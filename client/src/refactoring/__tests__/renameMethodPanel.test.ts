@@ -487,3 +487,38 @@ describe('Cancel while a refactoring applies', () => {
     expect(cancel.disabled).toBe(false);
   });
 });
+
+describe('Apply while a page loads', () => {
+  const apply = (): HTMLButtonElement => document.getElementById('apply') as HTMLButtonElement;
+
+  it('is off until the page More asked for arrives, since the apply would be refused', () => {
+    const { handle } = mount([change('1', 'a')], 5, false);
+    (document.getElementById('more') as HTMLButtonElement).click();
+    expect(apply().disabled).toBe(true);
+
+    handle.appendChanges(renderMethodCards([change('2', 'c')]), false);
+
+    expect(apply().disabled).toBe(false);
+  });
+
+  it('stays off through Load all until its last page arrives', () => {
+    const { handle } = mount([change('1', 'a')], 5, false);
+    (document.getElementById('loadAll') as HTMLButtonElement).click();
+
+    handle.appendChanges(renderMethodCards([change('2', 'c')]), false);
+    expect(apply().disabled).toBe(true);
+    expect((document.getElementById('more') as HTMLButtonElement).disabled).toBe(true);
+
+    handle.appendChanges(renderMethodCards([change('3', 'd')]), true);
+    expect(apply().disabled).toBe(false);
+  });
+
+  it('comes back when a page load fails', () => {
+    const { handle } = mount([change('1', 'a')], 5, false);
+    (document.getElementById('loadAll') as HTMLButtonElement).click();
+
+    handle.handleMessage({ command: 'busyDone' });
+
+    expect(apply().disabled).toBe(false);
+  });
+});

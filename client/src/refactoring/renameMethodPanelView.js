@@ -38,6 +38,10 @@
     // host guards this too; disabling Apply keeps the UI honest about the in-flight apply.
     // `refresh` folds this in so a later checkbox change can't re-enable the button.
     let applying = false;
+    // A More or Load all is fetching. Apply waits for it: the apply would be refused while a page
+    // load holds the session. Load all stays busy until its last page lands.
+    let loadingPages = false;
+    let loadingAll = false;
 
     const cards = function () {
       return Array.prototype.slice.call(doc.querySelectorAll('li.change'));
@@ -74,7 +78,7 @@
       const selected = total - deselectedIds().length;
       if (countEl) countEl.textContent = String(selected);
       if (selCountEl) selCountEl.textContent = String(selected);
-      if (applyBtn) applyBtn.disabled = applying || selected <= 0;
+      if (applyBtn) applyBtn.disabled = applying || loadingPages || selected <= 0;
       cards().forEach(function (li) {
         const cb = li.querySelector('.sel');
         if (cb) li.classList.toggle('deselected', !cb.checked);
@@ -133,16 +137,22 @@
       if (moreBtn) moreBtn.disabled = busy;
       if (loadAllBtn) loadAllBtn.disabled = busy;
     };
+    const setLoading = function (on, all) {
+      loadingPages = on;
+      loadingAll = on && all;
+      setBusy(on);
+      refresh();
+    };
 
     if (moreBtn) {
       moreBtn.addEventListener('click', function () {
-        setBusy(true);
+        setLoading(true, false);
         vscode.postMessage({ command: 'loadMore' });
       });
     }
     if (loadAllBtn) {
       loadAllBtn.addEventListener('click', function () {
-        setBusy(true);
+        setLoading(true, true);
         vscode.postMessage({ command: 'loadAll' });
       });
     }
@@ -196,17 +206,18 @@
       qualifyRows();
       wireCards();
       updatePager(done);
-      setBusy(false);
-      refresh();
+      if (!loadingAll || done) setLoading(false, false);
+      else refresh();
       syncToggleAll();
     };
     const handleMessage = function (msg) {
       if (!msg) return;
       if (msg.command === 'appendChanges') appendChanges(msg.html, msg.done === true);
       else if (msg.command === 'busyDone') {
-        setBusy(false);
         // The host aborted/failed the apply and the panel is staying open (or a page load
         // settled) — let Apply be pressed again.
+        loadingPages = false;
+        loadingAll = false;
         setApplying(false);
       }
     };

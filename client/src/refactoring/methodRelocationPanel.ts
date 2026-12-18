@@ -102,7 +102,7 @@ export function showMethodRelocationPanel<C extends BaseMethodChange>(
             loading = true;
             try {
               if (message.command === 'loadAll') {
-                while (!done) {
+                while (!done && !ending.closed) {
                   await fetchOne();
                 }
               } else {
@@ -112,7 +112,7 @@ export function showMethodRelocationPanel<C extends BaseMethodChange>(
               loading = false;
             }
           } else if (message?.command === 'apply') {
-            if (applying) return;
+            if (applying || loading) return;
             applying = true;
             const deselected: string[] = Array.isArray(message.deselected)
               ? message.deselected

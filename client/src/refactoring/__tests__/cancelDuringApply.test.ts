@@ -6,9 +6,13 @@
  *
  * The fixtures are supersets that every panel's renderer can take (see `applyOnceGuard`).
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest';
 
 // Like VS Code, a disposed panel refuses its webview, and disposing twice is harmless.
+// VS Code throws on a closed panel's webview; a test can turn that off to show that a panel stops
+// by itself rather than by that throw.
+const mockWebview = vi.hoisted(() => ({ throwsWhenDisposed: true }));
+
 vi.mock('vscode', () => ({
   ViewColumn: { Active: 1 },
   window: {
@@ -26,7 +30,7 @@ vi.mock('vscode', () => ({
       };
       return {
         get webview() {
-          if (disposed) throw new Error('Webview is disposed');
+          if (disposed && mockWebview.throwsWhenDisposed) throw new Error('Webview is disposed');
           return webview;
         },
         onDidDispose: (cb: () => void) => {
@@ -335,20 +339,24 @@ describe('paging while a refactoring applies, or as its tab closes', () => {
   );
 
   it.each(PANELS)(
-    '$name: closing the tab during Load all drops the preview only once the page arrives',
+    '$name: a tab closed during Load all ends when the page arrives, and loads no more',
     async ({ show }) => {
       let deliver!: () => void;
       const handlers = {
         loadPage: vi.fn(
           () =>
             new Promise((r) => {
-              deliver = () => r({ changes: [change], nextOffset: 3, done: true });
+              deliver = () => r({ changes: [change], nextOffset: 3, done: false });
             }),
         ),
         apply: vi.fn(),
         abort: vi.fn(),
         cleanup: vi.fn(),
       };
+      mockWebview.throwsWhenDisposed = false;
+      onTestFinished(() => {
+        mockWebview.throwsWhenDisposed = true;
+      });
       const result = show(asPanelArg(morePages), asPanelArg(handlers));
       const panel = lastPanel();
 
@@ -360,7 +368,40 @@ describe('paging while a refactoring applies, or as its tab closes', () => {
 
       deliver();
       await expect(result).resolves.toBeUndefined();
+      await settle();
+      expect(handlers.loadPage).toHaveBeenCalledTimes(1);
       expect(handlers.cleanup).toHaveBeenCalledTimes(1);
+      expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(PANELS)(
+    '$name: an Apply that arrives while a page loads is ignored',
+    async ({ show }) => {
+      let deliver!: () => void;
+      const handlers = {
+        loadPage: vi.fn(
+          () =>
+            new Promise((r) => {
+              deliver = () => r({ changes: [change], nextOffset: 3, done: true });
+            }),
+        ),
+        apply: vi.fn(async () => applyResult),
+        abort: vi.fn(),
+        cleanup: vi.fn(),
+      };
+      void show(asPanelArg(morePages), asPanelArg(handlers));
+      const panel = lastPanel();
+
+      panel.__emit({ command: 'loadMore' });
+      await settle();
+      panel.__emit({ command: 'apply', deselected: [] });
+      await settle();
+      expect(handlers.apply).not.toHaveBeenCalled();
+
+      deliver();
+      await settle();
+      expect(handlers.apply).not.toHaveBeenCalled();
       expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
     },
   );

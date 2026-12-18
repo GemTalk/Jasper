@@ -28,6 +28,7 @@ export interface PanelEnding<T> {
   readonly applying: boolean;
   /** The user closed the tab. */
   readonly closed: boolean;
+  /** The panel has ended: its result is resolved and `cleanup` has run. Stronger than `closed`. */
   readonly settled: boolean;
 }
 

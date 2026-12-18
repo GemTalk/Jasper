@@ -90,7 +90,7 @@ export function showRenameClassVarPanel(
             loading = true;
             try {
               if (message.command === 'loadAll') {
-                while (!done) {
+                while (!done && !ending.closed) {
                   await fetchOne();
                 }
               } else {
@@ -100,7 +100,7 @@ export function showRenameClassVarPanel(
               loading = false;
             }
           } else if (message?.command === 'apply') {
-            if (applying) return;
+            if (applying || loading) return;
             applying = true;
             // All-or-nothing: ignore any reported deselection and apply everything.
             const result = await ending.apply(() => handlers.apply([]));

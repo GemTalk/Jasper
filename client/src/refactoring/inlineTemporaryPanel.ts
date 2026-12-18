@@ -86,7 +86,7 @@ export function showInlineTemporaryPanel(
             loading = true;
             try {
               if (message.command === 'loadAll') {
-                while (!done) {
+                while (!done && !ending.closed) {
                   await fetchOne();
                 }
               } else {
@@ -96,7 +96,7 @@ export function showInlineTemporaryPanel(
               loading = false;
             }
           } else if (message?.command === 'apply') {
-            if (applying) return;
+            if (applying || loading) return;
             applying = true;
             const result = await ending.apply(() => handlers.apply());
             ending.finish(result);

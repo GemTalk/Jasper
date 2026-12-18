@@ -97,7 +97,7 @@ export function showInlineMethodPanel(
             loading = true;
             try {
               if (message.command === 'loadAll') {
-                while (!done) {
+                while (!done && !ending.closed) {
                   await fetchOne();
                 }
               } else {
@@ -107,7 +107,7 @@ export function showInlineMethodPanel(
               loading = false;
             }
           } else if (message?.command === 'apply') {
-            if (applying) return;
+            if (applying || loading) return;
             applying = true;
             const deselected: string[] = Array.isArray(message.deselected)
               ? message.deselected
