@@ -1,8 +1,11 @@
-import { describe, it, expect, vi } from 'vitest';
-// databaseForLogin now imports versionsMatch from processManager, which pulls
-// in vscode; mock it so this pure-logic test still runs headless.
-vi.mock('vscode', () => import('../__mocks__/vscode.js'));
-import { findDatabaseForLogin, sessionsOnDatabase } from '../databaseForLogin';
+import { describe, it, expect } from 'vitest';
+import * as os from 'os';
+import {
+  databaseOnThisMachine,
+  findDatabaseForLogin,
+  noDatabaseOnThisMachineReason,
+  sessionsOnDatabase,
+} from '../databaseForLogin';
 import { DEFAULT_LOGIN, GemStoneLogin } from '../loginTypes';
 import { GemStoneDatabase } from '../sysadminTypes';
 
@@ -166,5 +169,74 @@ describe('sessionsOnDatabase', () => {
     const db = makeDb('db-1', { stoneName: 'alpha' });
 
     expect(sessionsOnDatabase(db, [], [db])).toEqual([]);
+  });
+
+  it('includes a session that names this machine by its host name, not localhost', () => {
+    const db = makeDb('db-1', { stoneName: 'alpha' });
+
+    const found = sessionsOnDatabase(
+      db,
+      [session(1, { stone: 'alpha', gem_host: os.hostname() })],
+      [db],
+    );
+
+    expect(found.map((s) => s.id)).toEqual([1]);
+  });
+});
+
+const local362 = makeDb('db-1', { version: '3.6.2' });
+const local375 = makeDb('db-2', { version: '3.7.5' });
+const loginTo = (stone: string, gem_host: string, version: string) =>
+  makeLogin({ stone, gem_host, version });
+
+describe('a backup or restore acts only on the database its session reaches on this machine', () => {
+  it('finds no database for a stone on another host, even when a local one has its name', () => {
+    expect(
+      databaseOnThisMachine(loginTo('gs64stone', 'teamserver.example.com', '3.6.2'), [local362]),
+    ).toBeUndefined();
+  });
+
+  it('finds the database whose stone the login reaches on this machine', () => {
+    expect(databaseOnThisMachine(loginTo('gs64stone', 'localhost', '3.6.2'), [local362])).toBe(
+      local362,
+    );
+  });
+
+  it('counts this machine’s own host name as this machine', () => {
+    expect(databaseOnThisMachine(loginTo('gs64stone', os.hostname(), '3.6.2'), [local362])).toBe(
+      local362,
+    );
+  });
+
+  it('picks the database of the login’s version when two versions share the stone name', () => {
+    expect(
+      databaseOnThisMachine(loginTo('gs64stone', 'localhost', '3.7.5'), [local362, local375]),
+    ).toBe(local375);
+  });
+
+  it('finds no database for a stone on this machine whose name no database has', () => {
+    expect(
+      databaseOnThisMachine(loginTo('otherstone', 'localhost', '3.6.2'), [local362]),
+    ).toBeUndefined();
+  });
+
+  it('finds no database when no local stone of the login’s version has its name', () => {
+    expect(
+      databaseOnThisMachine(loginTo('gs64stone', 'localhost', '3.7.1'), [local362]),
+    ).toBeUndefined();
+  });
+});
+
+describe('a refused backup or restore says why the session has no database here', () => {
+  it('names the other host when the stone is not on this machine', () => {
+    expect(
+      noDatabaseOnThisMachineReason(loginTo('gs64stone', 'teamserver.example.com', '3.6.2')),
+    ).toBe('stone "gs64stone" is on teamserver.example.com, not on this machine');
+  });
+
+  it('names the stone and version when this machine has no such database', () => {
+    expect(noDatabaseOnThisMachineReason(loginTo('gs64stone', 'localhost', '3.7.1'))).toBe(
+      'this machine has no Jasper-managed database for stone "gs64stone" with GemStone 3.7.1',
+    );
   });
 });

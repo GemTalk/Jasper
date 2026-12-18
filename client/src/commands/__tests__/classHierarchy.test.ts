@@ -2,9 +2,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 vi.mock('../../browserQueries', () => ({
-  getAllClassNames: vi.fn(),
+  getAllClassNamesAsync: vi.fn(),
   getClassHierarchyAsync: vi.fn(),
   isBusyRefusal: vi.fn(() => false),
+  isQuietEnding: vi.fn(() => false),
 }));
 
 import * as vscode from 'vscode';
@@ -39,7 +40,7 @@ describe('showClassHierarchy', () => {
     vi.clearAllMocks();
     // A test that stops at the class pick leaves its row pick queued; drop it.
     vi.mocked(vscode.window.showQuickPick).mockReset();
-    vi.mocked(queries.getAllClassNames).mockReturnValue([
+    vi.mocked(queries.getAllClassNamesAsync).mockResolvedValue([
       { dictIndex: 2, dictName: 'Later', className: 'Twin' },
       { dictIndex: 1, dictName: 'Earlier', className: 'Twin' },
       { dictIndex: 3, dictName: 'Globals', className: 'Array' },
@@ -149,6 +150,17 @@ describe('showClassHierarchy', () => {
 
     await showClassHierarchy(sessionManager);
 
+    expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+  });
+
+  it('offers no class list, and asks for no hierarchy, when the session is busy', async () => {
+    vi.mocked(queries.getAllClassNamesAsync).mockRejectedValue(new Error('busy'));
+    vi.mocked(queries.isQuietEnding).mockReturnValueOnce(true);
+
+    await showClassHierarchy(sessionManager);
+
+    expect(vscode.window.showQuickPick).not.toHaveBeenCalled();
+    expect(queries.getClassHierarchyAsync).not.toHaveBeenCalled();
     expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
   });
 

@@ -298,6 +298,15 @@ export async function getWslCoreVersionAsync(): Promise<string | undefined> {
 }
 
 /**
+ * The cached WSL network info, probing only when nothing is cached yet. Call it
+ * before judging whether a host is this machine: until the first probe, a WSL
+ * stone's address reads as another host's.
+ */
+export async function ensureWslNetworkInfo(): Promise<WslNetworkInfo> {
+  return cachedWslNetworkInfo ?? (await refreshWslNetworkInfo());
+}
+
+/**
  * Refresh and return the current WSL network info. Safe to call repeatedly;
  * each call re-probes. On non-Windows returns a disabled result.
  */

@@ -6,6 +6,7 @@ vi.mock('../../browserQueries', async (orig) => ({
   getClassesWithCategory: vi.fn(() => []),
   getDictionaryNames: vi.fn(() => ['Globals']),
   getAllClassNames: vi.fn(() => []),
+  ...(await import('./nonBlockingClassReads.js')).nonBlockingClassReads(),
 }));
 
 import { ExplorerController } from '../../gemstoneExplorer';
@@ -47,7 +48,7 @@ describe('onExternalClassCompiled reveals the compiled class in the right dictio
     expect(reveal).toHaveBeenCalledWith('Globals', 1, 'Foo', { selectOwnCategory: false });
   });
 
-  it('jumps to the dictionary the class was created in when it is not in the current one', () => {
+  it('jumps to the dictionary the class was created in when it is not in the current one', async () => {
     const ctl = makeController();
     classesInDict.mockReturnValue([]); // not in the selected dictionary
     dictNames.mockReturnValue(['Globals', 'OtherDict']); // OtherDict → 1-based index 2
@@ -57,18 +58,24 @@ describe('onExternalClassCompiled reveals the compiled class in the right dictio
 
     ctl.onExternalClassCompiled(1, 'Foo', 'OtherDict');
 
-    expect(reveal).toHaveBeenCalledWith('OtherDict', 2, 'Foo', { selectOwnCategory: false });
+    // Finding the other dictionary doesn't block, so the jump lands a moment later.
+    await vi.waitFor(() =>
+      expect(reveal).toHaveBeenCalledWith('OtherDict', 2, 'Foo', { selectOwnCategory: false }),
+    );
   });
 
-  it('does not reveal when the class cannot be resolved in any dictionary', () => {
+  it('does not reveal when the class cannot be resolved in any dictionary', async () => {
     const ctl = makeController();
     classesInDict.mockReturnValue([]);
     dictNames.mockReturnValue(['Globals']); // 'Nope' unresolved
     allClasses.mockReturnValue([]); // and no global match either
     const reveal = vi.spyOn(ctl as unknown as { revealClass: () => void }, 'revealClass');
+    const titles = vi.spyOn(ctl as unknown as { syncTitles: () => void }, 'syncTitles');
 
     ctl.onExternalClassCompiled(1, 'Foo', 'Nope');
 
+    // The lookup has finished once the titles are put back.
+    await vi.waitFor(() => expect(titles).toHaveBeenCalled());
     expect(reveal).not.toHaveBeenCalled();
   });
 });
