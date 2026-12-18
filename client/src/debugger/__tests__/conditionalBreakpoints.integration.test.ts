@@ -747,6 +747,22 @@ describe('conditional breakpoints (integration)', () => {
     await release(process);
   });
 
+  it('compares accented text in the condition with an ordinary String, on every release', async () => {
+    fixture();
+    const process = haltAt('countTo:', 'total := total + i', `${TEST_CLASS} new countTo: 200`);
+
+    const outcome = await applyBreakpointRules(session(), process, [
+      specFor(
+        'countTo:',
+        'total := total + i',
+        "'caf\u00e9' = ('caf' , (String with: (Character codePoint: 233))) and: [ i >= 150 ]",
+      ),
+    ]);
+
+    expect(outcome).toEqual({ kind: 'stopped', context: process, skipped: 149 });
+    await release(process);
+  });
+
   it('writes non-ASCII text in a logpoint message as it was typed', async () => {
     fixture();
     const process = haltAt('countTo:', 'total := total + i', `${TEST_CLASS} new countTo: 3`);

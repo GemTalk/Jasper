@@ -346,7 +346,7 @@ describe('dynamic instance variables', () => {
     expect(read("it's")).toBe("(self dynamicInstVarAt: #'it''s')");
     expect(read('2nd')).toBe("(self dynamicInstVarAt: #'2nd')");
     expect(read('caf\u00e9')).toBe(
-      '(self dynamicInstVarAt: (((String withAll: (#(99 97 102 233) collect: [:c | Character codePoint: c])) asUnicodeString) asSymbol))',
+      '(self dynamicInstVarAt: ((String withAll: (#(99 97 102 233) collect: [:c | Character codePoint: c])) asSymbol))',
     );
   });
 

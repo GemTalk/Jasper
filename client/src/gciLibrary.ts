@@ -1854,6 +1854,33 @@ export class GciLibrary {
     return { success: result !== 0, err: err as unknown as GciError };
   }
 
+  /**
+   * GciTsReleaseObjs on a koffi worker thread, so freeing a batch never holds
+   * the extension host. Same contract as {@link GciTsClearStackAsync}: no
+   * blocking fallback.
+   */
+  GciTsReleaseObjsAsync(
+    session: unknown,
+    oops: bigint[],
+  ): Promise<{ success: boolean; err: GciError }> {
+    const err: Record<string, unknown> = {};
+    return new Promise((resolve, reject) => {
+      this._GciTsReleaseObjs.async(
+        session,
+        oops,
+        oops.length,
+        err,
+        (asyncErr: unknown, result: number) => {
+          if (asyncErr) {
+            reject(asyncErr instanceof Error ? asyncErr : new Error(String(asyncErr)));
+            return;
+          }
+          resolve({ success: result !== 0, err: err as unknown as GciError });
+        },
+      );
+    });
+  }
+
   GciTsReleaseAllObjs(session: unknown): { success: boolean; err: GciError } {
     const err: Record<string, unknown> = {};
     const result = this._GciTsReleaseAllObjs(session, err);
