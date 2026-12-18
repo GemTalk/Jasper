@@ -5,6 +5,7 @@ import {
 } from './queries/transactionMode';
 import { GciError } from './gciLibrary';
 import { GCI_ERR_OP_IN_PROGRESS } from './gciConstants';
+import { explainLoginFailure } from './loginFailureMessage';
 
 /**
  * The fields an error's wording and classification are read from. Narrower than
@@ -71,7 +72,8 @@ export function explainGciError(gciError: ReportedGciError): string {
 }
 
 /**
- * Thrown by {@link GciLibrary} when it cannot complete an operation.
+ * Thrown by {@link GciLibrary} when it cannot complete an operation, and by
+ * `SessionManager` when a login fails.
  *
  * The cause may be a communication failure with GemStone, a failed
  * validation, or any other reason — the underlying GCI implementation is
@@ -94,6 +96,11 @@ export class GciLibraryError extends Error {
    */
   static fromGciError(gciError: ReportedGciError) {
     return new GciLibraryError(explainGciError(gciError), gciError.number);
+  }
+
+  /** Builds a {@link GciLibraryError} from a failed login's error, worded by {@link explainLoginFailure}. */
+  static fromLoginFailure(gciError: ReportedGciError) {
+    return new GciLibraryError(explainLoginFailure(gciError), gciError.number);
   }
 
   /** Builds a {@link GciLibraryError} with a plain message, for failures that don't originate from a GCI call (e.g. a failed validation). */

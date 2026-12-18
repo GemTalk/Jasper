@@ -20,7 +20,6 @@ import {
   type ForceStopDeps,
 } from './forceStop';
 import { GciLibraryError } from './gciLibraryError';
-import { explainLoginFailure } from './loginFailureMessage';
 import { installMethodHistory } from './methodHistory/methodHistoryServer';
 import {
   TransactionMode,
@@ -305,7 +304,7 @@ export class SessionManager {
       0,
     );
     if (!result.session) {
-      throw new Error(explainLoginFailure(result.err));
+      throw GciLibraryError.fromLoginFailure(result.err);
     }
     return result.session;
   }
@@ -343,7 +342,7 @@ export class SessionManager {
         return session;
       }
       if (result === -1) {
-        throw new Error(explainLoginFailure(err));
+        throw GciLibraryError.fromLoginFailure(err);
       }
       await this.sleep(LOGIN_POLL_INTERVAL_MS);
     }
@@ -447,7 +446,7 @@ export class SessionManager {
   ): { session: ActiveSession; logout: () => void } {
     const { session: transient, err } = session.transientLogin(login);
     if (!transient) {
-      throw new Error(explainLoginFailure(err));
+      throw GciLibraryError.fromLoginFailure(err);
     }
     transient.enhancedInspectorAvailable = false;
     transient.rbSupportAvailable = false;
