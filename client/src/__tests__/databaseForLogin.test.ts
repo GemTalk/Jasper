@@ -1,7 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
-// databaseForLogin now imports versionsMatch from processManager, which pulls
-// in vscode; mock it so this pure-logic test still runs headless.
-vi.mock('vscode', () => import('../__mocks__/vscode.js'));
+import { describe, it, expect } from 'vitest';
 import { findDatabaseForLogin, sessionsOnDatabase } from '../databaseForLogin';
 import { DEFAULT_LOGIN, GemStoneLogin } from '../loginTypes';
 import { GemStoneDatabase } from '../sysadminTypes';
