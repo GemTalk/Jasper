@@ -44,8 +44,8 @@ work on `main`.
 | An Inspector's header, read again after an abort (its tab's rows still block)              | E        | #1023 |
 | **Show References** and **Show Path to Root** (see below)                                  | E        | #1077 |
 | The Jasper Assistant's class diagram, and a proposal tab's **Class Diagram** button        | E        | #1113 |
-| Loading the class list for a class picker (see below)                                      | E        | #1120 |
-| Finding one class by name in the Explorer (see below)                                      | E        | #1120 |
+| Loading the class list for a class picker (see below)                                      | E        | #1125 |
+| Finding one class by name in the Explorer (see below)                                      | E        | #1125 |
 
 The last row covers both Inspectors' menus and the Jasper Assistant: the repository scans, a
 reference graph's class click, and the Assistant's own code that finds the object. They are
@@ -80,7 +80,7 @@ The hand-off's "Remaining work" list, by its own numbers. Items not listed have 
 
 | Item | Work                                                                                                                 | PR                 |
 | ---- | -------------------------------------------------------------------------------------------------------------------- | ------------------ |
-| 2    | More E and D features (VS Code's Find All References, Class Hierarchy, the Explorer's Hierarchy pane, class pickers) | #940, #1007, #1120 |
+| 2    | More E and D features (VS Code's Find All References, Class Hierarchy, the Explorer's Hierarchy pane, class pickers) | #940, #1007, #1125 |
 
 ## Open issues fixed since the hand-off
 
