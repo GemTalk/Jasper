@@ -1,10 +1,9 @@
 /**
- * The paginated UNDO-a-refactoring preview panel (issue #434). Shows the first page
- * of inverse changes and fetches further pages on demand ("More" / "Load all"); Undo
- * is server-side and reports only the deselected ids (so unloaded changes are undone
- * by default, exactly as a forward apply works). Resolves with the apply result, or
- * undefined if cancelled/closed. The caller supplies the page/apply/cleanup handlers
- * so this stays UI-only.
+ * The paginated UNDO-a-refactoring preview panel (issue #434). Shows the first page of inverse
+ * changes and fetches further pages on demand ("More" / "Load all"); Undo is server-side and
+ * reports only the deselected ids (so unloaded changes are undone by default, exactly as a forward
+ * apply works). Resolves with the apply result, or undefined if cancelled or closed before
+ * applying. The caller supplies the page/apply/cleanup handlers so this stays UI-only.
  *
  * Reuses renameMethodPanelView.js verbatim: the undo panel's DOM contract is
  * identical (same element ids, same `apply` / `loadMore` / `loadAll` / `cancel`
@@ -12,6 +11,7 @@
  * implementation rather than a second near-copy that could drift.
  */
 import * as vscode from 'vscode';
+import { panelEnding } from './panelEnding';
 import * as crypto from 'crypto';
 import { UndoStartPreview, UndoPreviewPage, ApplyResult } from './undoRefactoringPreview';
 import { renderUndoPanelHtml, renderUndoCards } from './undoRefactoringPanelHtml';
@@ -29,7 +29,7 @@ export interface UndoRefactoringPanelHandlers {
 }
 
 /** Show the paginated undo preview; resolve with the apply result, or undefined if
- *  the user cancelled/closed it. */
+ *  the user cancelled or closed it before applying. */
 export function showUndoRefactoringPanel(
   start: UndoStartPreview,
   handlers: UndoRefactoringPanelHandlers,
@@ -60,17 +60,10 @@ export function showUndoRefactoringPanel(
   let done = start.page.done;
 
   return new Promise<ApplyResult | undefined>((resolve) => {
-    let settled = false;
-    const finish = (result: ApplyResult | undefined): void => {
-      if (settled) return;
-      settled = true;
-      handlers.cleanup();
-      resolve(result);
-      panel.dispose();
-    };
+    const ending = panelEnding<ApplyResult>(panel, handlers.cleanup, resolve);
 
     const fetchOne = async (): Promise<boolean> => {
-      const page = await handlers.loadPage(offset);
+      const page = await ending.load(() => handlers.loadPage(offset));
       offset = page.nextOffset;
       done = page.done;
       void panel.webview.postMessage({
@@ -87,13 +80,13 @@ export function showUndoRefactoringPanel(
     // Undo is one-shot per panel: `handlers.apply` performs the inverse change set
     // server-side, so a second dispatch (a double-click, or a replayed webview message)
     // would run it twice. Cleared only in the catch below, which leaves the panel open
-    // for a retry.
+    // for a retry unless its tab was closed.
     let applying = false;
     panel.webview.onDidReceiveMessage((message) => {
       void (async () => {
         try {
           if (message?.command === 'loadMore' || message?.command === 'loadAll') {
-            if (loading) return;
+            if (loading || ending.applying) return;
             if (done) {
               void panel.webview.postMessage({ command: 'busyDone' });
               return;
@@ -116,21 +109,18 @@ export function showUndoRefactoringPanel(
             const deselected: string[] = Array.isArray(message.deselected)
               ? message.deselected
               : [];
-            const result = await handlers.apply(deselected);
-            finish(result);
+            const result = await ending.apply(() => handlers.apply(deselected));
+            ending.finish(result);
           } else if (message?.command === 'cancel') {
-            finish(undefined);
+            ending.cancel();
           }
         } catch (e: unknown) {
           loading = false;
           applying = false;
           const msg = e instanceof Error ? e.message : String(e);
-          void vscode.window.showErrorMessage(`Undo preview: ${msg}`);
-          void panel.webview.postMessage({ command: 'busyDone' });
+          ending.failed(() => void vscode.window.showErrorMessage(`Undo preview: ${msg}`));
         }
       })();
     });
-
-    panel.onDidDispose(() => finish(undefined));
   });
 }

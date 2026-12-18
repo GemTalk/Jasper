@@ -1,15 +1,15 @@
 /**
- * The paginated extract-method (M1) preview panel. Shows the two required core
- * changes plus any deselectable duplicate sites, fetches further pages on demand,
- * and applies server-side reporting only the DESELECTED ids (so the core changes,
- * whose checkboxes are disabled, always apply). Resolves with the apply result, or
- * undefined if cancelled/closed. UI-only: the caller supplies the page/apply/cleanup
- * handlers.
+ * The paginated extract-method preview panel. Shows the two required core changes plus any
+ * deselectable duplicate sites, fetches further pages on demand, and applies server-side reporting
+ * only the DESELECTED ids (so the core changes, whose checkboxes are disabled, always apply).
+ * Resolves with the apply result, or undefined if cancelled or closed before applying. UI-only: the
+ * caller supplies the page/apply/cleanup handlers.
  *
  * Reuses Jasper's webview convention and the shared renameMethodPanelView.js (read
  * at runtime, injected under a nonce) for checkbox/diff/pagination/apply behaviour.
  */
 import * as vscode from 'vscode';
+import { panelEnding } from './panelEnding';
 import * as crypto from 'crypto';
 import { StartExtractPreview, PreviewPage, ApplyResult } from './extractMethodPreview';
 import { renderExtractPanelHtml, renderExtractCards } from './extractMethodPanelHtml';
@@ -30,7 +30,7 @@ export interface ExtractMethodPanelHandlers {
 }
 
 /** Show the paginated preview; resolve with the apply result, or undefined if the
- *  user cancelled/closed it. */
+ *  user cancelled or closed it before applying. */
 export function showExtractMethodPanel(
   newSelector: string,
   start: StartExtractPreview,
@@ -60,17 +60,10 @@ export function showExtractMethodPanel(
   let loaded = start.page.changes.length;
 
   return new Promise<ApplyResult | undefined>((resolve) => {
-    let settled = false;
-    const finish = (result: ApplyResult | undefined): void => {
-      if (settled) return;
-      settled = true;
-      handlers.cleanup();
-      resolve(result);
-      panel.dispose();
-    };
+    const ending = panelEnding<ApplyResult>(panel, handlers.cleanup, resolve);
 
     const fetchOne = async (): Promise<boolean> => {
-      const page = await handlers.loadPage(offset);
+      const page = await ending.load(() => handlers.loadPage(offset));
       void panel.webview.postMessage({
         command: 'appendChanges',
         html: renderExtractCards(page.changes, loaded, CORE_COUNT),
@@ -85,13 +78,14 @@ export function showExtractMethodPanel(
     let loading = false;
     // Apply is one-shot per panel: `handlers.apply` performs the change set server-side, so a
     // second dispatch (a double-click on Apply, or a replayed webview message) would apply it a
-    // second time. Cleared only in the catch below, which leaves the panel open for a retry.
+    // second time. Cleared only in the catch below, which leaves the panel open for a retry
+    // unless its tab was closed.
     let applying = false;
     panel.webview.onDidReceiveMessage((message) => {
       void (async () => {
         try {
           if (message?.command === 'loadMore' || message?.command === 'loadAll') {
-            if (loading) return;
+            if (loading || ending.applying) return;
             if (done) {
               void panel.webview.postMessage({ command: 'busyDone' });
               return;
@@ -114,21 +108,18 @@ export function showExtractMethodPanel(
             const deselected: string[] = Array.isArray(message.deselected)
               ? message.deselected
               : [];
-            const result = await handlers.apply(deselected);
-            finish(result);
+            const result = await ending.apply(() => handlers.apply(deselected));
+            ending.finish(result);
           } else if (message?.command === 'cancel') {
-            finish(undefined);
+            ending.cancel();
           }
         } catch (e: unknown) {
           loading = false;
           applying = false;
           const msg = e instanceof Error ? e.message : String(e);
-          void vscode.window.showErrorMessage(`Extract preview: ${msg}`);
-          void panel.webview.postMessage({ command: 'busyDone' });
+          ending.failed(() => void vscode.window.showErrorMessage(`Extract preview: ${msg}`));
         }
       })();
     });
-
-    panel.onDidDispose(() => finish(undefined));
   });
 }

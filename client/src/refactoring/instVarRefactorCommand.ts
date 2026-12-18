@@ -1,5 +1,5 @@
 /**
- * The add / remove instance-variable (V1) orchestration, driven from the GemStone
+ * The add / remove instance-variable orchestration, driven from the GemStone
  * Explorer. Runs a server-side pre-flight (viable? how many methods will not recompile?),
  * previews the change set (a class-definition edit per edited class + a reparent per
  * affected descendant), and applies it server-side. The structural change never commits;
@@ -277,9 +277,9 @@ export async function runInstVarRefactor(
       );
     }
   }
-  // The panel resolves a result only on success; every apply failure is shown and handled inside
-  // the panel (Abort or Close), which then resolves undefined. So a falsy result means the user
-  // cancelled, closed, or hit a failure the panel already reported — nothing more to say here.
+  // The panel resolves a result only on success; every apply failure is shown by the panel (in its
+  // banner, or as an error if its tab was closed mid-apply), which then resolves undefined. So a
+  // falsy result means the user cancelled, closed, or hit a failure already reported.
   if (!result) return undefined;
 
   reportDropped(title(), result.dropped);

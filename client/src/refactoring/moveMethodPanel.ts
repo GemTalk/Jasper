@@ -1,10 +1,9 @@
 /**
- * The paginated move-method (M6) preview panel. Shows every staged change (a
- * `methodAdd` on the target + a `methodRemove` on the source, per movable selector)
- * as a required row, lists any selectors that could not move, fetches further pages on
- * demand, and applies server-side (no commit). Resolves with the apply result, or
- * undefined if cancelled/closed. UI-only: the caller supplies the page/apply/cleanup
- * handlers.
+ * The paginated move-method preview panel. Shows every staged change (a `methodAdd` on the
+ * target + a `methodRemove` on the source, per movable selector) as a required row, lists any
+ * selectors that could not move, fetches further pages on demand, and applies server-side (no
+ * commit). Resolves with the apply result, or undefined if cancelled or closed before applying.
+ * UI-only: the caller supplies the page/apply/cleanup handlers.
  *
  * Thin wrapper over the shared `showMethodRelocationPanel` scaffold, supplying move's
  * view-type, title, and render functions. Because every row is required (checked +
@@ -25,7 +24,7 @@ export interface MoveMethodPanelHandlers {
 }
 
 /** Show the paginated preview; resolve with the apply result, or undefined if the
- *  user cancelled/closed it. */
+ *  user cancelled or closed it before applying. */
 export function showMoveMethodPanel(
   targetClass: string,
   start: StartMovePreview,

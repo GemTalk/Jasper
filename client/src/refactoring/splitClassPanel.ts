@@ -1,15 +1,16 @@
 /**
- * The paginated split-class (V8 / extract class) preview panel. Shows every staged change (the new
+ * The paginated split-class (extract class) preview panel. Shows every staged change (the new
  * component class, each moved method, the source's reversioned definition + lazy accessor +
  * delegators, each re-parented descendant) as a required row, fetches further pages on demand, and
- * applies server-side (no commit). Resolves with the apply result, or undefined if cancelled/closed.
- * UI-only: the caller supplies the page/apply/cleanup handlers.
+ * applies server-side (no commit). Resolves with the apply result, or undefined if cancelled or
+ * closed before applying. UI-only: the caller supplies the page/apply/cleanup handlers.
  *
  * Reuses Jasper's webview convention and the shared renameMethodPanelView.js (read at runtime,
  * injected under a nonce). Every row is required (checked + disabled), so the deselected set the
  * view reports is always empty.
  */
 import * as vscode from 'vscode';
+import { panelEnding } from './panelEnding';
 import * as crypto from 'crypto';
 import { StartSplitPreview, SplitPreviewPage, SplitApplyResult } from './splitClassPreview';
 import { renderSplitPanelHtml, renderSplitCards } from './splitClassPanelHtml';
@@ -24,7 +25,7 @@ export interface SplitPanelHandlers {
 }
 
 /** Show the paginated preview; resolve with the apply result, or undefined if the user
- *  cancelled/closed it. `heading` names the operation + target. */
+ *  cancelled or closed it before applying. `heading` names the operation + target. */
 export function showSplitClassPanel(
   heading: string,
   start: StartSplitPreview,
@@ -52,17 +53,10 @@ export function showSplitClassPanel(
   let done = start.page.done;
 
   return new Promise<SplitApplyResult | undefined>((resolve) => {
-    let settled = false;
-    const finish = (result: SplitApplyResult | undefined): void => {
-      if (settled) return;
-      settled = true;
-      handlers.cleanup();
-      resolve(result);
-      panel.dispose();
-    };
+    const ending = panelEnding<SplitApplyResult>(panel, handlers.cleanup, resolve);
 
     const fetchOne = async (): Promise<boolean> => {
-      const page = await handlers.loadPage(offset);
+      const page = await ending.load(() => handlers.loadPage(offset));
       void panel.webview.postMessage({
         command: 'appendChanges',
         html: renderSplitCards(page.changes),
@@ -79,13 +73,13 @@ export function showSplitClassPanel(
     // webview message that bypasses the view's own guard) would re-apply it — hitting "class
     // already exists" and surfacing a spurious failure after a real success. The latch is set
     // BEFORE the first await, and cleared only in the catch below, which leaves the panel open for
-    // a retry.
+    // a retry unless its tab was closed.
     let applying = false;
     panel.webview.onDidReceiveMessage((message) => {
       void (async () => {
         try {
           if (message?.command === 'loadMore' || message?.command === 'loadAll') {
-            if (loading) return;
+            if (loading || ending.applying) return;
             if (done) {
               void panel.webview.postMessage({ command: 'busyDone' });
               return;
@@ -108,21 +102,18 @@ export function showSplitClassPanel(
             const deselected: string[] = Array.isArray(message.deselected)
               ? message.deselected
               : [];
-            const result = await handlers.apply(deselected);
-            finish(result);
+            const result = await ending.apply(() => handlers.apply(deselected));
+            ending.finish(result);
           } else if (message?.command === 'cancel') {
-            finish(undefined);
+            ending.cancel();
           }
         } catch (e: unknown) {
           loading = false;
           applying = false;
           const msg = e instanceof Error ? e.message : String(e);
-          void vscode.window.showErrorMessage(`Split-class preview: ${msg}`);
-          void panel.webview.postMessage({ command: 'busyDone' });
+          ending.failed(() => void vscode.window.showErrorMessage(`Split-class preview: ${msg}`));
         }
       })();
     });
-
-    panel.onDidDispose(() => finish(undefined));
   });
 }

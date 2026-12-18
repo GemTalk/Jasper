@@ -452,3 +452,38 @@ describe('paginated rename-method panel', () => {
     });
   });
 });
+
+describe('Cancel while a refactoring applies', () => {
+  it('is disabled while the apply runs, since the stone finishes it anyway', () => {
+    const { vscode } = mount([change('1', 'a')], 1, true);
+    const cancel = document.getElementById('cancel') as HTMLButtonElement;
+
+    (document.getElementById('apply') as HTMLButtonElement).click();
+    expect(cancel.disabled).toBe(true);
+
+    cancel.click();
+    const cancels = vscode.postMessage.mock.calls.filter(
+      (c) => (c[0] as { command: string }).command === 'cancel',
+    );
+    expect(cancels).toHaveLength(0);
+  });
+
+  it('turns More and Load all off too, since a page load would be refused mid-apply', () => {
+    mount([change('1', 'a')], 3, false);
+
+    (document.getElementById('apply') as HTMLButtonElement).click();
+
+    expect((document.getElementById('more') as HTMLButtonElement).disabled).toBe(true);
+    expect((document.getElementById('loadAll') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('comes back when a failed apply leaves the panel open', () => {
+    const { handle } = mount([change('1', 'a')], 1, true);
+    const cancel = document.getElementById('cancel') as HTMLButtonElement;
+    (document.getElementById('apply') as HTMLButtonElement).click();
+
+    handle.handleMessage({ command: 'busyDone' });
+
+    expect(cancel.disabled).toBe(false);
+  });
+});

@@ -295,3 +295,38 @@ describe('instance-variable refactor panel view', () => {
     expect(apply.disabled).toBe(true);
   });
 });
+
+describe('Cancel while an instance-variable refactoring applies', () => {
+  it('is disabled while the apply runs', () => {
+    mount();
+    (document.getElementById('apply') as HTMLButtonElement).click();
+
+    expect((document.getElementById('cancel') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('turns More and Load all off too, since a page load would be refused mid-apply', () => {
+    mount(false);
+    (document.getElementById('apply') as HTMLButtonElement).click();
+
+    expect((document.getElementById('more') as HTMLButtonElement).disabled).toBe(true);
+    expect((document.getElementById('loadAll') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('comes back when the commit is declined', () => {
+    const { handle } = mount();
+    (document.getElementById('apply') as HTMLButtonElement).click();
+
+    handle.handleMessage({ command: 'busyDone' });
+
+    expect((document.getElementById('cancel') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('comes back under the failure banner, so the panel can still be closed', () => {
+    const { handle } = mount();
+    (document.getElementById('apply') as HTMLButtonElement).click();
+
+    handle.handleMessage({ command: 'applyFailed', message: 'x', canAbort: true });
+
+    expect((document.getElementById('cancel') as HTMLButtonElement).disabled).toBe(false);
+  });
+});

@@ -105,6 +105,10 @@
     const setApplying = function (busy) {
       applying = busy;
       if (applyBtn) applyBtn.disabled = busy || terminated;
+      // Cancel can't stop an apply that has started, and a page load would be refused while it
+      // runs.
+      if (cancelBtn) cancelBtn.disabled = busy && !terminated;
+      setBusy(busy && !terminated);
     };
 
     if (moreBtn) {
