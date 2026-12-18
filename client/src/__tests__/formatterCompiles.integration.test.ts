@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { beforeAll, describe, it, expect, vi, type TestContext } from 'vitest';
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 
 import * as fs from 'fs';
@@ -95,9 +95,18 @@ a isString
 }
 
 const PRIMITIVE = /<\s*(protected\s+|unprotected\s+)?primitive:/;
+const PRIMITIVE_PAIRS = PAIRS.filter((p) => PRIMITIVE.test(p.original));
+const PLAIN_PAIRS = PAIRS.filter((p) => !PRIMITIVE.test(p.original));
 
 function isAscii(text: string): boolean {
   return [...text].every((c) => (c.codePointAt(0) as number) < 128);
+}
+
+function expectSameCode(session: ActiveSession, pair: Pair, ctx: TestContext): void {
+  if (!isAscii(pair.original)) {
+    skipForKnownGemStoneBug(knownGemStoneBugs.nonAsciiSourceCompile, ctx, session);
+  }
+  expect(executeFetchString(session, compareCompiled(pair))).toBe('same');
 }
 
 describe('a formatted method compiles to the same code as its original (integration)', () => {
@@ -110,19 +119,11 @@ describe('a formatted method compiles to the same code as its original (integrat
   const session = (): ActiveSession => testActiveSession(gci, handle);
 
   it('has pairs to check', () => {
-    expect(PAIRS.length).toBeGreaterThan(0);
+    expect(PLAIN_PAIRS.length).toBeGreaterThan(0);
   });
 
-  it.for(PAIRS.map((p) => [p.name, p] as const))('%s', ([, pair], ctx) => {
-    // The test user may not compile primitives; the server's formatter tests pin those exactly.
-    ctx.skip(
-      PRIMITIVE.test(pair.original),
-      'skipping: compiling a primitive needs the CompilePrimitives privilege',
-    );
-    if (!isAscii(pair.original)) {
-      skipForKnownGemStoneBug(knownGemStoneBugs.nonAsciiSourceCompile, ctx, session());
-    }
-    expect(executeFetchString(session(), compareCompiled(pair))).toBe('same');
+  it.for(PLAIN_PAIRS.map((p) => [p.name, p] as const))('%s', ([, pair], ctx) => {
+    expectSameCode(session(), pair, ctx);
   });
 
   it('tells apart methods that compile differently', () => {
@@ -133,5 +134,38 @@ describe('a formatted method compiles to the same code as its original (integrat
     expect(changed('foo ^#(#(1 2) 3)', 'foo ^#(#(1 2 3))')).toBe('different');
     expect(changed('foo ^[:x | x + 1]', 'foo ^[:x | x + 2]')).toBe('different');
     expect(changed('foo ^[:x | x + 1]', 'foo\n  "c"\n  ^[:x |\n    x + 1.\n  ]')).toBe('same');
+  });
+});
+
+describe('a formatted primitive method compiles to the same code as its original (integration)', () => {
+  let gci: GciLibrary;
+  let handle: unknown;
+  let login: (options?: { user?: string }) => void;
+  // login() keeps the session before it, so the SystemUser login is a second one.
+  useIntegrationTest(
+    (ctx) => {
+      gci = ctx.gciLibrary;
+      handle = ctx.session;
+      login = ctx.login;
+    },
+    { sessions: 2 },
+  );
+  const session = (): ActiveSession => testActiveSession(gci, handle);
+
+  // Compiling a primitive needs the CompilePrimitives privilege, which the usual test user lacks.
+  beforeAll(() => {
+    login({ user: 'SystemUser' });
+  });
+
+  it('has primitive pairs to check', () => {
+    expect(PRIMITIVE_PAIRS.length).toBeGreaterThan(0);
+  });
+
+  it('logs in as SystemUser, who may compile primitives', () => {
+    expect(executeFetchString(session(), 'System myUserProfile userId')).toBe('SystemUser');
+  });
+
+  it.for(PRIMITIVE_PAIRS.map((p) => [p.name, p] as const))('%s', ([, pair], ctx) => {
+    expectSameCode(session(), pair, ctx);
   });
 });
