@@ -1,8 +1,9 @@
 # Non-blocking GemStone calls: progress since the hand-off
 
 [Non-blocking GemStone calls](non-blocking-gemstone-calls.md) is the hand-off of this work as it
-stood on 2026-11-13, kept as written at
-[`48f11032`](https://github.com/GemTalk/Jasper/blob/48f1103213c44a5edede4cfc7d15c60bb79df3c2/docs/explanation/non-blocking-gemstone-calls.md).
+stood on 2026-11-13. Its text as written is at
+[`48f11032`](https://github.com/GemTalk/Jasper/blob/48f1103213c44a5edede4cfc7d15c60bb79df3c2/docs/explanation/non-blocking-gemstone-calls.md);
+since then it has been corrected in place where a change made it untrue.
 Read it first: its design principles, contention categories and verified GCI facts still apply,
 except the fact corrected [below](#facts-corrected-since-the-hand-off).
 This page records what has moved since; read its "Where it stands" and "Remaining work" together
@@ -43,10 +44,21 @@ work on `main`.
 | An Inspector's header, read again after an abort (its tab's rows still block)              | E        | #1023 |
 | **Show References** and **Show Path to Root** (see below)                                  | E        | #1077 |
 | The Jasper Assistant's class diagram, and a proposal tab's **Class Diagram** button        | E        | #1113 |
+| Loading the class list for a class picker (see below)                                      | E        | #1120 |
+| Finding one class by name in the Explorer (see below)                                      | E        | #1120 |
 
 The last row covers both Inspectors' menus and the Jasper Assistant: the repository scans, a
 reference graph's class click, and the Assistant's own code that finds the object. They are
 queued like E, though each scan aborts the session itself.
+
+The class pickers are Find Class with no name, Move Method to Class…, Class Hierarchy, Find Method in
+Class and the Grail stub's class prompt. Finding one class by name covers Find Class given a name
+(Browse from the debugger, a GemStone Search result; every name is read only for a match by case
+alone), an Undo or Redo landing, the Assistant showing a class, a Hierarchy node's definition and
+comment, the class commands run on a Hierarchy node, and jumping to a class compiled into another
+dictionary. Each lands only if the same session is still selected when the answer comes.
+Hover, completion, Go to Definition, document symbols, the MCP tools and GemStone Search still load
+the class list blocking; `classListNonBlockingGuard.test.ts` lists them and fails on any other.
 
 ## Still blocking, though it looks done
 
@@ -66,9 +78,9 @@ Most other GemStone calls still block too; the hand-off's
 
 The hand-off's "Remaining work" list, by its own numbers. Items not listed have not started.
 
-| Item | Work                                                                                                  | PR          |
-| ---- | ----------------------------------------------------------------------------------------------------- | ----------- |
-| 2    | More E and D features (VS Code's Find All References, Class Hierarchy, the Explorer's Hierarchy pane) | #940, #1007 |
+| Item | Work                                                                                                                 | PR                 |
+| ---- | -------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| 2    | More E and D features (VS Code's Find All References, Class Hierarchy, the Explorer's Hierarchy pane, class pickers) | #940, #1007, #1120 |
 
 ## Open issues fixed since the hand-off
 

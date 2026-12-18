@@ -37,6 +37,7 @@ vi.mock('../../browserQueries', () => {
   return {
     ...blocking,
     getDictionaryNamesAsync: vi.fn(answeredLike(blocking.getDictionaryNames)),
+    getAllClassNamesAsync: vi.fn(answeredLike(blocking.getAllClassNames)),
     getClassNameEntriesForAsync: vi.fn(async (_session: unknown, className: string) =>
       blocking.getAllClassNames().filter((e: { className: string }) => e.className === className),
     ),

@@ -1,8 +1,19 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
+// The class list is a non-blocking query, which the fake GCI below doesn't run; it answers
+// classListPayload through the real parser.
+vi.mock('../../browserQueries', async (orig) => {
+  const { getAllClassNamesAsync } = await import('../../queries/getAllClassNames.js');
+  return {
+    ...(await orig()),
+    getAllClassNamesAsync: vi.fn(() => getAllClassNamesAsync(async () => classListPayload)),
+  };
+});
 
 import * as vscode from 'vscode';
+import * as queries from '../../browserQueries';
+import { NbCancelledError } from '../../nbRunner';
 import { ActiveSession, SessionManager } from '../../sessionManager';
 import { GciError } from '../../gciLibrary';
 import { ClassPickItem } from '../classPicker';
@@ -29,7 +40,9 @@ type QuickPickHandle = vscode.QuickPick<ClassPickItem> & {
   __hide(): void;
 };
 
-const classListPayload = '1\tUserGlobals\tArray\n2\tGlobals\tString\n';
+const { classListPayload } = vi.hoisted(() => ({
+  classListPayload: '1\tUserGlobals\tArray\n2\tGlobals\tString\n',
+}));
 const methodListPayload = '0\tprinting\tfoo\n1\taccessing\tbar\n';
 
 function createMockSession(executeAndFetchString = vi.fn(() => '')): ActiveSession {
@@ -53,17 +66,10 @@ function createMockSession(executeAndFetchString = vi.fn(() => '')): ActiveSessi
   });
 }
 
-// The command loads the class list (via getAllClassNames), then the method
-// list (via getMethodList) — both now go through executeAndFetchString, so
-// the fake GCI answers the first call with the class payload and the second
-// with the method payload.
+// The command loads the class list (mocked above), then the method list (via getMethodList),
+// which goes through executeAndFetchString.
 function createSequencedSession(methodPayload = methodListPayload): ActiveSession {
-  return createMockSession(
-    vi
-      .fn(() => '')
-      .mockReturnValueOnce(classListPayload)
-      .mockReturnValueOnce(methodPayload),
-  );
+  return createMockSession(vi.fn(() => '').mockReturnValueOnce(methodPayload));
 }
 
 function lastQuickPick(): QuickPickHandle {
@@ -76,7 +82,7 @@ function lastQuickPick(): QuickPickHandle {
 // awaited here (that would deadlock: the test waiting on the command, the command
 // parked on the class-pick promise waiting for an onDidAccept/onDidHide the test
 // hasn't fired yet). So it's kicked off unawaited; vi.waitFor then polls until the
-// command has advanced through its earlier awaits (resolveSession, getAllClassNames)
+// command has advanced through its earlier awaits (resolveSession, the class list)
 // and reached createQuickPick().show(). Polling — rather than a fixed flush tick —
 // tolerates that chain spanning however many ticks. The test then inspects/fires
 // the picker and finally awaits `done`.
@@ -131,6 +137,19 @@ describe('findMethodInClass', () => {
       description: 'printing',
       method: { isMeta: false, category: 'printing', selector: 'foo' },
     } as unknown as vscode.QuickPickItem);
+  });
+
+  it('opens no class picker, and loads no methods, when the user cancels the class list', async () => {
+    vi.mocked(queries.getAllClassNamesAsync).mockRejectedValueOnce(new NbCancelledError());
+    const session = createSequencedSession();
+
+    await findMethodInClass({
+      resolveSession: vi.fn().mockResolvedValue(session),
+    } as unknown as SessionManager);
+
+    expect(vscode.window.createQuickPick).not.toHaveBeenCalled();
+    expect(vscode.window.showQuickPick).not.toHaveBeenCalled();
+    expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
   });
 
   describe('when a class is selected in the System Browser', () => {

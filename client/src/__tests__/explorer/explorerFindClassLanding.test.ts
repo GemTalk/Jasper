@@ -14,10 +14,11 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
-vi.mock('../../browserQueries', () => ({
+vi.mock('../../browserQueries', async () => ({
   quietly: <T>(query: () => T): T => query(),
   isBusyRefusal: () => false,
   getAllClassNames: vi.fn(() => []),
+  ...(await import('./nonBlockingClassReads.js')).nonBlockingClassReads(),
   getClassesWithCategory: vi.fn(() => []),
   getClassEnvironments: vi.fn(() => []),
   getDictionaryNames: vi.fn(() => ['UserGlobals', 'Legacy']),

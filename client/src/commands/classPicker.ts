@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import * as queries from '../browserQueries';
+import { messageOf } from '../messageOf';
 import { ActiveSession } from '../sessionManager';
 
 export interface ClassPickItem extends vscode.QuickPickItem {
@@ -29,16 +30,30 @@ export async function withLoadingProgress<T>(
 }
 
 /**
- * Load the full class list behind a progress notification and map it to
- * quick-pick items, sorted by class name, then dictionary name. Returns `undefined` when the load
- * failed (the error is already surfaced to the user).
+ * Load every class name without blocking VS Code. A load that runs long shows a notification with
+ * Cancel. Returns `undefined` when the load failed (the error is already surfaced to the user),
+ * was cancelled, or was refused because the session is busy (the runner has already said what holds it).
+ */
+export async function loadAllClassNames(
+  session: ActiveSession,
+): Promise<queries.ClassNameEntry[] | undefined> {
+  try {
+    return await queries.getAllClassNamesAsync(session);
+  } catch (e: unknown) {
+    if (queries.isQuietEnding(e)) return undefined;
+    void vscode.window.showErrorMessage(`Failed to load classes: ${messageOf(e)}`);
+    return undefined;
+  }
+}
+
+/**
+ * Load the full class list and map it to quick-pick items, sorted by class name, then dictionary
+ * name. Returns `undefined` when the load didn't finish (see {@link loadAllClassNames}).
  */
 export async function loadClassPickItems(
   session: ActiveSession,
 ): Promise<ClassPickItem[] | undefined> {
-  const entries = await withLoadingProgress('Loading class list…', 'Failed to load classes', () =>
-    queries.getAllClassNames(session),
-  );
+  const entries = await loadAllClassNames(session);
   if (!entries) return undefined;
 
   // The stone answers dictionary by dictionary, unsorted within each.
