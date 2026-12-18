@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { closeEmptyPane } from '../closeEmptyPane';
 import {
   multipleSessionMode,
   onDidChangeSessionMode,
@@ -780,10 +781,6 @@ const EMPTY_GROUP_SWEEP_DEADLINE_MS = 2000;
  *  serializer that declines to restore one (see declineRestoredPanels). */
 const DEBUGGER_VIEW_TYPE = 'gemstoneEnhancedDebugger';
 
-/** Back-off for retiring a group whose last tab was just closed. The close is
- *  asynchronous, so the group can still report the tab for a tick or two. */
-const RETIRE_GROUP_RETRY_DELAYS_MS = [0, 32, 128, 512, 1000];
-
 /** What a window leaves behind for the next one when it closes with a debugger open:
  *  the companion source tabs to reap, and the editor columns to retire. */
 interface PersistedOrphans {
@@ -1209,25 +1206,10 @@ export class DebuggerPanel {
     column: vscode.ViewColumn | undefined,
     generation: number,
   ): Promise<void> {
-    if (column === undefined) return;
-    for (const delayMs of RETIRE_GROUP_RETRY_DELAYS_MS) {
-      if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
-      // A debugger has carved a pair since `column` was read off the layout, so it no
-      // longer names the group it was recorded for — and one of the groups it now
-      // names is that debugger's empty source pane. Checked before the first look as
-      // well as between retries, because the caller's chain may itself have been
-      // waiting: give up rather than close somebody else's group.
-      if (DebuggerPanel.columnLayoutGeneration !== generation) return;
-      const group = vscode.window.tabGroups.all.find((g) => g.viewColumn === column);
-      if (!group) return; // already gone
-      if (group.tabs.length > 0) continue; // the close has not landed yet, or is not ours
-      try {
-        await vscode.window.tabGroups.close(group);
-      } catch {
-        /* raced with VS Code retiring it — nothing left to do */
-      }
-      return;
-    }
+    // A debugger that carved a pair since `column` was read off the layout renumbered the
+    // columns, and one of the groups it now names is that debugger's empty source pane: give up
+    // rather than close somebody else's group.
+    await closeEmptyPane(column, () => DebuggerPanel.columnLayoutGeneration === generation);
   }
 
   /**

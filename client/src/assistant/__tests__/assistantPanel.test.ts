@@ -31,7 +31,12 @@ import * as path from 'path';
 import { LoginShellAnswer, askLoginShell, installFolders } from '../findClaude';
 
 import * as vscode from 'vscode';
-import { __configUpdates, __resetConfig } from '../../__mocks__/vscode';
+import {
+  __configUpdates,
+  __resetConfig,
+  __setConfig,
+  window as mockWindow,
+} from '../../__mocks__/vscode';
 import {
   APPROVAL_WAIT_MS,
   AssistantPanel,
@@ -40,7 +45,11 @@ import {
   showsResultsInJasper,
   SAVE_PROMPTS_WARNING,
   PROMPT_HISTORY_LIMIT,
+  SESSION_GONE_NOTE,
+  CONVERSATION_TRIMMED_NOTE,
+  logToSave,
 } from '../assistantPanel';
+import type { LogMessage } from '../conversationMarkdown';
 import { AnswerData, AnswerStore } from '../answerFormats';
 import { HeldDisplay } from '../heldDisplay';
 
@@ -565,6 +574,322 @@ describe('the Claude Code process behind the chat', () => {
         },
       ]),
     );
+  });
+});
+
+describe('the chat after VS Code restarts', () => {
+  let processes: ReturnType<typeof fakeClaude>[];
+  let store: vscode.Memento;
+  let opened: vscode.WebviewPanel[];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    processes = [];
+    opened = [];
+    vi.mocked(spawn).mockImplementation(() => {
+      const fake = fakeClaude();
+      processes.push(fake);
+      return fake.child as unknown as ReturnType<typeof spawn>;
+    });
+    store = fakeMemento();
+    AssistantPanel.loadConversation(store);
+  });
+
+  afterEach(() => {
+    for (const panel of opened) panel.dispose();
+    AssistantPanel.loadConversation(fakeMemento());
+  });
+
+  /** A tab VS Code hands back on starting. */
+  function restoredTab(): vscode.WebviewPanel {
+    const panel = vscode.window.createWebviewPanel('jasperAssistant', 'Jasper Assistant', 1);
+    opened.push(panel);
+    return panel;
+  }
+
+  function openChat() {
+    const chat = open({ workspaceMemento: store });
+    opened.push(chat.panel);
+    return chat;
+  }
+
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const posted = (panel: vscode.WebviewPanel): Msg[] =>
+    vi.mocked(panel.webview.postMessage).mock.calls.map((c: unknown[]) => c[0] as Msg);
+  const written = (i: number) => String(processes[i].child.stdin.read() ?? '');
+
+  /** Ask one question and let Claude Code answer it in session `s1`. */
+  async function answerOne(chat: ReturnType<typeof open>, question: string) {
+    await chat.send({ command: 'send', text: question });
+    const claude = processes.at(-1)!;
+    claude.say({ type: 'system', subtype: 'init', session_id: 's1' });
+    claude.say({ type: 'result', subtype: 'success', session_id: 's1', result: 'ok' });
+    await flush();
+  }
+
+  /** Quit VS Code with the chat open, start it again, and let VS Code hand back the chat's tab. */
+  function restart(chat: ReturnType<typeof open>) {
+    chat.panel.dispose();
+    AssistantPanel.loadConversation(fakeMemento());
+    AssistantPanel.loadConversation(store);
+    const panel = restoredTab();
+    vi.mocked(vscode.window.createWebviewPanel).mockClear();
+    void AssistantPanel.revive(panel, chat.deps);
+    const handler = vi.mocked(panel.webview.onDidReceiveMessage).mock.calls[0][0] as (
+      m: Msg,
+    ) => Promise<void>;
+    return { panel, send: (m: Msg) => handler(m) };
+  }
+
+  it('shows the conversation again in the restored tab, and continues the same session', async () => {
+    const chat = openChat();
+    await answerOne(chat, 'how many classes are there?');
+
+    const restored = restart(chat);
+    await restored.send({ command: 'ready' });
+    await restored.send({ command: 'send', text: 'and methods?' });
+
+    const replay = posted(restored.panel).find((m) => m.command === 'replay');
+    expect(replay?.log).toContainEqual({
+      command: 'user',
+      text: 'how many classes are there?',
+      about: undefined,
+    });
+    const args = vi.mocked(spawn).mock.calls.at(-1)![1] as string[];
+    expect(args.slice(args.indexOf('--resume'), args.indexOf('--resume') + 2)).toEqual([
+      '--resume',
+      's1',
+    ]);
+  });
+
+  it('brings up the restored tab for Open Assistant, rather than opening another', async () => {
+    const chat = openChat();
+    const restored = restart(chat);
+
+    AssistantPanel.show(chat.deps);
+
+    expect(vscode.window.createWebviewPanel).not.toHaveBeenCalled();
+    expect(restored.panel.reveal).toHaveBeenCalled();
+  });
+
+  it('closes a second restored tab, so only one chat is open', async () => {
+    const chat = openChat();
+    const second = restoredTab();
+
+    await AssistantPanel.revive(second, chat.deps);
+
+    expect(second.dispose).toHaveBeenCalled();
+    expect(chat.panel.dispose).not.toHaveBeenCalled();
+  });
+
+  it('asks again in a new session when Claude Code no longer has the old one, and says so', async () => {
+    const chat = openChat();
+    await answerOne(chat, 'how many classes are there?');
+    const restored = restart(chat);
+
+    await restored.send({ command: 'send', text: 'and methods?' });
+    processes[1].say({
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+      session_id: 's1',
+      startup_failure_reason: 'resume_target_not_found',
+    });
+    await flush();
+    processes[1].child.emit('close', 1, null);
+
+    const retry = vi.mocked(spawn).mock.calls[2][1] as string[];
+    expect(retry).not.toContain('--resume');
+    expect(written(2)).toContain('and methods?');
+    const shown = posted(restored.panel);
+    expect(shown).toContainEqual({ command: 'note', text: SESSION_GONE_NOTE });
+    expect(shown.filter((m) => m.command === 'error')).toEqual([]);
+    expect(shown.filter((m) => m.command === 'event')).toEqual([]);
+  });
+
+  it('asks again in a new session when an older Claude Code says only on stderr that it lost the conversation', async () => {
+    const chat = openChat();
+    await answerOne(chat, 'how many classes are there?');
+    const restored = restart(chat);
+
+    await restored.send({ command: 'send', text: 'and methods?' });
+    processes[1].child.stderr.write('No conversation found with session ID: s1\n');
+    await flush();
+    processes[1].child.emit('close', 1, null);
+
+    expect(vi.mocked(spawn).mock.calls[2][1]).not.toContain('--resume');
+    expect(written(2)).toContain('and methods?');
+    const shown = posted(restored.panel);
+    expect(shown).toContainEqual({ command: 'note', text: SESSION_GONE_NOTE });
+    expect(shown.filter((m) => m.command === 'error')).toEqual([]);
+  });
+
+  it('takes nothing more from a process once it could not find the conversation', async () => {
+    const chat = openChat();
+    await answerOne(chat, 'how many classes are there?');
+    const restored = restart(chat);
+
+    await restored.send({ command: 'send', text: 'and methods?' });
+    processes[1].child.stdout.write(
+      JSON.stringify({ type: 'result', startup_failure_reason: 'resume_target_not_found' }) +
+        '\n' +
+        JSON.stringify({ type: 'system', subtype: 'init', session_id: 'stale' }) +
+        '\n',
+    );
+    await flush();
+
+    expect(store.get<{ sessionId?: string }>('jasper.assistant.conversation')?.sessionId).toBe(
+      undefined,
+    );
+  });
+
+  it('saves the session as soon as Claude Code names it, before the answer ends', async () => {
+    const chat = openChat();
+    await chat.send({ command: 'send', text: 'how many classes are there?' });
+
+    processes[0].say({ type: 'system', subtype: 'init', session_id: 's1' });
+    await flush();
+
+    expect(store.get<{ sessionId?: string }>('jasper.assistant.conversation')?.sessionId).toBe(
+      's1',
+    );
+  });
+
+  it('keeps nothing for the next VS Code after Clear', async () => {
+    const chat = openChat();
+    await answerOne(chat, 'how many classes are there?');
+
+    await chat.send({ command: 'newConversation' });
+
+    expect(store.get('jasper.assistant.conversation')).toBeUndefined();
+  });
+
+  it('tells the user once when the conversation cannot be saved, and keeps what was saved before', async () => {
+    const chat = openChat();
+    await answerOne(chat, 'first question');
+    const before = store.get('jasper.assistant.conversation');
+    vi.mocked(store.update).mockRejectedValue(new Error('disk full'));
+
+    await answerOne(chat, 'second question');
+
+    const errors = vi.mocked(vscode.window.showErrorMessage).mock.calls.map((c) => c[0]);
+    expect(errors).toEqual([
+      'Jasper could not save the Assistant conversation; its latest part will be missing after VS Code restarts: disk full',
+    ]);
+    expect(store.get('jasper.assistant.conversation')).toEqual(before);
+  });
+
+  it('closes the restored tab, and the pane it leaves, when restoring is turned off', async () => {
+    __setConfig('jasper.assistant', 'restoreAfterRestart', false);
+    const chat = openChat();
+    chat.panel.dispose();
+    const tab = restoredTab();
+    const pane = { viewColumn: tab.viewColumn, tabs: [] };
+    mockWindow.tabGroups.all = [pane];
+
+    await AssistantPanel.revive(tab, chat.deps);
+
+    expect(tab.dispose).toHaveBeenCalled();
+    expect(vscode.window.tabGroups.close).toHaveBeenCalledWith(pane);
+    mockWindow.tabGroups.all = [];
+  });
+
+  it("leaves the pane open when the user's own tabs are in it", async () => {
+    const tab = restoredTab();
+    const pane = { viewColumn: tab.viewColumn, tabs: [{ input: {} }] };
+    mockWindow.tabGroups.all = [pane];
+
+    await AssistantPanel.decline(tab);
+
+    expect(vscode.window.tabGroups.close).not.toHaveBeenCalled();
+    mockWindow.tabGroups.all = [];
+  });
+
+  it('keeps no conversation with restoring turned off, and removes what was kept', async () => {
+    const chat = openChat();
+    await answerOne(chat, 'how many classes are there?');
+    __setConfig('jasper.assistant', 'restoreAfterRestart', false);
+
+    AssistantPanel.loadConversation(store);
+    await flush();
+    const afterTurningOff = store.get('jasper.assistant.conversation');
+    await answerOne(chat, 'and methods?');
+
+    expect(afterTurningOff).toBeUndefined();
+    expect(store.get('jasper.assistant.conversation')).toBeUndefined();
+  });
+
+  it('shows nothing, and leaves it alone, when what was saved cannot be read', async () => {
+    await store.update('jasper.assistant.conversation', { log: 'not a log' });
+    vi.mocked(store.update).mockClear();
+
+    AssistantPanel.loadConversation(store);
+    const chat = openChat();
+    await chat.send({ command: 'ready' });
+
+    expect(chat.posted().filter((m) => m.command === 'replay')).toEqual([]);
+    expect(store.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("the chat's tab that VS Code restores on starting", () => {
+  afterEach(() => {
+    vi.mocked(vscode.window.createWebviewPanel).mock.results.forEach((r) => r.value.dispose());
+    AssistantPanel.loadConversation(fakeMemento());
+  });
+
+  const restoreTab = () => {
+    AssistantPanel.registerSerializer();
+    const serializer = vi
+      .mocked(vscode.window.registerWebviewPanelSerializer)
+      .mock.calls.at(-1)![1];
+    const tab = vscode.window.createWebviewPanel('jasperAssistant', 'Jasper Assistant', 1);
+    return { tab, restored: serializer.deserializeWebviewPanel(tab, undefined) };
+  };
+
+  it('is the chat again once Jasper has what a chat needs', async () => {
+    const chat = open();
+    chat.panel.dispose();
+    const restoring = AssistantPanel.restoreWith(fakeMemento(), () => chat.deps);
+
+    const { tab, restored } = restoreTab();
+    await restored;
+    AssistantPanel.show(chat.deps);
+
+    expect(tab.dispose).not.toHaveBeenCalled();
+    expect(tab.reveal).toHaveBeenCalled();
+    restoring.dispose();
+  });
+
+  it('is closed when the Assistant is not available, as with MCP turned off', async () => {
+    const { tab, restored } = restoreTab();
+    await restored;
+
+    expect(tab.dispose).toHaveBeenCalled();
+  });
+});
+
+describe('what of a long conversation is kept for the next VS Code', () => {
+  const question = (n: number): LogMessage => ({ command: 'user', text: `question ${n}` });
+  const answer = (n: number): LogMessage => ({ command: 'shown', text: `answer ${n} `.repeat(20) });
+  const log = [question(1), answer(1), question(2), answer(2), question(3), answer(3)];
+  const size = (messages: LogMessage[]) =>
+    messages.reduce((n, m) => n + JSON.stringify(m).length + 1, 0);
+
+  it('keeps all of a conversation that fits', () => {
+    expect(logToSave(log, size(log))).toEqual(log);
+  });
+
+  it('drops the oldest questions whole, with their answers, and says so', () => {
+    const kept = logToSave(log, size(log) - 10);
+
+    expect(kept).toEqual([
+      { command: 'note', text: CONVERSATION_TRIMMED_NOTE },
+      question(2),
+      answer(2),
+      question(3),
+      answer(3),
+    ]);
   });
 });
 

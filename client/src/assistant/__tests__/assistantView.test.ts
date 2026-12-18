@@ -17,12 +17,13 @@ const PAGE =
   '<form id="composer"><textarea id="input"></textarea><button id="newConversation"></button>' +
   '<button id="stop" hidden></button><button id="send"></button></form>';
 
-function mount(): { postMessage: ReturnType<typeof vi.fn> } {
+/** The page, opened on `state`: what VS Code hands back to a tab it restored. */
+function mount(state?: unknown): { postMessage: ReturnType<typeof vi.fn> } {
   document.body.innerHTML = PAGE;
   const view = (
     window as unknown as { JasperAssistantView: { init: (d: Document, v: unknown) => void } }
   ).JasperAssistantView;
-  const vscode = { postMessage: vi.fn(), getState: () => undefined, setState: vi.fn() };
+  const vscode = { postMessage: vi.fn(), getState: () => state, setState: vi.fn() };
   view.init(document, vscode);
   return vscode;
 }
@@ -958,6 +959,36 @@ describe('saved prompts', () => {
     expect(sent(vscode, 'savePrompts')).toEqual([
       { command: 'savePrompts', prompts: ['kept nowhere', 'kept'] },
     ]);
+  });
+
+  it('brings back no prompts after a restart unless the box is ticked', () => {
+    mount({ history: ['my password is X'] });
+
+    post({ command: 'promptHistory', save: false });
+    up();
+
+    expect(input().value).toBe('');
+  });
+
+  it('brings back the prompts after a restart when the box is ticked', () => {
+    mount({ history: ['older', 'newest'] });
+
+    post({ command: 'promptHistory', save: true });
+    up();
+
+    expect(input().value).toBe('newest');
+  });
+
+  it('keeps for Up the prompts typed in this window when the box is unticked', () => {
+    mount();
+    post({ command: 'promptHistory', save: true });
+    type('typed here');
+    post({ command: 'stopped' });
+
+    post({ command: 'promptHistory', save: false });
+    up();
+
+    expect(input().value).toBe('typed here');
   });
 
   it('forgets every earlier prompt on Clear history, and tells the extension', () => {
