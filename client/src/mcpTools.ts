@@ -6,7 +6,11 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { ActiveSession } from './sessionManager';
 import * as queries from './browserQueries';
-import { assistantCodeExecutor, scanExecutor } from './assistant/queries/scanExecutor';
+import {
+  assistantCodeExecutor,
+  classDiagramExecutor,
+  scanExecutor,
+} from './assistant/queries/scanExecutor';
 import { autoCommitAfterWrite, autoCommitTransactionSettled } from './autoCommit/autoCommitRunner';
 import { isAutoCommitArmed } from './autoCommit/autoCommitState';
 import * as sunit from './sunitQueries';
@@ -77,6 +81,7 @@ import {
   readClassMove,
   readProposal,
   rereadProposal,
+  rereadProposalNb,
 } from './assistant/queries/proposalSources';
 import {
   CALL_GRAPH_LIMIT,
@@ -1414,8 +1419,9 @@ export function registerMcpTools(
         '`System systemLocks`, a Dictionary of session id to `{ readLocks. writeLocks. ... }`: ' +
         'read it every 100 ms or so with `(Delay forMilliseconds: n) wait`, and make a row of ' +
         'each stretch a session held a lock. A session logging out while it is read makes ' +
-        '`System systemLocks` fail on some releases, so read it as ' +
-        '`[System systemLocks] on: ImproperOperation do: [:e | e retry]`. ' +
+        '`System systemLocks` fail on some releases with error 2139, so read it as ' +
+        '`[System systemLocks] on: ImproperOperation do: ' +
+        '[:e | e number = 2139 ifTrue: [e retry] ifFalse: [e pass]]`. ' +
         '`System currentSessions` and ' +
         '`System descriptionOfSession:` name the sessions. Keep the whole run under 30 seconds, ' +
         'since the session is busy until it ends. ' +
@@ -1975,10 +1981,10 @@ export function registerMcpTools(
                   : 'None was made.'),
             );
           }
-          const execute = (code: string) => executeString(session, code);
-          const { diagram, problems } = readClassDiagram(execute, {
+          const execute = classDiagramExecutor(session);
+          const { diagram, problems } = await readClassDiagram(execute, {
             classNames: args.classes ?? [],
-            proposals: proposals.map((p) => rereadProposal(execute, p)),
+            proposals: await Promise.all(proposals.map((p) => rereadProposalNb(execute, p))),
             holds: args.holds,
             notes: new Map((args.notes ?? []).map((n) => [n.className, n.note])),
           });

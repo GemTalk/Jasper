@@ -28,11 +28,11 @@ const method = (className: string, newSource: string): ProposedChange => ({
   newSource,
 });
 const proposal = (title: string, ...changes: ProposedChange[]): Proposal => ({ title, changes });
-const emptyStone = () => '';
+const emptyStone = async () => '';
 
 describe('reading a class diagram', () => {
-  it('joins classes proposed in one part of a model to those in another', () => {
-    const { diagram } = readClassDiagram(emptyStone, {
+  it('joins classes proposed in one part of a model to those in another', async () => {
+    const { diagram } = await readClassDiagram(emptyStone, {
       classNames: [],
       proposals: [
         proposal('Part 1', define('Order', 'lines'), define('Line')),
@@ -47,10 +47,10 @@ describe('reading a class diagram', () => {
     expect(diagram.links).toEqual([{ kind: 'uses', from: 0, to: 1, methods: ['add'] }]);
   });
 
-  it('draws at most the classes that stay readable, and names the rest', () => {
+  it('draws at most the classes that stay readable, and names the rest', async () => {
     const names = Array.from({ length: CLASS_DIAGRAM_LIMIT + 1 }, (_, i) => `C${i}`);
 
-    const { diagram, problems } = readClassDiagram(emptyStone, {
+    const { diagram, problems } = await readClassDiagram(emptyStone, {
       classNames: [],
       proposals: [proposal('Many', ...names.map((n) => define(n)))],
     });
@@ -59,18 +59,20 @@ describe('reading a class diagram', () => {
     expect(problems).toEqual([`past the ${CLASS_DIAGRAM_LIMIT} a diagram draws: C40`]);
   });
 
-  it('asks the stone nothing when there is nothing to draw', () => {
+  it('asks the stone nothing when there is nothing to draw', async () => {
     const execute = vi.fn(emptyStone);
 
-    expect(readClassDiagram(execute, { classNames: [] }).diagram.classes).toEqual([]);
+    const { diagram } = await readClassDiagram(execute, { classNames: [] });
+
+    expect(diagram.classes).toEqual([]);
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it('survives two proposed classes that each name the other as superclass', () => {
+  it('survives two proposed classes that each name the other as superclass', async () => {
     const loop = (name: string, sup: string) =>
       define(name, '', { newSource: `${sup} subclass: '${name}' instVarNames: #()` });
 
-    const { diagram } = readClassDiagram(emptyStone, {
+    const { diagram } = await readClassDiagram(emptyStone, {
       classNames: [],
       proposals: [proposal('Loop', loop('A', 'B'), loop('B', 'A'))],
     });
@@ -78,8 +80,8 @@ describe('reading a class diagram', () => {
     expect(diagram.links.map((l) => l.kind)).toEqual(['inherits', 'inherits']);
   });
 
-  it('keeps only the classes joined to the ones asked about, through however many links', () => {
-    const { diagram } = readClassDiagram(emptyStone, {
+  it('keeps only the classes joined to the ones asked about, through however many links', async () => {
+    const { diagram } = await readClassDiagram(emptyStone, {
       classNames: [],
       proposals: [
         proposal('Unrelated', define('Apple'), define('Pear'), method('Apple', 'p\n\t^Pear')),

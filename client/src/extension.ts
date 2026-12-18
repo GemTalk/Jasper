@@ -236,9 +236,9 @@ import { fetchObjectHeaderAsync } from './basicInspector/queries/basicInspectorQ
 import { INSPECTED_PRINT_LIMIT } from './assistant/queries/objectFromCode';
 import { scanExecutor } from './assistant/queries/scanExecutor';
 import { highlightsReply } from './assistant/highlightPlaces';
-import { assistantCodeExecutor } from './assistant/queries/scanExecutor';
+import { assistantCodeExecutor, classDiagramExecutor } from './assistant/queries/scanExecutor';
 import { proposalApplyDeps, rereadWhenFree, whileFree } from './assistant/proposalApply';
-import { rereadProposal } from './assistant/queries/proposalSources';
+import { rereadProposal, rereadProposalNb } from './assistant/queries/proposalSources';
 import { connectedTo, proposalClasses, readClassDiagram } from './assistant/queries/classDiagram';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
 import { openScratchNotebook } from './scratchNotebook';
@@ -879,13 +879,14 @@ export async function handleClassDefinitionCompiled(event: ClassDefinitionCompil
   }
 }
 
+/** The key for how the Assistant's proposed changes are listed; proposals in parts keep their own. */
+const proposalOrderKey = (inParts: boolean) =>
+  inParts ? 'jasper.assistant.proposalOrderInParts' : 'jasper.assistant.proposalOrder';
+
 // Getting Started onboarding. The walkthrough auto-opens once per machine the
 // first time the extension activates; this globalState key records that it has
 // been shown. Clear it via the `gemstone.resetGettingStarted` command to make it
 // auto-open again on the next startup.
-/** Whether the Jasper Assistant's proposed changes are listed under their classes. */
-const proposalOrderKey = (inParts: boolean) =>
-  inParts ? 'jasper.assistant.proposalOrderInParts' : 'jasper.assistant.proposalOrder';
 const GETTING_STARTED_SEEN_KEY = 'gemstone.hasSeenGettingStarted';
 
 // Open the Getting Started walkthrough on the first activation after install.
@@ -4091,12 +4092,16 @@ export function activate(context: vscode.ExtensionContext) {
         void context.globalState.update(proposalOrderKey(inParts), order),
       showDiagram: async (sessionId, p, others) => {
         const session = proposalSession(sessionId);
-        const execute = queries.defaultQueryExecutorUsing(session);
-        const read = await whileFree(session, () =>
-          readClassDiagram(execute, {
-            classNames: [],
-            proposals: [p, ...others].map((each) => rereadProposal(execute, each)),
-          }),
+        const execute = classDiagramExecutor(session);
+        const read = await whileFree(
+          session,
+          async () =>
+            await readClassDiagram(execute, {
+              classNames: [],
+              proposals: await Promise.all(
+                [p, ...others].map((each) => rereadProposalNb(execute, each)),
+              ),
+            }),
         );
         const diagram = connectedTo(read.diagram, proposalClasses(p));
         const chart = answerChart(

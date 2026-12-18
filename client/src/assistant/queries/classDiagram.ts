@@ -1,4 +1,4 @@
-import type { QueryExecutor } from '../../queries/types';
+import type { NbQueryExecutor } from '../../queries/types';
 import { classLookupExpr } from '../../queries/util';
 import { splitOutCategory } from '../../classDefinitionText';
 import type { HeldClass, Proposal, ProposedChange } from '../proposedChanges';
@@ -93,10 +93,13 @@ all do: [:c | c ifNotNil: [
 out contents`;
 }
 
-function stoneClasses(execute: QueryExecutor, names: readonly string[]): Map<string, StoneClass> {
+async function stoneClasses(
+  execute: NbQueryExecutor,
+  names: readonly string[],
+): Promise<Map<string, StoneClass>> {
   const found = new Map<string, StoneClass>();
   if (names.length === 0) return found;
-  const records = execute(classFactsCode(names)).split(RECORD);
+  const records = (await execute(classFactsCode(names))).split(RECORD);
   const words = (text = '') => text.split(' ').filter(Boolean);
   names.forEach((name, i) => {
     const f = (records[i] ?? '').split(FIELD);
@@ -243,10 +246,10 @@ export interface DiagramAsk {
  * the definitions and uses from the code: the stone's compiled methods, or the proposed source of
  * one not applied yet. `problems` names what was left out, for the assistant to read.
  */
-export function readClassDiagram(
-  execute: QueryExecutor,
+export async function readClassDiagram(
+  execute: NbQueryExecutor,
   ask: DiagramAsk,
-): { diagram: ClassDiagram; problems: string[] } {
+): Promise<{ diagram: ClassDiagram; problems: string[] }> {
   const proposals = ask.proposals ?? [];
   const problems: string[] = [];
   const wanted = [
@@ -262,7 +265,7 @@ export function readClassDiagram(
       c.kind === 'classDefinition' ? [shapeOfDefinition(c.newSource).superclassName] : [],
     ),
   );
-  const stone = stoneClasses(execute, [...new Set([...wanted, ...supers])].filter(Boolean));
+  const stone = await stoneClasses(execute, [...new Set([...wanted, ...supers])].filter(Boolean));
   const defined = new Set(
     proposals.flatMap((p) =>
       p.changes.flatMap((c) => (c.kind === 'classDefinition' ? [c.className] : [])),

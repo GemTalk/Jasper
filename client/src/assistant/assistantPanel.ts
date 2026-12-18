@@ -132,7 +132,7 @@ export interface AssistantPanelDeps {
    *  serves MCP to other clients. Undefined when none is selected. */
   toolSession: () => string | undefined;
   memento: vscode.Memento;
-  /** This workspace's storage: where saved prompts are kept. */
+  /** This workspace's storage: the saved prompts, and whether the user agreed to keep them. */
   workspaceMemento: vscode.Memento;
   /** Held from each message sent until its answer ends. */
   heldDisplay: HeldDisplay;
@@ -372,7 +372,7 @@ export class AssistantPanel {
             'Save Prompts',
           )) === 'Save Prompts';
         if (await this.storePrompts(on ? msg.prompts : undefined)) {
-          await this.updateOrWarn(this.deps.memento, SAVE_PROMPTS_KEY, on);
+          await this.updateOrWarn(this.deps.workspaceMemento, SAVE_PROMPTS_KEY, on);
         }
         this.postPromptHistory();
         return;
@@ -563,7 +563,7 @@ export class AssistantPanel {
   }
 
   private savesPrompts(): boolean {
-    return this.deps.memento.get<boolean>(SAVE_PROMPTS_KEY, false);
+    return this.deps.workspaceMemento.get<boolean>(SAVE_PROMPTS_KEY, false);
   }
 
   /** The box's state, and the saved prompts for Up when it is ticked. */

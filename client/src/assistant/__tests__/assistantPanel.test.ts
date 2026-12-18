@@ -182,6 +182,21 @@ describe('Save my prompts between sessions', () => {
     });
   });
 
+  it('asks again in another workspace, where nothing is saved until the user agrees there', async () => {
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValueOnce('Save Prompts' as never);
+    const memento = fakeMemento();
+    const here = open({ memento, workspaceMemento: fakeMemento() });
+    await settled(here.send({ command: 'setSavePrompts', on: true, prompts: ['first'] }));
+    here.panel.dispose();
+
+    const elsewhere = open({ memento, workspaceMemento: fakeMemento() });
+    await settled(elsewhere.send({ command: 'ready' }));
+    await settled(elsewhere.send({ command: 'savePrompts', prompts: ['second'] }));
+
+    expect(lastHistory(elsewhere.posted())).toEqual({ command: 'promptHistory', save: false });
+    expect(elsewhere.deps.workspaceMemento.get('jasper.assistant.prompts')).toBeUndefined();
+  });
+
   it('keeps only the last prompts, however many are sent', async () => {
     vi.mocked(vscode.window.showWarningMessage).mockResolvedValueOnce('Save Prompts' as never);
     const opened = open();

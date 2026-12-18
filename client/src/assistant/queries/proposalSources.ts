@@ -1,4 +1,4 @@
-import type { QueryExecutor } from '../../queries/types';
+import type { NbQueryExecutor, QueryExecutor } from '../../queries/types';
 import { classLookupExpr, escapeString } from '../../queries/util';
 import {
   classNameFromDefinition,
@@ -76,19 +76,16 @@ dictName := [:c | ((System myUserProfile symbolList dictionaryAndSymbolOf: c)
 out contents`;
 }
 
-/** What the stone holds now for each ref, in order. */
-export function currentSources(
-  execute: QueryExecutor,
-  refs: readonly SourceRef[],
-): CurrentSource[] {
-  if (refs.length === 0) return [];
-  if (refs.length > REFS_AT_ONCE) {
-    return [
-      ...currentSources(execute, refs.slice(0, REFS_AT_ONCE)),
-      ...currentSources(execute, refs.slice(REFS_AT_ONCE)),
-    ];
-  }
-  const records = execute(currentSourcesCode(refs)).split(RECORD);
+/** `refs` split into the batches one query each reads. */
+function batches<T>(refs: readonly T[]): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < refs.length; i += REFS_AT_ONCE) out.push(refs.slice(i, i + REFS_AT_ONCE));
+  return out;
+}
+
+/** What `raw`, the answer to {@link currentSourcesCode}, says of each of `refs`. */
+function parseCurrentSources(refs: readonly SourceRef[], raw: string): CurrentSource[] {
+  const records = raw.split(RECORD);
   return refs.map((ref, i) => {
     const [state = '0', dictName = '', category = '', ...rest] = (records[i] ?? '').split(FIELD);
     const source = rest.join(FIELD);
@@ -103,6 +100,28 @@ export function currentSources(
       source: isDefinition && state === '1' ? withCategoryLine(source, category) : source,
     };
   });
+}
+
+/** What the stone holds now for each ref, in order. */
+export function currentSources(
+  execute: QueryExecutor,
+  refs: readonly SourceRef[],
+): CurrentSource[] {
+  return batches(refs).flatMap((batch) =>
+    parseCurrentSources(batch, execute(currentSourcesCode(batch))),
+  );
+}
+
+/** {@link currentSources}, read without blocking. */
+export async function currentSourcesNb(
+  execute: NbQueryExecutor,
+  refs: readonly SourceRef[],
+): Promise<CurrentSource[]> {
+  const read: CurrentSource[] = [];
+  for (const batch of batches(refs)) {
+    read.push(...parseCurrentSources(batch, await execute(currentSourcesCode(batch))));
+  }
+  return read;
 }
 
 /** The identity of the class `className` names now, to tell afterwards whether a definition
@@ -380,7 +399,15 @@ function keepingCategory(definition: string, current: string): string {
 
 /** `p` with each change's stone side read again: after some were applied, or the stone moved. */
 export function rereadProposal(execute: QueryExecutor, p: Proposal): Proposal {
-  const now = currentSources(execute, p.changes.map(sourceRef));
+  return withStoneSides(p, currentSources(execute, p.changes.map(sourceRef)));
+}
+
+/** {@link rereadProposal}, read without blocking. */
+export async function rereadProposalNb(execute: NbQueryExecutor, p: Proposal): Promise<Proposal> {
+  return withStoneSides(p, await currentSourcesNb(execute, p.changes.map(sourceRef)));
+}
+
+function withStoneSides(p: Proposal, now: readonly CurrentSource[]): Proposal {
   return {
     ...p,
     changes: p.changes.map((c, i) => ({ ...c, oldSource: now[i].found ? now[i].source : '' })),

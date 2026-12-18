@@ -144,7 +144,7 @@ describe('what a lock timeline is told', () => {
     register(fakeUi());
 
     expect(descriptions.get('show_timeline_in_jasper')).toContain(
-      '`[System systemLocks] on: ImproperOperation do: [:e | e retry]`',
+      '`[System systemLocks] on: ImproperOperation do: [:e | e number = 2139 ifTrue: [e retry] ifFalse: [e pass]]`',
     );
   });
 });

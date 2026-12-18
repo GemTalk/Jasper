@@ -13,3 +13,8 @@ export function scanExecutor(session: ActiveSession): NbQueryExecutor {
 export function assistantCodeExecutor(session: ActiveSession): NbQueryExecutor {
   return queuedNbQueryExecutorUsing(session, "GemStone: Running the Assistant's code…");
 }
+
+/** A class diagram reads its classes, their methods and what they use, without blocking. */
+export function classDiagramExecutor(session: ActiveSession): NbQueryExecutor {
+  return queuedNbQueryExecutorUsing(session, 'GemStone: Reading classes for a diagram…');
+}

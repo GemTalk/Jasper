@@ -42,6 +42,7 @@ work on `main`.
 | An Inspector's **Edit Value**, revert, **Add…** and **Remove…** (a run still refuses them) | B (part) | #1023 |
 | An Inspector's header, read again after an abort (its tab's rows still block)              | E        | #1023 |
 | **Show References** and **Show Path to Root** (see below)                                  | E        | #1077 |
+| The Jasper Assistant's class diagram, and a proposal tab's **Class Diagram** button        | E        | #1113 |
 
 The last row covers both Inspectors' menus and the Jasper Assistant: the repository scans, a
 reference graph's class click, and the Assistant's own code that finds the object. They are

@@ -82,7 +82,8 @@ describe("the assistant's display tools on the stone (integration)", () => {
     const code = `| rows | rows := OrderedCollection new.
 [System writeLock: UserGlobals.
  3 timesRepeat: [
-  ([System systemLocks] on: ImproperOperation do: [:e | e retry]) keysAndValuesDo: [:sid :locks |
+  ([System systemLocks] on: ImproperOperation do: [:e | e number = 2139 ifTrue: [e retry] ifFalse: [e pass]])
+    keysAndValuesDo: [:sid :locks |
     (locks at: 2) do: [:obj | rows add: { 'Session ', sid printString. 'write lock'. DateAndTime now. nil. obj class name }]].
   (Delay forMilliseconds: 50) wait]] ensure: [System removeLock: UserGlobals].
 rows`;

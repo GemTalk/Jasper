@@ -7,10 +7,11 @@ import { useIntegrationTest } from '../../../__tests__/useIntegrationTest';
 import { testActiveSession } from '../../../__tests__/testActiveSession';
 import { GciLibrary } from '../../../gciLibrary';
 import * as q from '../../../browserQueries';
-import type { QueryExecutor } from '../../../queries/types';
+import type { NbQueryExecutor, QueryExecutor } from '../../../queries/types';
 import type { Proposal } from '../../proposedChanges';
 import { ClassDiagram, readClassDiagram } from '../classDiagram';
-import { readProposal, rereadProposal, type ChangeSpec } from '../proposalSources';
+import { readProposal, rereadProposalNb, type ChangeSpec } from '../proposalSources';
+import { classDiagramExecutor } from '../scanExecutor';
 
 const definition = (name: string, ivars: string, superclass = 'Object') =>
   `${superclass} subclass: '${name}' instVarNames: #(${ivars}) classVars: #() ` +
@@ -32,10 +33,12 @@ describe('class diagrams read from the stone (integration)', () => {
   let gci: GciLibrary;
   let handle: unknown;
   let execute: QueryExecutor;
+  let readDiagram: NbQueryExecutor;
   useIntegrationTest((testContext) => {
     gci = testContext.gciLibrary;
     handle = testContext.session;
     execute = (code) => gci.executeAndFetchString(handle, code);
+    readDiagram = classDiagramExecutor(testActiveSession(gci, handle));
   });
 
   const define = (text: string) => q.compileClassDefinition(testActiveSession(gci, handle), text);
@@ -67,15 +70,15 @@ describe('class diagrams read from the stone (integration)', () => {
     'JdgRush < JdgOrder',
   ];
 
-  it('draws the same relationships for classes before they are applied as after', () => {
+  it('draws the same relationships for classes before they are applied as after', async () => {
     const { proposal, problems } = readProposal(execute, 'Orders', undefined, specs);
-    const before = readClassDiagram(execute, { classNames: [], proposals: [proposal] });
+    const before = await readClassDiagram(readDiagram, { classNames: [], proposals: [proposal] });
     for (const s of specs) {
       if (s.kind === 'classDefinition') define(s.definition);
       if (s.kind === 'method') compile(s.className, s.source, s.classSide);
     }
-    const reread: Proposal = rereadProposal(execute, proposal);
-    const after = readClassDiagram(execute, { classNames: [], proposals: [reread] });
+    const reread: Proposal = await rereadProposalNb(readDiagram, proposal);
+    const after = await readClassDiagram(readDiagram, { classNames: [], proposals: [reread] });
 
     expect(problems).toEqual([]);
     expect(said(before.diagram)).toEqual(links);
@@ -92,7 +95,7 @@ describe('class diagrams read from the stone (integration)', () => {
     expect(shape(after.diagram)).toEqual(shape(before.diagram));
   });
 
-  it('shows a class in the stone with the proposed changes over what its code does now', () => {
+  it('shows a class in the stone with the proposed changes over what its code does now', async () => {
     define(definition('JdgLine', ''));
     define(definition('JdgMoney', ''));
     define(definition('JdgOrder', 'lines'));
@@ -104,8 +107,10 @@ describe('class diagrams read from the stone (integration)', () => {
       { kind: 'deleteMethod', className: 'JdgOrder', selector: 'gone' },
     ]);
 
-    const now = readClassDiagram(execute, { classNames: ['JdgOrder', 'JdgLine', 'JdgMoney'] });
-    const then = readClassDiagram(execute, {
+    const now = await readClassDiagram(readDiagram, {
+      classNames: ['JdgOrder', 'JdgLine', 'JdgMoney'],
+    });
+    const then = await readClassDiagram(readDiagram, {
       classNames: ['JdgLine', 'JdgMoney'],
       proposals: [proposal],
     });
@@ -118,12 +123,12 @@ describe('class diagrams read from the stone (integration)', () => {
     });
   });
 
-  it('accepts a held variable the class inherits, and refuses one it does not have', () => {
+  it('accepts a held variable the class inherits, and refuses one it does not have', async () => {
     define(definition('JdgLine', ''));
     define(definition('JdgOrder', 'lines'));
     define(definition('JdgRush', '', 'JdgOrder'));
 
-    const { diagram, problems } = readClassDiagram(execute, {
+    const { diagram, problems } = await readClassDiagram(readDiagram, {
       classNames: ['JdgRush', 'NoSuchClassHere'],
       holds: [
         { holder: 'JdgRush', variable: 'lines', className: 'JdgLine' },
@@ -138,8 +143,8 @@ describe('class diagrams read from the stone (integration)', () => {
     ]);
   });
 
-  it("finds inheritance and uses among GemStone's own classes, test classes told apart", () => {
-    const { diagram } = readClassDiagram(execute, {
+  it("finds inheritance and uses among GemStone's own classes, test classes told apart", async () => {
+    const { diagram } = await readClassDiagram(readDiagram, {
       classNames: ['TestCase', 'TestResult', 'TestSuite', 'TestAsserter'],
     });
 
