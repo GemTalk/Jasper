@@ -17,6 +17,7 @@ import {
   isForwarderSendError,
   decodeTranscriptForwarderSend,
   settleNbResult,
+  RELEASE_EVERY_WRITES,
 } from '../transcriptSink';
 import type { ActiveSession } from '../sessionManager';
 import type { GciError } from '../gciLibrary';
@@ -61,6 +62,7 @@ function makeGci(overrides: Record<string, unknown> = {}) {
     GciTsNbResult: vi.fn(() => ({ result: 42n, err: { number: 0, context: 0n } })),
     GciTsContinueWithAsync: vi.fn(async () => ({ result: 42n, err: { number: 0, context: 0n } })),
     GciTsClearStackAsync: vi.fn(() => ({ success: true, err: { number: 0 } })),
+    GciTsReleaseObjsAsync: vi.fn(async () => ({ success: true, err: { number: 0 } })),
     ...overrides,
   };
 }
@@ -400,6 +402,174 @@ describe('transcriptSink', () => {
 
         expect(gci.GciTsClearStackAsync).not.toHaveBeenCalled();
       });
+    });
+  });
+  describe('what the writes leave in the session', () => {
+    // Each write's send carries its own exception and argument Array; the
+    // forwarder (args[0]) and #nextPutAll: (args[2]) are shared, and args[1]
+    // is a SmallInteger that is never exported.
+    const send = (n: number, context = 0x999n) =>
+      forwarderError({
+        context,
+        exceptionObj: BigInt(0x1000 + n),
+        args: [0x10n, 0x11n, 0x12n, BigInt(0x2000 + n)],
+      });
+    const done = { result: 42n, err: { number: 0, context: 0n } };
+
+    /** A session whose run makes `count` writes, then answers `last`. */
+    function writes(count: number, last: unknown = done) {
+      const continued = vi.fn();
+      for (let n = 2; n <= count; n++) {
+        continued.mockResolvedValueOnce({ result: OOP_ILLEGAL, err: send(n) });
+      }
+      continued.mockResolvedValueOnce(last);
+      return makeGci({
+        GciTsNbResult: vi.fn(() => ({ result: OOP_ILLEGAL, err: send(1) })),
+        GciTsContinueWithAsync: continued,
+      });
+    }
+    const releaseCalls = (gci: ReturnType<typeof makeGci>) =>
+      (gci.GciTsReleaseObjsAsync as ReturnType<typeof vi.fn>).mock.calls.map(
+        (call) => call[1] as bigint[],
+      );
+    const released = (gci: ReturnType<typeof makeGci>) => new Set(releaseCalls(gci).flat());
+    const ofWrite = (n: number) => [BigInt(0x1000 + n), BigInt(0x2000 + n)];
+
+    it('frees nothing for a run that never writes', async () => {
+      const gci = makeGci();
+
+      await settleNbResult(makeSession(gci), vi.fn());
+
+      expect(gci.GciTsReleaseObjsAsync).not.toHaveBeenCalled();
+    });
+
+    it('frees every write and its process once, in one call, when the run ends', async () => {
+      const gci = writes(3);
+
+      await settleNbResult(makeSession(gci), vi.fn());
+
+      expect(releaseCalls(gci)).toHaveLength(1);
+      expect(released(gci)).toEqual(
+        new Set([0x10n, 0x12n, ...ofWrite(1), ...ofWrite(2), ...ofWrite(3), 0x999n]),
+      );
+    });
+
+    it('frees each full batch of writes before resuming the run, and the rest at its end', async () => {
+      const gci = writes(RELEASE_EVERY_WRITES + 1);
+
+      await settleNbResult(makeSession(gci), vi.fn());
+
+      const [batch, rest] = releaseCalls(gci);
+      expect(releaseCalls(gci)).toHaveLength(2);
+      expect(batch).toContain(BigInt(0x1000 + RELEASE_EVERY_WRITES));
+      expect(batch).not.toContain(0x999n);
+      expect(rest).toEqual(expect.arrayContaining([...ofWrite(RELEASE_EVERY_WRITES + 1), 0x999n]));
+      // The batch went before the resume that followed the write that filled it.
+      const freedAt = (gci.GciTsReleaseObjsAsync as ReturnType<typeof vi.fn>).mock
+        .invocationCallOrder[0];
+      const resumedAt = (gci.GciTsContinueWithAsync as ReturnType<typeof vi.fn>).mock
+        .invocationCallOrder[RELEASE_EVERY_WRITES - 1];
+      expect(freedAt).toBeLessThan(resumedAt);
+    });
+
+    it('keeps the process a failed run stops in, for the debugger, and frees its writes', async () => {
+      const failed = { result: OOP_ILLEGAL, err: { number: 2010, context: 0x999n, args: [] } };
+      const gci = writes(2, failed);
+
+      await settleNbResult(makeSession(gci), vi.fn());
+
+      expect(released(gci).has(0x999n)).toBe(false);
+      expect(released(gci)).toEqual(new Set([0x10n, 0x12n, ...ofWrite(1), ...ofWrite(2)]));
+    });
+
+    it('frees the writes and the writer when a resume fails, after clearing it', async () => {
+      const gci = writes(2);
+      (gci.GciTsContinueWithAsync as ReturnType<typeof vi.fn>)
+        .mockReset()
+        .mockResolvedValueOnce({ result: OOP_ILLEGAL, err: send(2) })
+        .mockRejectedValueOnce(new Error('connection lost'));
+
+      await expect(settleNbResult(makeSession(gci), vi.fn())).rejects.toThrow('connection lost');
+
+      expect(released(gci)).toEqual(new Set([0x10n, 0x12n, ...ofWrite(1), ...ofWrite(2), 0x999n]));
+      const clearedAt = (gci.GciTsClearStackAsync as ReturnType<typeof vi.fn>).mock
+        .invocationCallOrder[0];
+      const freedAt = (gci.GciTsReleaseObjsAsync as ReturnType<typeof vi.fn>).mock
+        .invocationCallOrder[0];
+      expect(clearedAt).toBeLessThan(freedAt);
+    });
+
+    it('frees the writes and the writer when showing a write fails', async () => {
+      const gci = writes(1);
+      const onTranscript = vi.fn(() => {
+        throw new Error('channel closed');
+      });
+
+      await expect(settleNbResult(makeSession(gci), onTranscript)).rejects.toThrow(
+        'channel closed',
+      );
+
+      expect(released(gci)).toEqual(new Set([0x10n, 0x12n, ...ofWrite(1), 0x999n]));
+    });
+
+    it('frees a run stopped between two writes after clearing it', async () => {
+      const cancelled = new AbortController();
+      const gci = makeGci({
+        GciTsNbResult: vi.fn(() => ({ result: OOP_ILLEGAL, err: send(1) })),
+        GciTsContinueWithAsync: vi
+          .fn()
+          .mockResolvedValueOnce({ result: OOP_ILLEGAL, err: send(2) })
+          .mockImplementationOnce(async () => {
+            cancelled.abort();
+            return { result: OOP_ILLEGAL, err: send(3) };
+          }),
+      });
+
+      await settleNbResult(makeSession(gci), vi.fn(), cancelled.signal);
+
+      expect(released(gci)).toEqual(
+        new Set([0x10n, 0x12n, ...ofWrite(1), ...ofWrite(2), ...ofWrite(3), 0x999n]),
+      );
+      const clearedAt = (gci.GciTsClearStackAsync as ReturnType<typeof vi.fn>).mock
+        .invocationCallOrder[0];
+      const freedAt = (gci.GciTsReleaseObjsAsync as ReturnType<typeof vi.fn>).mock
+        .invocationCallOrder[0];
+      expect(clearedAt).toBeLessThan(freedAt);
+    });
+
+    it('frees a run stopped by a break, with the break, after clearing it', async () => {
+      const cancelled = new AbortController();
+      const gci = makeGci({
+        GciTsNbResult: vi.fn(() => ({ result: OOP_ILLEGAL, err: send(1) })),
+        GciTsContinueWithAsync: vi
+          .fn()
+          .mockResolvedValueOnce({ result: OOP_ILLEGAL, err: send(2) })
+          .mockImplementationOnce(async () => {
+            cancelled.abort();
+            return {
+              result: OOP_ILLEGAL,
+              err: { number: 6003, context: 0x999n, exceptionObj: 0x3000n, args: [] },
+            };
+          }),
+      });
+
+      await settleNbResult(makeSession(gci), vi.fn(), cancelled.signal);
+
+      expect(released(gci)).toEqual(
+        new Set([0x10n, 0x12n, ...ofWrite(1), ...ofWrite(2), 0x3000n, 0x999n]),
+      );
+    });
+
+    it('a free that fails never fails the run, which still answers its result', async () => {
+      const gci = writes(1);
+      (gci.GciTsReleaseObjsAsync as ReturnType<typeof vi.fn>).mockRejectedValue(
+        new Error('session gone'),
+      );
+
+      const { result, err } = await settleNbResult(makeSession(gci), vi.fn());
+
+      expect(err.number).toBe(0);
+      expect(result).toBe(42n);
     });
   });
 });
