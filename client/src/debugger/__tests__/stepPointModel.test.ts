@@ -17,6 +17,7 @@ vi.mock('../../browserQueries', () => {
   const getSourceOffsets = vi.fn((): number[] => []);
   const getStepPointSelectorRanges = vi.fn((): unknown[] => []);
   return {
+    isBusyRefusal: () => false,
     quietly: <T>(query: () => T): T => {
       const was = quiet.now;
       quiet.now = true;
