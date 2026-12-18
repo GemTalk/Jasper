@@ -4,6 +4,7 @@ vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 vi.mock('../../browserQueries', async (orig) => ({
   ...(await orig()),
   getAllClassNames: vi.fn(() => []),
+  ...(await import('./nonBlockingClassReads.js')).nonBlockingClassReads(),
 }));
 
 import { ExplorerController } from '../../gemstoneExplorer';

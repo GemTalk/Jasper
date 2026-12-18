@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { getClassNameEntriesFor } from '../getAllClassNames';
+import { isAscii } from '../util';
 
 describe('getClassNameEntriesFor', () => {
   it('parses the tab-separated dictionary/index/name rows the stone returns', () => {
@@ -25,9 +26,19 @@ describe('getClassNameEntriesFor', () => {
     getClassNameEntriesFor(exec, 'Foo');
 
     const code = exec.mock.calls[0][0];
-    expect(code).toContain("target := #'Foo'.");
+    expect(code).toContain('target := #Foo.');
     expect(code).toContain('dict at: target otherwise: nil');
     expect(code).not.toMatch(/= 'Foo'/);
+  });
+
+  it('sends a non-ASCII class name as ASCII source, which the 3.6.x compiler needs', () => {
+    const exec = vi.fn((_code: string) => '');
+
+    getClassNameEntriesFor(exec, 'Café');
+
+    const code = exec.mock.calls[0][0];
+    expect(isAscii(code)).toBe(true);
+    expect(code).toContain('target := ((String withAll: (#(67 97 102 233)');
   });
 
   it('escapes a quote in the class name', () => {

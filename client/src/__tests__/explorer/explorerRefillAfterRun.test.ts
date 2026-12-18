@@ -35,6 +35,7 @@ vi.mock('../../browserQueries', async (orig) => ({
   getClassVersionsAsync: vi.fn(),
   getClassEnvironmentsAsync: vi.fn(),
   getClassHierarchyAsync: vi.fn(),
+  ...(await import('./nonBlockingClassReads.js')).nonBlockingClassReads(),
 }));
 vi.mock('../../gciLog', async (orig) => ({
   ...(await orig()),
