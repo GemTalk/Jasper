@@ -1,6 +1,7 @@
 import { GemStoneLogin } from './loginTypes';
 import { GemStoneDatabase } from './sysadminTypes';
-import { versionsMatch } from './manager/processManager';
+import { versionsMatch } from './manager/versionMatch';
+import { isThisMachine } from './thisMachine';
 
 /**
  * True when a host name means this machine. `::1` counts: it is the IPv6
@@ -48,17 +49,56 @@ export function findDatabaseForLogin(
 /**
  * The sessions logged into a database — the ones stopping its stone kills.
  *
- * Paired through `findDatabaseForLogin`, so a session inherits its care about
+ * Paired through `databaseOnThisMachine`, so a session inherits its care about
  * host and version: a login on a remote host, or on a same-named stone of a
  * different installed version, is not a session on *this* database and must not
- * be reaped when it stops.
- *
- * Pure (no vscode / fs) so it can be unit-tested directly.
+ * be reaped when it stops. A login that names this machine by its host name or
+ * an address of its own is one, and must be.
  */
 export function sessionsOnDatabase<T extends { login: GemStoneLogin }>(
   db: GemStoneDatabase,
   sessions: T[],
   databases: GemStoneDatabase[],
 ): T[] {
-  return sessions.filter((s) => findDatabaseForLogin(s.login, databases)?.path === db.path);
+  return sessions.filter((s) => databaseOnThisMachine(s.login, databases)?.path === db.path);
+}
+
+/**
+ * Whether `login` reaches the stone of a database this machine made: its host
+ * names this machine, by any spelling (`localhost`, its name, one of its
+ * addresses, or the WSL guest's on Windows). A remote login that shares the
+ * stone name must not inherit the database's directory, its database-scoped
+ * actions, its running state or its session list.
+ */
+export function pairsWithDatabase(
+  login: Pick<GemStoneLogin, 'gem_host' | 'stone' | 'version'>,
+  db: { stoneName: string; version: string },
+): boolean {
+  return (
+    isThisMachine(login.gem_host) &&
+    login.stone === db.stoneName &&
+    versionsMatch(db.version, login.version)
+  );
+}
+
+/**
+ * The Jasper-managed database whose stone `login` reaches, by
+ * {@link pairsWithDatabase}; undefined for a stone on another host, even one
+ * with the name of a database here. Broader than `findDatabaseForLogin`, which
+ * gates starting a stone and so accepts only loopback names.
+ */
+export function databaseOnThisMachine<D extends { config: { stoneName: string; version: string } }>(
+  login: Pick<GemStoneLogin, 'gem_host' | 'stone' | 'version'>,
+  databases: readonly D[],
+): D | undefined {
+  return databases.find((d) => pairsWithDatabase(login, d.config));
+}
+
+/** Why `databaseOnThisMachine` found nothing for `login`, worded to end a refusal. */
+export function noDatabaseOnThisMachineReason(
+  login: Pick<GemStoneLogin, 'gem_host' | 'stone' | 'version'>,
+): string {
+  return isThisMachine(login.gem_host)
+    ? `this machine has no Jasper-managed database for stone "${login.stone}" with GemStone ${login.version}`
+    : `stone "${login.stone}" is on ${login.gem_host}, not on this machine`;
 }

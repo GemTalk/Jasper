@@ -375,7 +375,12 @@ import { ensureSelfSignedCert, trustCertCommand } from './tlsCert';
 import { ProcessWatcher } from './manager/processWatcher';
 import { OsConfigTreeProvider } from './sharedMemoryTreeProvider';
 import { ensureStonePreconditions } from './stonePreconditions';
-import { isLocalHost, sessionsOnDatabase } from './databaseForLogin';
+import {
+  databaseOnThisMachine,
+  isLocalHost,
+  noDatabaseOnThisMachineReason,
+  sessionsOnDatabase,
+} from './databaseForLogin';
 import { describeHolder, isExtentLocked, sessionHolders, ExtentHolder } from './extentHolders';
 import { runQuickSetup } from './quickSetup';
 import { fileInCommand, fileInUris } from './fileTransfer/fileIn';
@@ -383,8 +388,7 @@ import {
   isWindows,
   getWslInfoAsync,
   invalidateWslCache,
-  getWslNetworkInfoCached,
-  refreshWslNetworkInfo,
+  ensureWslNetworkInfo,
   wslExec,
   wslExecSync,
 } from './wslBridge';
@@ -6312,7 +6316,7 @@ export function activate(context: vscode.ExtensionContext) {
       // Only NetLDI items surface this command (package.json menu filter),
       // but guard anyway since commands can be invoked programmatically.
       if (!item || item.process.type !== 'netldi') return;
-      const net = getWslNetworkInfoCached() ?? (await refreshWslNetworkInfo());
+      const net = await ensureWslNetworkInfo();
       const host = net.netldiHost;
       if (!host) {
         vscode.window.showWarningMessage(
@@ -6369,6 +6373,7 @@ export function activate(context: vscode.ExtensionContext) {
         // Either way this runs against one live session — copying live extents
         // needs host-filesystem access to them, so it only works for a
         // Jasper-managed local stone.
+        await ensureWslNetworkInfo();
         const resolved = resolveExtentBackupSession(
           item,
           sessionManager.getSessions(),
@@ -6389,13 +6394,12 @@ export function activate(context: vscode.ExtensionContext) {
           return;
         }
         const session = resolved.session;
-        const db = sysadminStorage
-          .getDatabases()
-          .find((d) => d.config.stoneName === session.login.stone);
+        const db = databaseOnThisMachine(session.login, sysadminStorage.getDatabases());
         if (!db) {
           vscode.window.showErrorMessage(
-            `Online extent backup needs a Jasper-managed local stone (to reach its extent files). ` +
-              `Stone "${session.login.stone}" isn't managed here — use Full Logical Backup instead.`,
+            `Online extent backup copies the stone's extent files, so it needs a Jasper-managed ` +
+              `database on this machine, but ${noDatabaseOnThisMachineReason(session.login)}. ` +
+              'Use Full Logical Backup instead.',
             { modal: true },
           );
           return;
@@ -6446,15 +6450,14 @@ export function activate(context: vscode.ExtensionContext) {
 
         // Restore also needs a locally-managed database (it must run on the
         // stone's own host).
-        const db = sysadminStorage
-          .getDatabases()
-          .find((d) => d.config.stoneName === session.login.stone);
+        await ensureWslNetworkInfo();
+        const db = databaseOnThisMachine(session.login, sysadminStorage.getDatabases());
         if (!db) {
           vscode.window.showErrorMessage(
             `Full logical restore currently requires a database created through Jasper's Databases ` +
-              `panel — it needs to stop/start the stone and locate its extent, which Jasper only ` +
-              `knows how to do for databases it manages. "${session.login.stone}" is not one of them ` +
-              '(it was created outside Jasper), so it cannot be restored this way yet.',
+              `panel on this machine — it needs to stop/start the stone and locate its extent, which ` +
+              `Jasper only knows how to do for databases it manages — but ` +
+              `${noDatabaseOnThisMachineReason(session.login)}.`,
             { modal: true },
           );
           return;

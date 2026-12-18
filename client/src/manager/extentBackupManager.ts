@@ -18,6 +18,7 @@ import * as extentBackup from '../queries/extentBackup';
 import type { ActiveSession } from '../sessionManager';
 import type { GemStoneSessionItem } from '../loginTreeProvider';
 import type { DatabaseNode } from './databaseTreeProvider';
+import { pairsWithDatabase } from '../databaseForLogin';
 import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 export interface ExtentBackupDeps {
@@ -58,11 +59,11 @@ export function resolveExtentBackupSession(
   }
   // Running-Stone node in the Databases view: back up the stone that was
   // clicked, so bind to a live session on THAT stone — not the selected one,
-  // which may be pointed at a different stone.
+  // which may be pointed at a different stone, nor one on another host's stone
+  // of the same name.
   if (item && 'kind' in item && item.kind === 'stone') {
-    const stoneName = item.db.config.stoneName;
-    const session = sessions.find((s) => s.login.stone === stoneName);
-    return session ? { session } : { needLogin: stoneName };
+    const session = sessions.find((s) => pairsWithDatabase(s.login, item.db.config));
+    return session ? { session } : { needLogin: item.db.config.stoneName };
   }
   // Command Palette (no item): fall back to the active session.
   return selectedSession ? { session: selectedSession } : { noSession: true };

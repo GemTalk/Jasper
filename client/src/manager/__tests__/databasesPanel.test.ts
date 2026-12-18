@@ -1502,7 +1502,10 @@ describe("each stone's sessions", () => {
 
   const state = () =>
     lastState() as unknown as {
-      databases: { stoneSessions?: { key: string; kind: string; message?: string } }[];
+      databases: {
+        stoneSessions?: { key: string; kind: string; message?: string };
+        logins: { host: string }[];
+      }[];
       otherStoneSessions: { key: string; stone: string; host: string }[];
     };
 
@@ -1571,6 +1574,15 @@ describe("each stone's sessions", () => {
       'stone:elsewhere.example/gs64stone',
     ]);
     expect(stoneSessions.describe).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a database only the logins and sessions of its own stone, not another host's of the same name", async () => {
+    const twin = { ...DC, label: 'twin', gem_host: 'elsewhere.example' };
+    const { deps } = withStoneSessions([DC, twin], [session(2, twin)]);
+    DatabasesPanel.show(deps);
+    await sendMessage({ command: 'ready' });
+
+    expect(state().databases[0].logins.map((l) => l.host)).toEqual(['localhost']);
   });
 
   it("lists a database's sessions through a login that names this machine, not localhost", async () => {
