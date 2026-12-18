@@ -96,7 +96,7 @@ a isString
 
 const PRIMITIVE = /<\s*(protected\s+|unprotected\s+)?primitive:/;
 const PRIMITIVE_PAIRS = PAIRS.filter((p) => PRIMITIVE.test(p.original));
-const PLAIN_PAIRS = PAIRS.filter((p) => !PRIMITIVE_PAIRS.includes(p));
+const PLAIN_PAIRS = PAIRS.filter((p) => !PRIMITIVE.test(p.original));
 
 function isAscii(text: string): boolean {
   return [...text].every((c) => (c.codePointAt(0) as number) < 128);
