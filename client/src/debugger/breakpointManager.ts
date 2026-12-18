@@ -390,7 +390,8 @@ export class BreakpointManager {
     const method = methodSourceRef(uri);
     if (!method) return;
     // Refused before anything is recorded, so the record still describes the gem.
-    if (session.isBusy()) throw new RefusedWhileBusy();
+    // Also behind a waiting sweep: applied first, it would be undone by that sweep.
+    if (session.isBusy() || this.waitingSweeps.has(session.id)) throw new RefusedWhileBusy();
 
     const wanted = breakpointsOnMethod(uri);
     const key = methodKey(uri.toString());
@@ -1363,6 +1364,12 @@ export class BreakpointManager {
     // above span all of them, and a gem left un-swept would keep stopping
     // execution at a breakpoint with no marker left anywhere to explain it.
     this.reportSweepFailures('remove', this.sweepEveryGem('remove'));
+    // The highlights clear below while a waiting gem still holds its breaks.
+    if ([...this.waitingSweeps.values()].some((queued) => queued.at(-1) === 'remove')) {
+      vscode.window.showInformationMessage(
+        'Breakpoints stay in effect until the current run ends, then they are removed.',
+      );
+    }
     this.applied.clear();
     // Nothing is left to wait, and nothing is left to catch up to.
     this.triggers.clear();

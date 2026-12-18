@@ -2979,7 +2979,10 @@ describe('BreakpointManager', () => {
       mockClearAllBreaks.mockImplementation(refuseWhileBusy('clear'));
       mockSetBreakAtStepPoint.mockImplementation(refuseWhileBusy('set'));
       mockRemoveAll.mockImplementation(refuseWhileBusy('remove all'));
+      mockEnableAll.mockImplementation(refuseWhileBusy('enable all'));
+      mockDisableBreakAtStepPoint.mockImplementation(refuseWhileBusy('disable'));
       vi.mocked(window.showErrorMessage).mockClear();
+      vi.mocked(window.showInformationMessage).mockClear();
       vi.mocked(window.showWarningMessage).mockClear();
     });
 
@@ -3051,7 +3054,7 @@ describe('BreakpointManager', () => {
       expect(manager.appliedFor(uri)).toHaveLength(2);
     });
 
-    it('sweeps a busy gem for Remove All once the run ends, and says nothing meanwhile', () => {
+    it('sweeps a busy gem for Remove All once the run ends, and reports no failure meanwhile', () => {
       const manager = managerOverBusySession();
       busy = true;
       manager.removeAll();
@@ -3073,6 +3076,51 @@ describe('BreakpointManager', () => {
       endRun();
 
       expect(reached).toEqual(['remove all', 'clear', 'set']);
+    });
+
+    it('applies a breakpoint set as the run ends after the Remove All still waiting', () => {
+      const manager = managerOverBusySession();
+      busy = true;
+      manager.removeAll();
+      busy = false;
+      freed.fire(TEST_SESSION.id);
+
+      applyWith(manager, METHOD_URI, [{ line: 2 }]);
+      vi.advanceTimersByTime(RETRY_AFTER_FREE_MS);
+
+      expect(reached).toEqual(['remove all', 'clear', 'set']);
+    });
+
+    it('disables a breakpoint disabled as the run ends after the Enable All still waiting', () => {
+      const manager = managerOverBusySession();
+      busy = true;
+      manager.setAllEnabled(true);
+      busy = false;
+      freed.fire(TEST_SESSION.id);
+
+      applyWith(manager, METHOD_URI, [{ line: 1, enabled: false }]);
+      vi.advanceTimersByTime(RETRY_AFTER_FREE_MS);
+
+      expect(reached).toEqual(['enable all', 'clear', 'set', 'disable']);
+    });
+
+    it('tells the user that breakpoints stay in effect when Remove All waits for a run', () => {
+      const manager = managerOverBusySession();
+      busy = true;
+
+      manager.removeAll();
+
+      expect(window.showInformationMessage).toHaveBeenCalledWith(
+        'Breakpoints stay in effect until the current run ends, then they are removed.',
+      );
+    });
+
+    it('says nothing when Remove All reaches the gem at once', () => {
+      const manager = managerOverBusySession();
+
+      manager.removeAll();
+
+      expect(window.showInformationMessage).not.toHaveBeenCalled();
     });
 
     it('drops what was waiting when the session logs out', () => {
