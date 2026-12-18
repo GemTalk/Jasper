@@ -15,9 +15,13 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import { spawn, ChildProcessWithoutNullStreams } from 'child_process';
+import { closeEmptyPane } from '../closeEmptyPane';
 import { readWebviewScript } from '../webviewAssets';
 import { OMNI_VIEW_ID } from '../omniSearch/omniSearchViewProvider';
-import { ASSISTANT_RESULTS_VIEW_ID } from '../omniSearch/assistantResultsView';
+import {
+  ASSISTANT_RESULTS_VIEW_ID,
+  showAssistantResultsTab,
+} from '../omniSearch/assistantResultsView';
 import {
   AnswerData,
   AnswerFormat,
@@ -55,13 +59,75 @@ const SAVE_PROMPTS_KEY = 'jasper.assistant.savePrompts';
 const SAVED_PROMPTS_KEY = 'jasper.assistant.prompts';
 /** The most prompts kept, on disk and for Up in the box. */
 export const PROMPT_HISTORY_LIMIT = 200;
+const CONVERSATION_KEY = 'jasper.assistant.conversation';
+export const RESTORE_SETTING = 'jasper.assistant.restoreAfterRestart';
+
+function restoresChat(): boolean {
+  return vscode.workspace
+    .getConfiguration('jasper.assistant')
+    .get<boolean>('restoreAfterRestart', true);
+}
+/** The most of a conversation kept for the next VS Code, in characters of JSON. */
+export const SAVED_CONVERSATION_LIMIT = 2_000_000;
+export const CONVERSATION_TRIMMED_NOTE =
+  'Earlier questions were too long to keep when VS Code closed, so they are not shown.';
+export const SESSION_GONE_NOTE =
+  "Claude Code can't find this conversation. It may have been deleted as too old, started in " +
+  "another folder, or be in a folder that can't be read right now. This answer starts a new " +
+  'conversation, so the assistant no longer knows what was said above.';
+
+interface Conversation {
+  sessionId?: string;
+  claudePath?: string;
+  log: LogMessage[];
+}
+
+function isConversation(value: unknown): value is Conversation {
+  const c = value as Conversation | undefined;
+  return (
+    typeof c === 'object' &&
+    c !== null &&
+    Array.isArray(c.log) &&
+    ['string', 'undefined'].includes(typeof c.sessionId) &&
+    ['string', 'undefined'].includes(typeof c.claudePath)
+  );
+}
+
+/** The end of `log` that fits in `limit` characters of JSON, dropping whole questions with their
+ *  answers, oldest first, and saying so at the top. The last question is always kept, alone if
+ *  its answer is too long to keep with it. */
+export function logToSave(
+  log: readonly LogMessage[],
+  limit = SAVED_CONVERSATION_LIMIT,
+): LogMessage[] {
+  const sizes = log.map((m) => JSON.stringify(m).length + 1);
+  let total = sizes.reduce((a, b) => a + b, 0);
+  if (total <= limit) return [...log];
+  const note: LogMessage = { command: 'note', text: CONVERSATION_TRIMMED_NOTE };
+  total += JSON.stringify(note).length + 1;
+  let lastQuestion = log.length;
+  for (let i = log.length - 1; i >= 0; i--) {
+    if (log[i].command === 'user') {
+      lastQuestion = i;
+      break;
+    }
+  }
+  let start = 0;
+  while (total > limit && start < lastQuestion) {
+    do total -= sizes[start++];
+    while (start < log.length && log[start].command !== 'user');
+  }
+  if (total > limit && lastQuestion < log.length) return [note, log[lastQuestion]];
+  return [note, ...log.slice(start)];
+}
 
 export const SAVE_PROMPTS_WARNING =
-  'Save your Assistant prompts to disk? Everything you type in the Assistant is then kept on ' +
-  "this computer in plain text, in this workspace's VS Code storage: the last " +
-  `${PROMPT_HISTORY_LIMIT} prompts. Anything sensitive you type, such as a password or ` +
-  'customer data, is kept with them. Clear history removes them; unticking the box removes ' +
-  'them and saves no more.';
+  'Save your Assistant prompts to disk, for Up and Down? The last ' +
+  `${PROMPT_HISTORY_LIMIT} prompts are then kept on this computer in plain text, in this ` +
+  "workspace's VS Code storage, even after Clear. Anything sensitive you type, such as a " +
+  'password or customer data, is kept with them. Clear history removes them; unticking the box ' +
+  'removes them and saves no more. The conversation itself, prompts included, is kept until ' +
+  'Clear unless jasper.assistant.restoreAfterRestart is off, as Claude Code keeps it too.';
 
 /** Whether the user has "Show results in Jasper" ticked: it is, until they untick it. */
 export function showsResultsInJasper(memento: {
@@ -192,11 +258,14 @@ export class AssistantPanel {
 
   private readonly disposables: vscode.Disposable[] = [];
   private child: ChildProcessWithoutNullStreams | undefined;
-  // The conversation outlives the panel: closing it and opening it again shows the same messages,
-  // and the next one continues the same Claude session. Only Clear (or a window reload) ends it.
-  private static conversation: { sessionId?: string; claudePath?: string; log: LogMessage[] } = {
-    log: [],
-  };
+  // The conversation outlives the panel and VS Code itself: closing it and opening it again shows
+  // the same messages, and the next one continues the same Claude session. Only Clear ends it.
+  private static conversation: Conversation = { log: [] };
+  private static conversationStore: vscode.Memento | undefined;
+  private static restoreDeps: (() => AssistantPanelDeps) | undefined;
+  private static saveFailureShown = false;
+  // What was last written to Claude Code, to ask again when its session turns out to be gone.
+  private lastAsked: { text: string; question: string } | undefined;
   // Processes we ended ourselves. Claude Code traps SIGTERM and exits with 143, so the exit
   // signal alone can't tell a Stop from a crash.
   private readonly killed = new WeakSet<ChildProcessWithoutNullStreams>();
@@ -229,6 +298,77 @@ export class AssistantPanel {
       { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [] },
     );
     AssistantPanel.current = new AssistantPanel(panel, deps);
+  }
+
+  /** Hand the chat's tab that VS Code restores on starting to revive, or close it while
+   *  reviveWith hasn't said what a chat needs (never, with MCP off). Without a serializer VS Code
+   *  drops the tab and leaves its pane behind, empty. */
+  static registerSerializer(): vscode.Disposable {
+    return vscode.window.registerWebviewPanelSerializer(AssistantPanel.viewType, {
+      deserializeWebviewPanel: (panel) => {
+        const deps = AssistantPanel.restoreDeps;
+        return deps ? AssistantPanel.revive(panel, deps()) : AssistantPanel.decline(panel);
+      },
+    });
+  }
+
+  /** Bring back the chat after a restart, until disposed. */
+  static reviveWith(deps: () => AssistantPanelDeps): vscode.Disposable {
+    AssistantPanel.restoreDeps = deps;
+    return new vscode.Disposable(() => {
+      if (AssistantPanel.restoreDeps === deps) AssistantPanel.restoreDeps = undefined;
+    });
+  }
+
+  /** Take back the chat's tab that VS Code restored on starting, so it shows the saved
+   *  conversation and Open Assistant brings it up rather than opening another. */
+  static async revive(panel: vscode.WebviewPanel, deps: AssistantPanelDeps): Promise<void> {
+    if (AssistantPanel.current || !restoresChat()) return await AssistantPanel.decline(panel);
+    panel.webview.options = { enableScripts: true, localResourceRoots: [] };
+    AssistantPanel.current = new AssistantPanel(panel, deps);
+    await showAssistantResultsTab();
+  }
+
+  /** Close a chat tab VS Code restored, and the pane it was in. */
+  static async decline(panel: vscode.WebviewPanel): Promise<void> {
+    const column = panel.viewColumn;
+    panel.dispose();
+    await closeEmptyPane(column);
+  }
+
+  /** Read the conversation the last VS Code saved in this workspace, and save it there from now
+   *  on. Something unreadable there is left alone rather than shown or overwritten by an empty one.
+   *  With restoring turned off, nothing is read or kept, and what was kept is removed: with MCP
+   *  off too, so it runs whether or not a chat can open. */
+  static loadConversation(store: vscode.Memento): vscode.Disposable {
+    AssistantPanel.conversationStore = store;
+    const saved = store.get<unknown>(CONVERSATION_KEY);
+    const restores = restoresChat();
+    AssistantPanel.conversation = restores && isConversation(saved) ? saved : { log: [] };
+    if (!restores && saved !== undefined) AssistantPanel.saveConversation();
+    return vscode.workspace.onDidChangeConfiguration(
+      (e) => e.affectsConfiguration(RESTORE_SETTING) && AssistantPanel.saveConversation(),
+    );
+  }
+
+  private static saveConversation(): void {
+    const store = AssistantPanel.conversationStore;
+    if (!store) return;
+    const { sessionId, claudePath, log } = AssistantPanel.conversation;
+    const value =
+      log.length && restoresChat() ? { sessionId, claudePath, log: logToSave(log) } : undefined;
+    store.update(CONVERSATION_KEY, value).then(
+      () => (AssistantPanel.saveFailureShown = false),
+      (err: unknown) => {
+        // Once until a save works again: every message in the answer would say it again.
+        if (AssistantPanel.saveFailureShown) return;
+        AssistantPanel.saveFailureShown = true;
+        const what = value
+          ? 'save the Assistant conversation; its latest part will be missing after VS Code restarts'
+          : 'remove the saved Assistant conversation; it will come back after VS Code restarts';
+        void vscode.window.showErrorMessage(`Jasper could not ${what}: ${(err as Error).message}`);
+      },
+    );
   }
 
   /** Open the chat ready for a question about `about`. */
@@ -342,6 +482,7 @@ export class AssistantPanel {
           text: msg.text,
           about: about?.label,
         });
+        AssistantPanel.saveConversation();
         this.send(messageFor(about, msg.text), msg.text);
         return;
       }
@@ -356,6 +497,7 @@ export class AssistantPanel {
         this.killChild();
         this.about = undefined;
         AssistantPanel.conversation = { log: [] };
+        AssistantPanel.saveConversation();
         this.post({ command: 'cleared' });
         void this.checkClaude();
         return;
@@ -632,6 +774,7 @@ export class AssistantPanel {
 
   private write(child: ChildProcessWithoutNullStreams, text: string, question: string): void {
     const line = { type: 'user', message: { role: 'user', content: text } };
+    this.lastAsked = { text, question };
     this.deps.heldDisplay.hold(question);
     child.stdin.write(JSON.stringify(line) + '\n');
   }
@@ -710,15 +853,20 @@ export class AssistantPanel {
     // Show-results box) can still flush a last `result` and its session id: taken as the current
     // one's, it would resume the cleared conversation and release the next answer's held displays.
     let stdout = '';
+    let printed = false;
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
       if (this.child !== child) return;
       stdout += chunk;
       let newline: number;
-      while ((newline = stdout.indexOf('\n')) >= 0) {
+      // A line can replace this process (askWithoutSession), so each line checks again.
+      while (this.child === child && (newline = stdout.indexOf('\n')) >= 0) {
         const line = stdout.slice(0, newline).trim();
         stdout = stdout.slice(newline + 1);
-        if (line) this.onLine(line);
+        if (line) {
+          printed = true;
+          this.onLine(child, line);
+        }
       }
     });
     let stderr = '';
@@ -749,6 +897,17 @@ export class AssistantPanel {
       });
     });
     child.on('close', (code, signal) => {
+      // A Claude Code that does not report why it could not start says so only on stderr, naming
+      // the session it could not find.
+      if (
+        this.child === child &&
+        sessionId &&
+        !printed &&
+        code !== 0 &&
+        stderr.includes(sessionId)
+      ) {
+        return this.askWithoutSession(child);
+      }
       if (this.child === child) {
         this.child = undefined;
         // Stopped or crashed mid-answer: no `result` comes, but what was done so far still shows.
@@ -765,15 +924,20 @@ export class AssistantPanel {
   }
 
   /** One line of the current Claude Code's stream-json output. */
-  private onLine(line: string): void {
-    let event: { type?: string; session_id?: string };
+  private onLine(child: ChildProcessWithoutNullStreams, line: string): void {
+    let event: { type?: string; session_id?: string; startup_failure_reason?: string };
     try {
       event = JSON.parse(line);
     } catch {
       return;
     }
-    if (event.session_id) {
+    if (event.startup_failure_reason === 'resume_target_not_found') {
+      return this.askWithoutSession(child);
+    }
+    // Saved at once: VS Code may quit before the answer's result.
+    if (event.session_id && event.session_id !== AssistantPanel.conversation.sessionId) {
       AssistantPanel.conversation.sessionId = event.session_id;
+      AssistantPanel.saveConversation();
     }
     // Streamed deltas and the start-up notice only matter live; the complete events replace them.
     if (event.type === 'stream_event' || event.type === 'system') {
@@ -782,8 +946,22 @@ export class AssistantPanel {
       this.postLog({ command: 'event', event });
     }
     if (event.type === 'result') {
+      AssistantPanel.saveConversation();
       void this.showHeld();
     }
+  }
+
+  /** Claude Code can't find the session to resume: it keeps sessions by folder, deletes old ones,
+   *  and can't read one in a folder that isn't there for now. Ask the same question again in a
+   *  new session, after saying why the answer may not know what was said before. */
+  private askWithoutSession(child: ChildProcessWithoutNullStreams): void {
+    this.killed.add(child);
+    // Today's Claude Code exits by itself after a refused start; this covers one that doesn't.
+    child.kill();
+    this.child = undefined;
+    AssistantPanel.conversation.sessionId = undefined;
+    this.postLog({ command: 'note', text: SESSION_GONE_NOTE });
+    if (this.lastAsked) this.send(this.lastAsked.text, this.lastAsked.question);
   }
 
   /** Show what the answer's tools held back. That may open an editor over this tab (a class
@@ -802,6 +980,8 @@ export class AssistantPanel {
 
   private postLog(message: LogMessage): void {
     AssistantPanel.conversation.log.push(message);
+    // An answer's events are saved with its result, not one by one.
+    if (message.command !== 'event') AssistantPanel.saveConversation();
     this.post(message);
   }
 
@@ -826,6 +1006,8 @@ export class AssistantPanel {
   private dispose(): void {
     AssistantPanel.current = undefined;
     this.killChild();
+    // The end of an answer cut short, which no result saved.
+    AssistantPanel.saveConversation();
     while (this.disposables.length) {
       this.disposables.pop()?.dispose();
     }

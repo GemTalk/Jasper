@@ -49,7 +49,8 @@
     "onNotebook:jupyter-notebook",
     "onStartupFinished",
     "onFileSystem:gemstone",
-    "workspaceContains:**/rowan/project.ston"
+    "workspaceContains:**/rowan/project.ston",
+    "onWebviewPanel:jasperAssistant"
   ],
   "main": "./client/out/extension.js",
   "contributes": {
@@ -401,6 +402,11 @@
             "scope": "machine",
             "default": "",
             "markdownDescription": "The Claude Code program (`claude`) the Jasper Assistant runs, when Jasper doesn't find it by itself. `~` means your home directory, and a relative path starts there. Left empty, Jasper looks on the PATH; then in `~/.local/bin`, `~/.claude/local`, `/opt/homebrew/bin`, `/usr/local/bin`, `~/.nvm/versions/node/*/bin`, `~/.volta/bin`, `~/.npm-global/bin`, `~/.asdf/installs/nodejs/*/bin` (or under `$ASDF_DATA_DIR`) and `~/.bun/bin` (`*` is every Node version, newest first), or on Windows in `%USERPROFILE%\\.local\\bin`, `%APPDATA%\\npm` and `%LOCALAPPDATA%\\Volta\\bin`; then, except on Windows, asks your login shell; then looks in the Claude Code VS Code extension."
+          },
+          "jasper.assistant.restoreAfterRestart": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "Bring the Jasper Assistant back, with its conversation, when VS Code restarts with it open. The conversation, your prompts included, is kept in plain text in this workspace's VS Code storage until you press **Clear**, the same conversation Claude Code itself keeps under `~/.claude/projects/`. This is separate from **Save my prompts between sessions**, which keeps only the prompts Up and Down bring back. Turned off, the Assistant's tab is closed at a restart, and no conversation is kept."
           },
           "gemstone.logins": {
             "type": "array",

@@ -91,7 +91,7 @@
     '- **Enter** sends; **Shift+Enter** starts a new line.',
     '- **Up** and **Down** bring back earlier messages (on the first or last line of the box). They last until VS Code closes; tick **Save my prompts between sessions** to keep the last 200 on disk, in plain text, for this workspace. **Clear history** forgets them all.',
     '### Buttons',
-    '- **Clear** starts a fresh conversation; the assistant forgets the earlier questions. Until then, closing this panel and opening it again keeps the conversation.',
+    '- **Clear** starts a fresh conversation; the assistant forgets the earlier questions. Until then, the conversation is kept, even when you close this panel or restart VS Code; the `jasper.assistant.restoreAfterRestart` setting turns off keeping it across a restart.',
     '- **Stop** cancels the answer in progress; your next message continues the same conversation.',
     '### Changes that need your approval',
     "- Before the assistant commits, aborts, removes a dictionary, or runs code that commits, aborts, compiles or deletes code, a card here asks you. Several at once come as one card with each ticked: untick any you don't want, then **Allow ticked**. Nothing is ever committed for it automatically, even with auto-commit on.",
@@ -292,10 +292,12 @@
     let formatMenu = {};
     // The cards of the answer in progress, moved under its text when it ends.
     let answerCards = [];
-    // The panel's own state outlives a hidden panel but not VS Code; with Save my prompts ticked
-    // the extension keeps them on disk too, and sends them back when the panel opens.
+    // The panel's own state outlives a hidden panel, and VS Code keeps it for a tab it restores;
+    // the first promptHistory drops that unless Save my prompts is ticked, so the box decides
+    // what survives a restart. Ticked, the extension keeps them on disk and sends them back.
     const HISTORY_LIMIT = 200;
     const history = ((vscode.getState() || {}).history || []).slice();
+    let historyChecked = false;
     let historyIndex = history.length;
     const setHistory = (prompts) => {
       history.splice(0, history.length, ...prompts.slice(-HISTORY_LIMIT));
@@ -891,6 +893,8 @@
         case 'promptHistory':
           if (savePrompts) savePrompts.checked = !!msg.save;
           if (msg.prompts && msg.prompts.length > 0) setHistory(msg.prompts);
+          else if (!msg.save && !historyChecked) setHistory([]);
+          historyChecked = true;
           return;
         case 'answerFormats':
           formatMenu = msg.menu || {};
@@ -931,6 +935,7 @@
           showClaudeStatus(msg);
           return;
         case 'claudeUsed':
+        case 'note':
           append('meta', escapeHtml(msg.text));
           return;
         case 'stopped':
