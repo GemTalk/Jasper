@@ -1962,6 +1962,11 @@
         "category": "GemStone"
       },
       {
+        "command": "gemstone.explorer.inspect",
+        "title": "Inspect",
+        "category": "GemStone"
+      },
+      {
         "command": "gemstone.explorer.showGlobals",
         "title": "Show Globals",
         "category": "GemStone",
@@ -2866,6 +2871,10 @@
           "when": "false"
         },
         {
+          "command": "gemstone.explorer.inspect",
+          "when": "false"
+        },
+        {
           "command": "gemstone.explorer.showGlobals",
           "when": "false"
         },
@@ -3454,6 +3463,26 @@
           "command": "gemstone.explorer.showGlobals",
           "when": "view == gemstoneExplorerDicts && viewItem == explorerDict",
           "group": "2_browse@0"
+        },
+        {
+          "command": "gemstone.explorer.inspect",
+          "when": "view == gemstoneExplorerDicts && viewItem == explorerDict",
+          "group": "9_inspect@0"
+        },
+        {
+          "command": "gemstone.explorer.inspect",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?$/",
+          "group": "9_inspect@0"
+        },
+        {
+          "command": "gemstone.explorer.inspect",
+          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass/",
+          "group": "9_inspect@0"
+        },
+        {
+          "command": "gemstone.explorer.inspect",
+          "when": "view == gemstoneExplorerMethods && viewItem =~ /^explorerMethod/",
+          "group": "9_inspect@0"
         },
         {
           "command": "gemstone.explorer.fileOutDictionary",

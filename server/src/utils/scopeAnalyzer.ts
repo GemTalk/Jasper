@@ -121,7 +121,7 @@ export class ScopeAnalyzer {
         this.walkStatement(stmt.value, scope);
         break;
       case 'Return':
-        this.walkExpression(stmt.expression, scope);
+        this.walkStatement(stmt.expression, scope);
         break;
       case 'Expression':
         this.walkExpression(stmt, scope);

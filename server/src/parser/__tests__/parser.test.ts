@@ -267,10 +267,9 @@ describe('Parser', () => {
       expect(ast).not.toBeNull();
       const stmt = ast!.body.statements[0];
       // Statement may be Return wrapping Expression, or an Expression
-      const expr =
-        stmt.kind === 'Return' ? stmt.expression : stmt.kind === 'Expression' ? stmt : null;
-      expect(expr).not.toBeNull();
-      return expr!;
+      const returned = stmt.kind === 'Return' ? stmt.expression : stmt;
+      if (returned.kind !== 'Expression') throw new Error('expected an expression statement');
+      return returned;
     }
 
     it('parses env specifier on a top-level unary message', () => {

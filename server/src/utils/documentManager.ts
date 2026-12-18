@@ -9,6 +9,12 @@ import { parseTonelDocument } from '../tonel/tonelParser';
 
 export type DocumentFormat = 'topaz' | 'tonel' | 'smalltalk';
 
+/**
+ * The method pattern a `run`/`doit` chunk is parsed behind, so the method parser can read it. AST
+ * offsets of a chunk point into this prefix plus the chunk's text.
+ */
+export const DOIT_PREFIX = '_doIt\n';
+
 export interface ParsedRegion {
   region: TopazRegion;
   tokens: Token[];
@@ -89,7 +95,7 @@ export class DocumentManager {
       } else {
         // smalltalk-code: parse as statements (wrap in a dummy method for reuse)
         // We parse as if it were a method body by prepending a dummy selector
-        const wrappedText = '_doIt\n' + regionText;
+        const wrappedText = DOIT_PREFIX + regionText;
         const wrappedLexer = new Lexer(wrappedText);
         const wrappedTokens = wrappedLexer.tokenize();
         const parser = new Parser(wrappedTokens);

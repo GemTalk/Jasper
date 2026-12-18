@@ -166,7 +166,7 @@ export function collectSemanticTokens(
         walkStatement(stmt.value);
         break;
       case 'Return':
-        walkExpression(stmt.expression);
+        walkStatement(stmt.expression);
         break;
       case 'Expression':
         walkExpression(stmt);
