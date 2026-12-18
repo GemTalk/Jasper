@@ -44,6 +44,157 @@
       return Array.prototype.slice.call(doc.querySelectorAll('li.change .sel'));
     };
 
+    const list = doc.querySelector('ul.changes');
+    // Optional (the Jasper Assistant's proposed changes only): the changes listed under their
+    // classes, or the parts they came in, each a heading that folds them and ticks them all. Only the list moves: the
+    // host applies them in an order of its own.
+    const asApplied = cards();
+    let groups = [];
+
+    const syncGroups = function () {
+      groups.forEach(function (g) {
+        const boxes = g.cards
+          .map(function (li) {
+            return li.querySelector('.sel');
+          })
+          .filter(Boolean);
+        const ticked = boxes.filter(function (cb) {
+          return cb.checked;
+        }).length;
+        g.box.checked = boxes.length > 0 && ticked === boxes.length;
+        g.box.indeterminate = ticked > 0 && ticked < boxes.length;
+        g.box.disabled = boxes.every(function (cb) {
+          return cb.disabled;
+        });
+        const n = g.cards.length;
+        g.of.textContent =
+          n +
+          (n === 1 ? ' change' : ' changes') +
+          (boxes.length === 0
+            ? ', applied'
+            : ticked < boxes.length
+              ? ', ' + ticked + ' ticked'
+              : '');
+      });
+    };
+
+    const foldGroup = function (g, folded) {
+      g.folded = folded;
+      g.cards.forEach(function (li) {
+        li.classList.toggle('folded', folded);
+      });
+      g.toggle.textContent = folded ? JasperSymbols.collapsed : JasperSymbols.expanded;
+      g.toggle.setAttribute('aria-expanded', String(!folded));
+    };
+
+    const makeGroup = function (key, name) {
+      const head = doc.createElement('li');
+      head.className = 'class-group';
+      const g = { key: key, head: head, cards: [], folded: false };
+      g.box = doc.createElement('input');
+      g.box.type = 'checkbox';
+      g.box.className = 'group-sel';
+      g.box.setAttribute('aria-label', 'Include every change in ' + name);
+      const label = doc.createElement('span');
+      label.className = 'class-name';
+      label.textContent = name;
+      g.of = doc.createElement('span');
+      g.of.className = 'of';
+      g.toggle = doc.createElement('button');
+      g.toggle.className = 'toggle';
+      g.toggle.title = 'Show/hide the changes in ' + name;
+      [g.toggle, g.box, label, g.of].forEach(function (part) {
+        head.appendChild(part);
+      });
+      g.box.addEventListener('change', function () {
+        g.cards.forEach(function (li) {
+          const cb = li.querySelector('.sel');
+          if (cb && !cb.disabled) cb.checked = g.box.checked;
+        });
+        ticksChanged();
+      });
+      head.addEventListener('click', function (event) {
+        if (event.target === g.box) return;
+        foldGroup(g, !g.folded);
+        syncToggleAll();
+      });
+      return g;
+    };
+
+    const listChanges = function (order) {
+      const grouped = order !== 'classes';
+      const attribute = order === 'byPart' ? 'data-part' : 'data-class';
+      groups.forEach(function (g) {
+        g.head.remove();
+      });
+      groups = [];
+      asApplied.forEach(function (li) {
+        li.classList.remove('folded');
+        if (!grouped) return list.appendChild(li);
+        const key = li.getAttribute(attribute) || '';
+        let g = groups.find(function (each) {
+          return each.key === key;
+        });
+        if (!g) {
+          g = makeGroup(key, li.getAttribute(attribute + '-label') || key);
+          groups.push(g);
+        }
+        g.cards.push(li);
+      });
+      if (order === 'byPart') {
+        groups.sort(function (a, b) {
+          return Number(a.key) - Number(b.key);
+        });
+      }
+      groups.forEach(function (g) {
+        list.appendChild(g.head);
+        g.cards.forEach(function (li) {
+          list.appendChild(li);
+        });
+        foldGroup(g, true);
+      });
+      list.classList.toggle('grouped', grouped);
+      orderBtns.forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b.getAttribute('data-order') === order));
+      });
+      syncGroups();
+      syncToggleAll();
+    };
+
+    const orderBtns = Array.prototype.slice.call(doc.querySelectorAll('[data-order]'));
+    orderBtns.forEach(function (b) {
+      b.addEventListener('click', function () {
+        const order = b.getAttribute('data-order');
+        if (b.getAttribute('aria-pressed') === 'true') return;
+        listChanges(order);
+        vscode.postMessage({ command: 'order', order: order });
+      });
+    });
+
+    // Bring the first change to a class into view, the heading it is under unfolded.
+    const goToClass = function (name) {
+      const li = cards().find(function (each) {
+        return each.getAttribute('data-class') === name;
+      });
+      if (!li) return;
+      const g = groups.find(function (each) {
+        return each.cards.indexOf(li) >= 0;
+      });
+      if (g && g.folded) foldGroup(g, false);
+      syncToggleAll();
+      (g && g.key === name ? g.head : li).scrollIntoView({ block: 'center' });
+    };
+    doc.defaultView.addEventListener('message', function (event) {
+      if (event.data && event.data.command === 'goTo') goToClass(event.data.className);
+    });
+
+    const diagramBtn = doc.getElementById('diagram');
+    if (diagramBtn) {
+      diagramBtn.addEventListener('click', function () {
+        vscode.postMessage({ command: 'diagram' });
+      });
+    }
+
     // Expand or collapse one change's diff, keeping its chevron in sync.
     const setExpanded = function (li, expanded) {
       const pre = li.querySelector('pre.diff');
@@ -107,11 +258,11 @@
         const li = cb.closest('li.change');
         if (li) li.classList.toggle('deselected', !cb.checked);
       });
+      syncGroups();
     };
 
     // A page drawn again (the Jasper Assistant's proposed changes, after an abort, say) would
     // otherwise come back with every change ticked, and Apply would take what the user left out.
-    const list = doc.querySelector('ul.changes');
     const reportTicks = function () {
       if (!list || !list.hasAttribute('data-report-ticks')) return;
       const unticked = checkboxes()
@@ -172,17 +323,25 @@
     });
 
     // Expand-all / collapse-all: flips based on whether anything is collapsed.
+    const anyFolded = function () {
+      return groups.some(function (g) {
+        return g.folded;
+      });
+    };
     const syncToggleAll = function () {
       if (!toggleAllBtn) return;
-      const allExpanded = cards().length > 0 && cards().every(isExpanded);
+      const allExpanded = cards().length > 0 && cards().every(isExpanded) && !anyFolded();
       toggleAllBtn.textContent = allExpanded ? 'Collapse all' : 'Expand all';
       toggleAllBtn.setAttribute('aria-expanded', String(allExpanded));
     };
     if (toggleAllBtn) {
       toggleAllBtn.addEventListener('click', function () {
-        const expand = !cards().every(isExpanded);
+        const expand = anyFolded() || !cards().every(isExpanded);
         cards().forEach(function (li) {
           setExpanded(li, expand);
+        });
+        groups.forEach(function (g) {
+          foldGroup(g, !expand);
         });
         syncToggleAll();
       });
@@ -234,6 +393,12 @@
 
     refresh();
     syncToggleAll();
+    const pressed = doc.querySelector('[data-order][aria-pressed="true"]');
+    if (pressed && pressed.getAttribute('data-order') !== 'classes') {
+      listChanges(pressed.getAttribute('data-order'));
+    }
+    const first = list && list.getAttribute('data-go-to');
+    if (first) goToClass(first);
     // Enter applies, so a refactoring runs Enter-to-Enter: the editor's Enter opens this preview.
     GsEnterToApply.arm(doc, applyBtn);
 

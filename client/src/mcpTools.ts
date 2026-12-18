@@ -6,7 +6,11 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { ActiveSession } from './sessionManager';
 import * as queries from './browserQueries';
-import { assistantCodeExecutor, scanExecutor } from './assistant/queries/scanExecutor';
+import {
+  assistantCodeExecutor,
+  classDiagramExecutor,
+  scanExecutor,
+} from './assistant/queries/scanExecutor';
 import { autoCommitAfterWrite, autoCommitTransactionSettled } from './autoCommit/autoCommitRunner';
 import { isAutoCommitArmed } from './autoCommit/autoCommitState';
 import * as sunit from './sunitQueries';
@@ -60,16 +64,36 @@ import {
   referrers,
   rootPathReply,
 } from './assistant/queries/referrers';
+import { LISTED_VALUE_CHARS, type FrameMark } from './debugger/frameMarks';
+import { DEFAULT_MAX_FIELD_CHARS } from './queries/dumpPayload';
 import { fetchObjectHeaderAsync } from './basicInspector/queries/basicInspectorQueries';
 import type { FoundReferences, FoundRootPath } from './assistant/answerFormats';
-import { PROPOSAL_LIMIT, Proposal } from './assistant/proposedChanges';
-import { ChangeSpec, readClassMove, readProposal } from './assistant/queries/proposalSources';
+import {
+  PROPOSAL_LIMIT,
+  Proposal,
+  joinPart,
+  missingParts,
+  partsNamed,
+} from './assistant/proposedChanges';
+import {
+  ChangeSpec,
+  MoveSpec,
+  readClassMove,
+  readProposal,
+  rereadProposal,
+  rereadProposalNb,
+} from './assistant/queries/proposalSources';
 import {
   CALL_GRAPH_LIMIT,
   CallGraph,
   callGraphFromCalls,
   parseMethodRef,
 } from './assistant/queries/callGraph';
+import {
+  CLASS_DIAGRAM_LIMIT,
+  ClassDiagram,
+  readClassDiagram,
+} from './assistant/queries/classDiagram';
 import type { ClassNameEntry } from './queries/getAllClassNames';
 import { findRefactoringTarget, type FoundClass } from './assistant/queries/refactoringTarget';
 import {
@@ -149,6 +173,15 @@ export interface McpUiHooks {
     highlights: LocatedHighlight[],
     sessionId: number,
   ): Promise<string>;
+  /** The stack a Debugger on session `sessionId` is stopped at, or one of its frames. */
+  readDebuggerStack(sessionId: number, stack?: string, frame?: number): Promise<string>;
+  /** Frames of that stack marked in the Debugger, each with its note. */
+  markDebuggerFrames(
+    title: string,
+    stack: string,
+    marks: FrameMark[],
+    sessionId: number,
+  ): Promise<string>;
   /** What points at one object, as a graph in a tab of its own. */
   showReferences(title: string, found: FoundReferences): Promise<string>;
   /** Why one object is alive: the chain from a root to it, as a graph in a tab of its own. */
@@ -160,6 +193,15 @@ export interface McpUiHooks {
   showObject(title: string, object: InspectedObject, sessionId: number): Promise<string>;
   /** Methods and the calls between them as a graph, in a tab of its own. */
   showCallGraph(title: string, subtitle: string | undefined, graph: CallGraph): Promise<string>;
+  /** Classes and how they relate as a diagram, in a tab of its own. */
+  showClassDiagram(
+    title: string,
+    subtitle: string | undefined,
+    diagram: ClassDiagram,
+  ): Promise<string>;
+  /** The changes proposed from session `sessionId` in this window, oldest first, as they were
+   *  read when they were proposed. */
+  proposals(sessionId: number): Proposal[];
   /** Rows under `columns`, sortable by each; with `chart`, a stacked bar chart, a line chart or a
    *  timeline in a tab of its own, laid out as `layout` says. */
   showTable(
@@ -1376,7 +1418,11 @@ export function registerMcpTools(
         'commit. A class or method in a row lets the user open it. Locks come from sampling ' +
         '`System systemLocks`, a Dictionary of session id to `{ readLocks. writeLocks. ... }`: ' +
         'read it every 100 ms or so with `(Delay forMilliseconds: n) wait`, and make a row of ' +
-        'each stretch a session held a lock. `System currentSessions` and ' +
+        'each stretch a session held a lock. A session logging out while it is read makes ' +
+        '`System systemLocks` fail on some releases with error 2139, so read it as ' +
+        '`[System systemLocks] on: ImproperOperation do: ' +
+        '[:e | e number = 2139 ifTrue: [e retry] ifFalse: [e pass]]`. ' +
+        '`System currentSessions` and ' +
         '`System descriptionOfSession:` name the sessions. Keep the whole run under 30 seconds, ' +
         'since the session is busy until it ends. ' +
         TABLE_CODE,
@@ -1674,6 +1720,61 @@ export function registerMcpTools(
     );
 
     server.tool(
+      'read_debugger_stack',
+      "Read the stack of the process stopped in Jasper's Debugger: the error it stopped with, and " +
+        'each frame with its number, method, receiver, arguments and temporaries, each value cut ' +
+        `to ${LISTED_VALUE_CHARS} characters. Use it ` +
+        'when the user asks why their code stopped or failed, or anything about the Debugger, its ' +
+        'stack or a frame. With `frame`, read that one frame: its instance variables too, up to ' +
+        `${DEFAULT_MAX_FIELD_CHARS} characters of each value, and its source with the line it is ` +
+        'stopped on marked. A value ending in ... was cut. Read the frames ' +
+        'you need before saying what went wrong. The answer starts with the id of the stack, ' +
+        'which mark_frames_in_jasper needs; it changes each time the user steps or resumes.',
+      {
+        frame: z.number().int().min(1).optional().describe('One frame to read, by its number'),
+        stack: z
+          .string()
+          .optional()
+          .describe('The stack id to read from; the Debugger used last when left out'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          return await ui.readDebuggerStack(session.id, args.stack, args.frame);
+        })(),
+    );
+
+    server.tool(
+      'mark_frames_in_jasper',
+      "Mark the frames that matter in the stack of Jasper's Debugger, each with a note under it. " +
+        'Use it after read_debugger_stack whenever your answer is about particular frames: where ' +
+        'the error shows up, where the bad value came from, which frame is worth looking at. ' +
+        'Mark only the few frames that explain it, not every frame. The marks replace any you ' +
+        'made before; the user can clear them. Afterwards answer in a sentence or two; do not ' +
+        'repeat the notes.',
+      {
+        title: z.string().min(1).describe('What the marks show, e.g. "Why the total is nil"'),
+        stack: z.string().min(1).describe('The stack id read_debugger_stack gave'),
+        frames: z
+          .array(
+            z.object({
+              frame: z.number().int().min(1).describe("The frame's number in that stack"),
+              note: z.string().min(1).describe('Why this frame matters, under 80 characters'),
+            }),
+          )
+          .min(1)
+          .max(20),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          return await ui.markDebuggerFrames(args.title, args.stack, args.frames, session.id);
+        })(),
+    );
+
+    server.tool(
       'show_references_in_jasper',
       'Find what points at one object, across the whole repository, and show it in Jasper as a ' +
         'graph in an editor tab: a box for each class whose instances hold a reference to the ' +
@@ -1822,27 +1923,119 @@ export function registerMcpTools(
         })(),
     );
 
+    const heldClass = z.object({
+      variable: z.string().min(1).describe('The instance variable, e.g. "lines"'),
+      className: z.string().min(1).describe('The class of what it holds, e.g. "OrderLine"'),
+      many: z.boolean().optional().describe('True when it is a collection of them'),
+      note: z.string().optional().describe('Anything worth knowing, under 60 characters'),
+    });
+    server.tool(
+      'show_class_diagram_in_jasper',
+      'Show how classes relate as a class diagram in an editor tab of its own: a box per class ' +
+        'with its instance variables and methods, and lines for what each inherits from, holds ' +
+        'and uses. Use it whenever the user asks for a class diagram or how classes relate or ' +
+        'interact, instead of drawing one in chat. It draws classes in the stone, and classes ' +
+        'you proposed with propose_changes_in_jasper that the user has not applied yet, marked ' +
+        'as new or changed: give the titles of those proposals. Jasper reads inheritance and ' +
+        'uses from the definitions and the code itself, so give only what it cannot know: what ' +
+        'instance variables hold, for the ones that hold another class of the diagram (a ' +
+        "proposal's own holds are drawn without giving them again). Test classes are drawn when " +
+        `the user asks for them in the tab. At most ${CLASS_DIAGRAM_LIMIT} classes. Afterwards ` +
+        'reply with one or two sentences; do not repeat the diagram.',
+      {
+        title: z.string().min(1).describe('What it shows, e.g. "The warehouse classes"'),
+        subtitle: z.string().optional().describe('A few words more, under the title'),
+        classes: z
+          .array(z.string().min(1))
+          .optional()
+          .describe('The classes in the stone to draw, besides those of the proposals'),
+        proposals: z
+          .array(z.string().min(1))
+          .optional()
+          .describe('The titles of your proposals whose classes to draw'),
+        holds: z
+          .array(heldClass.extend({ holder: z.string().min(1).describe('The class it is in') }))
+          .optional()
+          .describe('What instance variables hold, from how the code uses them'),
+        notes: z
+          .array(z.object({ className: z.string().min(1), note: z.string().min(1) }))
+          .optional()
+          .describe("A class's part in it, under 60 characters, for the ones worth one"),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const plain = (title: string) => title.trim().toLowerCase();
+          const asked = new Set((args.proposals ?? []).map(plain));
+          const made = asked.size > 0 ? ui.proposals(session.id) : [];
+          const proposals = made.filter((p) => asked.has(plain(p.title)));
+          const titles = new Set(made.map((p) => plain(p.title)));
+          const missing = (args.proposals ?? []).filter((t) => !titles.has(plain(t)));
+          if (missing.length) {
+            throw new Error(
+              `No proposal titled ${missing.map((t) => `"${t}"`).join(', ')} was made in this ` +
+                'session. ' +
+                (made.length
+                  ? `Those made: ${made.map((p) => `"${p.title}"`).join(', ')}.`
+                  : 'None was made.'),
+            );
+          }
+          const execute = classDiagramExecutor(session);
+          const { diagram, problems } = await readClassDiagram(execute, {
+            classNames: args.classes ?? [],
+            proposals: await Promise.all(proposals.map((p) => rereadProposalNb(execute, p))),
+            holds: args.holds,
+            notes: new Map((args.notes ?? []).map((n) => [n.className, n.note])),
+          });
+          const leftOut = problems.length ? ` Left out: ${problems.join('; ')}.` : '';
+          if (diagram.classes.length === 0) return `Nothing was drawn: no class to draw.${leftOut}`;
+          return (await ui.showClassDiagram(args.title, args.subtitle, diagram)) + leftOut;
+        })(),
+    );
+
     server.tool(
       'propose_changes_in_jasper',
       "Propose changes to the user's code for them to review and apply: new or changed " +
-        'methods and class definitions, class comments, and deleted methods and classes. It is ' +
+        'methods and class definitions, class comments, deleted methods and classes, and classes ' +
+        'moved to another dictionary or class category. It is ' +
         'the only way you create, change or delete code, even when the user asks you to make ' +
         'the change. Jasper shows each as a diff against what the stone has now, in a tab where ' +
         'the user ticks the changes they want and applies them, or opens one in the diff editor ' +
         'to edit it first. Nothing is compiled until the user applies it. Give a method its ' +
         'whole source, starting with its selector line; a class definition as the subclass: ' +
-        'message that defines it. Deleting a class takes its subclasses too only when they are ' +
+        "message that defines it; an instance variable the new code needs goes in its class's " +
+        'definition, and a class keeps its category there, filed elsewhere only by a moveClass ' +
+        'change. Deleting a class takes its subclasses too only when they are ' +
         'proposed for deletion as well. When the changes create classes, give each a class ' +
         'comment and pass an example: once the user applies them, Jasper shows the new classes ' +
         'and opens the example in a Workspace, so do not show them yourself. Jasper applies ' +
-        'class definitions first, then comments and methods, then deletions, and copies methods ' +
+        'class definitions first, then comments and methods, then moves and deletions, and copies methods ' +
         'forward when a definition makes a new version of a class. Applying them is one Undo ' +
-        `for the user. At most ${PROPOSAL_LIMIT} changes.`,
+        `for the user. At most ${PROPOSAL_LIMIT} changes a call. When the request needs more, ` +
+        'send them as the parts of one proposal, each call with the same title and its part: ' +
+        'Jasper joins them in one tab with one Apply, in the right order across every part. ' +
+        'Never propose one model as several proposals.',
       {
         title: z
           .string()
           .min(1)
-          .describe('What the changes do, e.g. "Fix rounding in Order>>total"'),
+          .describe(
+            'What the changes do, e.g. "Fix rounding in Order>>total"; the same for every part, ' +
+              'with no part number in it',
+          ),
+        part: z
+          .object({
+            number: z.number().int().min(1).describe('Which part this is, from 1'),
+            of: z.number().int().min(1).describe('How many parts there are in all'),
+            name: z.string().optional().describe('What is in it, e.g. "products and stock"'),
+          })
+          .optional()
+          .describe(
+            `For more than ${PROPOSAL_LIMIT} changes: which part this call is. Send them in order, ` +
+              'a class defined in the same part as its methods or an earlier one. A part sent ' +
+              'again replaces itself, except part 1, which starts the proposal over',
+          ),
         reason: z
           .string()
           .optional()
@@ -1856,16 +2049,25 @@ export function registerMcpTools(
                 'classDefinition',
                 'classComment',
                 'deleteClass',
+                'moveClass',
               ]),
               className: z
                 .string()
                 .optional()
-                .describe('The class of a method, deletion or comment, e.g. "Order"'),
+                .describe('The class of a method, deletion, comment or move, e.g. "Order"'),
               classSide: z.boolean().optional().describe('True for a class-side method'),
               dictionary: z.string().optional().describe("The class's dictionary, if ambiguous"),
               source: z.string().optional().describe("A method's whole new source"),
               category: z.string().optional().describe("A new method's category"),
               selector: z.string().optional().describe('The selector of a method to delete'),
+              toDictionary: z
+                .string()
+                .optional()
+                .describe('For a move: the symbol dictionary to move the class into'),
+              toCategory: z
+                .string()
+                .optional()
+                .describe('For a move: the class category to file the class under'),
               definition: z
                 .string()
                 .optional()
@@ -1874,6 +2076,13 @@ export function registerMcpTools(
                 .string()
                 .optional()
                 .describe('A class comment: what the class is for, what its variables hold'),
+              holds: z
+                .array(heldClass)
+                .optional()
+                .describe(
+                  'For a class definition: what its instance variables that refer to other ' +
+                    "classes of the user's hold, for the class diagram",
+                ),
               why: z.string().optional().describe('Why this change, under 80 characters'),
             }),
           )
@@ -1892,11 +2101,21 @@ export function registerMcpTools(
           const session = getSession();
           if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
           const specs: ChangeSpec[] = [];
+          const moves: MoveSpec[] = [];
           const problems: string[] = [];
           for (const c of args.changes) {
-            if (c.kind === 'classDefinition') {
-              if (c.definition) specs.push({ kind: c.kind, definition: c.definition, why: c.why });
-              else problems.push('a class definition with no definition');
+            if (c.kind === 'moveClass') {
+              if (c.className) moves.push({ ...c, className: c.className });
+              else problems.push('a move that names no class');
+            } else if (c.kind === 'classDefinition') {
+              if (c.definition) {
+                specs.push({
+                  kind: c.kind,
+                  definition: c.definition,
+                  why: c.why,
+                  holds: c.holds,
+                });
+              } else problems.push('a class definition with no definition');
             } else if (!c.className) {
               const what =
                 c.kind === 'method' ? 'method' : c.kind === 'classComment' ? 'comment' : 'deletion';
@@ -1933,14 +2152,24 @@ export function registerMcpTools(
               );
             }
           }
-          const read = readProposal(
-            (code) => executeString(session, code),
-            args.title,
-            args.reason,
-            specs,
-          );
+          const execute = (code: string) => executeString(session, code);
+          const { part } = args;
+          const held =
+            part && part.number > 1
+              ? ui.proposals(session.id).find((p) => p.parts && p.title === args.title)
+              : undefined;
+          // Read again: the user may have applied some of it since.
+          const earlier = held && rereadProposal(execute, held);
+          const read = readProposal(execute, args.title, args.reason, specs, earlier?.changes);
           problems.push(...read.problems);
-          const proposal: Proposal = read.proposal;
+          for (const move of moves) {
+            const moved = readClassMove(execute, move);
+            if ('problem' in moved)
+              problems.push(`moving ${move.className}: ${moved.problem.replace(/\.$/, '')}`);
+            else read.proposal.changes.push(...moved.proposal.changes);
+          }
+          const sent: Proposal = read.proposal;
+          const proposal = part ? joinPart(earlier, sent, part) : sent;
           const example = args.example;
           if (example) {
             const creates = proposal.changes.some(
@@ -1951,8 +2180,14 @@ export function registerMcpTools(
             else problems.push(`the example, since the changes do not create ${example.className}`);
           }
           const leftOut = problems.length ? ` Left out: ${problems.join('; ')}.` : '';
-          if (proposal.changes.length === 0) return `Nothing was proposed.${leftOut}`;
-          return (await ui.showProposal(proposal, session.id)) + leftOut;
+          if (sent.changes.length === 0) return `Nothing was proposed.${leftOut}`;
+          const missing = missingParts(proposal);
+          const parts = !part
+            ? ''
+            : missing.length
+              ? ` Still to send: ${partsNamed(missing)}.`
+              : ` All ${proposal.parts?.total} parts are in it.`;
+          return (await ui.showProposal(proposal, session.id)) + parts + leftOut;
         })(),
     );
 
@@ -2135,7 +2370,8 @@ export function registerMcpTools(
       'Move a class into another symbol dictionary, file it under another class category, or ' +
         'both. Jasper shows the move as the class definition before and after, for the user to ' +
         'check and apply; you never move it yourself. The class keeps its identity, methods and ' +
-        'instances. ' +
+        'instances. Only for a request that is the move alone: when it also adds or changes ' +
+        'code, the move is a moveClass change in that propose_changes_in_jasper proposal. ' +
         askForMissing('where to move it'),
       {
         className: z.string().min(1).describe('The class to move, e.g. "OrderLine"'),
@@ -2451,7 +2687,9 @@ export function registerMcpTools(
       'add_instance_variable_in_jasper',
       'Add an instance variable to a class, optionally with a getter and setter. Jasper opens ' +
         'its own preview of the new class version for the user to check and apply; you never ' +
-        'apply it yourself. ' +
+        'apply it yourself. Only for a request that is the new variable alone: when it also adds ' +
+        "or changes code that uses it, add it in the class's definition in that " +
+        'propose_changes_in_jasper proposal. ' +
         askForMissing('its name'),
       {
         className: z.string().min(1).describe('The class to add it to, e.g. "OrderLine"'),

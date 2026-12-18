@@ -57,6 +57,26 @@ describe('reverseClassComment', () => {
     );
   });
 
+  it('leaves the notice to the undo it is part of, when it is one change of several', async () => {
+    vi.mocked(getStoredClassComment).mockReturnValue('the new comment');
+
+    expect(await reverseClassComment(session, entry(), { quiet: true })).toBe(true);
+
+    expect(setClassComment).toHaveBeenCalledWith(session, 'Account', 'the old comment', 7);
+    expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+  });
+
+  it('still says what went wrong when it is one change of several', async () => {
+    vi.mocked(getStoredClassComment).mockReturnValue('the new comment');
+    vi.mocked(setClassComment).mockReturnValue('Class not found: Account');
+
+    expect(await reverseClassComment(session, entry(), { quiet: true })).toBe(false);
+
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+      expect.stringContaining('Class not found: Account'),
+    );
+  });
+
   it('reloads open editors, so the comment tab stops showing what the undo discarded', async () => {
     vi.mocked(getStoredClassComment).mockReturnValue('the new comment');
 

@@ -70,6 +70,83 @@ describe('renderUndoPlanHtml', () => {
     expect(document.body.textContent).toContain('all applied together');
   });
 
+  describe('a plan that spans classes', () => {
+    const big: UndoPlan = {
+      verb: 'Revert',
+      label: 'Apply "Library"',
+      rows: [
+        { id: '2-m0', action: 'remove', target: 'Book >> #isbn', className: 'Book' },
+        { id: '2-m1', action: 'remove', target: 'Book class >> #new', className: 'Book' },
+        { id: '1-comment', action: 'restore comment', target: 'Book', className: 'Book' },
+        { id: '1-m2', action: 'restore', target: 'Loan >> #due', className: 'Loan' },
+        { id: '0-c0', action: 'remove', target: 'Book', className: 'Book', removesClass: true },
+        { id: '0-c1', action: 'rebind earlier version', target: 'Loan', className: 'Loan' },
+        { id: 'd', action: 'remove from the symbol list', target: 'Library' },
+      ],
+    };
+    const heads = (): string[] =>
+      Array.from(document.querySelectorAll('li.class-group summary')).map((s) =>
+        (s.textContent ?? '').replace(/\s+/g, ' ').trim(),
+      );
+
+    it('lists the rows under their classes, folded, the classes put back first', () => {
+      mount(big);
+
+      expect(heads()).toEqual(['Loan2 changes', 'remove Book and its 2 methods4 changes']);
+      expect(
+        Array.from(document.querySelectorAll('li.class-group details')).every(
+          (d) => !d.hasAttribute('open'),
+        ),
+      ).toBe(true);
+    });
+
+    it('lists a removed class first among its own rows, and rows with no class last', () => {
+      mount(big);
+
+      const ids = Array.from(document.querySelectorAll('li.change')).map((li) =>
+        li.getAttribute('data-id'),
+      );
+      expect(ids).toEqual(['1-m2', '0-c1', '0-c0', '2-m0', '2-m1', '1-comment', 'd']);
+    });
+
+    it('lists the classes alphabetically within those put back and those removed, a class with no methods named alone', () => {
+      const row = (id: string, cls: string, removesClass?: true) => ({
+        id,
+        action: removesClass ? 'remove' : 'rebind earlier version',
+        target: cls,
+        className: cls,
+        ...(removesClass ? { removesClass } : {}),
+      });
+      mount({
+        ...big,
+        rows: [
+          row('0', 'Zone', true),
+          row('1', 'Shelf'),
+          row('2', 'Author', true),
+          row('3', 'Loan'),
+        ],
+      });
+
+      expect(heads().map((h) => h.replace(/\d+ changes?$/, ''))).toEqual([
+        'Loan',
+        'Shelf',
+        'remove Author',
+        'remove Zone',
+      ]);
+    });
+
+    it('still counts every row on the button, the count the reversal runs', () => {
+      expect(html(big)).toContain('>Revert 7<');
+    });
+
+    it('stays a flat list when every row is on one class', () => {
+      mount({ ...plan, rows: plan.rows.map((r) => ({ ...r, className: 'Shadowed' })) });
+
+      expect(document.querySelector('li.class-group')).toBeNull();
+      expect(document.querySelectorAll('li.change')).toHaveLength(3);
+    });
+  });
+
   // Informational, true of every undo, and worth knowing once -- so a disclosure rather than a
   // banner. Boxed at the top of every single reversal it is noise sitting above the one thing
   // the reader opened the panel for.

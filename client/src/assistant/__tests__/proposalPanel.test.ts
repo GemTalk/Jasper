@@ -10,8 +10,10 @@ import {
   proposalSessionGone,
 } from '../proposalPanel';
 import type { UndoEntry } from '../../undo/undoTypes';
+import type { ListOrder } from '../../refactoring/renameInstVarPanelHtml';
 import {
   changeNewSource,
+  joinPart,
   type ApplyDeps,
   type Proposal,
   type ProposedChange,
@@ -62,10 +64,14 @@ describe('the proposed changes tab', () => {
   let applyAsOne: ReturnType<typeof vi.fn>;
   let sessionName: ReturnType<typeof vi.fn<(sessionId: number) => string | undefined>>;
   let afterApply: ReturnType<typeof vi.fn<ProposalPanelDeps['afterApply']>>;
+  let order: ListOrder;
+  const setListOrder = vi.fn();
+  const showDiagram = vi.fn(async () => {});
   const applied: UndoEntry = { kind: 'group', id: 9, sessionId: 1, label: 'Apply', entries: [] };
 
   beforeEach(() => {
     vi.clearAllMocks();
+    order = 'classes';
     (vscode.workspace as unknown as { textDocuments: unknown[] }).textDocuments = [];
     deps = { currentSource: vi.fn(async (c) => c.oldSource), apply: vi.fn(async () => {}) };
     reread = vi.fn(async (_sessionId: number, p: Proposal) => ({
@@ -92,6 +98,9 @@ describe('the proposed changes tab', () => {
       sessionName,
       openRow,
       afterApply,
+      listOrder: (inParts) => (inParts ? 'byClass' : order),
+      setListOrder,
+      showDiagram,
     });
     panels.register({ subscriptions: [] } as unknown as vscode.ExtensionContext);
   });
@@ -116,6 +125,64 @@ describe('the proposed changes tab', () => {
     expect(several).toContain('id="untickAll"');
     expect(single).not.toContain('id="untickAll"');
     expect(single).not.toContain('id="tickAll"');
+  });
+
+  it('draws the classes of this proposal with those of the others open from its session', async () => {
+    const other = { ...proposal, title: 'Part 2' };
+    panels.show(other, 1);
+    panels.show({ ...proposal, title: 'Another session' }, 2);
+    panels.show({ ...proposal, title: 'Closed' }, 1);
+    lastPanel().panel.dispose();
+    panels.show(proposal, 1);
+
+    await lastPanel().send({ command: 'diagram' });
+
+    expect(showDiagram).toHaveBeenCalledWith(1, proposal, [other]);
+  });
+
+  it('offers the class diagram for changes to a single class, which other tabs may relate to more', () => {
+    expect(proposalHtml(proposal)).toContain('id="diagram"');
+  });
+
+  it('says why it cannot draw the classes once the session has logged out', async () => {
+    panels.show(proposal, 1);
+    sessionName.mockReturnValue(undefined);
+
+    await lastPanel().send({ command: 'diagram' });
+
+    expect(showDiagram).not.toHaveBeenCalled();
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(proposalSessionGone(1));
+  });
+
+  it('lists changes the way last chosen, in every tab opened after', async () => {
+    const two = {
+      ...proposal,
+      changes: [...proposal.changes, { ...proposal.changes[0], className: 'Line' }],
+    };
+    panels.show(two, 1);
+    const first = lastPanel().panel.webview.html;
+    await lastPanel().send({ command: 'order', order: 'byClass' });
+    order = 'byClass';
+    panels.show({ ...two, title: 'Next' }, 1);
+
+    expect(setListOrder).toHaveBeenCalledWith(false, 'byClass');
+    expect(first).toContain('data-order="byClass" aria-pressed="false"');
+    expect(lastPanel().panel.webview.html).toContain('data-order="byClass" aria-pressed="true"');
+  });
+
+  it("goes to a class's changes in the open tab, or in a new one when it was closed", async () => {
+    panels.show(proposal, 1);
+    const { panel } = lastPanel();
+
+    const open = await panels.showClass('Fix rounding', 'Order');
+    panel.dispose();
+    const closed = await panels.showClass('Fix rounding', 'Order');
+
+    expect([open, closed]).toEqual([true, true]);
+    expect(panel.webview.postMessage).toHaveBeenCalledWith({ command: 'goTo', className: 'Order' });
+    expect(lastPanel().panel === panel).toBe(false);
+    expect(lastPanel().panel.webview.html).toContain('data-go-to="Order"');
+    expect(await panels.showClass('Never made', 'Order')).toBe(false);
   });
 
   it('offers neither Tick all nor Untick all once all but one change is applied', () => {
@@ -462,7 +529,76 @@ describe('the proposed changes tab', () => {
       1,
     );
 
-    expect(lastPanel().panel.webview.html).not.toContain('applied');
+    expect(lastPanel().panel.webview.html).not.toContain(': applied');
+    expect(lastPanel().panel.webview.html).not.toContain('class="done-mark"');
+  });
+
+  describe('for a proposal that comes in parts', () => {
+    const part = (number: number, changes: ProposedChange[], earlier?: Proposal) =>
+      joinPart(earlier, { title: 'Model', changes }, { number, of: 3, name: `share ${number}` });
+    const first = part(1, proposal.changes);
+    const second = part(2, [change('fee', '', 'fee\n\t^1')], first);
+    const third = part(3, [change('rate', '', 'rate\n\t^2')], second);
+
+    it('is one tab, with one Apply for every part', async () => {
+      panels.show(first, 1);
+      panels.show(second, 1);
+      panels.show(third, 1);
+      const { panel, send } = lastPanel();
+
+      await send({ command: 'apply', ids: ['0', '1', '2', '3'] });
+
+      expect(vscode.window.createWebviewPanel).toHaveBeenCalledTimes(1);
+      expect(panel.webview.html).toContain('3 parts, 4 changes');
+      expect(applyAsOne).toHaveBeenCalledTimes(1);
+      expect(deps.apply).toHaveBeenCalledTimes(4);
+    });
+
+    it('says which parts did not come, until they do', () => {
+      const partial = proposalHtml(second);
+      const whole = proposalHtml(third);
+
+      expect(partial).toContain('2 of 3 parts, 3 changes');
+      expect(partial).toContain('part 3 of 3 did not come');
+      expect(whole).not.toContain('did not come');
+    });
+
+    it('stays open after an Apply of all it has while parts are missing', async () => {
+      panels.show(first, 1);
+      const { panel, send } = lastPanel();
+
+      await send({ command: 'apply', ids: ['0', '1'] });
+
+      expect(panel.dispose).not.toHaveBeenCalled();
+    });
+
+    it('keeps what the user unticked, applied and edited when another part comes', async () => {
+      panels.show(first, 1);
+      const { panel, send } = lastPanel();
+      await send({ command: 'openDiff', id: '1' });
+      const right = vi.mocked(vscode.commands.executeCommand).mock.calls.at(-1)![2] as vscode.Uri;
+      panels.writeFile(right, new TextEncoder().encode('tax\n\t^7'));
+      await send({ command: 'ticks', ids: ['1'] });
+      reread.mockImplementationOnce(firstApplied);
+      await send({ command: 'apply', ids: ['0'] });
+
+      const now = await firstApplied(1, first);
+      panels.show(part(2, [change('fee', '', 'fee\n\t^1')], now), 1);
+
+      expect(panel.webview.html).toContain('changed: applied');
+      expect(tickedIn(panel.webview.html)).toEqual(['2']);
+      expect(new TextDecoder().decode(panels.readFile(right))).toBe('tax\n\t^7');
+    });
+
+    it('opens listed by class, and remembers another choice for proposals in parts alone', async () => {
+      panels.show(first, 1);
+      const { panel, send } = lastPanel();
+
+      await send({ command: 'order', order: 'byPart' });
+
+      expect(panel.webview.html).toContain('data-order="byClass" aria-pressed="true"');
+      expect(setListOrder).toHaveBeenCalledWith(true, 'byPart');
+    });
   });
 
   it('gives an open diff the new text when a proposal is revised under the same title', async () => {

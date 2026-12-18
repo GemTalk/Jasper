@@ -22,9 +22,23 @@ import { buildLineStarts, stepPointAtOffset, StepPointInfo } from './stepPointMo
 import { routeInspect, InspectorHandle } from '../inspectRouter';
 import { logError, logInfo, logWarning } from '../gciLog';
 import { buildMethodUri } from '../gemstoneFileSystemProvider';
-import { NbCancelledError, NbRunOptions, stoppedRunHolds } from '../nbRunner';
+import { NbCancelledError, NbRunOptions, NbSessionBusyError, stoppedRunHolds } from '../nbRunner';
 import { SESSION_SIGNAL_ERROR } from '../forceStop';
 import { resumeOnWorker } from './conditionalBreakpoints';
+import {
+  FRAMES_WITH_VARIABLES,
+  FrameMark,
+  FrameMarks,
+  LISTED_VALUE_CHARS,
+  MarkedFrame,
+  frameDetail,
+  innermost,
+  parseStoppedSource,
+  resolveMarks,
+  stackListing,
+  stoppedSourceCode,
+} from './frameMarks';
+import type { NbQueryExecutor } from '../queries/types';
 import {
   announceWriteLanded,
   autoCommitAfterWrite,
@@ -44,6 +58,7 @@ import {
   sourceRatioFromLayout,
 } from './debuggerLayout';
 import { renderSymbolLegendHtml } from '../symbolGuide/symbolLegendHtml';
+import { themeColorVar } from '../symbolGuide/symbolSample';
 import { DEBUGGER_ACCENT_RGB, DEBUGGER_WASH_STRENGTH, SYMBOLS } from '../symbolGuide/symbolGuide';
 
 // The webview's DOM behavior lives in a standalone file (like listFilter.js /
@@ -58,6 +73,10 @@ const debuggerViewJs = readWebviewScript('debuggerView.js', 'debugger');
 // client/src/webview/evaluatePane.js). debuggerView.js wires its pane through the
 // global this registers, so it has to be injected first.
 const evaluatePaneJs = readWebviewScript('evaluatePane.js', 'webview');
+
+/** The colours of code the Assistant highlights in a method, for the frames it marks here. */
+const ASSISTANT_MARK_COLOR = themeColorVar(SYMBOLS.assistantMarkedFrame.color);
+const ASSISTANT_MARK_BACKGROUND = themeColorVar(SYMBOLS.assistantHighlight.color);
 
 /**
  * Toolbar glyphs, keyed by `data-cmd`. These are the exact VS Code `codicon`
@@ -132,6 +151,8 @@ type DebuggerInbound =
   | { command: 'resume' }
   | { command: 'runToCursor'; level: number }
   | { command: 'terminate' }
+  | { command: 'clearMarks' }
+  | { command: 'dismissMark'; level: number }
   | { command: 'stepOver'; level: number }
   | { command: 'stepInto'; level: number }
   | { command: 'stepThrough'; level: number }
@@ -851,6 +872,9 @@ const BLOCK_EVAL_SELECTORS = new Set([
 // Terminate instead. ("Not trappable with Exceptions" per the kernel.)
 const GS_ERR_UNCONTINUABLE = 6011;
 
+/** What an ordinary step answers with ("Single-step breakpoint encountered"): not an error. */
+const GS_ERR_SINGLE_STEP = 6002;
+
 /** True when a frame is exception-signalling / halt machinery. */
 export function isExceptionMachinery(f: RawFrame): boolean {
   return (
@@ -1337,6 +1361,13 @@ export class DebuggerPanel {
    * these to find the true stop frame (see `stopFrameLevel`).
    */
   private rawFrames: RawFrame[] = [];
+  private static stops = 0;
+  private static activations = 0;
+  /** Names this stop, so marks meant for it never land on another (see frameMarks.ts). */
+  private stopId = String(++DebuggerPanel.stops);
+  private marks: FrameMarks | undefined;
+  /** Orders the open Debuggers by when the user was last in each. */
+  private lastActive = ++DebuggerPanel.activations;
   /**
    * Last known column of the companion source group — a fallback only. VS Code
    * RENUMBERS ViewColumns positionally whenever groups come and go (an emptied
@@ -1567,6 +1598,13 @@ export class DebuggerPanel {
    * which rebuilds the stack from a fresh activation.
    */
   private uncontinuable = false;
+  /** The GemStone error the process is stopped at, '' after a step or restart that hit none.
+   *  `errorMessage` is the banner, which also carries the Debugger's own notices. */
+  private stopError: string;
+  /** Reads under way for the Assistant. Each holds the session, so a frame picked meanwhile
+   *  cannot be shown until it ends. */
+  private assistantReads = 0;
+  private pickedDuringRead = false;
   /**
    * True while a non-blocking GCI operation (step / trim) is in flight. Only one
    * GciTsNb… call may be outstanding per session, and overlapping a blocking
@@ -1739,6 +1777,7 @@ export class DebuggerPanel {
   ) {
     this.panel = panel;
     this.sessionId = session.id;
+    this.stopError = errorMessage;
   }
 
   /**
@@ -1774,8 +1813,9 @@ export class DebuggerPanel {
     // renumber is exactly what changed.
     this.panel.onDidChangeViewState(
       () => {
-        if (!this.disposed)
-          this.cachedPanelColumn = this.panel.viewColumn ?? this.cachedPanelColumn;
+        if (this.disposed) return;
+        this.cachedPanelColumn = this.panel.viewColumn ?? this.cachedPanelColumn;
+        if (this.panel.active) this.lastActive = ++DebuggerPanel.activations;
       },
       null,
       this.disposables,
@@ -1828,10 +1868,20 @@ export class DebuggerPanel {
   private handleMessage(msg: DebuggerInbound): void {
     switch (msg.command) {
       case 'ready': {
-        this.frames = this.fetchStack();
+        // The page loads again when the panel moves to another window or group: the same stop.
+        this.frames = this.fetchStack({ sameStop: true });
         this.dnuInfo = this.detectDnu();
         this.subclassRespInfo = this.detectSubclassResp();
         this.postInit();
+        return;
+      }
+      case 'clearMarks': {
+        this.setMarks(undefined);
+        return;
+      }
+      case 'dismissMark': {
+        const left = this.marks?.marks.filter((m) => m.frame !== msg.level) ?? [];
+        this.setMarks(this.marks && left.length > 0 ? { ...this.marks, marks: left } : undefined);
         return;
       }
       case 'copyStack': {
@@ -1863,8 +1913,8 @@ export class DebuggerPanel {
         const frame = this.frames.find((f) => f.level === msg.level);
         if (frame) {
           this.selectedServerLevel = frame.serverLevel;
-          void this.revealFrameSource(frame.serverLevel);
-          this.postVariables(frame.serverLevel);
+          if (this.assistantReads > 0) this.pickedDuringRead = true;
+          else this.showFrame(frame.serverLevel);
         }
         return;
       }
@@ -1992,7 +2042,145 @@ export class DebuggerPanel {
       subclassResp: this.subclassRespInfo
         ? { selector: this.subclassRespInfo.selector }
         : undefined,
+      marks: this.marks,
     });
+  }
+
+  private setMarks(marks: FrameMarks | undefined, reveal = false): void {
+    this.marks = marks;
+    this.panel.webview.postMessage({ command: 'marks', marks, reveal });
+  }
+
+  /** The Debugger stopped at `stopId`, or, with none given, the one the user was last in. */
+  private static stoppedAt(sessionId: number, stopId?: string): DebuggerPanel {
+    const open = [...(DebuggerPanel.panels.get(sessionId) ?? [])];
+    if (open.length === 0) {
+      throw new Error('No Debugger is open on this session, so there is no stopped stack.');
+    }
+    const panel = stopId
+      ? open.find((p) => p.stopId === stopId)
+      : open.reduce((a, b) => (b.lastActive > a.lastActive ? b : a));
+    if (!panel) {
+      throw new Error(
+        'The Debugger has moved on, or closed, since the Jasper Assistant read that stack. ' +
+          'Read the stack again.',
+      );
+    }
+    if (panel.nbBusy) throw new Error('The debugged code is running, so it has no stopped stack.');
+    return panel;
+  }
+
+  /** The stopped stack for the Jasper Assistant to read, or with `frame` that one frame, read
+   *  with `execute` so a slow printString does not freeze VS Code. */
+  static async readForAssistant(
+    sessionId: number,
+    execute: NbQueryExecutor,
+    { stopId, frame }: { stopId?: string; frame?: number } = {},
+  ): Promise<string> {
+    const panel = DebuggerPanel.stoppedAt(sessionId, stopId);
+    const readAt = panel.stopId;
+    panel.assistantReads++;
+    let read: string;
+    try {
+      read =
+        frame === undefined
+          ? await panel.listStack(execute)
+          : await panel.describeFrame(execute, frame);
+    } finally {
+      panel.assistantReads--;
+      panel.showFramePickedDuringRead();
+    }
+    if (panel.disposed || panel.nbBusy || panel.stopId !== readAt) {
+      throw new Error('The Debugger moved on while its stack was being read. Read it again.');
+    }
+    return read;
+  }
+
+  private showFramePickedDuringRead(): void {
+    if (!this.pickedDuringRead || this.assistantReads > 0) return;
+    this.pickedDuringRead = false;
+    // A step or resume under way selects a frame of its own when it ends.
+    if (this.disposed || this.nbBusy || this.selectedServerLevel === undefined) return;
+    this.showFrame(this.selectedServerLevel);
+  }
+
+  private showFrame(serverLevel: number): void {
+    void this.revealFrameSource(serverLevel);
+    this.postVariables(serverLevel);
+  }
+
+  /** The server levels `frame` stands for, the one it stopped in first: its own, and for "Executed
+   *  Code" those of the blocks folded into it, each block once however deep it recursed. */
+  private levelsWithin(frame: DisplayFrame): number[] {
+    const own = this.rawFrames.find((r) => r.serverLevel === frame.serverLevel);
+    if (!frame.isExecutedCode || !own || own.homeMethodOop === 0n) return [frame.serverLevel];
+    const topmost = new Map<bigint, number>();
+    for (const r of this.rawFrames) {
+      if (r.homeMethodOop !== own.homeMethodOop || topmost.has(r.methodOop)) continue;
+      topmost.set(r.methodOop, r.serverLevel);
+    }
+    return [...topmost.values()];
+  }
+
+  private async listStack(execute: NbQueryExecutor): Promise<string> {
+    const last = this.frames[Math.min(this.frames.length, FRAMES_WITH_VARIABLES) - 1];
+    const others = [...(DebuggerPanel.panels.get(this.sessionId) ?? [])]
+      .filter((p) => p !== this)
+      .map((p) => `stack: ${p.stopId}, stopped with: ${p.stopError}`);
+    const { stopId, stopError } = this;
+    const frames = this.frames.map((f) => ({ ...f, serverLevels: this.levelsWithin(f) }));
+    const dump = last
+      ? await execute(
+          debug.stackDumpCode(this.gsProcess, {
+            throughLevel: last.serverLevel,
+            maxFieldChars: LISTED_VALUE_CHARS,
+          }),
+        )
+      : '';
+    return stackListing({ stopId, stopError, frames, others }, debug.parseStackDump(dump));
+  }
+
+  private async describeFrame(execute: NbQueryExecutor, level: number): Promise<string> {
+    const frame = this.frames.find((f) => f.level === level);
+    if (!frame) throw new Error(`The stack has no frame ${level}.`);
+    const { stopId } = this;
+    const raw = this.rawFrames.find((f) => f.serverLevel === frame.serverLevel);
+    const homeMethodOop = raw?.homeMethodOop ?? 0n;
+    // As revealFrameSource does: "Executed Code" stands for the blocks folded into it, and one of
+    // those is where it stopped.
+    const stoppedAt = frame.isExecutedCode
+      ? this.stopFrameLevel(homeMethodOop, frame.serverLevel)
+      : frame.serverLevel;
+    const stepPoint = this.rawFrames.find((f) => f.serverLevel === stoppedAt)?.stepPoint;
+    const variables: debug.FrameVarRow[] = [];
+    for (const level of this.levelsWithin(frame)) {
+      const rows = debug.parseFrameVars(
+        await execute(debug.frameVariablesCode(this.gsProcess, level)),
+      );
+      variables.push(...innermost(rows, variables));
+    }
+    const source =
+      homeMethodOop === 0n
+        ? { source: '(not available)' }
+        : parseStoppedSource(await execute(stoppedSourceCode(homeMethodOop, stepPoint)));
+    return frameDetail(stopId, frame, variables, source);
+  }
+
+  /** Which of `marks` name a frame of the stack stopped at `stopId`. */
+  static resolveMarks(
+    sessionId: number,
+    stopId: string,
+    marks: readonly FrameMark[],
+  ): { found: MarkedFrame[]; missing: number[] } {
+    return resolveMarks(DebuggerPanel.stoppedAt(sessionId, stopId).frames, marks);
+  }
+
+  /** Mark frames of the stack stopped at `stopId`, in place of any marked before, and bring its
+   *  Debugger into view without taking the keyboard. */
+  static showMarks(sessionId: number, stopId: string, marks: FrameMarks): void {
+    const panel = DebuggerPanel.stoppedAt(sessionId, stopId);
+    panel.panel.reveal(undefined, true);
+    panel.setMarks(marks, true);
   }
 
   /** Re-walk the (advanced) stack and re-render — used after a step / restart / resume-with-error. */
@@ -2538,6 +2726,7 @@ export class DebuggerPanel {
         if (this.disposed) return;
         this.staleTopActivation = false; // the trim rebuilt the stack from a fresh activation
         this.uncontinuable = false;
+        this.stopError = '';
         this.srSuppressed = false; // fresh stack — a new abstract stop may legitimately appear
         this.frames = this.fetchStack();
         this.dnuInfo = this.detectDnu();
@@ -2641,6 +2830,7 @@ export class DebuggerPanel {
       if (this.disposed) return;
       this.staleTopActivation = false; // the trim rebuilt the stack from a fresh activation
       this.uncontinuable = false;
+      this.stopError = '';
       this.dnuSuppressed = false; // fresh stack — a new DNU may legitimately appear
       this.frames = this.fetchStack();
       this.dnuInfo = this.detectDnu();
@@ -3286,11 +3476,10 @@ export class DebuggerPanel {
     } else if (result.errorNumber === GS_ERR_UNCONTINUABLE) {
       // The process is dead-ended; don't refresh (that would surface the
       // uncontinuable machinery wall) — show the fixed Terminate-only banner.
-      this.uncontinuable = true;
-      this.errorMessage = DebuggerPanel.UNCONTINUABLE_MSG;
-      this.postInit();
+      this.markUncontinuable();
     } else {
       this.errorMessage = result.errorMessage || 'GemStone error';
+      this.stopError = this.errorMessage;
       this.refresh();
     }
   }
@@ -3537,6 +3726,44 @@ export class DebuggerPanel {
     return true;
   }
 
+  /** Say the process is dead-ended, over the stack it had. */
+  private markUncontinuable(): void {
+    this.uncontinuable = true;
+    this.errorMessage = DebuggerPanel.UNCONTINUABLE_MSG;
+    this.renumberUnderAddedFrames();
+    this.postInit();
+  }
+
+  /**
+   * Refusing to continue leaves more of GemStone's own error frames on top of the stack. They are
+   * not shown, but every frame below them has a new server level, and one read by its old level
+   * answers with another frame's variables.
+   */
+  private renumberUnderAddedFrames(): void {
+    this.invalidateVariablesCache();
+    if (this.frames.length === 0) return;
+    // Counted from the bottom, and checked on the top frame shown: GemStone's own above it are
+    // replaced as well as added to.
+    const [topLevel] = this.levelsWithin(this.frames[0]);
+    const top = this.rawFrames.find((r) => r.serverLevel === topLevel);
+    try {
+      const added = debug.getStackDepth(this.session, this.gsProcess) - this.rawFrames.length;
+      if (added === 0) return;
+      if (this.buildFrame(topLevel + added).methodOop !== top?.methodOop) {
+        this.frames = this.fetchStack();
+        return;
+      }
+      const moved = <T extends { serverLevel: number }>(f: T): T => ({
+        ...f,
+        serverLevel: f.serverLevel + added,
+      });
+      this.rawFrames = this.rawFrames.map(moved);
+      this.frames = this.frames.map(moved);
+    } catch (e: unknown) {
+      logError(this.sessionId, e instanceof Error ? e.message : String(e));
+    }
+  }
+
   private guardStaleTopActivation(action: string): boolean {
     if (!this.staleTopActivation) return false;
     this.errorMessage =
@@ -3647,9 +3874,7 @@ export class DebuggerPanel {
         // `_uncontinuableError`; the process is now dead-ended. Mark it so
         // Resume/Step are refused (no GCI retry → no growing message), keep the
         // pre-step stack, and steer the user to Terminate.
-        this.uncontinuable = true;
-        this.errorMessage = DebuggerPanel.UNCONTINUABLE_MSG;
-        this.postInit(); // show the note; the stack is unchanged
+        this.markUncontinuable();
         return;
       }
       if (result.errorMessage && /native code/i.test(result.errorMessage)) {
@@ -3660,6 +3885,7 @@ export class DebuggerPanel {
         return;
       }
       this.errorMessage = ''; // stepped to a new point — clear the original halt banner
+      this.stopError = result.errorNumber === GS_ERR_SINGLE_STEP ? '' : (result.errorMessage ?? '');
       this.refresh();
     });
   }
@@ -3667,12 +3893,21 @@ export class DebuggerPanel {
   /**
    * Report a failed/cancelled non-blocking op in the panel banner (best-effort —
    * does nothing if the panel was disposed mid-flight). A user cancel (hard
-   * break) is surfaced as "<action> cancelled", anything else as a failure.
+   * break) is surfaced as "<action> cancelled", a session too busy to start it as
+   * a passing notice, anything else as a failure.
    */
   private handleNbError(action: string, e: unknown): void {
     if (this.disposed) return;
+    if (e instanceof NbSessionBusyError) {
+      // Refused before it began, so the stack has not moved, and cannot be read again until the
+      // session is free.
+      this.flash(`${action} did not start. ${e.message}`);
+      this.panel.webview.postMessage({ command: 'busy', on: false });
+      return;
+    }
     if (e instanceof NbCancelledError) {
       this.errorMessage = `${action} cancelled.`;
+      this.stopError = this.errorMessage;
     } else {
       logError(this.sessionId, e instanceof Error ? e.message : String(e));
       this.errorMessage = `${action} failed: ${e instanceof Error ? e.message : String(e)}`;
@@ -3776,6 +4011,7 @@ export class DebuggerPanel {
       if (this.disposed) return;
       this.staleTopActivation = false; // the trim discarded any stale top activation
       this.uncontinuable = false; // …and a fresh activation is continuable again
+      this.stopError = '';
       this.errorMessage = '';
       this.refresh();
     });
@@ -3872,6 +4108,7 @@ export class DebuggerPanel {
       if (this.disposed) return;
       this.staleTopActivation = false; // the trim rebuilt the stack from a fresh activation
       this.uncontinuable = false; // …which is continuable again
+      this.stopError = '';
       this.errorMessage = '';
       this.refresh();
     });
@@ -4601,7 +4838,11 @@ export class DebuggerPanel {
    * and Debug Call Stack frame-for-frame. Proves the `debugQueries` pipe works
    * from this second consumer before Stage 1 builds the real layout on top.
    */
-  private fetchStack(): DisplayFrame[] {
+  private fetchStack({ sameStop = false } = {}): DisplayFrame[] {
+    if (!sameStop) {
+      this.stopId = String(++DebuggerPanel.stops);
+      this.marks = undefined;
+    }
     const raws: RawFrame[] = [];
     try {
       const depth = debug.getStackDepth(this.session, this.gsProcess);
@@ -4988,6 +5229,7 @@ export class DebuggerPanel {
     /* Custom right-click menu (the default Cut/Copy/Paste menu is suppressed). */
     .ctx-menu {
       position: fixed; display: none; z-index: 10; min-width: 120px; padding: 0.2rem 0;
+      box-sizing: border-box; max-height: 100vh; overflow-y: auto;
       background: var(--vscode-menu-background, var(--vscode-editorWidget-background));
       color: var(--vscode-menu-foreground, var(--vscode-foreground));
       border: 1px solid var(--vscode-menu-border, var(--vscode-editorWidget-border, transparent));
@@ -5000,6 +5242,27 @@ export class DebuggerPanel {
       color: var(--vscode-menu-selectionForeground);
     }
     .frame .level { color: var(--vscode-descriptionForeground); margin-right: 0.6rem; }
+    /* A frame the Jasper Assistant points out, its note under it: in the Assistant's own colour,
+       so it reads as an opinion about the stack rather than part of it. */
+    .frame.marked { border-left: 3px solid ${ASSISTANT_MARK_COLOR}; }
+    .frame .mark-note {
+      font-family: var(--vscode-font-family); font-style: italic;
+      margin: 0.15rem 0 0.1rem 1.2rem; padding: 0.1rem 0.4rem; border-radius: 2px;
+      background: ${ASSISTANT_MARK_BACKGROUND};
+      white-space: normal; overflow-wrap: anywhere;
+    }
+    .mark-glyph { color: ${ASSISTANT_MARK_COLOR}; font-size: 1.3em; font-style: normal; line-height: 1; }
+    .marks-bar {
+      display: flex; align-items: center; gap: 0.4rem; flex: 0 0 auto; margin-bottom: 0.3rem; font-size: 0.9rem;
+      padding: 0.15rem 0.4rem; border-left: 3px solid ${ASSISTANT_MARK_COLOR};
+      background: ${ASSISTANT_MARK_BACKGROUND};
+    }
+    .marks-bar .marks-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .marks-bar button {
+      flex: 0 0 auto; background: none; border: none; padding: 0 0.2rem; cursor: pointer;
+      font-family: var(--vscode-font-family); color: var(--vscode-textLink-foreground);
+    }
+    .marks-bar button:hover { text-decoration: underline; }
     .frame .pos { color: var(--vscode-descriptionForeground); margin-left: 0.6rem; }
     .empty { color: var(--vscode-descriptionForeground); font-style: italic; }
     /* Pane labels above the Call Stack / Variables panes. */
@@ -5268,6 +5531,7 @@ export class DebuggerPanel {
   <div class="main" id="main" style="--stack-basis: ${stackBasis};">
     <div class="pane stack-pane">
       <div class="pane-title">Call Stack</div>
+      <div class="marks-bar" id="marksBar" style="display:none;"></div>
       <ul class="stack" id="stack"></ul>
     </div>
     <div class="splitter" id="splitter" title="Drag to resize"></div>
@@ -5283,6 +5547,7 @@ export class DebuggerPanel {
     <div class="ctx-item" id="homeFrameItem" role="menuitem" style="display:none;">Go to home method</div>
     <div class="ctx-item" id="frameImplItem" role="menuitem" style="display:none;">Implement in…</div>
     <div class="ctx-item" id="frameEvalItem" role="menuitem">Evaluate in this frame…</div>
+    <div class="ctx-item" id="dismissMarkItem" role="menuitem" style="display:none;">Dismiss Assistant Mark</div>
   </div>
   <div id="varctxmenu" class="ctx-menu" role="menu">
     <div class="ctx-item" id="varInspectItem" role="menuitem">Inspect</div>
@@ -5313,6 +5578,8 @@ export class DebuggerPanel {
       evalbar: document.getElementById('evalbar'),
       evalToolbar: document.getElementById('evalToolbar'),
       frameEvalItem: document.getElementById('frameEvalItem'),
+      dismissMarkItem: document.getElementById('dismissMarkItem'),
+      marksBar: document.getElementById('marksBar'),
       maximizeBtn: document.getElementById('maximizeBtn'),
       saveNotice: document.getElementById('saveNotice'),
       savePath: document.getElementById('savePath'),

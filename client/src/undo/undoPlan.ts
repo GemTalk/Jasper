@@ -59,6 +59,10 @@ export interface UndoPlanRow {
   detail?: string;
   /** Text the row changes, shown as a diff: what is there now, and what the reversal leaves. */
   diff?: { now: string; after: string };
+  /** The class it acts on, qualified, either side: what the panel lists a big plan under. */
+  className?: string;
+  /** Takes away a class the change created, and with it every method listed for that class. */
+  removesClass?: true;
 }
 
 export interface UndoPlan {
@@ -130,6 +134,7 @@ function planMethodEdit(
         id: `m${i}`,
         action: had ? 'restore' : 'remove',
         target: methodTarget(slot, d),
+        className: qualify(slot.className, d?.(slot.dict)),
         detail: had
           ? `back to its source as of before the change${
               e.before[i]?.category ? `, in ${e.before[i]?.category}` : ''
@@ -184,10 +189,13 @@ function planClassEdit(e: ClassEditUndoEntry, d?: DictNameLookup, live: LiveStat
             (live.classSlots?.[i]?.selectors ?? []).filter(
               (sel) => !(e.before[i]?.selectors ?? []).includes(sel),
             ));
+        const className = qualify(slot.className, d?.(slot.dict));
         return {
           id: `c${i}`,
           action: had ? 'rebind earlier version' : 'remove',
-          target: qualify(slot.className, d?.(slot.dict)),
+          target: className,
+          className,
+          ...(had ? {} : { removesClass: true as const }),
           detail: had
             ? [
                 note,
@@ -219,6 +227,7 @@ function planClassComment(e: ClassCommentUndoEntry, d?: DictNameLookup): UndoPla
         id: 'comment',
         action: 'restore comment',
         target: qualify(e.slot.className, d?.(e.slot.dict)),
+        className: qualify(e.slot.className, d?.(e.slot.dict)),
         detail: e.before.length === 0 ? 'back to empty' : 'back to its earlier text',
       },
     ],
@@ -236,6 +245,7 @@ function planClassVarEdit(
   // stays even when every accessor is skipped, unless the variable is already as it was: the
   // variable is what the change was.
   const acted = slotsToReverse(e.accessorBefore, now);
+  const className = qualify(e.slot.className, d?.(e.slot.dict));
   const rows: UndoPlanRow[] = e.accessorSlots.flatMap((slot, i) => {
     if (!acted.has(i)) return [];
     const had = e.accessorBefore[i]?.exists === true;
@@ -243,6 +253,7 @@ function planClassVarEdit(
       id: `a${i}`,
       action: had ? 'restore' : 'remove',
       target: methodTarget(slot, d),
+      className,
       detail: had ? 'it existed before the change and is put back' : undefined,
     };
   });
@@ -250,7 +261,8 @@ function planClassVarEdit(
     rows.push({
       id: 'var',
       action: e.before.defined ? 'restore class variable' : 'remove class variable',
-      target: `${qualify(e.slot.className, d?.(e.slot.dict))}  ${e.slot.varName}`,
+      target: `${className}  ${e.slot.varName}`,
+      className,
     });
   }
   return { verb: undoVerb(e), label: e.label, rows };
@@ -267,6 +279,7 @@ function planMethodCategory(e: MethodCategoryUndoEntry, d?: DictNameLookup): Und
         id: 'cat',
         action: e.before === null ? 'remove category' : `rename category back to ${e.before}`,
         target: `${side}  ${e.after}`,
+        className: cls,
       },
     ],
   };
@@ -280,6 +293,7 @@ function planClassCategory(e: ClassCategoryUndoEntry, d?: DictNameLookup): UndoP
       id: `cc${i}`,
       action: c.before === null ? 'clear category' : `set category back to ${c.before}`,
       target: qualify(c.className, d?.(e.dict)),
+      className: qualify(c.className, d?.(e.dict)),
     })),
   };
 }

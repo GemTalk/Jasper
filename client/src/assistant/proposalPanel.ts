@@ -3,9 +3,14 @@ import * as crypto from 'crypto';
 import { readPreviewPanelScript } from '../webviewAssets';
 import { SYMBOLS } from '../symbolGuide/symbolGuide';
 import type { TableRow } from './answerFormats';
+import { proposalClasses } from './queries/classDiagram';
 import { notifyUndoable, notifyUndoableFailure } from '../undo/undoableToast';
 import type { UndoEntry } from '../undo/undoTypes';
-import { renderPreviewCard, renderPreviewPage } from '../refactoring/renameInstVarPanelHtml';
+import {
+  type ListOrder,
+  renderPreviewCard,
+  renderPreviewPage,
+} from '../refactoring/renameInstVarPanelHtml';
 import {
   AppliedChange,
   ApplyDeps,
@@ -16,7 +21,10 @@ import {
   changeName,
   changeNewSource,
   changeOpens,
+  keptChanges,
+  missingParts,
   outcomeText,
+  partsNamed,
   proposalCards,
   stillApplied,
 } from './proposedChanges';
@@ -51,11 +59,27 @@ export interface ProposalPanelDeps {
   reread(sessionId: number, p: Proposal): Promise<Proposal>;
   /** Session `sessionId` as the user knows it; undefined once it has logged out. */
   sessionName(sessionId: number): string | undefined;
+  /** How the changes are listed, as the user last chose in any tab: chosen apart for proposals
+   *  in parts, which are too long to start from a plain list. */
+  listOrder(inParts: boolean): ListOrder;
+  setListOrder(inParts: boolean, order: ListOrder): void;
+  /** Draws the classes `p`, read from session `sessionId`, touches and how they relate, as they
+   *  would be once applied. `others` are the other proposals open from that session, which may
+   *  hold more of the same classes. */
+  showDiagram(sessionId: number, p: Proposal, others: readonly Proposal[]): Promise<void>;
   /** Opens a method or class as the answer's tables do. */
   openRow(row: TableRow): Promise<void>;
   /** Shows what Apply created or changed in session `sessionId` (see afterApply.ts). Told every
    *  Apply that applied anything. */
   afterApply(sessionId: number, p: Proposal, applied: ProposedChange[]): Promise<void>;
+}
+
+/** What the proposal's page posts. */
+interface PageMessage {
+  command: string;
+  ids?: string[];
+  id?: string;
+  order?: ListOrder;
 }
 
 interface OpenProposal {
@@ -70,11 +94,6 @@ interface OpenProposal {
   applied: Map<number, AppliedChange>;
   /** The changes the user unticked, by index, kept through every redraw of the tab. */
   unticked: Set<number>;
-}
-
-/** The changes a proposal makes, without the stone's side, which a reread replaces. */
-function proposalKey(p: Proposal): string {
-  return JSON.stringify(p.changes.map((c) => ({ ...c, oldSource: undefined })));
 }
 
 /**
@@ -100,9 +119,9 @@ export class ProposalPanels implements vscode.FileSystemProvider {
   }
 
   /** Show `proposal`, read from session `sessionId`, in its tab, a tab already open under its
-   *  title showing it instead. Shown again after some of it was applied, the tab still shows
-   *  what those changes did. */
-  show(proposal: Proposal, sessionId: number): void {
+   *  title showing it instead. Shown again after some of it was applied, or with another of its
+   *  parts, the tab still shows what those changes did, and what the user unticked. `goTo` names a class to scroll to. */
+  show(proposal: Proposal, sessionId: number, goTo?: string): void {
     const entry: OpenProposal = this.open.get(proposal.title) ?? {
       proposal,
       sessionId,
@@ -111,15 +130,20 @@ export class ProposalPanels implements vscode.FileSystemProvider {
     };
     // The tab's message handler holds this entry, so a different proposal under the same title
     // replaces its contents rather than the entry.
-    const revised =
-      proposalKey(entry.proposal) !== proposalKey(proposal) || entry.sessionId !== sessionId;
-    if (revised) {
-      entry.applied = new Map();
-      entry.unticked = new Set();
-    }
+    const kept =
+      entry.sessionId === sessionId
+        ? keptChanges(entry.proposal, proposal)
+        : new Map<number, number>();
+    entry.applied = new Map(
+      [...entry.applied].flatMap(([i, done]): [number, AppliedChange][] => {
+        const at = kept.get(i);
+        return at === undefined ? [] : [[at, done]];
+      }),
+    );
+    entry.unticked = new Set([...entry.unticked].flatMap((i) => kept.get(i) ?? []));
     entry.proposal = proposal;
     entry.sessionId = sessionId;
-    if (revised) this.redrawDiffs(proposal);
+    this.redrawDiffs(proposal, new Set([...kept].flatMap(([i, at]) => (i === at ? [i] : []))));
     entry.applied = stillApplied(proposal, entry.applied);
     this.open.set(proposal.title, entry);
     if (!entry.panel) {
@@ -130,24 +154,38 @@ export class ProposalPanels implements vscode.FileSystemProvider {
         { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [] },
       );
       entry.panel = panel;
-      panel.webview.onDidReceiveMessage((m: { command: string; ids?: string[]; id?: string }) =>
-        this.onMessage(entry, m),
-      );
+      panel.webview.onDidReceiveMessage((m: PageMessage) => this.onMessage(entry, m));
       panel.onDidDispose(() => {
         entry.panel = undefined;
       });
     }
-    this.draw(entry);
+    this.draw(entry, goTo);
     entry.panel.reveal(undefined, true);
   }
 
-  private draw(entry: OpenProposal): void {
+  /** Bring the proposal titled `title` to the front at its changes to `className`, in a new tab
+   *  when the user closed its own. False when this window holds no such proposal. */
+  async showClass(title: string, className: string): Promise<boolean> {
+    const entry = this.open.get(title);
+    if (!entry) return false;
+    if (entry.panel) {
+      entry.panel.reveal();
+      void entry.panel.webview.postMessage({ command: 'goTo', className });
+    } else {
+      if (this.deps.sessionName(entry.sessionId) !== undefined) await this.reread(entry);
+      this.show(entry.proposal, entry.sessionId, className);
+    }
+    return true;
+  }
+
+  private draw(entry: OpenProposal, goTo?: string): void {
     if (entry.panel)
       entry.panel.webview.html = proposalHtml(
         entry.proposal,
         entry.applied,
         entry.unticked,
         this.deps.sessionName(entry.sessionId),
+        { order: this.deps.listOrder(!!entry.proposal.parts), goTo },
       );
   }
 
@@ -184,19 +222,35 @@ export class ProposalPanels implements vscode.FileSystemProvider {
     return !!panel;
   }
 
-  private async onMessage(
-    entry: OpenProposal,
-    m: { command: string; ids?: string[]; id?: string },
-  ): Promise<void> {
+  private async onMessage(entry: OpenProposal, m: PageMessage): Promise<void> {
     try {
       if (m.command === 'cancel') entry.panel?.dispose();
       else if (m.command === 'open') await this.openEntity(entry.proposal, Number(m.id));
       else if (m.command === 'openDiff') await this.openDiff(entry.proposal, Number(m.id));
       else if (m.command === 'ticks') entry.unticked = new Set((m.ids ?? []).map(Number));
+      else if (m.command === 'order' && m.order)
+        this.deps.setListOrder(!!entry.proposal.parts, m.order);
+      else if (m.command === 'diagram') await this.drawDiagram(entry.proposal, entry.sessionId);
       else if (m.command === 'apply') await this.apply(entry, (m.ids ?? []).map(Number));
     } catch (e: unknown) {
       void vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
     }
+  }
+
+  /** Draw the classes `p` touches, with those of the other proposals open from its session,
+   *  which may change more of the same classes. */
+  async drawDiagram(p: Proposal, sessionId: number): Promise<void> {
+    if (this.deps.sessionName(sessionId) === undefined) {
+      throw new Error(proposalSessionGone(sessionId));
+    }
+    const others = [...this.open.values()].filter(
+      (e) => e.panel && e.sessionId === sessionId && e.proposal.title !== p.title,
+    );
+    await this.deps.showDiagram(
+      sessionId,
+      p,
+      others.map((e) => e.proposal),
+    );
   }
 
   private async apply(entry: OpenProposal, ids: number[]): Promise<void> {
@@ -204,13 +258,15 @@ export class ProposalPanels implements vscode.FileSystemProvider {
   }
 
   /** Give the diffs open on a proposal revised under the same title its new text: left as they
-   *  were, Apply would take the earlier proposal's text for an edit of the user's. */
-  private redrawDiffs(p: Proposal): void {
+   *  were, Apply would take the earlier proposal's text for an edit of the user's. The proposed
+   *  side of a change at one of `unchanged` is left alone: what differs there is their edit. */
+  private redrawDiffs(p: Proposal, unchanged: ReadonlySet<number>): void {
     const changed: vscode.Uri[] = [];
     for (const key of [...this.docs.keys()]) {
       const uri = vscode.Uri.parse(key);
       const [, title, at, side] = uri.path.split('/');
       if (decodeURIComponent(title ?? '') !== p.title) continue;
+      if (side === 'proposed' && unchanged.has(Number(at))) continue;
       const c = p.changes[Number(at)];
       if (
         c &&
@@ -292,12 +348,16 @@ export class ProposalPanels implements vscode.FileSystemProvider {
     if (outcome.failed) notifyUndoableFailure(text, undo);
     else notifyUndoable(text, undo);
     // `applied` is by index into the proposal Apply started with: one revised under the same
-    // title while it ran has other changes at those indexes.
-    const same =
-      entry.sessionId === sessionId && proposalKey(entry.proposal) === proposalKey(proposal);
-    for (const c of same ? outcome.applied : []) {
+    // title while it ran, or joined by another part, has other changes at those indexes.
+    const kept =
+      entry.sessionId === sessionId
+        ? keptChanges(proposal, entry.proposal)
+        : new Map<number, number>();
+    for (const c of outcome.applied) {
       const i = proposal.changes.indexOf(c);
-      entry.applied.set(i, { before: c.oldSource, after: texts.get(i) ?? changeNewSource(c) });
+      const at = kept.get(i);
+      if (at === undefined) continue;
+      entry.applied.set(at, { before: c.oldSource, after: texts.get(i) ?? changeNewSource(c) });
     }
     // Redrawn even when the reread fails, from what it knew: a page left waiting on Apply has
     // nothing to press.
@@ -305,7 +365,13 @@ export class ProposalPanels implements vscode.FileSystemProvider {
     this.draw(entry);
     // Done with, as a refactoring's preview is once applied. Shown again from its answer's card,
     // it still marks what was applied, and offers it again after an undo or an abort.
-    if (proposalCards(entry.proposal, entry.applied).every((c) => c.done)) entry.panel?.dispose();
+    // One still missing parts stays, to say so.
+    if (
+      missingParts(entry.proposal).length === 0 &&
+      proposalCards(entry.proposal, entry.applied).every((c) => c.done)
+    ) {
+      entry.panel?.dispose();
+    }
     if (outcome.applied.length === 0) return;
     try {
       await this.deps.afterApply(sessionId, proposal, outcome.applied);
@@ -411,12 +477,29 @@ function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+/** For a proposal sent in parts: how many came, and a warning when some did not. */
+function partsHtml(p: Proposal): string {
+  if (!p.parts) return '';
+  const { total, sent } = p.parts;
+  const n = p.changes.length;
+  const missing = missingParts(p);
+  const came = missing.length ? `${sent.length} of ${total} parts` : `${total} parts`;
+  const line = `<div class="reason">${came}, ${n} ${n === 1 ? 'change' : 'changes'}</div>`;
+  if (missing.length === 0) return line;
+  return (
+    `${line}<div class="reason missing-parts">${SYMBOLS.needsAttention.glyph} Not all of it is here: ` +
+    `${partsNamed(missing)} of ${total} did not come. Ask the assistant to send the rest before ` +
+    'you apply this.</div>'
+  );
+}
+
 /** The proposal's tab: the refactorings' preview page with its title, reason and cards. */
 export function proposalHtml(
   p: Proposal,
   applied: ReadonlyMap<number, AppliedChange> = new Map(),
   unticked: ReadonlySet<number> = new Set(),
   sessionName?: string,
+  listed: { order: ListOrder; goTo?: string } = { order: 'classes' },
 ): string {
   const cards = proposalCards(p, applied).map((c) =>
     unticked.has(Number(c.id)) ? { ...c, unticked: true } : c,
@@ -426,11 +509,17 @@ export function proposalHtml(
     headingHtml:
       escapeHtml(p.title) +
       (p.reason ? `<div class="reason">${escapeHtml(p.reason)}</div>` : '') +
+      partsHtml(p) +
       `<div class="reason">${sessionName ? `From ${escapeHtml(sessionName)}` : 'Its session has logged out'}</div>`,
     cardsHtml: cards.map(renderPreviewCard).join('\n'),
     count: cards.filter((c) => !c.done).length,
     tickAll: cards.filter((c) => !c.done && !c.required).length > 1,
     reportTicks: true,
+    ...(p.parts || new Set(p.changes.map((c) => c.className)).size > 1
+      ? { groupable: { order: listed.order, byPart: !!p.parts } }
+      : {}),
+    diagram: proposalClasses(p).length > 0,
+    goTo: listed.goTo,
     nonce: crypto.randomBytes(16).toString('hex'),
     script: panelJs,
     // By the cards, not the sources: a definition the stone rewords stays unequal once applied.

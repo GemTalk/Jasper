@@ -493,3 +493,190 @@ describe('the preview page shared with other previews', () => {
     expect(document.querySelector('.open-entity')).toBeNull();
   });
 });
+
+describe('proposed changes listed under their classes', () => {
+  const card = (id: string, group: string, over: Partial<PreviewCard> = {}): PreviewCard => ({
+    id,
+    group,
+    label: `${group} ${id}`,
+    oldSource: '',
+    newSource: 'x',
+    required: false,
+    ...over,
+  });
+  // In the order they are applied: both definitions, then the methods.
+  const changes = [card('0', 'Order'), card('1', 'Line'), card('2', 'Order'), card('3', 'Line')];
+  const scrolled = vi.fn();
+
+  function mountChanges(
+    cards: PreviewCard[],
+    over: Partial<Parameters<typeof renderPreviewPage>[0]> = {},
+  ) {
+    const html = renderPreviewPage({
+      pageTitle: 't',
+      headingHtml: 't',
+      cardsHtml: cards.map(renderPreviewCard).join(''),
+      count: cards.length,
+      nonce: 'n',
+      script: '',
+      tickAll: true,
+      reportTicks: true,
+      groupable: { order: 'classes' },
+      diagram: true,
+      ...over,
+    });
+    document.body.innerHTML = html.slice(html.indexOf('<header>'), html.indexOf('<script'));
+    Element.prototype.scrollIntoView = scrolled;
+    scrolled.mockClear();
+    const vscode = { postMessage: vi.fn() };
+    api().wire(document, vscode);
+    return vscode;
+  }
+  const order = (name: string) =>
+    document.querySelector<HTMLButtonElement>(`[data-order="${name}"]`)!.click();
+  /** The list as read down the page, leaving out what is folded away. */
+  const listed = () =>
+    [...document.querySelectorAll('ul.changes > li:not(.folded)')].map(
+      (li) => li.querySelector('.label, .class-name')!.textContent,
+    );
+  const heading = (name: string) =>
+    [...document.querySelectorAll<HTMLLIElement>('li.class-group')].find(
+      (li) => li.querySelector('.class-name')!.textContent === name,
+    )!;
+  const groupBox = (name: string) => heading(name).querySelector<HTMLInputElement>('.group-sel')!;
+
+  it('lists classes first until By class is pressed, then each class folded, and tells the host', () => {
+    const vscode = mountChanges(changes);
+    const before = listed();
+
+    order('byClass');
+    const folded = listed();
+    heading('Order').click();
+
+    expect(before).toEqual(['Order 0', 'Line 1', 'Order 2', 'Line 3']);
+    expect(folded).toEqual(['Order', 'Line']);
+    expect(listed()).toEqual(['Order', 'Order 0', 'Order 2', 'Line']);
+    expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'order', order: 'byClass' });
+  });
+
+  it('goes back to classes first with everything in its place', () => {
+    mountChanges(changes, { groupable: { order: 'byClass' } });
+
+    order('classes');
+
+    expect(listed()).toEqual(['Order 0', 'Line 1', 'Order 2', 'Line 3']);
+  });
+
+  it('leaves out every change to a class from its heading, even folded', () => {
+    const vscode = mountChanges(changes, { groupable: { order: 'byClass' } });
+
+    groupBox('Order').click();
+    document.getElementById('apply')!.click();
+
+    expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'ticks', ids: ['0', '2'] });
+    expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'apply', ids: ['1', '3'] });
+  });
+
+  it('shows a class as partly ticked when only some of its changes are', () => {
+    mountChanges([card('0', 'Order', { unticked: true }), ...changes.slice(1)], {
+      groupable: { order: 'byClass' },
+    });
+
+    expect(groupBox('Order').indeterminate).toBe(true);
+    expect(heading('Order').querySelector('.of')!.textContent).toBe('2 changes, 1 ticked');
+    expect([groupBox('Line').checked, groupBox('Line').indeterminate]).toEqual([true, false]);
+  });
+
+  it('offers no tick for a class whose changes are all applied', () => {
+    mountChanges([card('0', 'Order', { done: true }), card('1', 'Line')], {
+      groupable: { order: 'byClass' },
+    });
+
+    expect(groupBox('Order').disabled).toBe(true);
+    expect(heading('Order').querySelector('.of')!.textContent).toBe('1 change, applied');
+  });
+
+  it('unfolds every class with Expand all, and folds them with Collapse all', () => {
+    mountChanges(changes, { groupable: { order: 'byClass' } });
+    const all = document.getElementById('toggleAll')!;
+
+    all.click();
+    const open = [listed().length, document.querySelectorAll('pre.diff:not(.hidden)').length];
+    all.click();
+
+    expect(open).toEqual([6, 4]);
+    expect(listed()).toEqual(['Order', 'Line']);
+  });
+
+  it('brings a class asked for into view, unfolded', () => {
+    mountChanges(changes, { groupable: { order: 'byClass' }, goTo: 'Line' });
+
+    expect(listed()).toEqual(['Order', 'Line', 'Line 1', 'Line 3']);
+    expect(scrolled.mock.contexts).toEqual([heading('Line')]);
+  });
+
+  describe('for changes that came in parts', () => {
+    const inPart = (id: string, group: string, number: number, name: string) =>
+      card(id, group, { part: { number, label: `Part ${number}: ${name}` } });
+    // Applied classes first, so the second part's definition comes before the first's method.
+    const parts = [
+      inPart('0', 'Line', 2, 'lines'),
+      inPart('1', 'Order', 1, 'orders'),
+      inPart('2', 'Line', 1, 'orders'),
+    ];
+
+    it('lists each part folded, in the order of the parts, and tells the host', () => {
+      const vscode = mountChanges(parts, { groupable: { order: 'classes', byPart: true } });
+
+      order('byPart');
+      const folded = listed();
+      heading('Part 1: orders').click();
+
+      expect(folded).toEqual(['Part 1: orders', 'Part 2: lines']);
+      expect(listed()).toEqual(['Part 1: orders', 'Order 1', 'Line 2', 'Part 2: lines']);
+      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'order', order: 'byPart' });
+    });
+
+    it('leaves out a whole part from its heading', () => {
+      const vscode = mountChanges(parts, { groupable: { order: 'byPart', byPart: true } });
+
+      groupBox('Part 1: orders').click();
+      document.getElementById('apply')!.click();
+
+      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'apply', ids: ['0'] });
+    });
+
+    it('unfolds the part a class asked for is in', () => {
+      mountChanges(parts, { groupable: { order: 'byPart', byPart: true }, goTo: 'Order' });
+
+      expect(listed()).toEqual(['Part 1: orders', 'Order 1', 'Line 2', 'Part 2: lines']);
+    });
+
+    it('names the list of parts after what each part does', () => {
+      mountChanges(parts, { groupable: { order: 'classes', byPart: true } });
+
+      expect(document.querySelector('[data-order="byPart"]')!.textContent).toBe('By functionality');
+    });
+
+    it('offers no list by part for changes that came at once', () => {
+      mountChanges(changes);
+
+      expect(document.querySelector('[data-order="byPart"]')).toBeNull();
+    });
+  });
+
+  it('asks the host for the class diagram', () => {
+    const vscode = mountChanges(changes);
+
+    document.getElementById('diagram')!.click();
+
+    expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'diagram' });
+  });
+
+  it('offers neither on a refactoring preview', () => {
+    mount([method()]);
+
+    expect(document.querySelector('[data-order]')).toBeNull();
+    expect(document.getElementById('diagram')).toBeNull();
+  });
+});
