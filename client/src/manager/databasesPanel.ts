@@ -52,6 +52,7 @@ import { appendSysadmin, showSysadmin } from '../sysadminChannel';
 import { explainGciError } from '../gciLibraryError';
 import type { StoneSessions, StoneSessionsInfo } from '../stoneSessions/stoneSessionsView';
 import { isThisMachine } from '../thisMachine';
+import { pairsWithDatabase } from '../databaseForLogin';
 
 const databasesViewJs = readWebviewScript('databasesView.js', 'manager');
 
@@ -463,24 +464,6 @@ type Inbound =
   | { command: 'stopStoneSession'; name: string; serial: number }
   | { command: 'killStoneSession'; name: string; serial: number }
   | { command: 'closePanel' };
-
-/**
- * Whether `login` reaches the stone of a database this machine made: its host
- * names this machine, by any spelling (`localhost`, its name, one of its
- * addresses, or the WSL guest's on Windows). A remote login that shares the
- * stone name must not inherit the database's directory, its database-scoped
- * actions, its running state or its session list.
- */
-export function pairsWithDatabase(
-  login: Pick<GemStoneLogin, 'gem_host' | 'stone' | 'version'>,
-  db: { stoneName: string; version: string },
-): boolean {
-  return (
-    isThisMachine(login.gem_host) &&
-    login.stone === db.stoneName &&
-    versionsMatch(db.version, login.version)
-  );
-}
 
 /**
  * gslist reports a start time as "Aug 06 17:40" — to the minute, with no year
@@ -1747,7 +1730,7 @@ export class DatabasesPanel {
         responding: p.responding,
       }));
       const dbLogins: LoginInfo[] = logins
-        .filter((l) => l.stone === cfg.stoneName && versionsMatch(l.version, cfg.version))
+        .filter((l) => pairsWithDatabase(l, cfg))
         .map((l) => {
           const label = loginLabel(l);
           // Matched by label, the same rule the Logins & Sessions tree uses — so

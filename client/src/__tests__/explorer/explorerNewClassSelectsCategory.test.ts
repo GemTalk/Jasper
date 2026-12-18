@@ -7,6 +7,7 @@ vi.mock('../../browserQueries', async (orig) => ({
   getClassEnvironments: vi.fn(() => []),
   getDictionaryNames: vi.fn(() => ['Globals', 'UserGlobals']),
   getAllClassNames: vi.fn(() => []),
+  ...(await import('./nonBlockingClassReads.js')).nonBlockingClassReads(),
   getDefinedIvarCounts: vi.fn(() => []),
   getClassHierarchy: vi.fn(() => []),
 }));
@@ -57,7 +58,7 @@ describe('saving a new class selects its class category', () => {
     expect(ctl.state.classCategory).toBe('Logical & Bits');
   });
 
-  it('selects the category when the class went into another dictionary', () => {
+  it('selects the category when the class went into another dictionary', async () => {
     const ctl = makeController(undefined);
     ctl.state.dictName = 'Globals';
     ctl.state.dictIndex = 1;
@@ -65,11 +66,12 @@ describe('saving a new class selects its class category', () => {
       dictIndex === 2 ? [{ className: 'Issue744Probe', category: 'Logical & Bits' }] : [],
     );
     ctl.onExternalClassCompiled(1, 'Issue744Probe', 'UserGlobals', undefined, true);
-    expect(ctl.state.dictName).toBe('UserGlobals');
+    // Finding the other dictionary doesn't block, so the jump lands a moment later.
+    await vi.waitFor(() => expect(ctl.state.dictName).toBe('UserGlobals'));
     expect(ctl.state.classCategory).toBe('Logical & Bits');
   });
 
-  it('goes to the dictionary it was saved in, when the selected one has a class of that name', () => {
+  it('goes to the dictionary it was saved in, when the selected one has a class of that name', async () => {
     const ctl = makeController(undefined);
     ctl.state.dictName = 'Globals';
     ctl.state.dictIndex = 1;
@@ -79,7 +81,8 @@ describe('saving a new class selects its class category', () => {
         : [{ className: 'Issue744Probe', category: 'Logical & Bits' }],
     );
     ctl.onExternalClassCompiled(1, 'Issue744Probe', 'UserGlobals', undefined, true);
-    expect(ctl.state.dictName).toBe('UserGlobals');
+    // Finding the other dictionary doesn't block, so the jump lands a moment later.
+    await vi.waitFor(() => expect(ctl.state.dictName).toBe('UserGlobals'));
     expect(ctl.state.classCategory).toBe('Logical & Bits');
   });
 

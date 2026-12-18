@@ -213,6 +213,7 @@ import { explorerRowUri } from './activeEditorDecoration';
 import { compareNames } from './methodOrder';
 import { classScopeSeed } from './methodReference';
 import { SYMBOLS } from './symbolGuide/symbolGuide';
+import { loadAllClassNames } from './commands/classPicker';
 
 const VIEW_DICTS = 'gemstoneExplorerDicts';
 const VIEW_CATEGORIES = 'gemstoneExplorerCategories';
@@ -2787,33 +2788,12 @@ export class ExplorerController {
     return !(later && samePane(later.item, item));
   }
 
-  // Resolve a class's dictionary (name + 1-based index). Prefers the given dict
-  // name -- at `dictIndex` when the caller knows its position, since two dictionaries
-  // can share a name -- and falls back to a full class-name lookup when it's
-  // blank/unresolvable.
-  private resolveClassDict(
-    className: string,
-    dictName?: string,
-    dictIndex?: number,
-  ): { dictName: string; dictIndex: number } | undefined {
-    const session = this.session();
-    if (!session) return undefined;
-    if (dictName) {
-      const index = resolveDictionaryIndex(
-        queries.getDictionaryNames(session),
-        dictName,
-        dictIndex,
-      );
-      if (index > 0) return { dictName, dictIndex: index };
-    }
-    const match = queries.getAllClassNames(session).find((e) => e.className === className);
-    return match ? { dictName: match.dictName, dictIndex: match.dictIndex } : undefined;
-  }
-
-  // resolveClassDict without blocking VS Code. A Hierarchy node names its dictionary when
-  // the hierarchy query could place the class; one it couldn't, such as a class reachable
-  // only in another symbol-list scope, is looked up by name so nodes like Object always
-  // navigate.
+  // Resolve a class's dictionary (name + 1-based index) without blocking VS Code. Prefers the
+  // given dict name -- at `dictIndex` when the caller knows its position, since two dictionaries
+  // can share a name -- and falls back to looking the class up by name when it's blank or
+  // unresolvable. A Hierarchy node names its dictionary when the hierarchy query could place the
+  // class; one it couldn't, such as a class reachable only in another symbol-list scope, is
+  // looked up by name so nodes like Object always navigate.
   private async resolveClassDictAsync(
     session: ActiveSession,
     className: string,
@@ -2827,6 +2807,24 @@ export class ExplorerController {
     }
     const [match] = await queries.getClassNameEntriesForAsync(session, className);
     return match ? { dictName: match.dictName, dictIndex: match.dictIndex } : undefined;
+  }
+
+  // resolveClassDictAsync for a command. Answers null, and the command stops without a word of
+  // its own, when the session refused the lookup or the user stopped it (both already reported),
+  // or the user switched sessions while it ran: its answer is about the old session.
+  private async locateClassFor(
+    session: ActiveSession,
+    className: string,
+    dictName?: string,
+    dictIndex?: number,
+  ): Promise<{ dictName: string; dictIndex: number } | undefined | null> {
+    try {
+      const where = await this.resolveClassDictAsync(session, className, dictName, dictIndex);
+      return this.session() === session ? where : null;
+    } catch (e) {
+      if (queries.isQuietEnding(e)) return null;
+      throw e;
+    }
   }
 
   // Open a class's (editable, compilable) definition editor. `item` comes from
@@ -2870,7 +2868,15 @@ export class ExplorerController {
   // dictionary (it may live elsewhere than the currently-shown one), mirroring
   // openHierarchyDefinition.
   async openHierarchyComment(item: HierarchyItem): Promise<void> {
-    const resolved = this.resolveClassDict(item.className, item.dictName, item.dictIndex);
+    const session = this.session();
+    if (!session) return;
+    const resolved = await this.locateClassFor(
+      session,
+      item.className,
+      item.dictName,
+      item.dictIndex,
+    );
+    if (resolved === null) return;
     if (!resolved) {
       void vscode.window.showWarningMessage(`Can't locate class ${item.className}.`);
       return;
@@ -2924,7 +2930,13 @@ export class ExplorerController {
       dictIndex = this.state.dictIndex;
     } else if (item instanceof HierarchyItem) {
       className = item.className;
-      const resolved = this.resolveClassDict(item.className, item.dictName, item.dictIndex);
+      const resolved = await this.locateClassFor(
+        session,
+        item.className,
+        item.dictName,
+        item.dictIndex,
+      );
+      if (resolved === null) return;
       dictName = resolved?.dictName;
       dictIndex = resolved?.dictIndex;
     } else if (this.state.className) {
@@ -2939,7 +2951,8 @@ export class ExplorerController {
       ({ className, dictName, dictIndex } = entry);
     }
     if (!dictName || dictIndex === undefined) {
-      const resolved = this.resolveClassDict(className, dictName);
+      const resolved = await this.locateClassFor(session, className, dictName);
+      if (resolved === null) return;
       if (!resolved) {
         void vscode.window.showWarningMessage(`Can't locate class ${className}.`);
         return;
@@ -2954,7 +2967,8 @@ export class ExplorerController {
   private async pickClass(
     session: ActiveSession,
   ): Promise<{ className: string; dictName: string; dictIndex: number } | undefined> {
-    const classes = queries.getAllClassNames(session);
+    const classes = await loadAllClassNames(session);
+    if (!classes) return undefined;
     if (classes.length === 0) {
       void vscode.window.showInformationMessage('No classes found in this session.');
       return undefined;
@@ -2976,7 +2990,15 @@ export class ExplorerController {
   // in a different dictionary than the one currently browsed). Opens to the side
   // like the Classes-pane button, without changing the navigator selection.
   async openHierarchyDefinition(item: HierarchyItem): Promise<void> {
-    const resolved = this.resolveClassDict(item.className, item.dictName, item.dictIndex);
+    const session = this.session();
+    if (!session) return;
+    const resolved = await this.locateClassFor(
+      session,
+      item.className,
+      item.dictName,
+      item.dictIndex,
+    );
+    if (resolved === null) return;
     if (!resolved) {
       void vscode.window.showWarningMessage(`Can't locate class ${item.className}.`);
       return;
@@ -6769,21 +6791,9 @@ export class ExplorerController {
     const session = await this.resolveSessionFor(sessionId);
     if (!session) return;
 
-    let entries: queries.ClassNameEntry[];
-    try {
-      entries = await vscode.window.withProgress(
-        {
-          location: vscode.ProgressLocation.Notification,
-          title: 'Loading class list…',
-          cancellable: false,
-        },
-        () => Promise.resolve(queries.getAllClassNames(session)),
-      );
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : String(e);
-      void vscode.window.showErrorMessage(`Failed to load classes: ${msg}`);
-      return;
-    }
+    const entries = await this.classesToFind(session, name?.trim(), dictName);
+    // The lookup yields, so the user may have switched sessions meanwhile.
+    if (!entries || this.session() !== session) return;
 
     let chosen: queries.ClassNameEntry | undefined;
     if (name && name.trim()) {
@@ -6843,6 +6853,29 @@ export class ExplorerController {
     }
   }
 
+  // The classes Find Class chooses among. A name is usually exact (Browse, a GemStone Search
+  // result), so that class alone is asked for; every class name is read only for the picker, a
+  // case-insensitive match, or an exact name missing from the dictionary asked for. Undefined
+  // when a read didn't finish; that has already been reported.
+  private async classesToFind(
+    session: ActiveSession,
+    name: string | undefined,
+    dictName: string | undefined,
+  ): Promise<queries.ClassNameEntry[] | undefined> {
+    if (name) {
+      let exact: queries.ClassNameEntry[];
+      try {
+        exact = await queries.getClassNameEntriesForAsync(session, name);
+      } catch (e) {
+        if (queries.isQuietEnding(e)) return undefined;
+        // A failed exact lookup falls back to the full list, which reports its own failure.
+        exact = [];
+      }
+      if (exact.some((e) => !dictName || e.dictName === dictName)) return exact;
+    }
+    return await loadAllClassNames(session);
+  }
+
   /** Reveal+select a method row by class + selector, resolving the class across the whole symbol
    *  list. Used after an UNDO that restored a method (#434): putting a method back and leaving the
    *  Explorer pointed elsewhere makes the user hunt for what just happened. Best-effort — an
@@ -6863,14 +6896,14 @@ export class ExplorerController {
   ): Promise<void> {
     const session = this.session();
     if (!session) return;
-    let entries: queries.ClassNameEntry[];
+    let named: queries.ClassNameEntry[];
     try {
-      entries = queries.getAllClassNames(session);
+      named = await queries.getClassNameEntriesForAsync(session, className);
     } catch {
       return;
     }
-    const named = entries.filter((e) => e.className === className);
-    if (named.length === 0) return;
+    // The lookup yields, so the user may have switched sessions meanwhile.
+    if (named.length === 0 || this.session() !== session) return;
     const inDict =
       dict === undefined
         ? undefined
@@ -6996,9 +7029,17 @@ export class ExplorerController {
   async showClassForAssistant(className: string, dictName?: string): Promise<string | undefined> {
     const session = this.session();
     if (!session) return 'No GemStone session is selected.';
-    const named = queries
-      .getAllClassNames(session)
-      .filter((e) => e.className === className && (!dictName || e.dictName === dictName));
+    let named: queries.ClassNameEntry[];
+    try {
+      named = (await queries.getClassNameEntriesForAsync(session, className)).filter(
+        (e) => !dictName || e.dictName === dictName,
+      );
+    } catch (e) {
+      // Busy or stopped: say so as an answer, as for a class that isn't there.
+      if (queries.isQuietEnding(e)) return messageOf(e);
+      throw e;
+    }
+    if (this.session() !== session) return 'The selected GemStone session changed.';
     if (named.length === 0) {
       return dictName ? `No class ${className} in ${dictName}.` : `No class named ${className}.`;
     }
@@ -7911,9 +7952,10 @@ export class ExplorerController {
 
   /** The class a class-level command should act on: an explicit row, else the selection.
    *  Answers undefined (having said so) when there is nothing to act on. */
-  private targetClass(
+  private async targetClass(
+    session: ActiveSession,
     item?: ClassItem | HierarchyItem,
-  ): { className: string; dictName: string; dictIndex: number } | undefined {
+  ): Promise<{ className: string; dictName: string; dictIndex: number } | undefined> {
     let className: string | undefined;
     let dictName: string | undefined;
     let dictIndex: number | undefined;
@@ -7923,7 +7965,13 @@ export class ExplorerController {
       dictIndex = this.state.dictIndex;
     } else if (item instanceof HierarchyItem) {
       className = item.className;
-      const resolved = this.resolveClassDict(item.className, item.dictName, item.dictIndex);
+      const resolved = await this.locateClassFor(
+        session,
+        item.className,
+        item.dictName,
+        item.dictIndex,
+      );
+      if (resolved === null) return undefined;
       dictName = resolved?.dictName;
       dictIndex = resolved?.dictIndex;
     } else if (this.state.className !== undefined) {
@@ -7992,7 +8040,7 @@ export class ExplorerController {
   async moveClassToDictionary(item?: ClassItem | HierarchyItem): Promise<void> {
     const session = this.session();
     if (!session) return;
-    const target = this.targetClass(item);
+    const target = await this.targetClass(session, item);
     if (!target) return;
     const { className, dictIndex } = target;
 
@@ -8090,7 +8138,7 @@ export class ExplorerController {
   async moveClassToCategory(item?: ClassItem | HierarchyItem): Promise<void> {
     const session = this.session();
     if (!session) return;
-    const target = this.targetClass(item);
+    const target = await this.targetClass(session, item);
     if (!target) return;
     const { className, dictName, dictIndex } = target;
 
@@ -8155,27 +8203,9 @@ export class ExplorerController {
       return;
     }
 
-    let className: string | undefined;
-    let dictName: string | undefined;
-    let dictIndex: number | undefined;
-    if (item instanceof ClassItem) {
-      className = item.className;
-      dictName = this.state.dictName;
-      dictIndex = this.state.dictIndex;
-    } else if (item instanceof HierarchyItem) {
-      className = item.className;
-      const resolved = this.resolveClassDict(item.className, item.dictName, item.dictIndex);
-      dictName = resolved?.dictName;
-      dictIndex = resolved?.dictIndex;
-    } else if (this.state.className !== undefined) {
-      className = this.state.className;
-      dictName = this.state.dictName;
-      dictIndex = this.state.dictIndex;
-    }
-    if (className === undefined || dictName === undefined || dictIndex === undefined) {
-      void vscode.window.showWarningMessage('Select a class first.');
-      return;
-    }
+    const picked = await this.targetClass(session, item);
+    if (!picked) return;
+    const { className, dictName, dictIndex } = picked;
 
     // Kernel/system classes can't be modified in this repository — guard before prompting.
     if (!queries.canClassBeWritten(session, className, dictIndex)) {
@@ -9523,22 +9553,8 @@ export class ExplorerController {
     const source = payloads[0].className;
     const sourceDict = payloads[0].dictIndex;
 
-    let entries: queries.ClassNameEntry[];
-    try {
-      entries = await vscode.window.withProgress(
-        {
-          location: vscode.ProgressLocation.Notification,
-          title: 'Loading class list…',
-          cancellable: false,
-        },
-        () => Promise.resolve(queries.getAllClassNames(session)),
-      );
-    } catch (e: unknown) {
-      void vscode.window.showErrorMessage(
-        `Failed to load classes: ${e instanceof Error ? e.message : String(e)}`,
-      );
-      return;
-    }
+    const entries = await loadAllClassNames(session);
+    if (!entries) return;
     // Drop only the source class's OWN entry (a same-named class in another dictionary
     // is a legitimate, distinct target), then sort alphabetically (class name, then
     // dictionary). The picker itself prefix-filters as the user types (see
@@ -9754,14 +9770,23 @@ export class ExplorerController {
     // — e.g. a new class whose `inDictionary:` names a different dictionary. Jump
     // the explorer to where the class actually lives so it's revealed there,
     // rather than leaving the panes on a dictionary that doesn't contain it.
-    const resolved = this.resolveClassDict(className, dictName, dictIndex);
-    if (resolved) {
-      void this.revealClass(resolved.dictName, resolved.dictIndex, className, {
-        selectOwnCategory: fromNewClassTemplate,
+    const shown = { dictIndex: this.state.dictIndex, className: this.state.className };
+    void this.resolveClassDictAsync(session, className, dictName, dictIndex)
+      .catch(() => undefined)
+      .then((resolved) => {
+        // The lookup yields, so the user may have switched sessions, or clicked elsewhere, meanwhile.
+        if (this.session() !== session) return;
+        if (this.state.dictIndex !== shown.dictIndex || this.state.className !== shown.className) {
+          return;
+        }
+        if (resolved) {
+          void this.revealClass(resolved.dictName, resolved.dictIndex, className, {
+            selectOwnCategory: fromNewClassTemplate,
+          });
+        } else {
+          this.syncTitles();
+        }
       });
-    } else {
-      this.syncTitles();
-    }
   }
 }
 

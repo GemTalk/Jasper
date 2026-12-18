@@ -1234,9 +1234,10 @@
   /**
    * The logins this machine has that no database row can show.
    *
-   * A login is drawn under the database it targets, matched by stone name — so a
-   * login to a stone Jasper has no database for (one on another host, or a stone
-   * that was never registered here) matched no row and appeared nowhere at all.
+   * A login is drawn under the database it targets, matched by host, stone name
+   * and version — so a login to a stone Jasper has no database for (one on
+   * another host, or a stone that was never registered here) matched no row and
+   * appeared nowhere at all.
    * It saved, it was in the settings, and the panel simply had no place to draw
    * it, which reads as the login not having been added. Each row says what makes
    * it different — its stone, its host and the NetLDI that reaches it — because

@@ -32,6 +32,7 @@ import {
   refreshWslNetworkInfo,
   invalidateWslNetworkCache,
   getWslNetworkInfoCached,
+  ensureWslNetworkInfo,
   updateWslConfigMirrored,
   wslExecSync,
   wslExec,
@@ -292,6 +293,21 @@ describe('refreshWslNetworkInfo', () => {
       netldiHost: 'localhost',
       supportsMirrored: true,
     });
+  });
+
+  it('probes WSL once, then answers from the cache', async () => {
+    setPlatform('win32');
+    vi.mocked(fs.readFileSync).mockReturnValue('[wsl2]\nnetworkingMode=mirrored\n');
+    mockExecByCommand([{ match: /--version/, stdout: 'WSL version: 2.0.9.0\n' }]);
+
+    const first = await ensureWslNetworkInfo();
+    const probes = vi.mocked(execFile).mock.calls.length;
+    const second = await ensureWslNetworkInfo();
+
+    expect(first).toMatchObject({ mirrored: true, netldiHost: 'localhost' });
+    expect(second).toBe(first);
+    expect(probes).toBeGreaterThan(0);
+    expect(vi.mocked(execFile).mock.calls.length).toBe(probes);
   });
 
   it('invalidateWslNetworkCache resets the cache', async () => {

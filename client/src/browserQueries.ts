@@ -64,6 +64,7 @@ import {
 import { canClassBeWritten as sharedCanClassBeWritten } from './queries/canClassBeWritten';
 import {
   getAllClassNames as sharedGetAllClassNames,
+  getAllClassNamesAsync as sharedGetAllClassNamesAsync,
   getClassNameEntriesForAsync as sharedGetClassNameEntriesForAsync,
 } from './queries/getAllClassNames';
 import {
@@ -418,6 +419,15 @@ export class StoppedByBreakError extends BrowserQueryError {}
  */
 export function isBusyRefusal(e: unknown): boolean {
   return e instanceof BrowserQueryError && e.gciErrorNumber === GCI_ERR_OP_IN_PROGRESS;
+}
+
+/**
+ * Whether `e` ended a query in a way the user has already been told about: the session refused it
+ * as busy (the runner's notice says what holds it) or the user stopped it. A caller adds no
+ * message of its own for these.
+ */
+export function isQuietEnding(e: unknown): boolean {
+  return isBusyRefusal(e) || e instanceof NbCancelledError;
 }
 
 function resolveClassUtf8(session: ActiveSession): bigint {
@@ -1198,6 +1208,13 @@ export function canClassBeWritten(
 
 export function getAllClassNames(session: ActiveSession) {
   return sharedGetAllClassNames(defaultQueryExecutorUsing(session));
+}
+
+/** Every (dictionary, name) pair bound to a class, without blocking VS Code. */
+export function getAllClassNamesAsync(session: ActiveSession) {
+  return sharedGetAllClassNamesAsync(
+    queuedNbQueryExecutorUsing(session, 'GemStone: Loading class list…'),
+  );
 }
 
 /** Every dictionary that binds `className` to a class, in symbol-list order. */

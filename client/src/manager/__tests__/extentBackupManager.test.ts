@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import * as os from 'os';
 import * as path from 'path';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
@@ -183,11 +184,11 @@ describe('runOnlineExtentBackup', () => {
 });
 
 // The command reaches the backup from two tree rows and the Command Palette;
-// the resolver decides which live session each invocation targets. It only reads
-// `login.stone` off a session and `db.config.stoneName` off a stone node, so
-// minimal stand-ins are enough.
-function fakeSession(stone: string): ActiveSession {
-  return { login: { stone } } as unknown as ActiveSession;
+// the resolver decides which live session each invocation targets. It reads
+// the host, stone and version off a session's login and the stone name and
+// version off a stone node, so minimal stand-ins are enough.
+function fakeSession(stone: string, gem_host = 'localhost', version = '3.7.5'): ActiveSession {
+  return { login: { stone, gem_host, version } } as unknown as ActiveSession;
 }
 function sessionRow(session: ActiveSession): GemStoneSessionItem {
   return { activeSession: session };
@@ -195,7 +196,7 @@ function sessionRow(session: ActiveSession): GemStoneSessionItem {
 function runningStoneRow(stoneName: string): DatabaseNode {
   return {
     kind: 'stone',
-    db: { config: { stoneName } },
+    db: { config: { stoneName, version: '3.7.5' } },
     status: 'running',
   } as unknown as DatabaseNode;
 }
@@ -220,6 +221,42 @@ describe('resolveExtentBackupSession', () => {
     );
 
     expect(result).toEqual({ session: target });
+  });
+
+  it('never binds the clicked stone to a session on another host’s stone of the same name', () => {
+    const teamServer = fakeSession('gs64stone', 'teamserver.example.com');
+
+    const result = resolveExtentBackupSession(
+      runningStoneRow('gs64stone'),
+      [teamServer],
+      teamServer,
+    );
+
+    expect(result).toEqual({ needLogin: 'gs64stone' });
+  });
+
+  it('never binds the clicked stone to a session on a same-named stone of another version', () => {
+    const otherVersion = fakeSession('gs64stone', 'localhost', '3.6.2');
+
+    const result = resolveExtentBackupSession(
+      runningStoneRow('gs64stone'),
+      [otherVersion],
+      undefined,
+    );
+
+    expect(result).toEqual({ needLogin: 'gs64stone' });
+  });
+
+  it('binds the clicked stone to a session that names this machine by its host name', () => {
+    const byHostName = fakeSession('gs64stone', os.hostname());
+
+    const result = resolveExtentBackupSession(
+      runningStoneRow('gs64stone'),
+      [byHostName],
+      undefined,
+    );
+
+    expect(result).toEqual({ session: byHostName });
   });
 
   it('asks the user to log in when the clicked stone has no live session', () => {
