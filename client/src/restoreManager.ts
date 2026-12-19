@@ -16,7 +16,11 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import * as restore from './queries/restore';
 import { SYMBOLS } from './symbolGuide/symbolGuide';
-import { pairsWithDatabase } from './databaseForLogin';
+import {
+  pairsWithDatabase,
+  sessionForTarget,
+  type SessionForTargetResult,
+} from './databaseForLogin';
 import type { ActiveSession } from './sessionManager';
 import type { GemStoneSessionItem } from './loginTreeProvider';
 
@@ -126,27 +130,28 @@ export interface BackupFileTarget {
 
 export type RestoreSessionResult =
   | { session: ActiveSession; chosenBackupName?: string }
-  | { needLogin: string } // a panel backup, but nobody is logged in to its database
-  | { noSession: true }; // Command Palette with no session at all
+  | { needActive: string } // logged in to the panel backup's database, but not as the active session
+  | Exclude<SessionForTargetResult<ActiveSession>, { session: ActiveSession }>;
 
 // The live session a restore runs over (it needs the login to reconnect through
-// the stone restart). A panel backup binds to a session on THAT database's
-// stone, never the selected one: that may be another host's stone of the same
-// name, which would then be restored over.
+// the stone restart). A panel backup restores only over the active session, and
+// only when it is on that database: a restore replaces the whole repository, so
+// Jasper never picks one of the user's other sessions on its own. A Sessions view
+// row or the palette goes through sessionForTarget.
 export function resolveRestoreSession(
   item: GemStoneSessionItem | BackupFileTarget | undefined,
   sessions: readonly ActiveSession[],
   selectedSession: ActiveSession | undefined,
 ): RestoreSessionResult {
-  if (item && 'activeSession' in item) return { session: item.activeSession };
-  if (item) {
-    const session = sessions.find((s) => pairsWithDatabase(s.login, item.db.config));
+  if (!item || !('kind' in item)) return sessionForTarget(item, sessions, selectedSession);
+  const { config } = item.db;
+  if (selectedSession && pairsWithDatabase(selectedSession.login, config)) {
     // `path`, not `path.posix`: the panel joined filePath with this platform's separator.
-    return session
-      ? { session, chosenBackupName: path.basename(item.filePath) }
-      : { needLogin: item.db.config.stoneName };
+    return { session: selectedSession, chosenBackupName: path.basename(item.filePath) };
   }
-  return selectedSession ? { session: selectedSession } : { noSession: true };
+  return sessions.some((s) => pairsWithDatabase(s.login, config))
+    ? { needActive: config.stoneName }
+    : { needLogin: config.stoneName };
 }
 
 // Runs restoreFromBackup: on a freshly started stone and interprets the outcome.

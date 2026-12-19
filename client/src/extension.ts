@@ -6462,6 +6462,14 @@ export function activate(context: vscode.ExtensionContext) {
           );
           return;
         }
+        if ('needActive' in resolved) {
+          vscode.window.showWarningMessage(
+            `A restore from the Databases panel runs over the active session. In Logins & Sessions, ` +
+              `use Select as Active Session on your session on "${resolved.needActive}", then try again.`,
+            { modal: true },
+          );
+          return;
+        }
         if ('noSession' in resolved) {
           vscode.window.showInformationMessage(
             'No GemStone session to restore. Connect a session to the stone you want to restore first.',

@@ -408,19 +408,37 @@ describe('choosing the session a restore runs on', () => {
     expect(result).toEqual({ session });
   });
 
-  it('restores a panel backup over a session on that database, ignoring the selected one', () => {
-    const target = fakeSession('gs64stone');
-    const elsewhere = fakeSession('otherstone');
+  it('restores a panel backup over the active session when it is on that database', () => {
+    const active = fakeSession('gs64stone');
 
-    const result = resolveRestoreSession(panelBackup('gs64stone'), [elsewhere, target], elsewhere);
+    const result = resolveRestoreSession(panelBackup('gs64stone'), [active], active);
 
-    expect(result).toEqual({ session: target, chosenBackupName: 'full.dbf' });
+    expect(result).toEqual({ session: active, chosenBackupName: 'full.dbf' });
+  });
+
+  it('asks for a session on the panel backup’s database to be made active, rather than pick one', () => {
+    const onIt = fakeSession('gs64stone');
+    const active = fakeSession('otherstone');
+
+    const result = resolveRestoreSession(panelBackup('gs64stone'), [onIt, active], active);
+
+    expect(result).toEqual({ needActive: 'gs64stone' });
   });
 
   it('leaves the backup to be chosen when the restore starts from a Sessions view row', () => {
     const result = resolveRestoreSession(sessionRow(fakeSession('gs64stone')), [], undefined);
 
     expect(result).not.toHaveProperty('chosenBackupName');
+  });
+
+  it('restores a panel backup over the active session, not another one on the same database', () => {
+    const earlier = fakeSession('gs64stone');
+    const active = fakeSession('gs64stone');
+
+    const result = resolveRestoreSession(panelBackup('gs64stone'), [earlier, active], active);
+
+    expect(result).toHaveProperty('session');
+    expect((result as { session: ActiveSession }).session).toBe(active);
   });
 
   it('never restores a panel backup over a same-named stone on another host', () => {
@@ -442,7 +460,7 @@ describe('choosing the session a restore runs on', () => {
   it('restores a panel backup over a session that names this machine by its host name', () => {
     const byHostName = fakeSession('gs64stone', os.hostname());
 
-    const result = resolveRestoreSession(panelBackup('gs64stone'), [byHostName], undefined);
+    const result = resolveRestoreSession(panelBackup('gs64stone'), [byHostName], byHostName);
 
     expect(result).toEqual({ session: byHostName, chosenBackupName: 'full.dbf' });
   });
