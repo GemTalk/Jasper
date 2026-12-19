@@ -337,7 +337,12 @@ import {
 } from './databaseServerStatus';
 import { runLogicalBackup } from './backupManager';
 import { runOnlineExtentBackup, resolveExtentBackupSession } from './manager/extentBackupManager';
-import { runLogicalRestore, RestoreSession } from './restoreManager';
+import {
+  runLogicalRestore,
+  resolveRestoreSession,
+  RestoreSession,
+  BackupFileTarget,
+} from './restoreManager';
 import { hasFileControlPrivilege, serverBackupFilePaths } from './queries/backup';
 import { backupFolderInServer } from './queries/extentBackup';
 import { ProcessManager } from './manager/processManager';
@@ -6440,22 +6445,41 @@ export function activate(context: vscode.ExtensionContext) {
 
     vscode.commands.registerCommand(
       'gemstone.fullLogicalRestore',
-      async (item?: GemStoneSessionItem) => {
-        // A restore runs over GCI against the connected stone (it needs a LIVE
-        // session for credentials to re-login through the stop/start cycle), so
-        // it operates on the session clicked in the Sessions tree, or the
-        // selected session when invoked from the palette.
-        const session = item ? item.activeSession : sessionManager.getSelectedSession();
-        if (!session) {
+      async (item?: GemStoneSessionItem | BackupFileTarget) => {
+        // Reached from a Sessions view row, the Databases panel's "Restore from"
+        // on a backup, or the palette; resolveRestoreSession says which session.
+        await ensureWslNetworkInfo();
+        const resolved = resolveRestoreSession(
+          item,
+          sessionManager.getSessions(),
+          sessionManager.getSelectedSession(),
+        );
+        if ('needLogin' in resolved) {
+          vscode.window.showWarningMessage(
+            `A full logical restore runs over a live session (it needs your login to reconnect ` +
+              `through the stone restart). Log in to "${resolved.needLogin}" first, then try again.`,
+            { modal: true },
+          );
+          return;
+        }
+        if ('needActive' in resolved) {
+          vscode.window.showWarningMessage(
+            `A restore from the Databases panel runs over the active session. In Logins & Sessions, ` +
+              `use Select as Active Session on your session on "${resolved.needActive}", then try again.`,
+            { modal: true },
+          );
+          return;
+        }
+        if ('noSession' in resolved) {
           vscode.window.showInformationMessage(
             'No GemStone session to restore. Connect a session to the stone you want to restore first.',
           );
           return;
         }
+        const { session, chosenBackupName } = resolved;
 
         // Restore also needs a locally-managed database (it must run on the
         // stone's own host).
-        await ensureWslNetworkInfo();
         const db = databaseOnThisMachine(session.login, sysadminStorage.getDatabases());
         if (!db) {
           vscode.window.showErrorMessage(
@@ -6493,6 +6517,7 @@ export function activate(context: vscode.ExtensionContext) {
             const execute = (code: string) => queries.executeFetchString(session, code);
             return serverBackupFilePaths(execute, backupFolderInServer(execute));
           },
+          chosenBackupName,
           closeCurrentSession: async () => {
             await sessionManager.logout(sessionId, false, 'a backup is being restored');
           },

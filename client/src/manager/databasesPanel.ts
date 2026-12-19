@@ -53,6 +53,7 @@ import { explainGciError } from '../gciLibraryError';
 import type { StoneSessions, StoneSessionsInfo } from '../stoneSessions/stoneSessionsView';
 import { isThisMachine } from '../thisMachine';
 import { pairsWithDatabase } from '../databaseForLogin';
+import type { BackupFileTarget } from '../restoreManager';
 
 const databasesViewJs = readWebviewScript('databasesView.js', 'manager');
 
@@ -1311,7 +1312,7 @@ export class DatabasesPanel {
       kind: 'backupFile',
       filePath,
       db,
-    });
+    } satisfies BackupFileTarget);
     await this.postState();
   }
 

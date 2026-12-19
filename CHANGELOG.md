@@ -4,6 +4,10 @@ All notable changes to the **GemStone Smalltalk** extension will be documented i
 
 ## [Unreleased]
 
+### Fixed
+
+- **"Restore from" on a backup in the Databases panel restores that backup.** Clicking it only said there was no session to restore, even while you were logged in to that database. It now restores the database from the backup you clicked, over the active session, and doesn't ask you to choose the backup again. It runs only when the active session is on that database, never on another host's stone of the same name. When you're logged in to that database but the active session is elsewhere, it asks you to make your session on it active; with nobody logged in to it, it asks you to log in first; a backup the stone doesn't list is refused before anything is stopped. Online Extent Backup from a stone in the Databases view now also uses the selected session when it is on that stone, rather than the first one logged in there. ([#1124](https://github.com/GemTalk/Jasper/issues/1124))
+
 ## [1.22.0] - 2026-12-18
 
 ### Added
