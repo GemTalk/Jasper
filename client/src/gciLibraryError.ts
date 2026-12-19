@@ -1,8 +1,4 @@
-import {
-  ERR_GEM_AUTO_ABORT,
-  ERR_GEM_AUTO_LOST_OT,
-  ERR_NOT_IN_TRANSACTION,
-} from './queries/transactionMode';
+import { ERR_NOT_IN_TRANSACTION, isGemAutoAbort } from './queries/transactionMode';
 import { GciError } from './gciLibrary';
 import { GCI_ERR_OP_IN_PROGRESS } from './gciConstants';
 import { explainLoginFailure } from './loginFailureMessage';
@@ -51,7 +47,7 @@ export const SESSION_BUSY_MESSAGE =
  * Returns the stone's message unchanged for everything else.
  */
 export function explainGciError(gciError: ReportedGciError): string {
-  if (gciError.number === ERR_GEM_AUTO_ABORT || gciError.number === ERR_GEM_AUTO_LOST_OT) {
+  if (isGemAutoAbort(gciError.number)) {
     return (
       `Your view of the repository was refreshed: the stone asked for its commit record back ` +
       `while this session was idle outside a transaction, and the gem answered for you ` +
@@ -69,6 +65,19 @@ export function explainGciError(gciError: ReportedGciError): string {
   }
   if (gciError.number === GCI_ERR_OP_IN_PROGRESS) return SESSION_BUSY_MESSAGE;
   return gciError.message;
+}
+
+/**
+ * What the user is told, once, when the gem aborted a session by itself, whichever
+ * call heard of it. Unlike {@link explainGciError}'s wording, which is about the one
+ * operation that did not run, this is about the session.
+ */
+export function gemAutoAbortNotice(session: string): string {
+  return (
+    `${session}: your view of the repository was refreshed. The stone asked for its commit ` +
+    `record back while the session was idle outside a transaction, and the gem aborted for you, ` +
+    `so anything the session had written but not committed was discarded.`
+  );
 }
 
 /**

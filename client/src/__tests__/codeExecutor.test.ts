@@ -48,6 +48,7 @@ vi.mock('../debugger/logpointChannel', () => ({
 
 import { CodeExecutor } from '../codeExecutor';
 import { logError } from '../gciLog';
+import { GciLibraryError } from '../gciLibraryError';
 import {
   pollNbToCompletion,
   whenSessionFree,
@@ -1665,6 +1666,24 @@ describe('CodeExecutor', () => {
       expect(calls[0]).toEqual(['setContext', 'gemstone.executing', true]);
       expect(calls[calls.length - 1]).toEqual(['setContext', 'gemstone.executing', false]);
     });
+
+    it.each(['executeIt', 'displayIt', 'inspectIt'] as const)(
+      '%s after the gem serviced an abort runs nothing and leaves the session free for the next run',
+      async (command) => {
+        setActiveEditor(makeEditor('3 + 4'));
+        gci.executeAndFetchString.mockImplementationOnce(() => {
+          throw GciLibraryError.fromGciError({ number: 3007, message: 'TransactionBacklog' });
+        });
+
+        await executor[command]();
+
+        expect(gci.GciTsNbExecute).not.toHaveBeenCalled();
+        const contexts = vi
+          .mocked(vscode.commands.executeCommand)
+          .mock.calls.filter(([cmd]) => cmd === 'setContext');
+        expect(contexts.at(-1)).toEqual(['setContext', 'gemstone.executing', false]);
+      },
+    );
 
     it('shows status bar spinner during execution', async () => {
       const editor = makeEditor('3 + 4');

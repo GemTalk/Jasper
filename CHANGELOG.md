@@ -4,6 +4,10 @@ All notable changes to the **GemStone Smalltalk** extension will be documented i
 
 ## [Unreleased]
 
+### Fixed
+
+- **Jasper tells you when the gem's automatic abort discards your uncommitted changes.** When a session in Manual mode sits idle outside a transaction, the stone asks for its snapshot back and the gem answers with an automatic abort, discarding anything the session hadn't committed. GemStone reports that once, to whichever call comes next, and often nobody heard it: a Smalltalk notebook cell, Execute It, Display It and Inspect It ran on anyway, and after a switch of the active session the Explorer's own reading of the dictionary list swallowed it, so the next cell answered as if your changes had never existed. Now Jasper shows a warning naming the session, whichever call heard of it, and refreshes everything an Abort does: the Explorer, the Inspector, GemStone Search, open editors, the undo history, and the status bar's `*`, which went on claiming uncommitted changes that were gone. A cell or Execute It that gets the report stops with Jasper's "Your view of the repository was refreshed" message instead of running, and Run All stops at that cell. ([#972](https://github.com/GemTalk/Jasper/issues/972))
+
 ## [1.22.0] - 2026-12-18
 
 ### Added
