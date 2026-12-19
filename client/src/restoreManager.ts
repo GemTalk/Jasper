@@ -16,6 +16,9 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import * as restore from './queries/restore';
 import { SYMBOLS } from './symbolGuide/symbolGuide';
+import { pairsWithDatabase } from './databaseForLogin';
+import type { ActiveSession } from './sessionManager';
+import type { GemStoneSessionItem } from './loginTreeProvider';
 
 // GCI error number the stone raises on a successful full-logging restore, just
 // before it auto-logs-out the session. Treated as success, not failure.
@@ -39,8 +42,13 @@ export interface LogicalRestoreDeps {
 
   // Full server-side paths of the stone's existing backup files, queried
   // against the CURRENT live session (same timing as hasFileControl above).
-  // Populates the quick pick used when `backupFile` isn't pre-selected.
   listBackupFiles: () => string[];
+
+  // File name of the backup the user already chose (the Databases panel's
+  // "Restore from"); without it the user picks from listBackupFiles. Matched by
+  // name, because the panel's path is the client's view of the file: on Windows
+  // it is not a path the stone in WSL can open.
+  chosenBackupName?: string;
 
   // Tear down the user's live session so the stone can be stopped cleanly.
   closeCurrentSession: () => Promise<void>;
@@ -109,6 +117,35 @@ export function preRestoreExtentName(stoneName: string): string {
   return `extent0_preRestore_${stoneName}_${timestamp()}.dbf`;
 }
 
+// What the Databases panel's "Restore from" sends: one of a database's own backups.
+export interface BackupFileTarget {
+  kind: 'backupFile';
+  filePath: string;
+  db: { config: { stoneName: string; version: string } };
+}
+
+export type RestoreSessionResult =
+  | { session: ActiveSession }
+  | { needLogin: string } // a panel backup, but nobody is logged in to its database
+  | { noSession: true }; // Command Palette with no session at all
+
+// The live session a restore runs over (it needs the login to reconnect through
+// the stone restart). A panel backup binds to a session on THAT database's
+// stone, never the selected one: that may be another host's stone of the same
+// name, which would then be restored over.
+export function resolveRestoreSession(
+  item: GemStoneSessionItem | BackupFileTarget | undefined,
+  sessions: readonly ActiveSession[],
+  selectedSession: ActiveSession | undefined,
+): RestoreSessionResult {
+  if (item && 'activeSession' in item) return { session: item.activeSession };
+  if (item) {
+    const session = sessions.find((s) => pairsWithDatabase(s.login, item.db.config));
+    return session ? { session } : { needLogin: item.db.config.stoneName };
+  }
+  return selectedSession ? { session: selectedSession } : { noSession: true };
+}
+
 // Runs restoreFromBackup: on a freshly started stone and interprets the outcome.
 // Returns true when the full-logging 4046 auto-logout fired (a commitRestore step
 // is still needed); false when the stone returned normally (partial-logging, no
@@ -138,6 +175,17 @@ async function runRestoreCall(session: RestoreSession, backupFile: string): Prom
 
 // Returns true if the restore completed and the stone is operational again, false
 // if it was cancelled or failed (all failure paths surface their own message).
+async function pickBackupFile(stoneName: string, files: string[]): Promise<string | undefined> {
+  const picked = await vscode.window.showQuickPick(
+    files.map((filePath) => ({ label: path.posix.basename(filePath), filePath })),
+    {
+      title: `Full Logical Restore of ${stoneName}`,
+      placeHolder: 'Select a backup to restore from',
+    },
+  );
+  return picked?.filePath;
+}
+
 export async function runLogicalRestore(deps: LogicalRestoreDeps): Promise<boolean> {
   let hasPrivilege: boolean;
   try {
@@ -167,15 +215,17 @@ export async function runLogicalRestore(deps: LogicalRestoreDeps): Promise<boole
     vscode.window.showErrorMessage(`No backup files found for "${deps.stoneName}".`);
     return false;
   }
-  const picked = await vscode.window.showQuickPick(
-    files.map((filePath) => ({ label: path.posix.basename(filePath), filePath })),
-    {
-      title: `Full Logical Restore of ${deps.stoneName}`,
-      placeHolder: 'Select a backup to restore from',
-    },
-  );
-  if (!picked) return false;
-  const backupFile = picked.filePath;
+  const backupFile = deps.chosenBackupName
+    ? files.find((f) => path.posix.basename(f) === deps.chosenBackupName)
+    : await pickBackupFile(deps.stoneName, files);
+  if (!backupFile) {
+    if (deps.chosenBackupName) {
+      vscode.window.showErrorMessage(
+        `"${deps.chosenBackupName}" is not among the backups of "${deps.stoneName}". Nothing was restored.`,
+      );
+    }
+    return false;
+  }
 
   // Fresh extent (default) reclaims space; in-place keeps the existing bloat.
   const extentChoice = await vscode.window.showQuickPick([FRESH_EXTENT, IN_PLACE], {
