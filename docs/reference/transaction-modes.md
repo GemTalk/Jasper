@@ -139,3 +139,5 @@ mechanism belong here rather than there:
   `execute_code` tools move the same session the rows are drawn from, so they tell
   `SessionManager` to re-read the state afterwards. Without that, a commit from
   Claude leaves a `manualBegin` row offering the one button that now raises 2030.
+  A `commit` or `abort` that lands also refreshes the window as **Commit** or
+  **Abort** on the row does, editors and undo list included.

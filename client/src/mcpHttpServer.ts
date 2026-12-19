@@ -4,6 +4,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { ActiveSession } from './sessionManager';
 import { McpUiHooks, registerMcpTools } from './mcpTools';
+import type { SessionTransactions } from './sessionTransactions';
 import { appendSysadmin } from './sysadminChannel';
 import { MCP_SERVER_NAME } from './mcpSocketServer';
 
@@ -25,6 +26,8 @@ export interface McpHttpServerOptions {
   onTransactionStateMayHaveMoved?: (sessionId: number) => void;
   /** A tool deleted classes or methods in that session; see registerMcpTools. */
   onCodeChanged?: (sessionId: number) => void;
+  /** The abort and commit the session-row buttons use; see registerMcpTools. */
+  transactions?: SessionTransactions;
   /** Backs the tools that show results in Jasper's views; see registerMcpTools. */
   ui?: McpUiHooks;
   /** Port to bind on 127.0.0.1. Stable across restarts so the URL pasted
@@ -85,6 +88,7 @@ export class McpHttpServer {
           this.options.ui,
           undefined,
           this.options.onCodeChanged,
+          this.options.transactions,
         );
         res.on('close', () => {
           transports.delete(transport.sessionId);

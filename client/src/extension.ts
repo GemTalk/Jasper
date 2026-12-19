@@ -294,13 +294,9 @@ import { FileInManager } from './fileInManager';
 import { showTranscript, getTranscriptChannel } from './transcriptChannel';
 import { getLogpointChannel, showLogpointChannel } from './debugger/logpointChannel';
 import { getGciLog, logError, logWarning } from './gciLog';
-import { commitFailureMessage, isCommitConflict } from './commitFailure';
-import {
-  INSPECT_CONFLICT,
-  InspectConflict,
-  SHOW_CONFLICTS,
-  conflictInspectAction,
-} from './conflictInspect';
+import { messageOf } from './messageOf';
+import { commitFailureMessage } from './commitFailure';
+import { INSPECT_CONFLICT, SHOW_CONFLICTS } from './conflictInspect';
 import { CODE_LENS_SELECTORS, GemStoneCodeLensProvider } from './gemstoneCodeLensProvider';
 import { announceMethodsChanged } from './methodsChanged';
 import * as queries from './browserQueries';
@@ -362,6 +358,21 @@ import {
 import { CLASSES_FROM_CODE_LIMIT } from './assistant/queries/classesFromCode';
 import { readOmniConfig } from './omniSearch/omniConfig';
 import type { McpUiHooks } from './mcpTools';
+import { createSessionTransactions } from './sessionTransactions';
+import {
+  type SessionActionResult,
+  abortConfirmMessage,
+  createSessionCommitAbort,
+  sessionDescription,
+  unsavedTabsOn,
+} from './sessionCommitAbort';
+export {
+  abortConfirmMessage,
+  commitConfirmation,
+  commitUnsavedWarning,
+  sessionActionConfirmation,
+  unsavedTabsOn,
+} from './sessionCommitAbort';
 import { writeClaudeCodeUserMcpConfig } from './claudeCodeUserMcpConfig';
 import { buildRefreshPromptDeps, promptClaudeCodeRefresh } from './claudeCodeRefreshPrompt';
 import { McpOwnership, McpServerTreeDeps, resolveOwnership } from './mcpServerTreeProvider';
@@ -653,45 +664,6 @@ export async function logOutAsking(
 
 export { SHOW_CONFLICTS };
 
-/** Labels of `session`'s unsaved `gemstone:` tabs. A Commit leaves them out; an Abort or Begin leaves
- *  them as they are. */
-export function unsavedTabsOn(
-  session: ActiveSession,
-  documents: readonly vscode.TextDocument[] = vscode.workspace.textDocuments,
-): string[] {
-  return unsavedEditsOn(session.id, documents).map((e) => e.label);
-}
-
-/** What the confirmation before a Commit says about unsaved tabs, or `null` when there are none. */
-export function commitUnsavedWarning(tabs: readonly string[]): string | null {
-  return tabs.length ? `${unsavedEditsSummary(tabs)} won’t be committed.` : null;
-}
-
-/**
- * The confirmation message to show before aborting, or `null` when the abort
- * loses nothing: a clean transaction. Covers the transaction's uncommitted
- * changes (`sessionNeedsCommit`, tri-state, where `undefined` = couldn't tell
- * is treated as pending). Unsaved method tabs alone ask nothing, since the
- * abort leaves them as they are; alongside a loss, the message says they keep
- * their text.
- */
-export function abortConfirmMessage(
-  needsCommit: boolean | undefined,
-  tabs: readonly string[],
-): string | null {
-  if (needsCommit === false) return null;
-  const parts = [
-    needsCommit
-      ? 'This discards this session’s uncommitted changes.'
-      : 'This may discard uncommitted changes (the commit state could not be checked).',
-  ];
-  if (tabs.length > 0) {
-    const keep = tabs.length === 1 ? 'stays in its tab' : 'stay in their tabs';
-    parts.push(`${unsavedEditsSummary(tabs)} ${keep}.`);
-  }
-  return parts.join('\n');
-}
-
 /**
  * The detail line of the confirmation shown before a transaction-mode switch.
  *
@@ -714,55 +686,6 @@ export function transactionModeSwitchDetail(
 }
 
 /**
- * The modal a Commit or Abort should put up first, or `null` for "just do it".
- *
- * Two things can call for one. A `warning` from {@link abortConfirmMessage} or
- * {@link commitUnsavedWarning} says what the action does to the session's work.
- * `ask` says the caller did not name a session: the Command Palette invokes
- * these commands with no argument and acts in the current session, which is not
- * something the palette shows you — so it says which one, by number and by
- * login, before it acts. A session row, the Databases & Versions panel and the
- * Explorer's Actions & Navigation toolbar all name their session by where the
- * click landed, and pass `ask` false.
- *
- * Exported for the same reason `abortConfirmMessage` is: the wording is worth
- * pinning without standing up a whole activation.
- */
-export function sessionActionConfirmation(options: {
-  action: 'Commit' | 'Abort';
-  sessionId: number;
-  sessionLabel: string;
-  warning: string | null;
-  ask: boolean;
-}): { message: string; detail: string; confirmLabel: string } | null {
-  const { action, sessionId, sessionLabel, warning, ask } = options;
-  if (!warning && !ask) return null;
-  return {
-    message: `${action} session ${sessionId}?`,
-    // The login under the question, and what the action does to its work under that.
-    detail: warning ? `${sessionLabel}\n\n${warning}` : sessionLabel,
-    // "Anyway" is the answer to a warning; with nothing to warn about it is the
-    // answer to no question at all.
-    confirmLabel: warning ? `${action} Anyway` : action,
-  };
-}
-
-/** The modal before a Commit of `session`, or `null` to commit at once. See {@link sessionActionConfirmation}. */
-export function commitConfirmation(
-  session: ActiveSession,
-  tabs: readonly string[],
-  ask: boolean,
-): ReturnType<typeof sessionActionConfirmation> {
-  return sessionActionConfirmation({
-    action: 'Commit',
-    sessionId: session.id,
-    sessionLabel: loginLabel(session.login),
-    warning: commitUnsavedWarning(tabs),
-    ask,
-  });
-}
-
-/**
  * What the user is shown once a Commit, Abort or Begin has actually run: an
  * information toast on success, an error toast on failure, both headed by the
  * session — `Session 3 — DataCurator on gs64stone (localhost): Commit
@@ -779,19 +702,7 @@ export function commitConfirmation(
 export function announceSessionAction(
   action: 'Commit' | 'Abort' | 'Begin Transaction',
   sessionDescription: string,
-  result:
-    | { success: true }
-    | {
-        success: false;
-        reason: string;
-        verb?: 'refused' | 'failed';
-        details?: string;
-        /**
-         * Opens an object the refusal named; offered as a button when present. Handed this
-         * toast's Show Conflicts, which clicking Inspect closes.
-         */
-        inspect?: InspectConflict;
-      },
+  result: SessionActionResult,
 ): void {
   if (result.success) {
     vscode.window.showInformationMessage(`${sessionDescription}: ${action} succeeded.`);
@@ -1735,7 +1646,7 @@ export function activate(context: vscode.ExtensionContext) {
   // class rather than wholesale: throwing away the name list on every method save would
   // refetch much the most expensive of them. A class-definition compile can also
   // introduce a name the list has never seen, so that drops the list too. Commit and
-  // anything that replaces the view drops it as well (commitSession, refreshAfterViewReplaced).
+  // anything that replaces the view drops it as well (refreshAfterCommit, refreshAfterViewReplaced).
   context.subscriptions.push(
     gemstoneFs.onMethodCompiled((e) => completionProvider.invalidateForCompiledUri(e.uri)),
     gemstoneFs.onClassDefinitionCompiled((e) =>
@@ -2176,70 +2087,29 @@ export function activate(context: vscode.ExtensionContext) {
     return showMethodResultsFor(session.id, results, title);
   }
 
-  /**
-   * Which session a message is about: its number, and the login behind it. The
-   * number alone is a slot in this window's list and says nothing about which
-   * stone the work landed in.
-   */
-  const sessionDescription = (session: ActiveSession): string =>
-    `Session ${session.id} — ${loginLabel(session.login)}`;
+  // An agent waits for the editors and undo list, not for the export folder: its resync can take
+  // seconds on a large repository, and nothing the agent does next reads it.
+  const resyncExportFolder = async (session: ActiveSession, wait: boolean): Promise<void> => {
+    const resynced = exportManager.refreshSession(session);
+    if (wait) return await resynced;
+    resynced.catch((e: unknown) =>
+      logError(session.id, `Could not refresh the export folder: ${messageOf(e)}`),
+    );
+  };
 
-  // Commit / Abort a session, with the same post-action refreshes whether
-  // invoked from the Sessions tree (a session item), the Databases panel, the
-  // GemStone Explorer toolbar (the currently selected session) or the Command
-  // Palette — which names no session, and so is the one that asks first.
-  // Answers whether the commit landed, for auto-commit's "Commit Now, Then Turn On".
-  const commitSession = async (
+  const refreshAfterCommit = async (
     session: ActiveSession,
-    options?: { ask?: boolean },
-  ): Promise<boolean> => {
-    const confirmation = commitConfirmation(session, unsavedTabsOn(session), options?.ask ?? false);
-    if (confirmation) {
-      const choice = await vscode.window.showWarningMessage(
-        confirmation.message,
-        { modal: true, detail: confirmation.detail },
-        confirmation.confirmLabel,
-      );
-      if (choice !== confirmation.confirmLabel) return false;
-    }
-    try {
-      const { success, err } = sessionManager.commit(session.id);
-      if (success) {
-        // A manual commit that lands has settled whatever conflict a failed auto-commit
-        // was stuck on, so auto-commit stops shouting and starts committing again.
-        autoCommitTransactionSettled(session.id);
-        announceSessionAction('Commit', sessionDescription(session), { success: true });
-        await exportManager.refreshSession(session);
-        SystemBrowser.refresh(session.id);
-        // A sync can surface classes/globals/dicts added elsewhere (incl. other sessions) — rebuild
-        // an open GemStone Search's cached corpora so they show up, and drop the
-        // cached ClassOrganizer whose class list they would otherwise be searched
-        // against.
-        dropCachedClassOrganizer(session);
-        omniSearch?.notifySessionSynced(session.id);
-        completionProvider.invalidateNames();
-        return true;
-      } else {
-        // Only a refusal has a conflict set, so an errored commit costs no extra
-        // round trip. Read first — see the transactionConflicts.ts header.
-        const conflicts = isCommitConflict(err) ? queries.transactionConflicts(session) : undefined;
-        const failure = commitFailureMessage(err, conflicts);
-        announceSessionAction('Commit', sessionDescription(session), {
-          success: false,
-          verb: failure.verb,
-          reason: failure.reason,
-          details: failure.details,
-          inspect: conflictInspectAction(sessionManager, session, conflicts),
-        });
-      }
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : String(e);
-      // Named, like the failure above it: `sessionManager.commit` throws
-      // "Session not found" for a session that has gone, and that sentence on
-      // its own does not say which one.
-      announceSessionAction('Commit', sessionDescription(session), { success: false, reason: msg });
-    }
-    return false;
+    waitForExport = true,
+  ): Promise<void> => {
+    await resyncExportFolder(session, waitForExport);
+    SystemBrowser.refresh(session.id);
+    // A sync can surface classes/globals/dicts added elsewhere (incl. other sessions) — rebuild
+    // an open GemStone Search's cached corpora so they show up, and drop the
+    // cached ClassOrganizer whose class list they would otherwise be searched
+    // against.
+    dropCachedClassOrganizer(session);
+    omniSearch?.notifySessionSynced(session.id);
+    completionProvider.invalidateNames();
   };
 
   /**
@@ -2251,8 +2121,10 @@ export function activate(context: vscode.ExtensionContext) {
    * outside a transaction (which moves the session onto a newer view of the
    * repository, so commits landed elsewhere become visible).
    *
-   * Factored out of abortSession so the three cannot drift apart — a browser left
-   * showing a view that no longer exists is the same bug however it got there.
+   * One function so the three cannot drift apart — a browser left showing a view
+   * that no longer exists is the same bug however it got there. An abort reaches
+   * it as the shared abort's refresh (sessionTransactions.ts), from the Abort
+   * button and from an agent's MCP `abort` alike.
    */
   // Set once the Jasper Assistant's proposal tabs exist: an abort reads them again too.
   let proposalPanels: ProposalPanels | undefined;
@@ -2260,11 +2132,12 @@ export function activate(context: vscode.ExtensionContext) {
     session: ActiveSession,
     // False when the caller cannot be sure the view moved (a mode switch that threw).
     viewReplaced = true,
+    waitForExport = true,
   ): Promise<void> => {
     // The transaction a failed auto-commit was stuck on is gone with the old view,
     // so auto-commit has something to work with again.
     if (viewReplaced) autoCommitTransactionSettled(session.id);
-    await exportManager.refreshSession(session);
+    await resyncExportFolder(session, waitForExport);
     SystemBrowser.refresh(session.id);
     void GlobalsBrowser.refreshForSession(session.id);
     void BasicInspector.refreshForSession(session.id);
@@ -2421,47 +2294,27 @@ export function activate(context: vscode.ExtensionContext) {
     );
   };
 
-  // Only the auto-commit failure prompt passes `uncommittedAlreadyConfirmed`: its Abort button
-  // already confirmed discarding uncommitted work, so the abort asks nothing more.
-  const abortSession = async (
-    session: ActiveSession,
-    options?: { ask?: boolean; uncommittedAlreadyConfirmed?: boolean },
-  ): Promise<void> => {
-    const confirmation = sessionActionConfirmation({
-      action: 'Abort',
-      sessionId: session.id,
-      sessionLabel: loginLabel(session.login),
-      warning: abortConfirmMessage(
-        options?.uncommittedAlreadyConfirmed ? false : queries.sessionNeedsCommit(session),
-        unsavedTabsOn(session),
-      ),
-      ask: options?.ask ?? false,
-    });
-    if (confirmation) {
-      const choice = await vscode.window.showWarningMessage(
-        confirmation.message,
-        { modal: true, detail: confirmation.detail },
-        confirmation.confirmLabel,
-      );
-      if (choice !== confirmation.confirmLabel) return;
-    }
-    try {
-      const { success, err } = sessionManager.abort(session.id);
-      if (success) {
-        announceSessionAction('Abort', sessionDescription(session), { success: true });
-        await refreshAfterViewReplaced(session);
-      } else {
-        announceSessionAction('Abort', sessionDescription(session), {
-          success: false,
-          reason: explainGciError(err) || `error ${err.number}`,
-        });
-      }
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : String(e);
-      // Named for the same reason the commit's is.
-      announceSessionAction('Abort', sessionDescription(session), { success: false, reason: msg });
-    }
-  };
+  // The Commit and Abort buttons end a transaction, and refresh after it, through this one; an
+  // agent's MCP commit and abort through `agentTransactions`, which differs only in not waiting
+  // for the export folder.
+  const transactions = createSessionTransactions({
+    sessionManager,
+    refreshAfterAbort: refreshAfterViewReplaced,
+    refreshAfterCommit,
+  });
+
+  const agentTransactions = createSessionTransactions({
+    sessionManager,
+    refreshAfterAbort: (session) => refreshAfterViewReplaced(session, true, false),
+    refreshAfterCommit: (session) => refreshAfterCommit(session, false),
+  });
+
+  const { commit: commitSession, abort: abortSession } = createSessionCommitAbort({
+    sessionManager,
+    transactions,
+    announce: announceSessionAction,
+    unsavedTabs: (session) => unsavedTabsOn(session),
+  });
 
   const sessionTransactionDeps = {
     sessionManager,
@@ -4614,11 +4467,16 @@ export function activate(context: vscode.ExtensionContext) {
         void vscode.commands.executeCommand('gemstone.explorer.refresh');
       }
     };
-    const mcpSocketServer = new McpSocketServer({
+    // What every in-window MCP server shares with the window, so none of them drifts.
+    const windowHooks = {
       getSession: () => sessionManager.getSelectedSession(),
-      onTransactionStateMayHaveMoved: (id) => sessionManager.refreshTransactionState(id),
+      onTransactionStateMayHaveMoved: (id: number) => sessionManager.refreshTransactionState(id),
       onCodeChanged: refreshExplorerAfterMcpDelete,
+      transactions: agentTransactions,
       ui: mcpUi,
+    };
+    const mcpSocketServer = new McpSocketServer({
+      ...windowHooks,
       getSessionLabel: () => {
         const session = sessionManager.getSelectedSession();
         return session ? `${loginLabel(session.login)} (id ${session.id})` : undefined;
@@ -4630,10 +4488,7 @@ export function activate(context: vscode.ExtensionContext) {
     // The Assistant's own connection, where what commits or aborts waits for approval
     // (assistant/assistantGuard.ts) and code is changed or deleted only by proposing it.
     const assistantMcpServer = new McpSocketServer({
-      getSession: () => sessionManager.getSelectedSession(),
-      onTransactionStateMayHaveMoved: (id) => sessionManager.refreshTransactionState(id),
-      onCodeChanged: refreshExplorerAfterMcpDelete,
-      ui: mcpUi,
+      ...windowHooks,
       socketPath: assistantSocketPath(),
       assistant: { askApproval: (items) => AssistantPanel.askApproval(items) },
     });
@@ -4746,10 +4601,7 @@ export function activate(context: vscode.ExtensionContext) {
         appendSysadmin(`Or run the "GemStone: Install MCP TLS Certificate" command.`);
       }
       httpServer = new McpHttpServer({
-        getSession: () => sessionManager.getSelectedSession(),
-        onTransactionStateMayHaveMoved: (id) => sessionManager.refreshTransactionState(id),
-        onCodeChanged: refreshExplorerAfterMcpDelete,
-        ui: mcpUi,
+        ...windowHooks,
         port: httpPort,
         tls: { cert: tls.cert, key: tls.key },
       });
