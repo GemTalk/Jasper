@@ -1,6 +1,5 @@
 import { VIEW_REFRESH_CODE } from '../queries/transactionMode';
 import { SESSION_STATUS_CODE } from '../mcpSharedText';
-import { WRITE_WRITE_ANSWER } from '../queries/__tests__/conflictFixtures';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
@@ -70,9 +69,7 @@ import { registerMcpTools } from '../mcpTools';
 import { ActiveSession } from '../sessionManager';
 import {
   _resetAutoCommitStateForTests,
-  getAutoCommitStatus,
   registerSessionAutoCommit,
-  setAutoCommitStatus,
 } from '../autoCommit/autoCommitState';
 import { setAutoCommitFailureHandler } from '../autoCommit/autoCommitRunner';
 import { fakeActiveSession } from './fakeActiveSession';
@@ -115,6 +112,7 @@ function makeSession(): ActiveSession {
       get GciTsCommit() {
         return commit;
       },
+      GciTsAbort: () => COMMIT_OK,
     },
     handle: {},
     login: { label: 'DataCurator on gs64stone (localhost)' },
@@ -229,7 +227,7 @@ describe('registerMcpTools', () => {
         throw new Error('stone went away');
       });
 
-      const result = await server.getTool('commit')!.handler({});
+      const result = await server.getTool('execute_code')!.handler({ code: '42' });
 
       expect(result.isError).toBe(true);
       expect(transactionStateMoved).toEqual([session!.id]);
@@ -566,36 +564,6 @@ describe('registerMcpTools', () => {
       const result = await server.getTool('list_classes')!.handler({ dictionaryName: 'Missing' });
 
       expect(result.content[0].text).toBe('Dictionary not found or empty: Missing');
-    });
-
-    it('abort runs System abortTransaction', async () => {
-      vi.mocked(queries.executeFetchString).mockReturnValue('Transaction aborted');
-      const result = await server.getTool('abort')!.handler({});
-
-      const code = vi.mocked(queries.executeFetchString).mock.calls[0][1];
-      expect(code).toContain('abortTransaction');
-      expect(result.content[0].text).toBe('Transaction aborted');
-    });
-
-    it('commit runs System commitTransaction', async () => {
-      vi.mocked(queries.executeFetchString).mockReturnValue('committed');
-      const result = await server.getTool('commit')!.handler({});
-
-      const code = vi.mocked(queries.executeFetchString).mock.calls[0][1];
-      expect(code).toContain('commitTransaction');
-      expect(result.content[0].text).toBe('Transaction committed');
-    });
-
-    // Same shared query the session-row Commit uses, so a refusal reads the same
-    // on both surfaces rather than 'possible conflict'.
-    it('commit names what conflicted when the stone refuses', async () => {
-      vi.mocked(queries.executeFetchString)
-        .mockReturnValueOnce('refused')
-        .mockReturnValueOnce(WRITE_WRITE_ANSWER);
-      const result = await server.getTool('commit')!.handler({});
-
-      expect(result.content[0].text).toContain('Commit refused — Write-Write on 2 objects');
-      expect(result.content[0].text).toContain('12086785  SymbolDictionary');
     });
 
     it('compile_method forwards args (escaping happens inside the shared query)', async () => {
@@ -1057,38 +1025,6 @@ describe('registerMcpTools', () => {
       await server.getTool('execute_code')!.handler({ code: 'nil foo' });
 
       expect(commit).not.toHaveBeenCalled();
-    });
-
-    // A commit or abort from Claude settles a failed auto-commit, as the Commit and Abort
-    // commands do.
-    it('resumes a failed auto-commit after the commit tool lands', async () => {
-      registerSessionAutoCommit(1, true);
-      setAutoCommitStatus(1, 'failed');
-      vi.mocked(queries.executeFetchString).mockReturnValue('committed');
-
-      await server.getTool('commit')!.handler({});
-
-      expect(getAutoCommitStatus(1)).toBe('on');
-    });
-
-    it('leaves a failed auto-commit failed when the commit tool is refused', async () => {
-      registerSessionAutoCommit(1, true);
-      setAutoCommitStatus(1, 'failed');
-      vi.mocked(queries.executeFetchString).mockReturnValue('refused');
-
-      await server.getTool('commit')!.handler({});
-
-      expect(getAutoCommitStatus(1)).toBe('failed');
-    });
-
-    it('resumes a failed auto-commit after the abort tool', async () => {
-      registerSessionAutoCommit(1, true);
-      setAutoCommitStatus(1, 'failed');
-      vi.mocked(queries.executeFetchString).mockReturnValue('Transaction aborted');
-
-      await server.getTool('abort')!.handler({});
-
-      expect(getAutoCommitStatus(1)).toBe('on');
     });
 
     it('commits nothing on a session that never armed it', async () => {
