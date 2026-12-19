@@ -255,11 +255,11 @@ export class CodeExecutor {
       GCI_PERFORM_FLAG_ENABLE_DEBUG |
       GCI_PERFORM_FLAG_INTERPRETED |
       (mode === 'debug' ? GCI_PERFORM_FLAG_SINGLE_STEP : 0);
-    // clientForwarder mode: Transcript writes stream to the output channel
-    // while this execute's process runs (see transcriptSink). Any residue
-    // buffered since the last drain is displayed now. Ended in finally.
-    appendTranscriptOutput(startClientForwarderMode(session, code));
     try {
+      // clientForwarder mode: Transcript writes stream to the output channel
+      // while this execute's process runs (see transcriptSink). Any residue
+      // buffered since the last drain is displayed now. Ended in finally.
+      appendTranscriptOutput(startClientForwarderMode(session, code));
       const { success, err: startErr } = session.GciTsNbExecute(
         code,
         oopClassString,
@@ -595,8 +595,8 @@ export class CodeExecutor {
   ): Promise<{ raised: boolean; cancelled?: boolean; message?: string }> {
     const oopClassString = this.resolveUtf8ClassOopUsing(session);
     this.setExecuting(session.id, true);
-    appendTranscriptOutput(startClientForwarderMode(session, code));
     try {
+      appendTranscriptOutput(startClientForwarderMode(session, code));
       const { success, err: startErr } = session.GciTsNbExecute(
         code,
         oopClassString,
@@ -1003,9 +1003,9 @@ export class CodeExecutor {
     }
 
     this.setExecuting(session.id, true);
-    // clientForwarder mode for the duration; see execute() above.
-    appendTranscriptOutput(startClientForwarderMode(session, code));
     try {
+      // clientForwarder mode for the duration; see execute() above.
+      appendTranscriptOutput(startClientForwarderMode(session, code));
       // Interpreted so a halt/error is steppable in the debugger; see execute().
       const { success, err: startErr } = session.GciTsNbExecute(
         code,

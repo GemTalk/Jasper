@@ -3,7 +3,7 @@ import type { GemStoneLogin } from '../loginTypes';
 import { ActiveSession } from '../activeSession';
 import type { GciLibrary } from '../gciLibrary';
 import { GCI_ERR_OP_IN_PROGRESS } from '../gciConstants';
-import { SESSION_BUSY_MESSAGE } from '../gciLibraryError';
+import { GciLibraryError, SESSION_BUSY_MESSAGE } from '../gciLibraryError';
 import { fakeActiveSession, sessionOn, startNonBlockingCall } from './fakeActiveSession';
 
 const login: GemStoneLogin = {
@@ -335,6 +335,67 @@ describe('telling listeners the session is free', () => {
 
     settle({ result: 1n, err: { number: 0, message: '' } });
     await call;
+
+    expect(listener).not.toHaveBeenCalled();
+  });
+});
+
+describe('hearing that the gem aborted the session by itself', () => {
+  const autoAbort = { number: 3007, message: 'TransactionBacklog' };
+
+  it('hears it from a call that answers the error', () => {
+    const gci = { GciTsFetchSize: () => ({ result: 0n, err: autoAbort }) };
+    const session = sessionOn(gci);
+    const listener = vi.fn();
+    session.onGemAutoAbort(listener);
+
+    session.GciTsFetchSize(1n);
+
+    expect(listener).toHaveBeenCalledOnce();
+  });
+
+  it('hears it from a call that throws it, and still throws', () => {
+    const gci = {
+      executeAndFetchString: () => {
+        throw GciLibraryError.fromGciError({ number: 3008, message: 'LostOt' });
+      },
+    };
+    const session = sessionOn(gci);
+    const listener = vi.fn();
+    session.onGemAutoAbort(listener);
+
+    const call = () => session.executeAndFetchString('nil');
+
+    expect(call).toThrow(GciLibraryError);
+    expect(listener).toHaveBeenCalledOnce();
+  });
+
+  it('hears it from a call on a worker thread', async () => {
+    const gci = {
+      GciTsPerformAsync: () => Promise.resolve({ result: 0n, err: autoAbort }),
+    };
+    const session = sessionOn(gci);
+    const listener = vi.fn();
+    session.onGemAutoAbort(listener);
+
+    await session.GciTsPerformAsync(1n, 1n, 'size', [], 0, 0);
+
+    expect(listener).toHaveBeenCalledOnce();
+  });
+
+  it('hears nothing from any other answer or error', () => {
+    const gci = {
+      GciTsFetchSize: () => ({ result: 0n, err: { number: 2010, message: 'dnu' } }),
+      executeAndFetchString: () => {
+        throw GciLibraryError.fromGciError({ number: 2010, message: 'dnu' });
+      },
+    };
+    const session = sessionOn(gci);
+    const listener = vi.fn();
+    session.onGemAutoAbort(listener);
+
+    session.GciTsFetchSize(1n);
+    expect(() => session.executeAndFetchString('nil')).toThrow();
 
     expect(listener).not.toHaveBeenCalled();
   });

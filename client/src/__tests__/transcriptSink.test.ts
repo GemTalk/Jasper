@@ -184,6 +184,34 @@ describe('transcriptSink', () => {
       expect(sentCode(gci, 1)).not.toContain('TranscriptStream_SessionMutex');
     });
 
+    it('lets the call run without streaming when the start fails for an ordinary reason', () => {
+      const gci = makeGci({
+        executeAndFetchString: vi.fn(() => {
+          throw GciLibraryError.fromGciError({ number: 2010, message: 'doesNotUnderstand' });
+        }),
+      });
+
+      expect(startClientForwarderMode(makeSession(gci), 'nil')).toBe('');
+    });
+
+    it.each([
+      [3007, 'an abort'],
+      [3008, 'a lost object table'],
+    ])(
+      'passes on the gem having serviced %i (%s), so the call reports the discarded changes',
+      (number) => {
+        const gci = makeGci({
+          executeAndFetchString: vi.fn(() => {
+            throw GciLibraryError.fromGciError({ number, message: 'TransactionBacklog' });
+          }),
+        });
+
+        const start = () => startClientForwarderMode(makeSession(gci), 'nil');
+
+        expect(start).toThrow(/Your view of the repository was refreshed/);
+      },
+    );
+
     it('returns empty (not an exception) when the end is refused', () => {
       const gci = makeGci({
         executeAndFetchString: vi.fn(() => {
