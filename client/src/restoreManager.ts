@@ -125,7 +125,7 @@ export interface BackupFileTarget {
 }
 
 export type RestoreSessionResult =
-  | { session: ActiveSession }
+  | { session: ActiveSession; chosenBackupName?: string }
   | { needLogin: string } // a panel backup, but nobody is logged in to its database
   | { noSession: true }; // Command Palette with no session at all
 
@@ -141,7 +141,10 @@ export function resolveRestoreSession(
   if (item && 'activeSession' in item) return { session: item.activeSession };
   if (item) {
     const session = sessions.find((s) => pairsWithDatabase(s.login, item.db.config));
-    return session ? { session } : { needLogin: item.db.config.stoneName };
+    // `path`, not `path.posix`: the panel joined filePath with this platform's separator.
+    return session
+      ? { session, chosenBackupName: path.basename(item.filePath) }
+      : { needLogin: item.db.config.stoneName };
   }
   return selectedSession ? { session: selectedSession } : { noSession: true };
 }

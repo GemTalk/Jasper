@@ -6468,8 +6468,7 @@ export function activate(context: vscode.ExtensionContext) {
           );
           return;
         }
-        const { session } = resolved;
-        const chosenBackupName = item && 'kind' in item ? path.basename(item.filePath) : undefined;
+        const { session, chosenBackupName } = resolved;
 
         // Restore also needs a locally-managed database (it must run on the
         // stone's own host).
