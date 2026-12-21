@@ -12,11 +12,11 @@ and commit-enablement behaviour so a future release cannot change it quietly.
 
 ## The three modes
 
-| Mode              | After commit / abort                                                              | While the session sits idle                                                                                                                                                                                                                                                                         |
-| ----------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `autoBegin`       | A new transaction starts automatically, so the session is always inside one.      | It holds a commit record open, which holds back the repository's reclaim. GemStone's default, and what Jasper did unconditionally before this existed.                                                                                                                                              |
-| `manualBegin`     | The session is left **outside** a transaction. Begin Transaction puts it back in. | The stone sends a SigAbort, and a gem that does not answer is forcibly aborted. Jasper arms the gem to answer for itself; see below.                                                                                                                                                                |
-| `transactionless` | Outside a transaction, and nothing starts one.                                    | The gem services any SigAbort itself, unconditionally. The cheapest mode for the repository — and the only one whose snapshot view is updated _automatically, at any time_, so the data it shows can be inconsistent. The manual intends it for idle sessions; treat "good for browsing" with care. |
+| Mode | After commit / abort | While the session sits idle |
+| --- | --- | --- |
+| `autoBegin` | A new transaction starts automatically, so the session is always inside one. | It holds a commit record open, which holds back the repository's reclaim. GemStone's default, and what Jasper did unconditionally before this existed. |
+| `manualBegin` | The session is left **outside** a transaction. Begin Transaction puts it back in. | The stone sends a SigAbort, and a gem that does not answer is forcibly aborted. Jasper arms the gem to answer for itself; see below. |
+| `transactionless` | Outside a transaction, and nothing starts one. | The gem services any SigAbort itself, unconditionally. The cheapest mode for the repository — and the only one whose snapshot view is updated *automatically, at any time*, so the data it shows can be inconsistent. The manual intends it for idle sessions; treat "good for browsing" with care. |
 
 The mode a session lands in at login is the stone's `STN_GEM_INITIAL_TRANSACTION_MODE`,
 which accepts all three values — so Jasper reads the mode from the server at login
@@ -29,12 +29,12 @@ transaction") exactly when the session is outside a transaction — in every mod
 So Jasper's rule is `System inTransaction`, not the mode:
 
 ```ts
-canCommit(inTransaction); // inTransaction !== false
-canBegin(mode, inTransaction); // mode === 'manualBegin' && inTransaction === false
+canCommit(inTransaction)          // inTransaction !== false
+canBegin(mode, inTransaction)     // mode === 'manualBegin' && inTransaction === false
 // Abort is always available, in every mode.
 ```
 
-**What 2030 does _not_ mean is that nothing was written.** GemStone lets a session
+**What 2030 does *not* mean is that nothing was written.** GemStone lets a session
 outside a transaction modify objects exactly as it would inside one — it refuses
 only the commit (the Programming Guide says so under "Reading and Writing Outside
 of Transactions", and `System needsCommit` duly answers `true`). So Jasper asks
@@ -61,7 +61,7 @@ the user switches modes from inside Jasper. A stone whose
 `STN_GEM_INITIAL_TRANSACTION_MODE` is `manualBegin` hands the session out in that
 mode at login, outside a transaction from its first moment, and another tool
 sharing the session can move it there behind Jasper's back; both are covered
-because the arming hangs off the state _read_, not off the mode _switch_:
+because the arming hangs off the state *read*, not off the mode *switch*:
 
 ```smalltalk
 System gemConfigurationAt: #GemAutoServiceSigAbort put: true

@@ -45,7 +45,9 @@ function connectionOf(handle: unknown): object {
 /**
  * `gci`, calling `onAutoAbort` whenever a call answers or throws GemStone's report
  * that the gem aborted for the session (3007 / 3008). GemStone reports it once, to
- * whichever call comes next, so this sees it whatever made that call.
+ * whichever call comes next, so this sees it whatever made that call. The one
+ * exception is a call that talks to the gem but answers a bare value with no error,
+ * `GciTsObjExists`: a report landing on it is consumed unseen.
  *
  * Methods are taken from `target` itself, not through this proxy: a method's own
  * nested calls then go unwatched, so one report is not seen twice, and the koffi
