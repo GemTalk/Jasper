@@ -9,6 +9,17 @@ import * as queries from './browserQueries';
 import { beginDictionaryRemoval } from './undo/recordDictionaryEdit';
 import { beginClassDeletion } from './undo/recordClassEdit';
 import { notifyUndoable } from './undo/undoableToast';
+import { refreshSymbolList } from './undo/afterUndo';
+
+interface DictFolder {
+  folderIndex: number;
+  name: string;
+  target: number | string;
+}
+
+function errorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
 
 /**
  * Generate a Topaz file-out template for a new class.
@@ -148,60 +159,83 @@ export class FileInManager {
     const sessionRoot = this.exportManager.getSessionRoot(session)!;
     const relative = path.relative(sessionRoot, uri.fsPath);
     const parts = relative.split(path.sep);
+    const isClassFile = uri.fsPath.endsWith('.gs') && parts.length >= 2;
+    if (!isClassFile && parts.length !== 1) return;
 
-    if (uri.fsPath.endsWith('.gs') && parts.length >= 2) {
-      // Deleting a .gs file → remove class from GemStone
-      const dictIndex = this.parseDictIndex(parts[0], session);
-      if (!dictIndex) return;
+    let dict: DictFolder | undefined;
+    try {
+      dict = this.resolveDictFolder(parts[0], session);
+    } catch (e: unknown) {
+      vscode.window.showErrorMessage(
+        `Failed to read the symbol list from GemStone: ${errorMessage(e)}`,
+      );
+      return;
+    }
+    if (!dict) return;
+
+    if (isClassFile) {
       const className = path.basename(uri.fsPath, '.gs');
       // Recorded for Undo like every other class delete: on an auto-commit session the delete
       // is committed at once, so Undo is the only way back from a stray `git clean`.
-      const recording = beginClassDeletion(session, [{ dict: dictIndex, className }]);
+      const recording = beginClassDeletion(session, [{ dict: dict.target, className }]);
       try {
-        queries.deleteClass(session, dictIndex, className);
+        const answer = queries.deleteClass(session, dict.target, className);
+        if (!answer.startsWith('Deleted class:')) {
+          vscode.window.showErrorMessage(
+            `Failed to remove class "${className}" from GemStone: ${answer}`,
+          );
+          return;
+        }
         notifyUndoable(`Deleted class ${className}`, recording?.commit());
         // The .gs is already gone; drop it from the persisted mirror state too.
-        const dictName = parts[0].replace(/^\d+-/, '');
-        this.exportManager.removeClassFile(session, dictIndex, dictName, className);
+        this.exportManager.removeClassFile(session, dict.folderIndex, dict.name, className);
         SystemBrowser.refresh(session.id);
       } catch (e: unknown) {
-        const msg = e instanceof Error ? e.message : String(e);
         vscode.window.showErrorMessage(
-          `Failed to remove class "${className}" from GemStone: ${msg}`,
+          `Failed to remove class "${className}" from GemStone: ${errorMessage(e)}`,
         );
       }
-    } else if (parts.length === 1) {
-      // Deleting a dictionary directory → remove dictionary from symbol list
-      const dictIndex = this.parseDictIndex(parts[0], session);
-      if (!dictIndex) return;
-      const dictName = parts[0].replace(/^\d+-/, '');
+    } else {
       // Stash the dictionary and its POSITION before unlisting it, so Undo can put it back
       // with every class it holds (#434). Deleting the mirror directory is the same
       // destructive act as the Explorer's Remove Dictionary, and gets the same way back.
-      const recording = beginDictionaryRemoval(session, dictName);
+      const recording = beginDictionaryRemoval(session, dict.name);
       try {
-        queries.removeDictionary(session, dictIndex);
+        const answer = queries.removeDictionary(session, dict.target);
+        if (!answer.startsWith('Removed dictionary:')) {
+          vscode.window.showErrorMessage(`Failed to remove dictionary from GemStone: ${answer}`);
+          return;
+        }
         // Reconcile the mirror (the dir is gone; drop its classes from state).
         this.exportManager.scheduleRefresh(session);
         SystemBrowser.refresh(session.id);
-        notifyUndoable(`Removed dictionary ${dictName}`, recording?.commit());
+        void refreshSymbolList(session.id);
+        notifyUndoable(`Removed dictionary ${dict.name}`, recording?.commit());
       } catch (e: unknown) {
-        const msg = e instanceof Error ? e.message : String(e);
-        vscode.window.showErrorMessage(`Failed to remove dictionary from GemStone: ${msg}`);
+        vscode.window.showErrorMessage(
+          `Failed to remove dictionary from GemStone: ${errorMessage(e)}`,
+        );
       }
     }
   }
 
   /**
-   * Extract dictionary index from a directory name.
-   * Handles both "{index}-{dictName}" and plain "{dictName}" formats.
+   * The dictionary a mirror folder (`{index}-{dictName}` or plain `{dictName}`) stands for.
+   * `target` is what to hand the stone: the folder's number goes stale as soon as an earlier
+   * dictionary is removed (deleting `2-Foo` and `3-Bar` together leaves Baz at 3), so it is
+   * used only while the dictionary there still has the folder's name.
    */
-  private parseDictIndex(dictDir: string, session: ActiveSession): number | undefined {
-    const match = dictDir.match(/^(\d+)-(.*)/);
-    if (match) return parseInt(match[1], 10);
+  private resolveDictFolder(dictDir: string, session: ActiveSession): DictFolder | undefined {
     const dictNames = queries.getDictionaryNames(session);
+    const match = dictDir.match(/^(\d+)-(.*)/);
+    if (match) {
+      const folderIndex = parseInt(match[1], 10);
+      const name = match[2];
+      const target = dictNames[folderIndex - 1] === name ? folderIndex : name;
+      return { folderIndex, name, target };
+    }
     const idx = dictNames.indexOf(dictDir) + 1;
-    return idx > 0 ? idx : undefined;
+    return idx > 0 ? { folderIndex: idx, name: dictDir, target: idx } : undefined;
   }
 
   /**

@@ -10376,7 +10376,8 @@ export function registerGemStoneExplorer(
     // button carries the verb and the change in its tooltip, so it has to be redrawn
     // whenever either could have changed (#434).
     vscode.commands.registerCommand(undoStateChangedCommand, () => ctl.syncNavigationState()),
-    // An undo put a dictionary back on the symbol list, or renamed one back. Internal, and
+    // An undo put a dictionary back on the symbol list or renamed one back, or deleting a mirror
+    // folder removed one. Internal, and
     // deliberately not contributed in package.json: a pane refresh is not enough, because
     // the Dictionaries pane IS the symbol list and every index below the change has moved,
     // so this is the same full rebuild the forward commands do (#434).
