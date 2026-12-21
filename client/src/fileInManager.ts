@@ -9,16 +9,26 @@ import * as queries from './browserQueries';
 import { beginDictionaryRemoval } from './undo/recordDictionaryEdit';
 import { beginClassDeletion } from './undo/recordClassEdit';
 import { notifyUndoable } from './undo/undoableToast';
-import { refreshSymbolList } from './undo/afterUndo';
+import { refreshExplorer, refreshSearch, refreshSymbolList } from './undo/afterUndo';
+import { messageOf } from './messageOf';
 
 interface DictFolder {
   folderIndex: number;
   name: string;
-  target: number | string;
+  /** Where the dictionary is now, or undefined when none by its name is on the list. */
+  position: number | undefined;
 }
 
-function errorMessage(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
+/**
+ * Where the dictionary a numbered folder stood for is now. The number goes stale as soon as an
+ * earlier dictionary is removed (deleting `2-Foo` and `3-Bar` together leaves Baz at 3). Removals
+ * only move dictionaries up, so of several with the folder's name, the one it stood for is the
+ * nearest at or before its number.
+ */
+function currentPosition(names: string[], name: string, folderIndex: number): number | undefined {
+  const positions = names.flatMap((n, i) => (n === name ? [i + 1] : []));
+  const atOrBefore = positions.filter((p) => p <= folderIndex);
+  return atOrBefore.length > 0 ? atOrBefore[atOrBefore.length - 1] : positions[0];
 }
 
 /**
@@ -167,43 +177,62 @@ export class FileInManager {
       dict = this.resolveDictFolder(parts[0], session);
     } catch (e: unknown) {
       vscode.window.showErrorMessage(
-        `Failed to read the symbol list from GemStone: ${errorMessage(e)}`,
+        `Failed to read the symbol list from GemStone: ${messageOf(e)}`,
       );
       return;
     }
     if (!dict) return;
+    const { position } = dict;
 
     if (isClassFile) {
       const className = path.basename(uri.fsPath, '.gs');
+      const failed = (why: string): void => {
+        vscode.window.showErrorMessage(
+          `Failed to remove class "${className}" from GemStone: ${why}`,
+        );
+      };
+      if (position === undefined) {
+        failed(`no dictionary called "${dict.name}" is on the symbol list`);
+        return;
+      }
       // Recorded for Undo like every other class delete: on an auto-commit session the delete
       // is committed at once, so Undo is the only way back from a stray `git clean`.
-      const recording = beginClassDeletion(session, [{ dict: dict.target, className }]);
+      const recording = beginClassDeletion(session, [{ dict: position, className }]);
       try {
-        const answer = queries.deleteClass(session, dict.target, className);
+        const answer = queries.deleteClass(session, position, className);
         if (!answer.startsWith('Deleted class:')) {
-          vscode.window.showErrorMessage(
-            `Failed to remove class "${className}" from GemStone: ${answer}`,
-          );
+          failed(answer);
+          this.resyncClassFile(session, dict, className);
           return;
         }
         notifyUndoable(`Deleted class ${className}`, recording?.commit());
         // The .gs is already gone; drop it from the persisted mirror state too.
         this.exportManager.removeClassFile(session, dict.folderIndex, dict.name, className);
         SystemBrowser.refresh(session.id);
+        void refreshSearch(session.id);
+        void refreshExplorer();
       } catch (e: unknown) {
-        vscode.window.showErrorMessage(
-          `Failed to remove class "${className}" from GemStone: ${errorMessage(e)}`,
-        );
+        failed(messageOf(e));
+        this.resyncClassFile(session, dict, className);
       }
     } else {
+      const failed = (why: string): void => {
+        vscode.window.showErrorMessage(
+          `Failed to remove dictionary "${dict.name}" from GemStone: ${why}`,
+        );
+      };
+      if (position === undefined) {
+        failed('it is not on the symbol list');
+        return;
+      }
       // Stash the dictionary and its POSITION before unlisting it, so Undo can put it back
       // with every class it holds (#434). Deleting the mirror directory is the same
       // destructive act as the Explorer's Remove Dictionary, and gets the same way back.
-      const recording = beginDictionaryRemoval(session, dict.name);
+      const recording = beginDictionaryRemoval(session, dict.name, position);
       try {
-        const answer = queries.removeDictionary(session, dict.target);
+        const answer = queries.removeDictionary(session, position);
         if (!answer.startsWith('Removed dictionary:')) {
-          vscode.window.showErrorMessage(`Failed to remove dictionary from GemStone: ${answer}`);
+          failed(answer);
           return;
         }
         // Reconcile the mirror (the dir is gone; drop its classes from state).
@@ -212,30 +241,36 @@ export class FileInManager {
         void refreshSymbolList(session.id);
         notifyUndoable(`Removed dictionary ${dict.name}`, recording?.commit());
       } catch (e: unknown) {
-        vscode.window.showErrorMessage(
-          `Failed to remove dictionary from GemStone: ${errorMessage(e)}`,
-        );
+        failed(messageOf(e));
       }
     }
   }
 
   /**
-   * The dictionary a mirror folder (`{index}-{dictName}` or plain `{dictName}`) stands for.
-   * `target` is what to hand the stone: the folder's number goes stale as soon as an earlier
-   * dictionary is removed (deleting `2-Foo` and `3-Bar` together leaves Baz at 3), so it is
-   * used only while the dictionary there still has the folder's name.
+   * After a class delete that did not happen: the .gs is already gone from disk, and while its
+   * saved hash stays, the next sync counts the class unchanged and never writes the file again.
+   */
+  private resyncClassFile(session: ActiveSession, dict: DictFolder, className: string): void {
+    this.exportManager.removeClassFile(session, dict.folderIndex, dict.name, className);
+    this.exportManager.scheduleRefresh(session);
+  }
+
+  /**
+   * The dictionary a mirror folder (`{index}-{dictName}` or plain `{dictName}`) stands for, and
+   * its position on the symbol list now. Always a position, never a name for the stone to look
+   * up: `symbolList objectNamed:` searches every dictionary's contents, so a global of the same
+   * name in an earlier dictionary would answer instead.
    */
   private resolveDictFolder(dictDir: string, session: ActiveSession): DictFolder | undefined {
     const dictNames = queries.getDictionaryNames(session);
     const match = dictDir.match(/^(\d+)-(.*)/);
-    if (match) {
-      const folderIndex = parseInt(match[1], 10);
-      const name = match[2];
-      const target = dictNames[folderIndex - 1] === name ? folderIndex : name;
-      return { folderIndex, name, target };
+    if (!match) {
+      const at = dictNames.indexOf(dictDir) + 1;
+      return at > 0 ? { folderIndex: at, name: dictDir, position: at } : undefined;
     }
-    const idx = dictNames.indexOf(dictDir) + 1;
-    return idx > 0 ? { folderIndex: idx, name: dictDir, target: idx } : undefined;
+    const folderIndex = parseInt(match[1], 10);
+    const name = match[2];
+    return { folderIndex, name, position: currentPosition(dictNames, name, folderIndex) };
   }
 
   /**

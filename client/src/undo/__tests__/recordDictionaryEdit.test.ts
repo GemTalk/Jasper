@@ -54,6 +54,19 @@ describe('beginDictionaryRemoval', () => {
     expect(peekUndoEntry(session.id)).toBe(entry);
   });
 
+  it('captures the dictionary at the position the caller is about to remove', () => {
+    vi.mocked(captureDictionary).mockReturnValue({ present: true, name: 'Reports', index: 4 });
+
+    beginDictionaryRemoval(session, 'Reports', 4);
+
+    expect(captureDictionary).toHaveBeenCalledWith(
+      expect.anything(),
+      'Reports',
+      'JasperUndoStash_1',
+      4,
+    );
+  });
+
   it('records nothing when there is no such dictionary on the symbol list', () => {
     vi.mocked(captureDictionary).mockReturnValue({ present: false, name: 'Reports', index: 0 });
 

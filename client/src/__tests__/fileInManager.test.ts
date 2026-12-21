@@ -43,7 +43,7 @@ import { beginClassDeletion } from '../undo/recordClassEdit';
 import * as queries from '../browserQueries';
 import { captureDictionary } from '../undo/queries/dictionaryQueries';
 import { peekUndoEntry, resetUndoStacks, undoStackDepth } from '../undo/undoStack';
-import { SYMBOL_LIST_CHANGED_COMMAND } from '../undo/afterUndo';
+import { SEARCH_RESYNC_COMMAND, SYMBOL_LIST_CHANGED_COMMAND } from '../undo/afterUndo';
 import { fakeActiveSession } from './fakeActiveSession';
 
 function createMockSession(overrides?: Partial<GemStoneLogin>): ActiveSession {
@@ -99,6 +99,15 @@ describe('FileInManager', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // clearAllMocks keeps a one-shot reply a test set but never used (a delete that stopped
+    // before reaching the stone), and the next test would get it.
+    vi.mocked(queries.getDictionaryNames).mockReset().mockReturnValue(['UserGlobals', 'Globals']);
+    vi.mocked(queries.removeDictionary)
+      .mockReset()
+      .mockImplementation((_s, dict) => `Removed dictionary: ${String(dict)}`);
+    vi.mocked(queries.deleteClass)
+      .mockReset()
+      .mockImplementation((_s, _d, className) => `Deleted class: ${className}`);
     (fileInClass as ReturnType<typeof vi.fn>).mockReturnValue({
       success: true,
       errors: [],
@@ -497,6 +506,7 @@ describe('FileInManager', () => {
         expect.anything(),
         'Published',
         expect.any(String),
+        3,
       );
     });
 
@@ -570,18 +580,20 @@ describe('FileInManager', () => {
         vi.mocked(queries.getDictionaryNames).mockReturnValue(['UserGlobals', 'Globals']);
       });
 
-      it('removes the dictionary the folder names, not the one now at its position', () => {
+      // By position, never by name: the stone resolves a name through every dictionary's
+      // contents, so a global with the same name in an earlier dictionary would answer.
+      it('removes the dictionary the folder names, at the position it holds now', () => {
         deleteHandler({ files: [createUri(`${root}/3-Bar`)] });
 
-        expect(queries.removeDictionary).toHaveBeenCalledWith(mockSession, 'Bar');
+        expect(queries.removeDictionary).toHaveBeenCalledWith(mockSession, 2);
       });
 
       it('removes the class from the dictionary the folder names', () => {
         deleteHandler({ files: [createUri(`${root}/3-Bar/Account.gs`)] });
 
-        expect(queries.deleteClass).toHaveBeenCalledWith(mockSession, 'Bar', 'Account');
+        expect(queries.deleteClass).toHaveBeenCalledWith(mockSession, 2, 'Account');
         expect(beginClassDeletion).toHaveBeenCalledWith(mockSession, [
-          { dict: 'Bar', className: 'Account' },
+          { dict: 2, className: 'Account' },
         ]);
       });
 
@@ -606,8 +618,43 @@ describe('FileInManager', () => {
           expect.anything(),
           'Bar',
           expect.any(String),
+          2,
         );
         expect(peekUndoEntry(mockSession.id)).toMatchObject({ label: 'Remove dictionary Bar' });
+      });
+
+      // Removals only move dictionaries up, so of two with the folder's name, the one the
+      // folder stood for is the nearest at or before its number.
+      it('picks, of two dictionaries with the same name, the one the folder stood for', () => {
+        vi.mocked(queries.getDictionaryNames).mockReturnValue(['UserGlobals', 'Bar', 'Baz', 'Bar']);
+
+        deleteHandler({ files: [createUri(`${root}/5-Bar`)] });
+
+        expect(queries.removeDictionary).toHaveBeenCalledWith(mockSession, 4);
+        expect(captureDictionary).toHaveBeenCalledWith(
+          expect.anything(),
+          'Bar',
+          expect.any(String),
+          4,
+        );
+      });
+
+      it('reports a dictionary that is no longer on the symbol list, by name, and removes nothing', () => {
+        deleteHandler({ files: [createUri(`${root}/7-Gone`)] });
+
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+          expect.stringContaining('"Gone"'),
+        );
+        expect(queries.removeDictionary).not.toHaveBeenCalled();
+      });
+
+      it('deletes no class from a dictionary that is no longer on the symbol list', () => {
+        deleteHandler({ files: [createUri(`${root}/7-Gone/Account.gs`)] });
+
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+          expect.stringContaining('Account'),
+        );
+        expect(queries.deleteClass).not.toHaveBeenCalled();
       });
     });
 
@@ -673,7 +720,42 @@ describe('FileInManager', () => {
         expect.stringContaining('Dictionary not found'),
       );
       expect(classDeletion.commit).not.toHaveBeenCalled();
-      expect(mockExportManager.removeClassFile).not.toHaveBeenCalled();
+    });
+
+    // The .gs is already gone from disk; with its saved hash left in place, the next sync
+    // would count the class unchanged and never write the file again.
+    it('gives the class file back at the next sync when the stone did not delete the class', () => {
+      vi.mocked(queries.deleteClass).mockImplementationOnce(() => {
+        throw new Error('GCI error');
+      });
+
+      deleteHandler({
+        files: [
+          createUri('/workspace/gemstone/localhost/gs64stone/DataCurator/1-UserGlobals/MyClass.gs'),
+        ],
+      });
+
+      expect(mockExportManager.removeClassFile).toHaveBeenCalledWith(
+        mockSession,
+        1,
+        'UserGlobals',
+        'MyClass',
+      );
+      expect(mockExportManager.scheduleRefresh).toHaveBeenCalledWith(mockSession);
+    });
+
+    it('tells GemStone Search and the GemStone Explorer when a class file is deleted', () => {
+      deleteHandler({
+        files: [
+          createUri('/workspace/gemstone/localhost/gs64stone/DataCurator/1-UserGlobals/MyClass.gs'),
+        ],
+      });
+
+      expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
+        SEARCH_RESYNC_COMMAND,
+        mockSession.id,
+      );
+      expect(vscode.commands.executeCommand).toHaveBeenCalledWith('gemstone.explorer.refresh');
     });
 
     it('says so, and deletes nothing, when the symbol list cannot be read', () => {
@@ -714,6 +796,9 @@ describe('FileInManager', () => {
       });
 
       expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+        expect.stringContaining('"Globals"'),
+      );
+      expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
         expect.stringContaining('Dictionary not found'),
       );
       expect(undoStackDepth(mockSession.id)).toBe(0);
@@ -736,7 +821,6 @@ describe('FileInManager', () => {
         expect.stringContaining('Deleted class'),
       );
       expect(classDeletion.commit).not.toHaveBeenCalled();
-      expect(mockExportManager.removeClassFile).not.toHaveBeenCalled();
     });
 
     it('skips files outside export root', () => {

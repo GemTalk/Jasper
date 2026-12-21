@@ -105,4 +105,13 @@ describe('when the symbol list changes behind the GemStone Explorer', () => {
 
     expect(explorer.onSymbolListChanged).toHaveBeenCalledWith(SESSION.id);
   });
+
+  it("keeps the user's place when the change was in a session it isn't showing", () => {
+    const explorer = registerExplorer();
+
+    explorer.run(SESSION.id + 1);
+
+    expect(explorer.dictionaryPaneRedraws()).toBe(0);
+    expect(explorer.onSymbolListChanged).toHaveBeenCalledWith(SESSION.id + 1);
+  });
 });
