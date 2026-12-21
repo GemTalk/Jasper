@@ -5,7 +5,9 @@ import {
   MCP_SERVER_NAME,
   LEGACY_MCP_SERVER_NAME,
   isJasperProxyEntry,
+  isJsonObject,
   proxyScriptPath,
+  replaceJsonFile,
 } from './mcpSocketServer';
 
 /**
@@ -41,16 +43,13 @@ interface ClaudeCodeUserConfig {
 function readUserConfig(configPath: string): ClaudeCodeUserConfig {
   if (!fs.existsSync(configPath)) return {};
   try {
-    return JSON.parse(fs.readFileSync(configPath, 'utf-8'));
+    const parsed: unknown = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
+    return isJsonObject(parsed) ? parsed : { __unreadable__: true };
   } catch {
     // Don't clobber a corrupt file with our own contents — let Claude Code
     // recreate it on next launch and skip this activation's write.
     return { __unreadable__: true };
   }
-}
-
-function writeUserConfig(configPath: string, settings: ClaudeCodeUserConfig): void {
-  fs.writeFileSync(configPath, JSON.stringify(settings, null, 2) + '\n');
 }
 
 /**
@@ -122,7 +121,7 @@ export function writeClaudeCodeUserMcpConfig(
 
   if (dirty) {
     settings.mcpServers = mcpServers;
-    writeUserConfig(configPath, settings);
+    replaceJsonFile(configPath, settings);
   }
   return { path: configPath, updated: dirty };
 }

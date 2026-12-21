@@ -4,7 +4,7 @@ vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
 vi.mock('../../browserQueries', () => ({
   isBusyRefusal: vi.fn(() => false),
-  getAllBreakpoints: vi.fn(() => []),
+  getAllBreakpointsInTurn: vi.fn(async () => []),
   getSourceOffsets: vi.fn(() => []),
 }));
 
@@ -27,11 +27,12 @@ import {
 import { rowDescription } from '../breakpointRuleText';
 import { SessionManager } from '../../sessionManager';
 import { BreakpointManager } from '../breakpointManager';
-import { getAllBreakpoints, GemStoneBreakpoint, isBusyRefusal } from '../../browserQueries';
+import { getAllBreakpointsInTurn, GemStoneBreakpoint, isBusyRefusal } from '../../browserQueries';
+import { NbCancelledError } from '../../nbRunner';
 import { RETRY_AFTER_FREE_MS } from '../../retryWhenFree';
 import { fakeActiveSession } from '../../__tests__/fakeActiveSession';
 
-const mockGetAll = vi.mocked(getAllBreakpoints);
+const mockGetAll = vi.mocked(getAllBreakpointsInTurn);
 
 function bp(over: Partial<GemStoneBreakpoint> = {}): GemStoneBreakpoint {
   return {
@@ -192,29 +193,27 @@ describe('BreakpointTreeProvider', () => {
   } as unknown as BreakpointManager;
 
   beforeEach(() => {
-    mockGetAll.mockReset().mockReturnValue([]);
+    mockGetAll.mockReset().mockResolvedValue([]);
   });
 
-  it('asks the developer to log in when there is no session', () => {
+  it('asks the developer to log in when there is no session', async () => {
     const provider = new BreakpointTreeProvider(makeSessionManager(false), manager);
-    const roots = provider.getChildren();
+    const roots = await provider.getChildren();
     expect(roots).toHaveLength(1);
     expect(roots[0].kind).toBe('notice');
     expect(mockGetAll).not.toHaveBeenCalled();
   });
 
-  it('says so plainly when the session has no breakpoints', () => {
+  it('says so plainly when the session has no breakpoints', async () => {
     const provider = new BreakpointTreeProvider(makeSessionManager(), manager);
-    const roots = provider.getChildren();
+    const roots = await provider.getChildren();
     expect(roots[0]).toMatchObject({ kind: 'notice' });
   });
 
-  it('shows the failure rather than an empty tree when the query throws', () => {
-    mockGetAll.mockImplementation(() => {
-      throw new Error('session busy');
-    });
+  it('shows the failure rather than an empty tree when the query throws', async () => {
+    mockGetAll.mockRejectedValue(new Error('session busy'));
     const provider = new BreakpointTreeProvider(makeSessionManager(), manager);
-    const roots = provider.getChildren();
+    const roots = await provider.getChildren();
     expect(roots).toHaveLength(1);
     // Show the developer why the view is empty; a bare empty tree reads as
     // "no breakpoints", which is a different and wrong answer.
@@ -224,15 +223,13 @@ describe('BreakpointTreeProvider', () => {
     });
   });
 
-  it('reads the gem again once the run that refused it ends', () => {
+  it('reads the gem again once the run that refused it ends', async () => {
     // Nothing else redraws the view when a run ends, so without this it would
     // keep showing the refusal over breakpoints the gem may hold.
     vi.useFakeTimers();
     try {
       const refused = new Error('Another run is still in progress on this session.');
-      mockGetAll.mockImplementation(() => {
-        throw refused;
-      });
+      mockGetAll.mockRejectedValue(refused);
       vi.mocked(isBusyRefusal).mockImplementation((e) => e === refused);
       const freed = new EventEmitter<number>();
       const sessionManager = makeSessionManager();
@@ -247,7 +244,7 @@ describe('BreakpointTreeProvider', () => {
       const fired = vi.fn();
       provider.onDidChangeTreeData(fired);
 
-      provider.getChildren();
+      await provider.getChildren();
       freed.fire(session.id);
       vi.advanceTimersByTime(RETRY_AFTER_FREE_MS + 50);
 
@@ -258,41 +255,89 @@ describe('BreakpointTreeProvider', () => {
     }
   });
 
-  it('puts the gem breakpoints under a heading naming the session', () => {
+  it('puts the gem breakpoints under a heading naming the session', async () => {
     // Breakpoints are per-gem state and this view reads ONE gem — the selected
     // session's. Without the heading a row is a breakpoint in an unnamed stone.
-    mockGetAll.mockReturnValue([bp(), bp({ selector: 'deposit:' })]);
+    mockGetAll.mockResolvedValue([bp(), bp({ selector: 'deposit:' })]);
     const provider = new BreakpointTreeProvider(makeSessionManager(), manager);
-    const roots = provider.getChildren();
+    const roots = await provider.getChildren();
     expect(roots).toHaveLength(1);
     expect(roots[0].kind).toBe('session');
   });
 
-  it('groups the session’s breakpoints into class nodes beneath it', () => {
-    mockGetAll.mockReturnValue([bp(), bp({ selector: 'deposit:' })]);
+  it('groups the session’s breakpoints into class nodes beneath it', async () => {
+    mockGetAll.mockResolvedValue([bp(), bp({ selector: 'deposit:' })]);
     const provider = new BreakpointTreeProvider(makeSessionManager(), manager);
-    const [sessionNode] = provider.getChildren();
-    const groups = provider.getChildren(sessionNode);
+    const [sessionNode] = await provider.getChildren();
+    const groups = await provider.getChildren(sessionNode);
     expect(groups).toHaveLength(1);
     expect(groups[0].kind).toBe('class');
   });
 
-  it('names the session the way Logins & Sessions does, and counts its breakpoints', () => {
-    mockGetAll.mockReturnValue([bp(), bp({ selector: 'deposit:' })]);
+  it('names the session the way Logins & Sessions does, and counts its breakpoints', async () => {
+    mockGetAll.mockResolvedValue([bp(), bp({ selector: 'deposit:' })]);
     const provider = new BreakpointTreeProvider(makeSessionManager(), manager);
-    const item = provider.getTreeItem(provider.getChildren()[0]);
+    const item = provider.getTreeItem((await provider.getChildren())[0]);
     expect(item.label).toBe('DataCurator on gs64stone_375 (localhost)');
     expect(item.description).toBe('2');
   });
 
-  it('reads only the selected session — it does not go asking the others', () => {
+  it('reads only the selected session — it does not go asking the others', async () => {
     // A view over every logged-in gem would be a different view, and a slower
     // one: this is one fetch, from the session whose name is on the heading.
-    mockGetAll.mockReturnValue([bp()]);
+    mockGetAll.mockResolvedValue([bp()]);
     const sessionManager = makeSessionManager();
     const provider = new BreakpointTreeProvider(sessionManager, manager);
-    provider.getChildren();
+    await provider.getChildren();
     expect(mockGetAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the gem with the read that queues behind the session’s other reads', async () => {
+    // A document read takes about 10 ms; a redraw landing inside one must wait
+    // for it, not read as "a run is still going". The live-stone tests check the wait.
+    const provider = new BreakpointTreeProvider(makeSessionManager(), manager);
+    await provider.getChildren();
+    expect(mockGetAll).toHaveBeenCalledWith(expect.objectContaining({ id: 1 }));
+  });
+
+  it('answers an older redraw with what the newer read found, when the older read finishes last', async () => {
+    let finishOlder: (list: GemStoneBreakpoint[]) => void = () => {};
+    mockGetAll
+      .mockImplementationOnce(() => new Promise((resolve) => (finishOlder = resolve)))
+      .mockResolvedValueOnce([bp({ selector: 'newer' })]);
+    const provider = new BreakpointTreeProvider(makeSessionManager(), manager);
+
+    const older = provider.getChildren();
+    const newer = await provider.getChildren();
+    finishOlder([bp({ selector: 'older' })]);
+
+    expect(await older).toBe(newer);
+  });
+
+  it('answers an older redraw with what the newer read found, when the older read fails last', async () => {
+    let failOlder: (e: Error) => void = () => {};
+    mockGetAll
+      .mockImplementationOnce(() => new Promise((_, reject) => (failOlder = reject)))
+      .mockResolvedValueOnce([bp({ selector: 'newer' })]);
+    const provider = new BreakpointTreeProvider(makeSessionManager(), manager);
+
+    const older = provider.getChildren();
+    const newer = await provider.getChildren();
+    failOlder(new Error('session went away'));
+
+    expect(await older).toBe(newer);
+  });
+
+  it('says how to read again when the user stops the read', async () => {
+    // Nothing redraws the view by itself after a stop, unlike after a run ends.
+    mockGetAll.mockRejectedValue(new NbCancelledError());
+    const provider = new BreakpointTreeProvider(makeSessionManager(), manager);
+    expect(await provider.getChildren()).toEqual([
+      expect.objectContaining({
+        kind: 'notice',
+        text: 'Stopped reading breakpoints. Use Refresh to read them again.',
+      }),
+    ]);
   });
 
   it('coalesces a burst of refreshes into one redraw', () => {
@@ -324,12 +369,12 @@ describe('BreakpointTreeProvider', () => {
     expect(fired).toHaveBeenCalledTimes(1);
   });
 
-  it('lists a class node’s breakpoints as its children', () => {
-    mockGetAll.mockReturnValue([bp(), bp({ selector: 'deposit:' })]);
+  it('lists a class node’s breakpoints as its children', async () => {
+    mockGetAll.mockResolvedValue([bp(), bp({ selector: 'deposit:' })]);
     const provider = new BreakpointTreeProvider(makeSessionManager(), manager);
-    const [sessionNode] = provider.getChildren();
-    const [classNode] = provider.getChildren(sessionNode);
-    const children = provider.getChildren(classNode);
+    const [sessionNode] = await provider.getChildren();
+    const [classNode] = await provider.getChildren(sessionNode);
+    const children = await provider.getChildren(classNode);
     expect(children).toHaveLength(2);
     expect(children.every((c) => c.kind === 'breakpoint')).toBe(true);
   });

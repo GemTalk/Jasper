@@ -388,7 +388,12 @@
           "jasper.mcp.registerWithClaudeDesktop": {
             "type": "boolean",
             "default": true,
-            "description": "Add a `jasper` entry to Claude Desktop's `claude_desktop_config.json` when Jasper starts (macOS: ~/Library/Application Support/Claude/, Windows: %APPDATA%\\Claude\\, Linux: ~/.config/Claude/). Claude Code is always registered, in `~/.claude.json`."
+            "description": "Add a `jasper` entry to Claude Desktop's `claude_desktop_config.json` when Jasper starts (macOS: ~/Library/Application Support/Claude/, Windows: %APPDATA%\\Claude\\, Linux: ~/.config/Claude/). Skipped if Claude Desktop isn't installed; a file Jasper can't read is left as it is, and Jasper warns, offering to open it or replace it (see `jasper.mcp.warnWhenClaudeDesktopConfigUnreadable`). Claude Code is always registered, in `~/.claude.json`."
+          },
+          "jasper.mcp.warnWhenClaudeDesktopConfigUnreadable": {
+            "type": "boolean",
+            "default": true,
+            "description": "Warn each time Jasper starts when Claude Desktop's settings file can't be read, so Jasper left it alone and didn't register there. The warning's Don't Warn Again button turns this off."
           },
           "jasper.mcp.httpPort": {
             "type": "integer",
@@ -598,7 +603,7 @@
         {
           "id": "gemstoneExplorer",
           "title": "GemStone Explorer",
-          "icon": "resources/gemstone-browser.svg"
+          "icon": "resources/gemstone-explorer.png"
         }
       ],
       "panel": [

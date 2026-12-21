@@ -46,6 +46,7 @@ work on `main`.
 | The Jasper Assistant's class diagram, and a proposal tab's **Class Diagram** button        | E        | #1113 |
 | Loading the class list for a class picker (see below)                                      | E        | #1125 |
 | Finding one class by name in the Explorer (see below)                                      | E        | #1125 |
+| The **Breakpoints** view's read of the gem (see below)                                     | E        | #1139 |
 
 The last row covers both Inspectors' menus and the Jasper Assistant: the repository scans, a
 reference graph's class click, and the Assistant's own code that finds the object. They are
@@ -59,6 +60,17 @@ comment, the class commands run on a Hierarchy node, and jumping to a class comp
 dictionary. Each lands only if the same session is still selected when the answer comes.
 Hover, completion, Go to Definition, document symbols, the MCP tools and GemStone Search still load
 the class list blocking; `classListNonBlockingGuard.test.ts` lists them and fails on any other.
+
+**A queued read no longer refuses other calls as if a run were going (#1139).** The hand-off's
+contention table has E reads wait only for each other, and every other call refused while one runs,
+with the "a run is still going" notice and a Stop that finds nothing to stop. Now a call that starts
+while a queued read holds the session (Execute It, a notebook cell, a debugger step, a test run, a
+search) waits for it, for up to half a second (`READ_WAIT_MS` in `nbRunner.ts`), timed from when it
+first finds the read. A read still going after that is long work, such as a repository scan, and
+the call is refused with the usual notice and Stop. A blocking call can't wait: one refused by a
+queued read says Jasper was still reading and to try again (`READ_BUSY_MESSAGE`), with no Stop,
+and still counts as busy, so a view that reads again once the session is free still does. The
+Breakpoints view's redraws fire while documents open, which is why moving its read to E needed this.
 
 ## Still blocking, though it looks done
 
