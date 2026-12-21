@@ -226,6 +226,28 @@ describe('McpSocketServer integration', () => {
     }
   });
 
+  it("ends an agent's abort through the window's own abort, so Jasper refreshes", async () => {
+    await server.dispose();
+    const abort = vi.fn(async () => ({ success: true, err: { number: 0, message: '' } }));
+    server = new McpSocketServer({
+      getSession: () => session,
+      socketPath: temporarySocketPath(),
+      sidecarPath: temporarySidecarPath(),
+      transactions: { abort, commit: vi.fn() },
+    });
+    await server.start();
+    const { client, socket } = await connectClient(server.socketPath);
+    try {
+      const result = await client.callTool({ name: 'abort', arguments: {} });
+
+      expect(abort).toHaveBeenCalledWith(session);
+      expect((result.content as Array<{ text: string }>)[0].text).toBe('Transaction aborted');
+    } finally {
+      await client.close();
+      socket.destroy();
+    }
+  });
+
   it('routes list_dictionaries through to queries.getDictionaryNames', async () => {
     const { client, socket } = await connectClient(server.socketPath);
     try {

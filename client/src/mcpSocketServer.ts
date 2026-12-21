@@ -9,6 +9,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { ActiveSession } from './sessionManager';
 import { AssistantConnection, McpUiHooks, registerMcpTools } from './mcpTools';
+import type { SessionTransactions } from './sessionTransactions';
 import { appendSysadmin } from './sysadminChannel';
 import {
   NO_WORKSPACE_RECORDED,
@@ -72,6 +73,8 @@ export interface McpSocketServerOptions {
   onTransactionStateMayHaveMoved?: (sessionId: number) => void;
   /** A tool deleted classes or methods in that session; see registerMcpTools. */
   onCodeChanged?: (sessionId: number) => void;
+  /** The abort and commit the session-row buttons use; see registerMcpTools. */
+  transactions?: SessionTransactions;
   /** Backs the tools that show results in Jasper's views; see registerMcpTools. */
   ui?: McpUiHooks;
   /**
@@ -258,6 +261,7 @@ export class McpSocketServer {
       this.options.ui,
       this.options.assistant,
       this.options.onCodeChanged,
+      this.options.transactions,
     );
 
     const transport = new StdioServerTransport(socket, socket);

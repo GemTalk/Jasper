@@ -7,7 +7,7 @@ import type { GciError, GciLibrary } from './gciLibrary';
 import { GciLibraryError, SESSION_BUSY_MESSAGE } from './gciLibraryError';
 import type { GciOptionalFunctionName } from './gciLibrary/optionalFunctions';
 import { GemStoneLogin, gemNrsFor, stoneNrsFor } from './loginTypes';
-import type { TransactionMode } from './queries/transactionMode';
+import { isGemAutoAbort, type TransactionMode } from './queries/transactionMode';
 
 const loggedOut = (): never => {
   throw GciLibraryError.withMessage('The GemStone session is logged out.');
@@ -40,6 +40,47 @@ function connectionOf(handle: unknown): object {
     connections.set(handle, connection);
   }
   return connection;
+}
+
+/**
+ * `gci`, calling `onAutoAbort` whenever a call answers or throws GemStone's report
+ * that the gem aborted for the session (3007 / 3008). GemStone reports it once, to
+ * whichever call comes next, so this sees it whatever made that call. The one
+ * exception is a call that talks to the gem but answers a bare value with no error,
+ * `GciTsObjExists`: a report landing on it is consumed unseen.
+ *
+ * Methods are taken from `target` itself, not through this proxy: a method's own
+ * nested calls then go unwatched, so one report is not seen twice, and the koffi
+ * bindings they reach keep the `.async` property a wrapper would hide (see
+ * `wrapWithEnhancedInspectorPerfProxy`).
+ */
+function reportingGemAutoAbort(gci: GciLibrary, onAutoAbort: () => void): GciLibrary {
+  const noticeAnswer = <T>(answer: T): T => {
+    const err = (answer as { err?: { number?: number } } | null | undefined)?.err;
+    if (isGemAutoAbort(err?.number)) onAutoAbort();
+    return answer;
+  };
+  const noticeThrown = (e: unknown): never => {
+    if (e instanceof GciLibraryError && isGemAutoAbort(e.number)) onAutoAbort();
+    throw e;
+  };
+  return new Proxy(gci, {
+    get(target, prop) {
+      const val: unknown = Reflect.get(target, prop);
+      if (typeof val !== 'function') return val;
+      return (...args: unknown[]) => {
+        let answer: unknown;
+        try {
+          answer = (val as (...a: unknown[]) => unknown).apply(target, args);
+        } catch (e) {
+          return noticeThrown(e);
+        }
+        return answer instanceof Promise
+          ? answer.then(noticeAnswer, noticeThrown)
+          : noticeAnswer(answer);
+      };
+    },
+  });
 }
 
 export class ActiveSession {
@@ -109,14 +150,26 @@ export class ActiveSession {
   private hasUncollectedNonBlockingCall = false;
   private workerCallsInProgress = 0;
   private freedListeners = new Set<() => void>();
+  private gemAutoAbortListeners = new Set<() => void>();
+
+  private readonly gci: GciLibrary;
 
   constructor(
     public id: number,
-    private readonly gci: GciLibrary,
+    gci: GciLibrary,
     handle: unknown,
     public login: GemStoneLogin,
     public stoneVersion: string,
   ) {
+    this.gci = reportingGemAutoAbort(gci, () => {
+      for (const listener of this.gemAutoAbortListeners) {
+        try {
+          listener();
+        } catch (e) {
+          console.error(`A listener for session ${this.id}'s automatic abort failed:`, e);
+        }
+      }
+    });
     this.handle = () => handle;
     this.connection = connectionOf(handle);
   }
@@ -241,6 +294,26 @@ export class ActiveSession {
     this.handle();
     this.freedListeners.add(listener);
     return () => this.freedListeners.delete(listener);
+  }
+
+  /**
+   * Calls `listener` whenever a call on this session reports that the gem aborted
+   * for it by itself (GemStone error 3007, or 3008 for a lost object table): the
+   * session's view moved to the newest commit, and anything it had not committed
+   * is gone. GemStone reports it to one call only, whichever comes next, and that
+   * call may be one that drops its errors, so this is the place to hear of it.
+   *
+   * Called synchronously, in the middle of the call that reported it, so it must
+   * not make GCI calls itself; one that throws is logged and does not fail that
+   * call.
+   *
+   * @returns A function that stops calling `listener`.
+   * @throws {GciLibraryError} If the session is logged out.
+   */
+  onGemAutoAbort(listener: () => void): () => void {
+    this.handle();
+    this.gemAutoAbortListeners.add(listener);
+    return () => this.gemAutoAbortListeners.delete(listener);
   }
 
   // Each method below is a pass-through to the GciLibrary method of the same

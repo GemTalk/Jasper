@@ -34,6 +34,11 @@ export const ERR_NOT_IN_TRANSACTION = 2030;
  */
 export const ERR_GEM_AUTO_ABORT = 3007;
 export const ERR_GEM_AUTO_LOST_OT = 3008;
+
+/** Whether a GemStone error number is the gem reporting an abort it serviced for the session. */
+export function isGemAutoAbort(errorNumber: number | undefined): boolean {
+  return errorNumber === ERR_GEM_AUTO_ABORT || errorNumber === ERR_GEM_AUTO_LOST_OT;
+}
 /** The stone revoked an idle session's object table: it didn't abort when asked. */
 export const ABORT_ERR_LOST_OT_ROOT = 3031;
 

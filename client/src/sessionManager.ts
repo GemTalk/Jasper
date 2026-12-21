@@ -143,6 +143,14 @@ export class SessionManager {
   private _onDidFreeSession = new vscode.EventEmitter<number>();
   readonly onDidFreeSession = this._onDidFreeSession.event;
 
+  // Fires with a session id when the gem has aborted that session by itself (see
+  // ActiveSession.onGemAutoAbort), whichever call it was reported to. On a later
+  // task, as onDidFreeSession is, so a listener may query straight away; reports
+  // made in one task fire once.
+  private _onDidGemAutoAbort = new vscode.EventEmitter<number>();
+  readonly onDidGemAutoAbort = this._onDidGemAutoAbort.event;
+  private gemAutoAbortsToFire = new Set<number>();
+
   get selectedId(): number | null {
     return this._selectedId;
   }
@@ -363,6 +371,7 @@ export class SessionManager {
     session.rbSupportAvailable = false;
     session.regexSupportAvailable = false;
     session.onFreed(() => setTimeout(() => this._onDidFreeSession.fire(session.id), 0));
+    session.onGemAutoAbort(() => this.fireGemAutoAbortSoon(session.id));
 
     this.sessions.set(session.id, session);
     logInfo(
@@ -813,6 +822,15 @@ export class SessionManager {
     return { success: err.number === 0, err };
   }
 
+  private fireGemAutoAbortSoon(id: number): void {
+    if (this.gemAutoAbortsToFire.has(id)) return;
+    this.gemAutoAbortsToFire.add(id);
+    setTimeout(() => {
+      this.gemAutoAbortsToFire.delete(id);
+      this._onDidGemAutoAbort.fire(id);
+    }, 0);
+  }
+
   /** Whether session `id` has a run on it, going or stopped but still finishing. */
   hasRun(id: number): boolean {
     const s = this.sessions.get(id);
@@ -941,5 +959,6 @@ export class SessionManager {
     this._onDidAddSession.dispose();
     this._onDidChangeTransactionState.dispose();
     this._onDidFreeSession.dispose();
+    this._onDidGemAutoAbort.dispose();
   }
 }

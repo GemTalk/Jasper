@@ -48,6 +48,7 @@ vi.mock('../debugger/logpointChannel', () => ({
 
 import { CodeExecutor } from '../codeExecutor';
 import { logError } from '../gciLog';
+import { GciLibraryError } from '../gciLibraryError';
 import {
   pollNbToCompletion,
   whenSessionFree,
@@ -1665,6 +1666,57 @@ describe('CodeExecutor', () => {
       expect(calls[0]).toEqual(['setContext', 'gemstone.executing', true]);
       expect(calls[calls.length - 1]).toEqual(['setContext', 'gemstone.executing', false]);
     });
+
+    it.each(['executeIt', 'displayIt', 'inspectIt'] as const)(
+      '%s after the gem serviced an abort runs nothing and leaves the session free for the next run',
+      async (command) => {
+        setActiveEditor(makeEditor('3 + 4'));
+        gci.executeAndFetchString.mockImplementationOnce(() => {
+          throw GciLibraryError.fromGciError({ number: 3007, message: 'TransactionBacklog' });
+        });
+
+        await executor[command]();
+
+        expect(gci.GciTsNbExecute).not.toHaveBeenCalled();
+        const contexts = vi
+          .mocked(vscode.commands.executeCommand)
+          .mock.calls.filter(([cmd]) => cmd === 'setContext');
+        expect(contexts.at(-1)).toEqual(['setContext', 'gemstone.executing', false]);
+      },
+    );
+
+    it.each([
+      [
+        'when Transcript streaming starts',
+        () => {
+          gci.executeAndFetchString.mockImplementationOnce(() => {
+            throw GciLibraryError.fromGciError({ number: 3007, message: 'TransactionBacklog' });
+          });
+        },
+      ],
+      [
+        'when the run starts',
+        () => {
+          (gci.GciTsNbExecute as Mock).mockReturnValueOnce({
+            success: false,
+            err: { number: 3008, message: 'LostOtRoot' },
+          });
+        },
+      ],
+    ])(
+      'tells the user to run again, with no error mark on the code, when the gem aborted the session %s',
+      async (_where, abortReported) => {
+        setActiveEditor(makeEditor('3 + 4'));
+        abortReported();
+
+        await executor.executeIt();
+
+        expect(lastDiagCollection().set).not.toHaveBeenCalled();
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledExactlyOnceWith(
+          expect.stringMatching(/did not run, so try it again/),
+        );
+      },
+    );
 
     it('shows status bar spinner during execution', async () => {
       const editor = makeEditor('3 + 4');
