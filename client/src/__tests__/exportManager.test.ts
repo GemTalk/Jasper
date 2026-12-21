@@ -858,6 +858,30 @@ describe('ExportManager (incremental sync)', () => {
     });
   });
 
+  // A dictionary folder deleted on disk while its dictionary survived (the removal failed):
+  // with its classes' saved hashes left in place, the next sync counts them unchanged.
+  describe('forgetDictionary', () => {
+    it('lets the next sync write a deleted dictionary folder back', async () => {
+      const session = createMockSession();
+      await manager.exportSession(session);
+      const dir = path.join(root(session), '1-UserGlobals');
+      fs.rmSync(dir, { recursive: true, force: true });
+
+      manager.forgetDictionary(session, 1, 'UserGlobals');
+      await manager.refreshSession(session);
+
+      expect(fs.existsSync(path.join(dir, 'MyClass.gs'))).toBe(true);
+    });
+
+    it('does not create a state file when sync is disabled', () => {
+      const session = createMockSession({ sync_classes: false });
+
+      manager.forgetDictionary(session, 1, 'UserGlobals');
+
+      expect(fs.existsSync(path.join(root(session), '.manifest.json'))).toBe(false);
+    });
+  });
+
   describe('scheduleRefresh (debounced structural re-sync)', () => {
     it('coalesces rapid calls into a single refresh', async () => {
       vi.useFakeTimers();

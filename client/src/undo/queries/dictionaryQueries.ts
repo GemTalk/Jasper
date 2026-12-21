@@ -31,6 +31,9 @@ import { DictionaryState } from '../undoTypes';
  * capturing BEFORE a removal, and nothing when reading the live state at undo time, which
  * must not pin anything further.
  *
+ * `index`, when given, captures the dictionary at that position, and only while it still has
+ * that name: two dictionaries can share a name, and without it this finds the first.
+ *
  * Compared as SYMBOLS. `aDictionary name asString = 'Foo'` raises "Unicode argument
  * disallowed in String comparison" on a stone in legacy string mode.
  */
@@ -38,12 +41,18 @@ export function captureDictionary(
   execute: QueryExecutor,
   name: string,
   stashKey?: string,
+  index?: number,
 ): DictionaryState {
   const sym = escapeString(name);
   const stash = stashKey ? `SessionTemps current at: #'${escapeString(stashKey)}' put: d.` : '';
+  const find =
+    index === undefined
+      ? `d := sl detect: [:each | each name == #'${sym}'] ifNone: [nil].`
+      : `d := sl at: ${Math.trunc(index)} ifAbsent: [nil].
+(d notNil and: [d name ~~ #'${sym}']) ifTrue: [d := nil].`;
   const code = `| sl d |
 sl := System myUserProfile symbolList.
-d := sl detect: [:each | each name == #'${sym}'] ifNone: [nil].
+${find}
 d isNil ifTrue: [^ '0'].
 ${stash}
 '1', (Character tab asString), (sl indexOf: d) printString`;

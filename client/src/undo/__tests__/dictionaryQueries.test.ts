@@ -46,6 +46,19 @@ describe('captureDictionary', () => {
     expect(code).toContain("#'Re''ports'");
     expect(code).toContain("#'k''1'");
   });
+
+  // Two dictionaries can share a name; a caller that knows the position must capture that
+  // one, not the first with the name.
+  it('captures the dictionary at a given position, and only while it still has that name', () => {
+    const exec = vi.fn().mockReturnValue('0');
+
+    captureDictionary(exec, 'Reports', undefined, 4);
+
+    const code = exec.mock.calls[0][0] as string;
+    expect(code).toContain('sl at: 4 ifAbsent: [nil]');
+    expect(code).toContain("d name ~~ #'Reports'");
+    expect(code).not.toContain('detect:');
+  });
 });
 
 describe('parseDictionaryCapture', () => {

@@ -50,8 +50,22 @@ describe('beginDictionaryRemoval', () => {
       expect.anything(),
       'Reports',
       'JasperUndoStash_1',
+      undefined,
     );
     expect(peekUndoEntry(session.id)).toBe(entry);
+  });
+
+  it('captures the dictionary at the position the caller is about to remove', () => {
+    vi.mocked(captureDictionary).mockReturnValue({ present: true, name: 'Reports', index: 4 });
+
+    beginDictionaryRemoval(session, 'Reports', 4);
+
+    expect(captureDictionary).toHaveBeenCalledWith(
+      expect.anything(),
+      'Reports',
+      'JasperUndoStash_1',
+      4,
+    );
   });
 
   it('records nothing when there is no such dictionary on the symbol list', () => {
@@ -84,7 +98,12 @@ describe('beginDictionaryRename', () => {
       after: { present: true, name: 'Reporting', index: 2 },
       stashKey: null,
     });
-    expect(captureDictionary).toHaveBeenCalledWith(expect.anything(), 'Reports', undefined);
+    expect(captureDictionary).toHaveBeenCalledWith(
+      expect.anything(),
+      'Reports',
+      undefined,
+      undefined,
+    );
   });
 
   it('records nothing when the name did not change', () => {
@@ -118,7 +137,12 @@ describe('recordDictionaryAdd', () => {
     recordDictionaryAdd(session, 'Reports');
 
     // No stash key is asked for, unlike a removal.
-    expect(captureDictionary).toHaveBeenCalledWith(expect.anything(), 'Reports', undefined);
+    expect(captureDictionary).toHaveBeenCalledWith(
+      expect.anything(),
+      'Reports',
+      undefined,
+      undefined,
+    );
   });
 
   it('records nothing when the dictionary is not on the symbol list', () => {

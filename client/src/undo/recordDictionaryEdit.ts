@@ -40,9 +40,10 @@ function capture(
   session: ActiveSession,
   name: string,
   stashKey?: string,
+  index?: number,
 ): DictionaryState | undefined {
   try {
-    const state = captureDictionary(defaultQueryExecutorUsing(session), name, stashKey);
+    const state = captureDictionary(defaultQueryExecutorUsing(session), name, stashKey, index);
     if (!state.present) {
       logInfo(`[undo] not recording: no dictionary called ${name} on the symbol list`);
       return undefined;
@@ -60,13 +61,17 @@ function capture(
  * That stash is what makes the removal reversible: `symbolList remove:` unlists the
  * dictionary without destroying it, so the same object goes back with every class it holds —
  * but only while something still references it.
+ *
+ * Pass the `index` about to be removed when the caller removes by position, so the stash holds
+ * that dictionary and not the first one with its name.
  */
 export function beginDictionaryRemoval(
   session: ActiveSession,
   name: string,
+  index?: number,
 ): { commit(): UndoEntry | undefined } | undefined {
   const stashKey = newStashKey(session.id);
-  const before = capture(session, name, stashKey);
+  const before = capture(session, name, stashKey, index);
   if (!before) return undefined;
 
   return {
