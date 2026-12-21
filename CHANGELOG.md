@@ -4,6 +4,10 @@ All notable changes to the **GemStone Smalltalk** extension will be documented i
 
 ## [Unreleased]
 
+### Changed
+
+- **A new Activity Bar icon for the GemStone Explorer.** It now shows binoculars beside the GemStone mark, in place of the small book.
+
 ### Fixed
 
 - **A commit or abort by Claude refreshes Jasper as yours does.** When Claude, or the Jasper Assistant, aborted your session with its `abort` tool, an editor tab over a method the abort threw away stayed open and editable, and saving it put the method straight back. Tabs over methods that changed kept showing the old source, and Undo Last Change still offered edits from before the abort. Now Claude's `abort` tool closes the tabs over discarded methods, reloads the others, clears the undo list and refreshes the Explorer, Inspectors and GemStone Search, as **Abort** in **Logins & Sessions** does. Its `commit` tool refreshes GemStone Search and autocomplete as **Commit** does. Claude hears back once the editors and Undo are in step; the export folder catches up in the background. Claude's abort and commit now run the same code as the buttons, without their questions, and a failed one gives Claude the reason the buttons' message gives you. If refreshing Jasper fails after a commit or abort that went through, the button no longer follows its success message with a failure message; the reason goes to the **GemStone GCI** output. ([#611](https://github.com/GemTalk/Jasper/issues/611))
