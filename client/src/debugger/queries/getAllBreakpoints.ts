@@ -1,4 +1,4 @@
-import { NbQueryExecutor, QueryExecutor } from '../../queries/types';
+import { NbQueryExecutor } from '../../queries/types';
 import { symbolListIndexOfClassExpr } from '../../queries/util';
 
 /** One method breakpoint as the gem currently holds it. */
@@ -55,13 +55,7 @@ export interface GemStoneBreakpoint {
  * name, so a class name shadowed in two dictionaries resolves to the one
  * actually holding this class.
  */
-export function getAllBreakpoints(execute: QueryExecutor): GemStoneBreakpoint[] {
-  return parseBreakpoints(execute(ALL_BREAKPOINTS_CODE));
-}
-
-export async function getAllBreakpointsAsync(
-  execute: NbQueryExecutor,
-): Promise<GemStoneBreakpoint[]> {
+export async function getAllBreakpoints(execute: NbQueryExecutor): Promise<GemStoneBreakpoint[]> {
   return parseBreakpoints(await execute(ALL_BREAKPOINTS_CODE));
 }
 

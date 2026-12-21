@@ -10,6 +10,7 @@ import { useIntegrationTest } from '../../__tests__/useIntegrationTest';
 import { testActiveSession } from '../../__tests__/testActiveSession';
 import { BreakpointManager } from '../breakpointManager';
 import { BreakpointTreeProvider } from '../breakpointTreeProvider';
+import { getAllBreakpoints } from '../queries/getAllBreakpoints';
 import { StepPointModel } from '../stepPointModel';
 import { buildMethodUri } from '../../gemstoneFileSystemProvider';
 import {
@@ -52,7 +53,7 @@ describe('breakpoint changes made during a run (integration)', () => {
     sessionManager: SessionManager;
     uri: ReturnType<typeof buildMethodUri>;
     /** Breakpoints the gem holds on the fixture method. */
-    inGem: () => queries.GemStoneBreakpoint[];
+    inGem: () => Promise<queries.GemStoneBreakpoint[]>;
     /** A gutter click on the line holding `needle`. */
     dotOn: (needle: string) => SourceBreakpoint;
   }
@@ -104,10 +105,12 @@ describe('breakpoint changes made during a run (integration)', () => {
       manager,
       sessionManager,
       uri,
-      inGem: () =>
-        queries
-          .getAllBreakpoints(on)
-          .filter((b) => b.className === TEST_CLASS && b.selector === SELECTOR),
+      // A blocking read: a queued one frees the session as it ends, which would keep putting
+      // off the manager's catch-up, since that waits for the session to stay free.
+      inGem: async () =>
+        (await getAllBreakpoints(async (code) => queries.executeFetchString(on, code))).filter(
+          (b) => b.className === TEST_CLASS && b.selector === SELECTOR,
+        ),
       dotOn: (needle) => new SourceBreakpoint(new Location(uri, new Position(lineOf(needle), 0))),
     };
   }
@@ -170,7 +173,7 @@ describe('breakpoint changes made during a run (integration)', () => {
     changed({ added: [], removed: [], changed: [dot] });
     await run;
 
-    await vi.waitFor(() => expect(f.inGem().map((b) => b.disabled)).toEqual([true]), {
+    await vi.waitFor(async () => expect((await f.inGem()).map((b) => b.disabled)).toEqual([true]), {
       timeout: 3000,
     });
   });
@@ -186,19 +189,19 @@ describe('breakpoint changes made during a run (integration)', () => {
     await run;
 
     await vi.waitFor(() => expect(f.manager.appliedFor(f.uri)).toHaveLength(0), { timeout: 3000 });
-    expect(f.inGem()).toEqual([]);
+    expect(await f.inGem()).toEqual([]);
   });
 
   it('empties the gem for Remove All once the run that refused it ends', async () => {
     const f = fixture();
     debug.addBreakpoints([f.dotOn('a := 1'), f.dotOn('a := a * 10')]);
-    expect(f.inGem()).toHaveLength(2);
+    expect(await f.inGem()).toHaveLength(2);
     const run = runFor(f.on, 1);
 
     f.manager.removeAll();
     await run;
 
-    await vi.waitFor(() => expect(f.inGem()).toEqual([]), { timeout: 3000 });
+    await vi.waitFor(async () => expect(await f.inGem()).toEqual([]), { timeout: 3000 });
   });
 
   it('keeps a breakpoint set after Remove All in the same run, and only that one', async () => {
@@ -213,7 +216,7 @@ describe('breakpoint changes made during a run (integration)', () => {
     await vi.waitFor(() => expect(f.manager.appliedFor(f.uri)).toHaveLength(1), { timeout: 3000 });
     const [applied] = f.manager.appliedFor(f.uri);
     expect(applied.line).toBe(lineOf('a := a * 10') + 1);
-    expect(f.inGem().map((b) => b.stepPoint)).toEqual([applied.stepPoint]);
+    expect((await f.inGem()).map((b) => b.stepPoint)).toEqual([applied.stepPoint]);
   });
 
   it('sets a breakpoint named during a run on the method entry once the run ends', async () => {
@@ -225,7 +228,7 @@ describe('breakpoint changes made during a run (integration)', () => {
     expect(debug.breakpoints).toEqual([named]);
     await run;
 
-    await vi.waitFor(() => expect(f.inGem()).toHaveLength(1), { timeout: 3000 });
+    await vi.waitFor(async () => expect(await f.inGem()).toHaveLength(1), { timeout: 3000 });
     expect(debug.breakpoints).not.toContain(named);
   });
 
@@ -246,8 +249,12 @@ describe('breakpoint changes made during a run (integration)', () => {
 
   it('lists the gem\'s breakpoints, with no "run is still going" notice, when it redraws during a document read', async () => {
     const f = fixture();
+    // No run here, so nothing else logs this test's session out.
+    onTestFinished(() => {
+      f.on.logout();
+    });
     debug.addBreakpoints([f.dotOn('a := 1')]);
-    expect(f.inGem()).toHaveLength(1);
+    expect(await f.inGem()).toHaveLength(1);
     const runInProgressNotice = vi.fn();
     setRunInProgressHandler(runInProgressNotice);
     onTestFinished(() => setRunInProgressHandler(undefined));

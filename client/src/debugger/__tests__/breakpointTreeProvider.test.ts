@@ -4,7 +4,6 @@ vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
 vi.mock('../../browserQueries', () => ({
   isBusyRefusal: vi.fn(() => false),
-  getAllBreakpoints: vi.fn(() => []),
   getAllBreakpointsInTurn: vi.fn(async () => []),
   getSourceOffsets: vi.fn(() => []),
 }));
@@ -28,12 +27,8 @@ import {
 import { rowDescription } from '../breakpointRuleText';
 import { SessionManager } from '../../sessionManager';
 import { BreakpointManager } from '../breakpointManager';
-import {
-  getAllBreakpoints,
-  getAllBreakpointsInTurn,
-  GemStoneBreakpoint,
-  isBusyRefusal,
-} from '../../browserQueries';
+import { getAllBreakpointsInTurn, GemStoneBreakpoint, isBusyRefusal } from '../../browserQueries';
+import { NbCancelledError } from '../../nbRunner';
 import { RETRY_AFTER_FREE_MS } from '../../retryWhenFree';
 import { fakeActiveSession } from '../../__tests__/fakeActiveSession';
 
@@ -199,7 +194,6 @@ describe('BreakpointTreeProvider', () => {
 
   beforeEach(() => {
     mockGetAll.mockReset().mockResolvedValue([]);
-    vi.mocked(getAllBreakpoints).mockClear();
   });
 
   it('asks the developer to log in when there is no session', async () => {
@@ -298,17 +292,15 @@ describe('BreakpointTreeProvider', () => {
     expect(mockGetAll).toHaveBeenCalledTimes(1);
   });
 
-  it('waits its turn behind the session’s other reads rather than being refused by one', async () => {
-    // A document read takes about 10 ms; a redraw landing inside one must not
-    // read as "a run is still going".
+  it('reads the gem with the read that queues behind the session’s other reads', async () => {
+    // A document read takes about 10 ms; a redraw landing inside one must wait
+    // for it, not read as "a run is still going". The live-stone tests check the wait.
     const provider = new BreakpointTreeProvider(makeSessionManager(), manager);
     await provider.getChildren();
     expect(mockGetAll).toHaveBeenCalledWith(expect.objectContaining({ id: 1 }));
-    expect(vi.mocked(getAllBreakpoints)).not.toHaveBeenCalled();
   });
 
-  it('keeps the newer read’s breakpoints when an older read finishes after it', async () => {
-    // Commands that act on every breakpoint use what the last read saw.
+  it('answers an older redraw with what the newer read found, when the older read finishes last', async () => {
     let finishOlder: (list: GemStoneBreakpoint[]) => void = () => {};
     mockGetAll
       .mockImplementationOnce(() => new Promise((resolve) => (finishOlder = resolve)))
@@ -316,14 +308,13 @@ describe('BreakpointTreeProvider', () => {
     const provider = new BreakpointTreeProvider(makeSessionManager(), manager);
 
     const older = provider.getChildren();
-    await provider.getChildren();
+    const newer = await provider.getChildren();
     finishOlder([bp({ selector: 'older' })]);
-    await older;
 
-    expect(provider.all().map((b) => b.selector)).toEqual(['newer']);
+    expect(await older).toBe(newer);
   });
 
-  it('keeps the newer read’s breakpoints when an older read fails after it', async () => {
+  it('answers an older redraw with what the newer read found, when the older read fails last', async () => {
     let failOlder: (e: Error) => void = () => {};
     mockGetAll
       .mockImplementationOnce(() => new Promise((_, reject) => (failOlder = reject)))
@@ -331,11 +322,22 @@ describe('BreakpointTreeProvider', () => {
     const provider = new BreakpointTreeProvider(makeSessionManager(), manager);
 
     const older = provider.getChildren();
-    await provider.getChildren();
+    const newer = await provider.getChildren();
     failOlder(new Error('session went away'));
-    await older;
 
-    expect(provider.all().map((b) => b.selector)).toEqual(['newer']);
+    expect(await older).toBe(newer);
+  });
+
+  it('says how to read again when the user stops the read', async () => {
+    // Nothing redraws the view by itself after a stop, unlike after a run ends.
+    mockGetAll.mockRejectedValue(new NbCancelledError());
+    const provider = new BreakpointTreeProvider(makeSessionManager(), manager);
+    expect(await provider.getChildren()).toEqual([
+      expect.objectContaining({
+        kind: 'notice',
+        text: 'Stopped reading breakpoints. Use Refresh to read them again.',
+      }),
+    ]);
   });
 
   it('coalesces a burst of refreshes into one redraw', () => {
