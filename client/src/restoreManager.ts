@@ -143,7 +143,7 @@ export function resolveRestoreSession(
   sessions: readonly ActiveSession[],
   selectedSession: ActiveSession | undefined,
 ): RestoreSessionResult {
-  if (!item || !('kind' in item)) return sessionForTarget(item, sessions, selectedSession);
+  if (!item || 'activeSession' in item) return sessionForTarget(item, sessions, selectedSession);
   const { config } = item.db;
   if (selectedSession && pairsWithDatabase(selectedSession.login, config)) {
     // `path`, not `path.posix`: the panel joined filePath with this platform's separator.
@@ -181,8 +181,6 @@ async function runRestoreCall(session: RestoreSession, backupFile: string): Prom
   }
 }
 
-// Returns true if the restore completed and the stone is operational again, false
-// if it was cancelled or failed (all failure paths surface their own message).
 async function pickBackupFile(stoneName: string, files: string[]): Promise<string | undefined> {
   const picked = await vscode.window.showQuickPick(
     files.map((filePath) => ({ label: path.posix.basename(filePath), filePath })),
@@ -194,6 +192,8 @@ async function pickBackupFile(stoneName: string, files: string[]): Promise<strin
   return picked?.filePath;
 }
 
+// Returns true if the restore completed and the stone is operational again, false
+// if it was cancelled or failed (all failure paths surface their own message).
 export async function runLogicalRestore(deps: LogicalRestoreDeps): Promise<boolean> {
   let hasPrivilege: boolean;
   try {

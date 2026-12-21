@@ -210,6 +210,15 @@ describe('resolveExtentBackupSession', () => {
     expect(result).toEqual({ session });
   });
 
+  it('uses the Sessions view row’s own session even if the row also carries a kind', () => {
+    const session = fakeSession('gs64stone');
+    const row = Object.assign(sessionRow(session), { kind: 'database' });
+
+    const result = resolveExtentBackupSession(row, [], undefined);
+
+    expect(result).toEqual({ session });
+  });
+
   it('binds to a live session on the clicked stone, not a selected one on another stone', () => {
     const target = fakeSession('gs64stone');
     const elsewhere = fakeSession('otherstone');

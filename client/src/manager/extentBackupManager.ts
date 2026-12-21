@@ -49,7 +49,7 @@ export function resolveExtentBackupSession(
   sessions: readonly ActiveSession[],
   selectedSession: ActiveSession | undefined,
 ): ExtentBackupSessionResult {
-  const target = item && 'kind' in item ? (item.kind === 'stone' ? item : undefined) : item;
+  const target = !item || 'activeSession' in item || item.kind === 'stone' ? item : undefined;
   return sessionForTarget(target, sessions, selectedSession);
 }
 

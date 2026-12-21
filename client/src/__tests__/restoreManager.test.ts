@@ -425,6 +425,15 @@ describe('choosing the session a restore runs on', () => {
     expect(result).toEqual({ needActive: 'gs64stone' });
   });
 
+  it('uses the Sessions view row’s own session even if the row also carries a kind', () => {
+    const session = fakeSession('gs64stone');
+    const row = Object.assign(sessionRow(session), { kind: 'backupFile' });
+
+    const result = resolveRestoreSession(row, [], undefined);
+
+    expect(result).toEqual({ session });
+  });
+
   it('leaves the backup to be chosen when the restore starts from a Sessions view row', () => {
     const result = resolveRestoreSession(sessionRow(fakeSession('gs64stone')), [], undefined);
 

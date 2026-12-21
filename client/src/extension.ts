@@ -6382,7 +6382,8 @@ export function activate(context: vscode.ExtensionContext) {
         // running Stone node in the Databases view (a 'stone' DatabaseNode).
         // Either way this runs against one live session — copying live extents
         // needs host-filesystem access to them, so it only works for a
-        // Jasper-managed local stone.
+        // Jasper-managed local stone. The WSL lookup comes first: the session
+        // lookup's this-machine test reads the cached WSL address.
         await ensureWslNetworkInfo();
         const resolved = resolveExtentBackupSession(
           item,
@@ -6448,6 +6449,7 @@ export function activate(context: vscode.ExtensionContext) {
       async (item?: GemStoneSessionItem | BackupFileTarget) => {
         // Reached from a Sessions view row, the Databases panel's "Restore from"
         // on a backup, or the palette; resolveRestoreSession says which session.
+        // Before the lookup: its this-machine test reads the cached WSL address.
         await ensureWslNetworkInfo();
         const resolved = resolveRestoreSession(
           item,
