@@ -57,3 +57,22 @@ export function createSessionTransactions(deps: SessionTransactionDeps): Session
     commit: (session, onLanded) => end(session, 'commit', onLanded),
   };
 }
+
+/**
+ * Rewrite a session's export folder for its new view. A failure is logged, never thrown: the
+ * steps after it (the undo list, the open editors) matter more and must still run. With `wait`
+ * false the caller goes on at once; an agent's commit or abort does, since the resync can take
+ * seconds on a large repository and nothing the agent does next reads the folder.
+ */
+export async function resyncExportFolder(
+  exportManager: { refreshSession(session: ActiveSession): Promise<void> },
+  session: ActiveSession,
+  wait: boolean,
+): Promise<void> {
+  const resynced = exportManager
+    .refreshSession(session)
+    .catch((e: unknown) =>
+      logError(session.id, `Could not refresh the export folder: ${messageOf(e)}`),
+    );
+  if (wait) await resynced;
+}

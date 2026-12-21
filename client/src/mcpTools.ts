@@ -402,12 +402,11 @@ const thrownReply = (err: unknown): ToolReply => errorReply(`Error: ${(err as Er
  * mostly). Like SessionManager's own abort and commit, each re-reads the transaction state.
  */
 function windowlessTransactions(
-  getSession: () => ActiveSession | undefined,
+  session: ActiveSession,
   onTransactionStateMayHaveMoved: (sessionId: number) => void,
 ): SessionTransactions {
-  // Handed back the id of the session endTransaction has just read from getSession.
   const end = (call: 'GciTsAbort' | 'GciTsCommit') => (id: number) => {
-    const result = (getSession() as ActiveSession)[call]();
+    const result = session[call]();
     onTransactionStateMayHaveMoved(id);
     return result;
   };
@@ -442,10 +441,7 @@ export function registerMcpTools(
   onCodeChanged: (sessionId: number) => void = () => {},
   /** The abort and commit the Commit and Abort buttons use, refresh included. Defaults to the
    *  same shared code with nothing to refresh. */
-  transactions: SessionTransactions = windowlessTransactions(
-    getSession,
-    onTransactionStateMayHaveMoved,
-  ),
+  transactions?: SessionTransactions,
 ): void {
   // Wrap the MCP server so each tool's input shape gets the actionable-error
   // zod error map attached at registration time. Per-schema attachment (not
@@ -519,7 +515,8 @@ export function registerMcpTools(
       const s = requireSession();
       if ('errorText' in s) return errorReply(s.errorText);
       try {
-        const { success, err } = await transactions[action](s);
+        const { success, err } = await (transactions ??
+          windowlessTransactions(s, onTransactionStateMayHaveMoved))[action](s);
         if (success)
           return reply(action === 'abort' ? 'Transaction aborted' : 'Transaction committed');
         const failure = transactionFailure(Action, s, err);

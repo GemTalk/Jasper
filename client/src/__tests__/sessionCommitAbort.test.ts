@@ -8,7 +8,14 @@ vi.mock('../browserQueries', () => ({
 
 import * as vscode from 'vscode';
 import * as queries from '../browserQueries';
-import { createSessionCommitAbort } from '../sessionCommitAbort';
+import {
+  abortConfirmMessage,
+  commitConfirmation,
+  commitUnsavedWarning,
+  createSessionCommitAbort,
+  sessionActionConfirmation,
+  unsavedTabsOn,
+} from '../sessionCommitAbort';
 import type { SessionTransactions, TransactionResult } from '../sessionTransactions';
 import { parseTransactionConflicts } from '../queries/transactionConflicts';
 import { WRITE_WRITE_ANSWER } from '../queries/__tests__/conflictFixtures';
@@ -237,5 +244,147 @@ describe('the Abort button', () => {
       success: false,
       reason: 'Session not found',
     });
+  });
+});
+
+describe('the question before a Commit or Abort', () => {
+  const LABEL = 'DataCurator on gs64stone (localhost)';
+
+  // A session row, the Databases panel and the Explorer title bar all name the
+  // session by where the click landed, so they only interrupt for a loss.
+  it('puts up nothing when the caller named the session and nothing is at stake', () => {
+    expect(
+      sessionActionConfirmation({
+        action: 'Commit',
+        sessionId: 3,
+        sessionLabel: LABEL,
+        warning: null,
+        ask: false,
+      }),
+    ).toBeNull();
+  });
+
+  // The Command Palette invokes with no argument and acts in the current
+  // session — which the palette does not show — so it says which one.
+  it.each(['Commit', 'Abort'] as const)('asks which session a palette %s will act on', (action) => {
+    expect(
+      sessionActionConfirmation({
+        action,
+        sessionId: 3,
+        sessionLabel: LABEL,
+        warning: null,
+        ask: true,
+      }),
+    ).toEqual({
+      message: `${action} session 3?`,
+      detail: LABEL,
+      confirmLabel: action,
+    });
+  });
+
+  it('keeps the warning under the session it belongs to', () => {
+    expect(
+      sessionActionConfirmation({
+        action: 'Abort',
+        sessionId: 7,
+        sessionLabel: LABEL,
+        warning: 'This discards this session’s uncommitted changes.',
+        ask: true,
+      }),
+    ).toEqual({
+      message: 'Abort session 7?',
+      detail: `${LABEL}\n\nThis discards this session’s uncommitted changes.`,
+      confirmLabel: 'Abort Anyway',
+    });
+  });
+
+  // A row's Abort still warns, and still names the session while doing it.
+  it('warns without being asked to, when the caller named the session', () => {
+    const confirmation = sessionActionConfirmation({
+      action: 'Abort',
+      sessionId: 7,
+      sessionLabel: LABEL,
+      warning: 'This discards this session’s uncommitted changes.',
+      ask: false,
+    });
+
+    expect(confirmation?.message).toBe('Abort session 7?');
+    expect(confirmation?.detail).toContain(LABEL);
+    expect(confirmation?.confirmLabel).toBe('Abort Anyway');
+  });
+});
+
+describe('what the question before an Abort warns about', () => {
+  it('needs no confirmation when the transaction is clean', () => {
+    expect(abortConfirmMessage(false, [])).toBeNull();
+  });
+
+  it('warns about the transaction when there are uncommitted changes', () => {
+    expect(abortConfirmMessage(true, [])).toMatch(/uncommitted changes/);
+  });
+
+  it('warns that it cannot be sure when the commit state is unknown', () => {
+    expect(abortConfirmMessage(undefined, [])).toMatch(/could not be checked/);
+  });
+
+  it('asks nothing when unsaved method tabs are all there is, since the abort leaves them alone', () => {
+    expect(abortConfirmMessage(false, ['Array>>at:', 'Account comment'])).toBeNull();
+  });
+
+  it('names unsaved method tabs beside a loss, and says they keep their text', () => {
+    const message = abortConfirmMessage(true, ['Array>>at:', 'Account comment']);
+
+    expect(message).toBe(
+      'This discards this session’s uncommitted changes.\n' +
+        '2 unsaved edits (Array>>at:, Account comment) stay in their tabs.',
+    );
+  });
+
+  it('says a single unsaved tab stays in its tab', () => {
+    const message = abortConfirmMessage(undefined, ['Array>>at:']);
+
+    expect(message).toContain('1 unsaved edit (Array>>at:) stays in its tab.');
+  });
+});
+
+describe('what the question before a Commit says about unsaved tabs', () => {
+  it('asks nothing when no tab is unsaved', () => {
+    expect(commitUnsavedWarning([])).toBeNull();
+  });
+
+  it('names unsaved method tabs and says the commit leaves them out', () => {
+    expect(commitUnsavedWarning(['Array>>at:'])).toBe(
+      '1 unsaved edit (Array>>at:) won’t be committed.',
+    );
+  });
+});
+
+describe("the Commit question names only the committing session's unsaved tabs", () => {
+  const sessionNumbered = (id: number) =>
+    fakeActiveSession({ id, login: { ...DEFAULT_LOGIN, label: 'Test' } });
+  const dirtyTab = (sessionId: number, selector: string) =>
+    ({
+      uri: vscode.Uri.parse(`gemstone://${sessionId}/Globals/Array/instance/accessing/${selector}`),
+      isDirty: true,
+      getText: () => '',
+    }) as unknown as vscode.TextDocument;
+  const documents = [dirtyTab(1, 'at%3A'), dirtyTab(2, 'size')];
+
+  it("names the committing session's own unsaved tabs, never another session's", () => {
+    const tabs = unsavedTabsOn(sessionNumbered(1), documents);
+
+    const confirmation = commitConfirmation(sessionNumbered(1), tabs, false);
+
+    expect(confirmation?.detail).toContain('1 unsaved edit (Array>>at:) won’t be committed.');
+    expect(confirmation?.detail).not.toContain('size');
+    expect(confirmation?.confirmLabel).toBe('Commit Anyway');
+  });
+
+  it('commits without asking when only another session has unsaved tabs', () => {
+    const tabs = unsavedTabsOn(sessionNumbered(3), documents);
+
+    const confirmation = commitConfirmation(sessionNumbered(3), tabs, false);
+
+    expect(confirmation).toBeNull();
   });
 });

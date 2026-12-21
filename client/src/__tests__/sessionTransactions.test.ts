@@ -4,7 +4,7 @@ vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 vi.mock('../gciLog', () => ({ logError: vi.fn(), logInfo: vi.fn() }));
 
 import { logError } from '../gciLog';
-import { createSessionTransactions } from '../sessionTransactions';
+import { createSessionTransactions, resyncExportFolder } from '../sessionTransactions';
 import {
   _resetAutoCommitStateForTests,
   getAutoCommitStatus,
@@ -184,5 +184,49 @@ describe('ending a session transaction', () => {
 
     await expect(transactions.abort(session)).rejects.toThrow('Session not found');
     expect(steps).toEqual([]);
+  });
+});
+
+// The export folder is rewritten first after a commit or abort; the undo list and the open
+// editors come after it, so a resync that fails must not stop them.
+describe('rewriting the export folder after the view moves', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('a resync that fails is logged, and the caller goes on', async () => {
+    const exportManager = { refreshSession: vi.fn(() => Promise.reject(new Error('disk full'))) };
+
+    await expect(resyncExportFolder(exportManager, session, true)).resolves.toBeUndefined();
+
+    expect(logError).toHaveBeenCalledWith(3, 'Could not refresh the export folder: disk full');
+  });
+
+  it('a caller that waits goes on only once the folder is rewritten', async () => {
+    let finish!: () => void;
+    const exportManager = {
+      refreshSession: vi.fn(() => new Promise<void>((resolve) => (finish = resolve))),
+    };
+    let done = false;
+
+    const resynced = resyncExportFolder(exportManager, session, true).then(() => (done = true));
+    await Promise.resolve();
+    expect(done).toBe(false);
+    finish();
+    await resynced;
+
+    expect(done).toBe(true);
+    expect(exportManager.refreshSession).toHaveBeenCalledWith(session);
+  });
+
+  it('a caller that does not wait goes on at once, and a later failure is still logged', async () => {
+    let fail!: (e: Error) => void;
+    const exportManager = {
+      refreshSession: vi.fn(() => new Promise<void>((_resolve, reject) => (fail = reject))),
+    };
+
+    await resyncExportFolder(exportManager, session, false);
+    fail(new Error('disk full'));
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(logError).toHaveBeenCalledWith(3, 'Could not refresh the export folder: disk full');
   });
 });

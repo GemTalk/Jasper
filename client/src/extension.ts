@@ -294,7 +294,6 @@ import { FileInManager } from './fileInManager';
 import { showTranscript, getTranscriptChannel } from './transcriptChannel';
 import { getLogpointChannel, showLogpointChannel } from './debugger/logpointChannel';
 import { getGciLog, logError, logWarning } from './gciLog';
-import { messageOf } from './messageOf';
 import { commitFailureMessage } from './commitFailure';
 import { INSPECT_CONFLICT, SHOW_CONFLICTS } from './conflictInspect';
 import { CODE_LENS_SELECTORS, GemStoneCodeLensProvider } from './gemstoneCodeLensProvider';
@@ -358,19 +357,12 @@ import {
 import { CLASSES_FROM_CODE_LIMIT } from './assistant/queries/classesFromCode';
 import { readOmniConfig } from './omniSearch/omniConfig';
 import type { McpUiHooks } from './mcpTools';
-import { createSessionTransactions } from './sessionTransactions';
+import { createSessionTransactions, resyncExportFolder } from './sessionTransactions';
 import {
   type SessionActionResult,
   abortConfirmMessage,
   createSessionCommitAbort,
   sessionDescription,
-  unsavedTabsOn,
-} from './sessionCommitAbort';
-export {
-  abortConfirmMessage,
-  commitConfirmation,
-  commitUnsavedWarning,
-  sessionActionConfirmation,
   unsavedTabsOn,
 } from './sessionCommitAbort';
 import { writeClaudeCodeUserMcpConfig } from './claudeCodeUserMcpConfig';
@@ -2087,21 +2079,11 @@ export function activate(context: vscode.ExtensionContext) {
     return showMethodResultsFor(session.id, results, title);
   }
 
-  // An agent waits for the editors and undo list, not for the export folder: its resync can take
-  // seconds on a large repository, and nothing the agent does next reads it.
-  const resyncExportFolder = async (session: ActiveSession, wait: boolean): Promise<void> => {
-    const resynced = exportManager.refreshSession(session);
-    if (wait) return await resynced;
-    resynced.catch((e: unknown) =>
-      logError(session.id, `Could not refresh the export folder: ${messageOf(e)}`),
-    );
-  };
-
   const refreshAfterCommit = async (
     session: ActiveSession,
     waitForExport = true,
   ): Promise<void> => {
-    await resyncExportFolder(session, waitForExport);
+    await resyncExportFolder(exportManager, session, waitForExport);
     SystemBrowser.refresh(session.id);
     // A sync can surface classes/globals/dicts added elsewhere (incl. other sessions) — rebuild
     // an open GemStone Search's cached corpora so they show up, and drop the
@@ -2137,7 +2119,7 @@ export function activate(context: vscode.ExtensionContext) {
     // The transaction a failed auto-commit was stuck on is gone with the old view,
     // so auto-commit has something to work with again.
     if (viewReplaced) autoCommitTransactionSettled(session.id);
-    await resyncExportFolder(session, waitForExport);
+    await resyncExportFolder(exportManager, session, waitForExport);
     SystemBrowser.refresh(session.id);
     void GlobalsBrowser.refreshForSession(session.id);
     void BasicInspector.refreshForSession(session.id);
