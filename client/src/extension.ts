@@ -24,6 +24,7 @@ import {
 } from './loginTreeProvider';
 import { registerTransactionStatusBar } from './transactionStatusBar';
 import { explainGciError } from './gciLibraryError';
+import { handleGemAutoAborts } from './gemAutoAbortHandling';
 import {
   TRANSACTION_MODES,
   isTransactionMode,
@@ -2152,6 +2153,10 @@ export function activate(context: vscode.ExtensionContext) {
       );
     }
   };
+
+  context.subscriptions.push(
+    handleGemAutoAborts(sessionManager, refreshAfterViewReplaced, sessionDescription),
+  );
 
   /**
    * Begin a transaction on a session that is outside one — the manualBegin mode's

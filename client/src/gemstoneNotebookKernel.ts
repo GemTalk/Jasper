@@ -30,8 +30,7 @@ type CellOutcome = 'ran' | 'stopped' | 'refused';
 /**
  * GemStone errors, besides its fatal ones, after which the cells queued behind a
  * cell shouldn't run: the session is busy, so they would be refused too, or the
- * gem aborted instead of running the cell, so they would run without it. A
- * Smalltalk cell doesn't see an automatic abort yet (#972).
+ * gem aborted instead of running the cell, so they would run without it.
  */
 const REFUSALS = new Set([
   GCI_ERR_OP_IN_PROGRESS,

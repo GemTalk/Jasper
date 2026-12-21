@@ -4,6 +4,8 @@ import { pinCount } from './exportSetPins';
 import type { ActiveSession } from './sessionManager';
 import { OOP_ILLEGAL, toBigInt } from './gciConstants';
 import { logError, logInfo } from './gciLog';
+import { GciLibraryError } from './gciLibraryError';
+import { isGemAutoAbort } from './queries/transactionMode';
 
 /**
  * Jade-style server-side Transcript sink.
@@ -300,9 +302,20 @@ export function installTranscriptSink(session: ActiveSession): boolean {
  * the exact source string handed to GciTsNbExecute next: the sink recognises
  * the call's process by it. Returns any buffered residue, so it is displayed
  * the moment the execute starts. Empty string when no sink is installed.
+ *
+ * Other failures are logged and leave the call to run without streaming, but an
+ * automatic abort (3007 / 3008) is thrown: the call must stop and say so, not run
+ * on a view that no longer holds the user's uncommitted changes. (The session
+ * hears of it either way; see `ActiveSession.onGemAutoAbort`.)
  */
 export function startClientForwarderMode(session: ActiveSession, source: string): string {
-  return runFetchString(session, startClientForwarderModeCode(source));
+  try {
+    return session.executeAndFetchString(startClientForwarderModeCode(source));
+  } catch (e) {
+    if (e instanceof GciLibraryError && isGemAutoAbort(e.number)) throw e;
+    logSinkFailure(session, e);
+    return '';
+  }
 }
 
 /**
@@ -334,12 +347,16 @@ function tryFetchString(session: ActiveSession, code: string): string | undefine
   try {
     return session.executeAndFetchString(code);
   } catch (e) {
-    logError(
-      session.id,
-      `Transcript sink call failed: ${e instanceof Error ? e.message : String(e)}`,
-    );
+    logSinkFailure(session, e);
     return undefined;
   }
+}
+
+function logSinkFailure(session: ActiveSession, e: unknown): void {
+  logError(
+    session.id,
+    `Transcript sink call failed: ${e instanceof Error ? e.message : String(e)}`,
+  );
 }
 
 /** True when a GCI error is a ClientForwarder send (candidate transcript write). */

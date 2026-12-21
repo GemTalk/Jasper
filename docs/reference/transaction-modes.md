@@ -81,6 +81,21 @@ that way rather than as "a TransactionBacklog occurred" — and says plainly tha
 what the gem serviced was an abort, so any writes the session was holding went
 with it. The same function names the way back in when the stone raises 2030.
 
+GemStone reports the abort once, to whichever call comes next, and that may be a
+call the user never made: the Explorer reading the dictionary list after a session
+switch, a tree refresh, a completion lookup, any of which may drop its errors. So
+the report is heard where every call on a session passes through, `ActiveSession`
+(`onGemAutoAbort`), and `SessionManager.onDidGemAutoAbort` passes it on.
+`handleGemAutoAborts` (`client/src/gemAutoAbortHandling.ts`) then says so once, in
+a warning naming the session, and refreshes everything an Abort does
+(`refreshAfterViewReplaced` in `client/src/extension.ts`), the
+status bar's uncommitted-changes `*` included; a run holding the session finishes
+first. Separately, a command the user started that gets the report stops with
+`explainGciError`'s message rather than running on the new view: a Smalltalk
+cell, Execute It, Display It and Inspect It get it from the start of Transcript
+streaming (`startClientForwarderMode`), which passes 3007 and 3008 on instead of
+logging them like its other failures.
+
 ## A commit the stone refuses
 
 A commit can fail two ways, and GemStone reports them differently: an error, or a
