@@ -210,7 +210,16 @@ describe('resolveExtentBackupSession', () => {
     expect(result).toEqual({ session });
   });
 
-  it('binds to a live session on the clicked stone, ignoring the selected one', () => {
+  it('uses the Sessions view row’s own session even if the row also carries a kind', () => {
+    const session = fakeSession('gs64stone');
+    const row = Object.assign(sessionRow(session), { kind: 'database' });
+
+    const result = resolveExtentBackupSession(row, [], undefined);
+
+    expect(result).toEqual({ session });
+  });
+
+  it('binds to a live session on the clicked stone, not a selected one on another stone', () => {
     const target = fakeSession('gs64stone');
     const elsewhere = fakeSession('otherstone');
 
@@ -221,6 +230,20 @@ describe('resolveExtentBackupSession', () => {
     );
 
     expect(result).toEqual({ session: target });
+  });
+
+  it('prefers the selected session when it is on the clicked stone', () => {
+    const earlier = fakeSession('gs64stone');
+    const selected = fakeSession('gs64stone');
+
+    const result = resolveExtentBackupSession(
+      runningStoneRow('gs64stone'),
+      [earlier, selected],
+      selected,
+    );
+
+    expect(result).toHaveProperty('session');
+    expect((result as { session: ActiveSession }).session).toBe(selected);
   });
 
   it('never binds the clicked stone to a session on another host’s stone of the same name', () => {
