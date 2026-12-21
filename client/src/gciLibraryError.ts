@@ -23,6 +23,10 @@ export const SESSION_BUSY_MESSAGE =
   'This session is busy with a run that is still going, or with one you stopped that ' +
   'is still finishing, so this did not run. Try again once it ends, or stop it.';
 
+/** A call refused because Jasper was reading from the session, as it does when a document opens. */
+export const READ_BUSY_MESSAGE =
+  'Jasper was still reading from this session, so this did not run. Try again in a moment.';
+
 /**
  * Rewrite the stone's wording for the two errors that are not failures, for
  * the one whose cause the mode feature made common, and for a busy session.

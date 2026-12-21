@@ -1,7 +1,12 @@
 import type { CancellationToken } from 'vscode';
 import { ActiveSession } from './sessionManager';
 import { GCI_ERR_OP_IN_PROGRESS, OOP_ILLEGAL, OOP_NIL } from './gciConstants';
-import { explainGciError, GciLibraryError, SESSION_BUSY_MESSAGE } from './gciLibraryError';
+import {
+  explainGciError,
+  GciLibraryError,
+  READ_BUSY_MESSAGE,
+  SESSION_BUSY_MESSAGE,
+} from './gciLibraryError';
 import { logError, logInfo } from './gciLog';
 import {
   discardStoppedProcess,
@@ -10,6 +15,7 @@ import {
   runNbCall,
   NbRunOptions,
   sayStillRunningUnlessItEnds,
+  queuedReadHolds,
   sayWhatHolds,
   stopOnCancel,
   stoppedRunLetGo,
@@ -352,6 +358,7 @@ import { clearBreakAtStepPoint as sharedClearBreakAtStepPoint } from './debugger
 import { clearAllBreaks as sharedClearAllBreaks } from './debugger/queries/clearAllBreaks';
 import { disableBreakAtStepPoint as sharedDisableBreakAtStepPoint } from './debugger/queries/disableBreakAtStepPoint';
 import { getAllBreakpoints as sharedGetAllBreakpoints } from './debugger/queries/getAllBreakpoints';
+import type { GemStoneBreakpoint } from './debugger/queries/getAllBreakpoints';
 import {
   enableAllBreakpoints as sharedEnableAllBreakpoints,
   disableAllBreakpoints as sharedDisableAllBreakpoints,
@@ -477,9 +484,10 @@ export function quietly<T>(query: () => T): T {
  * notice that lets the user stop what holds the session.
  */
 function refusedAsBusy(session: ActiveSession): BrowserQueryError {
-  logError(session.id, SESSION_BUSY_MESSAGE);
+  const message = queuedReadHolds(session) ? READ_BUSY_MESSAGE : SESSION_BUSY_MESSAGE;
+  logError(session.id, message);
   if (!quiet) sayWhatHolds(session);
-  return new BrowserQueryError(SESSION_BUSY_MESSAGE, GCI_ERR_OP_IN_PROGRESS);
+  return new BrowserQueryError(message, GCI_ERR_OP_IN_PROGRESS);
 }
 
 function queryFailed(session: ActiveSession, message: string, gciErrorNumber = 0) {
@@ -507,7 +515,12 @@ async function fetchStringNonBlocking(
   endings: StringQueryEndings,
   opts: Pick<
     NbRunOptions,
-    'title' | 'label' | 'suppressNotification' | 'onStart' | 'stopWhileWaitingForSession'
+    | 'title'
+    | 'label'
+    | 'suppressNotification'
+    | 'onStart'
+    | 'stopWhileWaitingForSession'
+    | 'queuedRead'
   >,
 ): Promise<string> {
   const refused = (): Error => {
@@ -584,7 +597,8 @@ async function fetchStringNonBlocking(
  * @param title - What that notification says. Defaults to a generic "Running
  * query…".
  * @throws {@link BrowserQueryError} (as a rejection) if the session is busy
- * with another call, another query included, if the code fails to compile or
+ * with another call, another query included (a queued read is waited out for up
+ * to `READ_WAIT_MS` first), if the code fails to compile or
  * execute, or if the result cannot be resolved to a String.
  * @throws {@link NbCancelledError} (as a rejection) if the user cancels the
  * query or a logout stops it.
@@ -665,7 +679,9 @@ const queryTails = new Map<number, Promise<unknown>>();
  *
  * Only queued queries wait for each other. Anything else running on the
  * session (another query, Execute It, a debugger step) still refuses a queued
- * query as busy once its turn comes.
+ * query as busy once its turn comes. The other way round, a call started while
+ * a queued query runs waits for it, up to `READ_WAIT_MS` (see `whenSessionFree`),
+ * and a blocking one is refused with `READ_BUSY_MESSAGE` and no offer to stop it.
  *
  * A cancelled query leaves the session clearing its process for a moment, so
  * the query queued behind it waits for that clean-up rather than being refused.
@@ -692,12 +708,17 @@ export function queuedNbQueryExecutorUsing(
     const run = (): Promise<string> => {
       // Checked here as well as by the runner, which would refuse a busy session first, with a notice.
       if (token?.isCancellationRequested) return Promise.reject(new NbCancelledError());
-      return executeFetchStringAsync(
+      return fetchStringNonBlocking(
         activeSession,
         code,
-        title,
-        stop?.onStart,
-        stop?.stopWhileWaitingForSession,
+        { stopped: () => new NbCancelledError(), busyAsNbSessionBusyError: false },
+        {
+          title: title ?? 'GemStone: Running query…',
+          label: codeLabel(code),
+          onStart: stop?.onStart,
+          stopWhileWaitingForSession: stop?.stopWhileWaitingForSession,
+          queuedRead: true,
+        },
       );
     };
     const previous = queryTails.get(id);
@@ -3386,8 +3407,14 @@ export function disableBreakAtStepPoint(
   );
 }
 
-export function getAllBreakpoints(session: ActiveSession) {
-  return sharedGetAllBreakpoints(defaultQueryExecutorUsing(session));
+/**
+ * Every breakpoint in the session's gem, read after the session's other queued
+ * reads (a document opening, say) rather than refused by one.
+ */
+export function getAllBreakpointsInTurn(session: ActiveSession): Promise<GemStoneBreakpoint[]> {
+  return sharedGetAllBreakpoints(
+    queuedNbQueryExecutorUsing(session, 'GemStone: Reading breakpoints…'),
+  );
 }
 
 export function enableAllBreakpoints(session: ActiveSession): string {
