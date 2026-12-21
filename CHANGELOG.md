@@ -4,6 +4,10 @@ All notable changes to the **GemStone Smalltalk** extension will be documented i
 
 ## [Unreleased]
 
+### Changed
+
+- **A new Activity Bar icon for the GemStone Explorer.** It now shows binoculars beside the GemStone mark, in place of the small book.
+
 ## [1.22.0] - 2026-12-18
 
 ### Added

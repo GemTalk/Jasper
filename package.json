@@ -598,7 +598,7 @@
         {
           "id": "gemstoneExplorer",
           "title": "GemStone Explorer",
-          "icon": "resources/gemstone-browser.svg"
+          "icon": "resources/gemstone-explorer.png"
         }
       ],
       "panel": [
