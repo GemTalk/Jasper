@@ -73,10 +73,10 @@ describe('GemStone breakpoint semantics (integration)', () => {
   };
 
   /** Breakpoints on the fixture method only, so a shared stone can't confuse us. */
-  const onFixture = () =>
-    queries
-      .getAllBreakpoints(session())
-      .filter((b) => b.className === TEST_CLASS && b.selector === TEST_SELECTOR);
+  const onFixture = async () =>
+    (await queries.getAllBreakpointsInTurn(session())).filter(
+      (b) => b.className === TEST_CLASS && b.selector === TEST_SELECTOR,
+    );
 
   const setBreak = (stepPoint: number) =>
     queries.setBreakAtStepPoint(session(), TEST_CLASS, false, TEST_SELECTOR, stepPoint);
@@ -191,9 +191,9 @@ describe('GemStone breakpoint semantics (integration)', () => {
     expect(Math.min(...offsets)).toBeGreaterThanOrEqual(1);
   });
 
-  it('reports a breakpoint it just set, resolved back to the step point', () => {
+  it('reports a breakpoint it just set, resolved back to the step point', async () => {
     setBreak(1);
-    const found = onFixture();
+    const found = await onFixture();
     expect(found).toHaveLength(1);
     expect(found[0].stepPoint).toBe(1);
     expect(found[0].disabled).toBe(false);
@@ -201,82 +201,82 @@ describe('GemStone breakpoint semantics (integration)', () => {
     expect(found[0].dictName).toBe('UserGlobals');
   });
 
-  it('disableBreakAtStepPoint: does nothing when no breakpoint is set there', () => {
+  it('disableBreakAtStepPoint: does nothing when no breakpoint is set there', async () => {
     // The reason a disabled breakpoint must be applied as set-then-disable.
     disableBreak(2);
-    expect(onFixture()).toHaveLength(0);
+    expect(await onFixture()).toHaveLength(0);
   });
 
-  it('set-then-disable leaves a breakpoint that is present but disabled', () => {
+  it('set-then-disable leaves a breakpoint that is present but disabled', async () => {
     setBreak(2);
     disableBreak(2);
-    const found = onFixture();
+    const found = await onFixture();
     expect(found).toHaveLength(1);
     expect(found[0].stepPoint).toBe(2);
     expect(found[0].disabled).toBe(true);
   });
 
-  it('setBreakAtStepPoint: re-enables a disabled breakpoint', () => {
+  it('setBreakAtStepPoint: re-enables a disabled breakpoint', async () => {
     setBreak(2);
     disableBreak(2);
-    expect(onFixture()[0].disabled).toBe(true);
+    expect((await onFixture())[0].disabled).toBe(true);
 
     setBreak(2);
-    const found = onFixture();
+    const found = await onFixture();
     expect(found).toHaveLength(1);
     expect(found[0].disabled).toBe(false);
   });
 
-  it('clearBreakAtStepPoint: removes it outright', () => {
+  it('clearBreakAtStepPoint: removes it outright', async () => {
     setBreak(1);
     clearBreak(1);
-    expect(onFixture()).toHaveLength(0);
+    expect(await onFixture()).toHaveLength(0);
   });
 
-  it('clearAllBreaks drops every breakpoint on the method', () => {
+  it('clearAllBreaks drops every breakpoint on the method', async () => {
     setBreak(1);
     setBreak(2);
-    expect(onFixture()).toHaveLength(2);
+    expect(await onFixture()).toHaveLength(2);
 
     queries.clearAllBreaks(session(), TEST_CLASS, false, TEST_SELECTOR);
-    expect(onFixture()).toHaveLength(0);
+    expect(await onFixture()).toHaveLength(0);
   });
 
-  it('silently ignores an out-of-range step point', () => {
+  it('silently ignores an out-of-range step point', async () => {
     // No error is raised, so nothing downstream can notice — which is why step
     // points are resolved against _sourceOffsets before they are ever sent.
     const offsets = queries.getSourceOffsets(session(), TEST_CLASS, false, TEST_SELECTOR);
     setBreak(offsets.length + 500);
-    expect(onFixture()).toHaveLength(0);
+    expect(await onFixture()).toHaveLength(0);
   });
 
-  it('reports several breakpoints on one method separately', () => {
+  it('reports several breakpoints on one method separately', async () => {
     setBreak(1);
     setBreak(2);
-    const found = onFixture().sort((a, b) => a.stepPoint - b.stepPoint);
+    const found = (await onFixture()).sort((a, b) => a.stepPoint - b.stepPoint);
     expect(found.map((b) => b.stepPoint)).toEqual([1, 2]);
   });
 
-  it('session-wide disable turns off a breakpoint without removing it', () => {
+  it('session-wide disable turns off a breakpoint without removing it', async () => {
     setBreak(1);
     queries.disableAllBreakpoints(session());
-    const found = onFixture();
+    const found = await onFixture();
     expect(found).toHaveLength(1);
     expect(found[0].disabled).toBe(true);
   });
 
-  it('session-wide enable turns a disabled breakpoint back on', () => {
+  it('session-wide enable turns a disabled breakpoint back on', async () => {
     setBreak(1);
     queries.disableAllBreakpoints(session());
     queries.enableAllBreakpoints(session());
-    expect(onFixture()[0].disabled).toBe(false);
+    expect((await onFixture())[0].disabled).toBe(false);
   });
 
-  it('session-wide remove clears the gem', () => {
+  it('session-wide remove clears the gem', async () => {
     setBreak(1);
     setBreak(2);
     queries.removeAllBreakpoints(session());
-    expect(onFixture()).toHaveLength(0);
+    expect(await onFixture()).toHaveLength(0);
     expect(queries.hasBreakpoints(session())).toBe(false);
   });
 
@@ -288,19 +288,19 @@ describe('GemStone breakpoint semantics (integration)', () => {
     expect(queries.hasBreakpoints(session())).toBe(true);
   });
 
-  it('reaches a breakpoint by method OOP, the way a doit has to be reached', () => {
+  it('reaches a breakpoint by method OOP, the way a doit has to be reached', async () => {
     setBreak(1);
-    const oop = onFixture()[0].methodOop;
+    const oop = (await onFixture())[0].methodOop;
     expect(oop).toMatch(/^\d+$/);
 
     queries.breakpointByOop(session(), oop, 'disableBreakAtStepPoint:', 1);
-    expect(onFixture()[0].disabled).toBe(true);
+    expect((await onFixture())[0].disabled).toBe(true);
 
     queries.breakpointByOop(session(), oop, 'clearBreakAtStepPoint:', 1);
-    expect(onFixture()).toHaveLength(0);
+    expect(await onFixture()).toHaveLength(0);
   });
 
-  it('reports a class-side breakpoint as isMeta with the base class name', () => {
+  it('reports a class-side breakpoint as isMeta with the base class name', async () => {
     queries.compileMethod(
       session(),
       TEST_CLASS,
@@ -310,13 +310,34 @@ describe('GemStone breakpoint semantics (integration)', () => {
     );
     queries.setBreakAtStepPoint(session(), TEST_CLASS, true, 'vsCodeBreakpointClassSide', 1);
 
-    const found = queries
-      .getAllBreakpoints(session())
-      .filter((b) => b.className === TEST_CLASS && b.selector === 'vsCodeBreakpointClassSide');
+    const found = (await queries.getAllBreakpointsInTurn(session())).filter(
+      (b) => b.className === TEST_CLASS && b.selector === 'vsCodeBreakpointClassSide',
+    );
     expect(found).toHaveLength(1);
     expect(found[0].isMeta).toBe(true);
     // The base name, not 'VsCodeBreakpointTest class' — the manager matches it
     // against a method URI's className, which is always the base.
     expect(found[0].className).toBe(TEST_CLASS);
+  });
+
+  it('reads breakpoints after a document read already running on the session, not refused by it', async () => {
+    const s = session();
+    setBreak(2);
+    const documentRead = queries.queuedNbQueryExecutorUsing(s)(
+      `(Delay forMilliseconds: 200) wait. 'source'`,
+    );
+
+    // Settled together, so a failure can't leave the document read running into the next test.
+    const [read, breakpoints] = await Promise.allSettled([
+      documentRead,
+      queries.getAllBreakpointsInTurn(s),
+    ]);
+
+    expect(read).toEqual({ status: 'fulfilled', value: 'source' });
+    if (breakpoints.status === 'rejected') throw breakpoints.reason;
+    const onMethod = breakpoints.value.filter(
+      (b) => b.className === TEST_CLASS && b.selector === TEST_SELECTOR,
+    );
+    expect(onMethod.map((b) => b.stepPoint)).toEqual([2]);
   });
 });

@@ -66,6 +66,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { fakeActiveSession } from './fakeActiveSession';
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { DEFAULT_MCP_HTTP_PORT, McpHttpServer } from '../mcpHttpServer';
 import { appendSysadmin } from '../sysadminChannel';
@@ -252,6 +253,29 @@ describe('McpHttpServer (integration)', () => {
     } finally {
       endpoint.close();
       spy.mockRestore();
+    }
+  });
+
+  it("ends an agent's abort through the window's own abort, so Jasper refreshes", async () => {
+    const session = fakeActiveSession({ id: 5, gci: {}, handle: {}, stoneVersion: '3.7.4' });
+    const abort = vi.fn(async () => ({ success: true, err: { number: 0, message: '' } }));
+    server = new McpHttpServer({
+      getSession: () => session,
+      transactions: { abort, commit: vi.fn() },
+      port: 0,
+      tls: testTls,
+    });
+    await server.start();
+
+    const client = new Client({ name: 'probe', version: '0.0.1' });
+    await client.connect(new SSEClientTransport(new URL(server.url)));
+    try {
+      const result = await client.callTool({ name: 'abort', arguments: {} });
+
+      expect(abort).toHaveBeenCalledWith(session);
+      expect((result.content as Array<{ text: string }>)[0].text).toBe('Transaction aborted');
+    } finally {
+      await client.close();
     }
   });
 

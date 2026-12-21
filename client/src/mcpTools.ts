@@ -11,7 +11,7 @@ import {
   classDiagramExecutor,
   scanExecutor,
 } from './assistant/queries/scanExecutor';
-import { autoCommitAfterWrite, autoCommitTransactionSettled } from './autoCommit/autoCommitRunner';
+import { autoCommitAfterWrite } from './autoCommit/autoCommitRunner';
 import { isAutoCommitArmed } from './autoCommit/autoCommitState';
 import * as sunit from './sunitQueries';
 import * as python from './pythonQueries';
@@ -31,7 +31,8 @@ import { drainTranscript } from './transcriptSink';
 import { appendTranscriptOutput } from './transcriptChannel';
 import { VIEW_REFRESH_CODE } from './queries/transactionMode';
 import { compareMethods } from './methodOrder';
-import { commitTransaction } from './queries/commitTransaction';
+import { createSessionTransactions, type SessionTransactions } from './sessionTransactions';
+import { transactionFailure } from './sessionCommitAbort';
 import { savedClassDefinitionText } from './queries/saveClassDefinition';
 import type { MethodSearchResult } from './queries/methodSearch';
 import { methodsFromCode } from './assistant/queries/methodsFromCode';
@@ -388,6 +389,34 @@ function guardedForAssistant(
   };
 }
 
+type ToolReply = { content: Array<{ type: 'text'; text: string }>; isError?: boolean };
+const reply = (text: string): ToolReply => ({ content: [{ type: 'text', text }] });
+const errorReply = (text: string): ToolReply => ({
+  content: [{ type: 'text', text }],
+  isError: true,
+});
+const thrownReply = (err: unknown): ToolReply => errorReply(`Error: ${(err as Error).message}`);
+
+/**
+ * The shared abort and commit with no window to refresh, for a caller that passes none (tests,
+ * mostly). Like SessionManager's own abort and commit, each re-reads the transaction state.
+ */
+function windowlessTransactions(
+  session: ActiveSession,
+  onTransactionStateMayHaveMoved: (sessionId: number) => void,
+): SessionTransactions {
+  const end = (call: 'GciTsAbort' | 'GciTsCommit') => (id: number) => {
+    const result = session[call]();
+    onTransactionStateMayHaveMoved(id);
+    return result;
+  };
+  return createSessionTransactions({
+    sessionManager: { abort: end('GciTsAbort'), commit: end('GciTsCommit') },
+    refreshAfterAbort: async () => {},
+    refreshAfterCommit: async () => {},
+  });
+}
+
 export function registerMcpTools(
   rawServer: McpServer,
   getSession: () => ActiveSession | undefined,
@@ -410,6 +439,9 @@ export function registerMcpTools(
   /** Told which session's classes or methods a tool deleted, so Jasper's views stop showing
    *  them. Defaults to doing nothing. */
   onCodeChanged: (sessionId: number) => void = () => {},
+  /** The abort and commit the Commit and Abort buttons use, refresh included. Defaults to the
+   *  same shared code with nothing to refresh. */
+  transactions?: SessionTransactions,
 ): void {
   // Wrap the MCP server so each tool's input shape gets the actionable-error
   // zod error map attached at registration time. Per-schema attachment (not
@@ -439,27 +471,24 @@ export function registerMcpTools(
     return (args: T) => {
       const s = requireSession();
       if ('errorText' in s) {
-        return { content: [{ type: 'text', text: s.errorText }], isError: true };
+        return errorReply(s.errorText);
       }
       try {
         const text = fn(s, args);
         return { content: [{ type: 'text', text }] };
       } catch (err) {
-        return {
-          content: [{ type: 'text', text: `Error: ${(err as Error).message}` }],
-          isError: true,
-        };
+        return thrownReply(err);
       }
     };
   }
 
   /**
    * `wrap`, for a tool whose Smalltalk can move the session's transaction state:
-   * `commit` and `abort` do it by definition, and `execute_code` runs whatever
-   * the caller wrote, which is free to send `System beginTransaction` or change
-   * the mode outright — the same reason CodeExecutor re-reads the state after a
-   * Display It. The re-read runs whether the tool succeeded or failed: a commit
-   * that was refused still tells us where the session ended up.
+   * `execute_code` runs whatever the caller wrote, which is free to send
+   * `System beginTransaction` or change the mode outright — the same reason
+   * CodeExecutor re-reads the state after a Display It. The re-read runs whether
+   * the tool succeeded or failed: code that raised may still have moved it.
+   * (`commit` and `abort` leave that to the shared abort and commit, which re-read it.)
    */
   function wrapMoving<T extends Record<string, unknown>>(
     fn: (session: ActiveSession, args: T) => string,
@@ -471,6 +500,31 @@ export function registerMcpTools(
       } finally {
         const session = getSession();
         if (session) onTransactionStateMayHaveMoved(session.id);
+      }
+    };
+  }
+
+  /**
+   * `abort` and `commit`: the shared abort or commit, reported in the words of the buttons'
+   * toast. A refused commit is an answer, not an error: it names what collided, for the agent
+   * to act on.
+   */
+  function endTransaction(action: 'abort' | 'commit') {
+    const Action = action === 'abort' ? 'Abort' : 'Commit';
+    return async (): Promise<ToolReply> => {
+      const s = requireSession();
+      if ('errorText' in s) return errorReply(s.errorText);
+      try {
+        const { success, err } = await (transactions ??
+          windowlessTransactions(s, onTransactionStateMayHaveMoved))[action](s);
+        if (success)
+          return reply(action === 'abort' ? 'Transaction aborted' : 'Transaction committed');
+        const failure = transactionFailure(Action, s, err);
+        const headline = `${Action} ${failure.verb} — ${failure.reason}`;
+        const text = failure.details ? `${headline}\n\n${failure.details}` : headline;
+        return failure.verb === 'refused' ? reply(text) : errorReply(text);
+      } catch (err) {
+        return thrownReply(err);
       }
     };
   }
@@ -518,12 +572,7 @@ export function registerMcpTools(
     'abort',
     "Abort the current transaction on the user's active session, discarding uncommitted changes.",
     {},
-    async () =>
-      wrapMoving<Record<string, unknown>>((session) => {
-        const answer = executeString(session, `System abortTransaction. 'Transaction aborted'`);
-        autoCommitTransactionSettled(session.id);
-        return answer;
-      })({}),
+    endTransaction('abort'),
   );
 
   server.tool(
@@ -541,14 +590,7 @@ export function registerMcpTools(
     'commit',
     "Commit the user's active session transaction, persisting all changes.",
     {},
-    async () =>
-      wrapMoving<Record<string, unknown>>((session) => {
-        // Through the shared query rather than inline, so a refusal here names the
-        // conflicting objects exactly as the session-row Commit does.
-        const answer = commitTransaction((code) => executeString(session, code));
-        if (answer === 'Transaction committed') autoCommitTransactionSettled(session.id);
-        return answer;
-      })({}),
+    endTransaction('commit'),
   );
 
   server.tool(
@@ -1187,10 +1229,7 @@ export function registerMcpTools(
       try {
         return { content: [{ type: 'text', text: await run() }] };
       } catch (err) {
-        return {
-          content: [{ type: 'text', text: `Error: ${(err as Error).message}` }],
-          isError: true,
-        };
+        return thrownReply(err);
       } finally {
         const session = getSession();
         if (session) onTransactionStateMayHaveMoved(session.id);

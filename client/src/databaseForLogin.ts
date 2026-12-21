@@ -94,6 +94,37 @@ export function databaseOnThisMachine<D extends { config: { stoneName: string; v
   return databases.find((d) => pairsWithDatabase(login, d.config));
 }
 
+export type SessionForTargetResult<S> =
+  | { session: S }
+  | { needLogin: string } // a database was clicked, but nobody is logged in to its stone
+  | { noSession: true }; // Command Palette with no session at all
+
+/**
+ * The live session a command clicked on `target` runs over: the session a
+ * Sessions view row carries; for a database, a session on THAT database's stone
+ * by {@link pairsWithDatabase}: the selected session when it is on that stone,
+ * since the user chose its login, else the first one there; never a session on
+ * another host's stone of the same name. With no target, the selected session.
+ */
+export function sessionForTarget<
+  S extends { login: Pick<GemStoneLogin, 'gem_host' | 'stone' | 'version'> },
+>(
+  target:
+    { activeSession: S } | { db: { config: { stoneName: string; version: string } } } | undefined,
+  sessions: readonly S[],
+  selectedSession: S | undefined,
+): SessionForTargetResult<S> {
+  if (target && 'activeSession' in target) return { session: target.activeSession };
+  if (target) {
+    const { config } = target.db;
+    const onIt = (s: S) => pairsWithDatabase(s.login, config);
+    const session =
+      selectedSession && onIt(selectedSession) ? selectedSession : sessions.find(onIt);
+    return session ? { session } : { needLogin: config.stoneName };
+  }
+  return selectedSession ? { session: selectedSession } : { noSession: true };
+}
+
 /** Why `databaseOnThisMachine` found nothing for `login`, worded to end a refusal. */
 export function noDatabaseOnThisMachineReason(
   login: Pick<GemStoneLogin, 'gem_host' | 'stone' | 'version'>,

@@ -36,6 +36,8 @@ import {
   sayWhatHolds,
   stopOnCancel,
   stoppedRunLetGo,
+  READ_WAIT_MS,
+  queuedReadHolds,
 } from '../nbRunner';
 import { GCI_ERR_OP_IN_PROGRESS, OOP_ILLEGAL, OOP_NIL } from '../gciConstants';
 import { GciLibraryError, SESSION_BUSY_MESSAGE } from '../gciLibraryError';
@@ -3613,6 +3615,172 @@ describe('the GCI log names every non-blocking run, from its start to its end', 
       expect(logged()).toMatch(/Run \d+ started: slowQuery/);
       expect(logged()).not.toMatch(/answered by the gem/);
     } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('a call that finds a short read holding the session', () => {
+  function startRead(session: ActiveSession, gci: { GciTsNbPoll: ReturnType<typeof vi.fn> }) {
+    gci.GciTsNbPoll.mockReturnValue({ result: 0, err: noErr });
+    const read = runNbCall(
+      session,
+      () => ({ success: true, err: noErr as never }),
+      () => 'read',
+      { suppressNotification: true, queuedRead: true },
+    );
+    read.catch(() => {});
+    return read;
+  }
+
+  it('waits for the read to end, then starts, without saying a run is going', async () => {
+    vi.useFakeTimers();
+    const notice = vi.fn();
+    setRunInProgressHandler(notice);
+    try {
+      const { session, gci } = makeSession([{ result: 0 }]);
+      const read = startRead(session, gci);
+
+      const next = whenSessionFree(session, () => 'started');
+      gci.GciTsNbPoll.mockReturnValue({ result: 1, err: noErr });
+      await vi.advanceTimersByTimeAsync(100);
+
+      await expect(read).resolves.toBe('read');
+      await expect(next).resolves.toBe('started');
+      expect(notice).not.toHaveBeenCalled();
+    } finally {
+      setRunInProgressHandler(undefined);
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it('is refused, with the notice that offers Stop, when the read is still going after the wait', async () => {
+    // A read that long is work the user should see and be able to stop, not wait behind.
+    vi.useFakeTimers();
+    const notice = vi.fn();
+    setRunInProgressHandler(notice);
+    try {
+      const { session, gci } = makeSession([{ result: 0 }]);
+      void startRead(session, gci);
+
+      const next = Promise.resolve(whenSessionFree(session, () => 'started'));
+      next.catch(() => {});
+      await vi.advanceTimersByTimeAsync(READ_WAIT_MS + 50);
+
+      await expect(next).rejects.toBeInstanceOf(NbSessionBusyError);
+      expect(notice).toHaveBeenCalledTimes(1);
+    } finally {
+      setRunInProgressHandler(undefined);
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it('is still refused at once while a run that is not a short read holds the session', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, gci } = makeSession([{ result: 0 }]);
+      gci.GciTsNbPoll.mockReturnValue({ result: 0, err: noErr });
+      runNbCall(
+        session,
+        () => ({ success: true, err: noErr as never }),
+        () => 'run',
+        { suppressNotification: true },
+      ).catch(() => {});
+
+      expect(() => whenSessionFree(session, () => 'started')).toThrow(NbSessionBusyError);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it('still waits for the read after a long wait for a stopped run to clean up', async () => {
+    // A stopped Execute It cleans up for a second, an abort queues document reloads behind
+    // it, and the user presses Execute It again: the reload starts first.
+    vi.useFakeTimers();
+    const notice = vi.fn();
+    setRunInProgressHandler(notice);
+    try {
+      const { session, gci } = makeSession([{ result: 0 }]);
+      gci.GciTsNbPoll.mockReturnValue({ result: 0, err: noErr });
+      let cancel: (() => void) | undefined;
+      runNbCall(
+        session,
+        () => ({ success: true, err: noErr as never }),
+        () => 'stopped',
+        { suppressNotification: true, onStart: (c) => (cancel = c) },
+      ).catch(() => {});
+      cancel!();
+      cancel!();
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      const read = runNbCall(
+        session,
+        () => ({ success: true, err: noErr as never }),
+        () => 'read',
+        { suppressNotification: true, queuedRead: true },
+      );
+      read.catch(() => {});
+      const next = Promise.resolve(whenSessionFree(session, () => 'started'));
+      next.catch(() => {});
+
+      await vi.advanceTimersByTimeAsync(READ_WAIT_MS + 300);
+      // The clean-up ends; the read starts and is still going.
+      gci.GciTsNbPoll.mockReturnValueOnce({ result: 1, err: noErr });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(queuedReadHolds(session)).toBe(true);
+
+      gci.GciTsNbPoll.mockReturnValue({ result: 1, err: noErr });
+      await vi.advanceTimersByTimeAsync(100);
+
+      await expect(read).resolves.toBe('read');
+      await expect(next).resolves.toBe('started');
+      expect(notice).not.toHaveBeenCalled();
+    } finally {
+      setRunInProgressHandler(undefined);
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it('is not waited for once the user has stopped it', async () => {
+    // A stopped read is finishing, not reading: the "still finishing" notice applies.
+    vi.useFakeTimers();
+    try {
+      const { session, gci } = makeSession([{ result: 0 }]);
+      gci.GciTsNbPoll.mockReturnValue({ result: 0, err: noErr });
+      let cancel: (() => void) | undefined;
+      runNbCall(
+        session,
+        () => ({ success: true, err: noErr as never }),
+        () => 'read',
+        { suppressNotification: true, queuedRead: true, onStart: (c) => (cancel = c) },
+      ).catch(() => {});
+      cancel!();
+
+      expect(queuedReadHolds(session)).toBe(false);
+      expect(() => whenSessionFree(session, () => 'started')).toThrow(NbSessionBusyError);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it('is not called a run to stop when a blocking call is refused by it', async () => {
+    vi.useFakeTimers();
+    const notice = vi.fn();
+    setRunInProgressHandler(notice);
+    try {
+      const { session, gci } = makeSession([{ result: 0 }]);
+      void startRead(session, gci);
+
+      expect(sayWhatHolds(session)).toBe(false);
+      expect(queuedReadHolds(session)).toBe(true);
+      expect(notice).not.toHaveBeenCalled();
+    } finally {
+      setRunInProgressHandler(undefined);
       vi.clearAllTimers();
       vi.useRealTimers();
     }

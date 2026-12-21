@@ -9,6 +9,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { ActiveSession } from './sessionManager';
 import { AssistantConnection, McpUiHooks, registerMcpTools } from './mcpTools';
+import type { SessionTransactions } from './sessionTransactions';
 import { appendSysadmin } from './sysadminChannel';
 import {
   NO_WORKSPACE_RECORDED,
@@ -72,6 +73,8 @@ export interface McpSocketServerOptions {
   onTransactionStateMayHaveMoved?: (sessionId: number) => void;
   /** A tool deleted classes or methods in that session; see registerMcpTools. */
   onCodeChanged?: (sessionId: number) => void;
+  /** The abort and commit the session-row buttons use; see registerMcpTools. */
+  transactions?: SessionTransactions;
   /** Backs the tools that show results in Jasper's views; see registerMcpTools. */
   ui?: McpUiHooks;
   /**
@@ -258,6 +261,7 @@ export class McpSocketServer {
       this.options.ui,
       this.options.assistant,
       this.options.onCodeChanged,
+      this.options.transactions,
     );
 
     const transport = new StdioServerTransport(socket, socket);
@@ -360,24 +364,77 @@ interface ClaudeDesktopSettings {
   [key: string]: unknown;
 }
 
-function readDesktopSettings(configPath: string): ClaudeDesktopSettings {
-  if (!fs.existsSync(configPath)) return {};
+/** A file that isn't a JSON object is someone else's to repair: overwriting it would delete
+ *  every other server the user set up. */
+function readDesktopSettings(
+  configPath: string,
+): { settings: ClaudeDesktopSettings } | { problem: string } {
+  if (!fs.existsSync(configPath)) return { settings: {} };
   try {
-    return JSON.parse(fs.readFileSync(configPath, 'utf-8'));
-  } catch {
-    // Corrupt or unreadable — treat as empty so we don't destroy user content
-    // beyond the mcpServers entry we own. The subsequent write will recreate
-    // the file with our entry plus whatever survived parsing (i.e. nothing).
-    return {};
+    const parsed: unknown = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
+    if (!isJsonObject(parsed)) return { problem: 'it holds JSON, but not a JSON object' };
+    const servers = (parsed as ClaudeDesktopSettings).mcpServers;
+    if (servers !== undefined && !isJsonObject(servers)) {
+      return { problem: 'its "mcpServers" entry is not a JSON object' };
+    }
+    return { settings: parsed };
+  } catch (err) {
+    return { problem: (err as Error).message };
   }
 }
 
-function writeDesktopSettings(configPath: string, settings: ClaudeDesktopSettings): void {
-  const dir = path.dirname(configPath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
+export function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+// A folder the user can't write (no temp file beside the target), or, on Windows, a file another
+// program holds open (no rename over it).
+const CANNOT_REPLACE_BY_RENAME = new Set(['EACCES', 'EPERM', 'EBUSY']);
+
+/**
+ * Replaces a JSON file in one step: a temp file beside it, renamed over it, so a crash or
+ * another program writing it at the same moment never leaves it cut short. Goes through a
+ * symlink to its target, even one not created yet, so the link survives, and keeps the file's
+ * permissions. Where renaming can't work, writes the file in place instead.
+ */
+export function replaceJsonFile(filePath: string, value: unknown): void {
+  const target = linkTarget(filePath);
+  const mode = fs.existsSync(target) ? fs.statSync(target).mode & 0o777 : undefined;
+  const text = JSON.stringify(value, null, 2) + '\n';
+  // A rename needs only the folder to be writable, so it would replace a file the user made
+  // read-only to keep tools out. Writing in place fails on it, as it always has.
+  if (mode !== undefined && (mode & 0o200) === 0) {
+    fs.writeFileSync(target, text);
+    return;
   }
-  fs.writeFileSync(configPath, JSON.stringify(settings, null, 2) + '\n');
+  const tmp = `${target}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, text, mode === undefined ? undefined : { mode });
+    // writeFileSync's mode is cut by the umask, and is ignored for a temp file left by a crash.
+    if (mode !== undefined) fs.chmodSync(tmp, mode);
+    fs.renameSync(tmp, target);
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      /* the temp file may never have been made */
+    }
+    if (!CANNOT_REPLACE_BY_RENAME.has((err as NodeJS.ErrnoException).code ?? '')) throw err;
+    fs.writeFileSync(target, text);
+  }
+}
+
+/** The file a path names: through a symlink, even one whose target doesn't exist yet. */
+function linkTarget(filePath: string): string {
+  if (fs.existsSync(filePath)) return fs.realpathSync(filePath);
+  try {
+    if (fs.lstatSync(filePath).isSymbolicLink()) {
+      return path.resolve(path.dirname(filePath), fs.readlinkSync(filePath));
+    }
+  } catch {
+    /* nothing at that path */
+  }
+  return filePath;
 }
 
 const LEGACY_PER_WORKSPACE_KEY = /^gemstone-[a-f0-9]{10}$/;
@@ -403,21 +460,37 @@ export function isJasperProxyEntry(entry: unknown): boolean {
   );
 }
 
+export type DesktopRegistration =
+  | { path: string; updated: boolean; skipped?: undefined }
+  | { path: string; updated: false; skipped: 'not-installed' }
+  /** `problem` says what was wrong with the file, in the reader's own words. */
+  | { path: string; updated: false; skipped: 'unreadable'; problem: string };
+
 /**
  * Write the single global `jasper` entry into Claude Desktop's config and
  * clean up leftovers from older Jasper versions: legacy per-workspace
  * `gemstone-<hash>` entries, and the pre-rename top-level `gemstone` entry
  * (only when it's still Jasper's own proxy — never a foreign `gemstone`).
  * Idempotent — only writes the file when something actually changes.
+ *
+ * Skips the write when Claude Desktop's folder doesn't exist (it isn't installed, so Jasper
+ * doesn't create its folder), or when the file can't be read as a settings object.
  */
-export function writeClaudeDesktopMcpConfig(extensionPath: string, socketPath: string): string {
+export function writeClaudeDesktopMcpConfig(
+  extensionPath: string,
+  socketPath: string,
+): DesktopRegistration {
   const configPath = claudeDesktopConfigPath();
-  const settings = readDesktopSettings(configPath);
+  if (!fs.existsSync(path.dirname(configPath))) {
+    return { path: configPath, updated: false, skipped: 'not-installed' };
+  }
+  const read = readDesktopSettings(configPath);
+  if ('problem' in read) {
+    return { path: configPath, updated: false, skipped: 'unreadable', problem: read.problem };
+  }
+  const settings = read.settings;
 
-  const desired = {
-    command: 'node',
-    args: [proxyScriptPath(extensionPath), '--proxy-socket', socketPath],
-  };
+  const desired = desktopEntry(extensionPath, socketPath);
 
   const mcpServers = settings.mcpServers ?? {};
   let dirty = false;
@@ -440,7 +513,37 @@ export function writeClaudeDesktopMcpConfig(extensionPath: string, socketPath: s
 
   if (dirty) {
     settings.mcpServers = mcpServers;
-    writeDesktopSettings(configPath, settings);
+    replaceJsonFile(configPath, settings);
   }
-  return configPath;
+  return { path: configPath, updated: dirty };
+}
+
+function desktopEntry(extensionPath: string, socketPath: string) {
+  return {
+    command: 'node',
+    args: [proxyScriptPath(extensionPath), '--proxy-socket', socketPath],
+  };
+}
+
+/**
+ * For a user who chose to override a settings file Jasper couldn't read: keeps a copy of it
+ * beside it, then writes a file holding only the jasper entry, and answers where the copy is.
+ * A file fixed since the warning is left as it is, with the jasper entry added the usual way.
+ * Throws, writing nothing, when the copy can't be made.
+ */
+export function replaceClaudeDesktopConfig(
+  extensionPath: string,
+  socketPath: string,
+): { keptPath?: string } {
+  const configPath = claudeDesktopConfigPath();
+  if (!('problem' in readDesktopSettings(configPath))) {
+    writeClaudeDesktopMcpConfig(extensionPath, socketPath);
+    return {};
+  }
+  const keptPath = `${configPath}.unreadable-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+  fs.copyFileSync(configPath, keptPath);
+  replaceJsonFile(configPath, {
+    mcpServers: { [MCP_SERVER_NAME]: desktopEntry(extensionPath, socketPath) },
+  });
+  return { keptPath };
 }

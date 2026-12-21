@@ -18,7 +18,7 @@ import * as extentBackup from '../queries/extentBackup';
 import type { ActiveSession } from '../sessionManager';
 import type { GemStoneSessionItem } from '../loginTreeProvider';
 import type { DatabaseNode } from './databaseTreeProvider';
-import { pairsWithDatabase } from '../databaseForLogin';
+import { sessionForTarget, type SessionForTargetResult } from '../databaseForLogin';
 import { SYMBOLS } from '../symbolGuide/symbolGuide';
 
 export interface ExtentBackupDeps {
@@ -39,34 +39,18 @@ export interface ExtentBackupDeps {
   fileExists: (p: string) => boolean;
 }
 
-// Which live session an online extent backup should run against, decided by how
-// the command was invoked. Pure (no vscode, no SessionManager) so the dispatch
-// is unit-testable; the command handler feeds it the current sessions and turns
-// the result into UI.
-export type ExtentBackupSessionResult =
-  | { session: ActiveSession }
-  | { needLogin: string } // a Stone node was clicked, but nothing is logged into it
-  | { noSession: true }; // Sessions view / Command Palette with no session at all
+// Which live session an online extent backup runs against. Only a running-Stone
+// node of the Databases view names a database; any other node is treated as the
+// palette.
+export type ExtentBackupSessionResult = SessionForTargetResult<ActiveSession>;
 
 export function resolveExtentBackupSession(
   item: GemStoneSessionItem | DatabaseNode | undefined,
   sessions: readonly ActiveSession[],
   selectedSession: ActiveSession | undefined,
 ): ExtentBackupSessionResult {
-  // Sessions view button: the row carries its own session.
-  if (item && 'activeSession' in item) {
-    return { session: item.activeSession };
-  }
-  // Running-Stone node in the Databases view: back up the stone that was
-  // clicked, so bind to a live session on THAT stone — not the selected one,
-  // which may be pointed at a different stone, nor one on another host's stone
-  // of the same name.
-  if (item && 'kind' in item && item.kind === 'stone') {
-    const session = sessions.find((s) => pairsWithDatabase(s.login, item.db.config));
-    return session ? { session } : { needLogin: item.db.config.stoneName };
-  }
-  // Command Palette (no item): fall back to the active session.
-  return selectedSession ? { session: selectedSession } : { noSession: true };
+  const target = !item || 'activeSession' in item || item.kind === 'stone' ? item : undefined;
+  return sessionForTarget(target, sessions, selectedSession);
 }
 
 // How long the green success message lingers in the status bar (ms).

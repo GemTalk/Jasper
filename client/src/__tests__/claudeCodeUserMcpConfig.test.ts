@@ -38,6 +38,12 @@ describe('writeClaudeCodeUserMcpConfig', () => {
     vi.mocked(fs.existsSync).mockReturnValue(true);
     vi.mocked(fs.readFileSync).mockReturnValue('{}');
     vi.mocked(fs.writeFileSync).mockClear();
+    vi.mocked(fs.renameSync).mockReset();
+    vi.mocked(fs.chmodSync).mockReset();
+    vi.mocked(fs.unlinkSync).mockReset();
+    vi.mocked(fs.lstatSync).mockReset();
+    vi.mocked(fs.realpathSync).mockImplementation((p: fs.PathLike) => String(p));
+    vi.mocked(fs.statSync).mockReturnValue({ mode: 0o100600 } as fs.Stats);
   });
 
   it('writes a single user-scope jasper entry under top-level mcpServers', () => {
@@ -223,6 +229,18 @@ describe('writeClaudeCodeUserMcpConfig', () => {
     expect(fs.writeFileSync).not.toHaveBeenCalled();
   });
 
+  it("skips a ~/.claude.json holding JSON that isn't an object, rather than failing or rewriting it", () => {
+    for (const text of ['null', '[]', '"x"']) {
+      vi.mocked(fs.writeFileSync).mockClear();
+      vi.mocked(fs.readFileSync).mockReturnValue(text);
+
+      const result = writeClaudeCodeUserMcpConfig('/ext', '/tmp/socket.sock');
+
+      expect(result.skipped).toBe('unreadable');
+      expect(fs.writeFileSync).not.toHaveBeenCalled();
+    }
+  });
+
   it('skips with "unreadable" when the file cannot be parsed (does not clobber)', () => {
     vi.mocked(fs.readFileSync).mockReturnValue('this-is-not-json');
 
@@ -231,5 +249,31 @@ describe('writeClaudeCodeUserMcpConfig', () => {
     expect(result.skipped).toBe('unreadable');
     expect(result.updated).toBe(false);
     expect(fs.writeFileSync).not.toHaveBeenCalled();
+  });
+
+  it('replaces ~/.claude.json in one step, so a crash or a write by Claude Code mid-write cannot leave it cut short', () => {
+    const result = writeClaudeCodeUserMcpConfig('/ext', '/tmp/socket.sock');
+
+    const [tmpPath] = vi.mocked(fs.writeFileSync).mock.calls[0];
+    expect(tmpPath).not.toBe(result.path);
+    expect(path.dirname(String(tmpPath))).toBe(path.dirname(result.path));
+    expect(fs.renameSync).toHaveBeenCalledWith(tmpPath, result.path);
+  });
+
+  it("keeps ~/.claude.json's permissions, so a private file stays private", () => {
+    writeClaudeCodeUserMcpConfig('/ext', '/tmp/socket.sock');
+
+    const [, , options] = vi.mocked(fs.writeFileSync).mock.calls[0];
+    expect(options).toEqual({ mode: 0o600 });
+  });
+
+  it('writes through a symlink to the file it points at, keeping the link', () => {
+    vi.mocked(fs.realpathSync).mockImplementation(() => '/dotfiles/real-config.json');
+
+    writeClaudeCodeUserMcpConfig('/ext', '/tmp/socket.sock');
+
+    const [tmpPath] = vi.mocked(fs.writeFileSync).mock.calls[0];
+    expect(path.dirname(String(tmpPath))).toBe('/dotfiles');
+    expect(fs.renameSync).toHaveBeenCalledWith(tmpPath, '/dotfiles/real-config.json');
   });
 });

@@ -3,7 +3,17 @@ import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 
 import * as vscode from 'vscode';
-import { runLogicalRestore, LogicalRestoreDeps, RestoreSession } from '../restoreManager';
+import * as os from 'os';
+import * as path from 'path';
+import {
+  runLogicalRestore,
+  resolveRestoreSession,
+  LogicalRestoreDeps,
+  RestoreSession,
+  BackupFileTarget,
+} from '../restoreManager';
+import type { ActiveSession } from '../sessionManager';
+import type { GemStoneSessionItem } from '../loginTreeProvider';
 import { RESTORE_NO_LOGOUT_MARKER } from '../queries/restore';
 
 // `showQuickPick` is overloaded; the fresh-extent-vs-in-place choice passes a
@@ -194,6 +204,39 @@ describe('runLogicalRestore', () => {
     expect(deps.copyCurrentExtentAside).toHaveBeenCalled();
   });
 
+  it('restores the backup chosen in the Databases panel without asking again', async () => {
+    const { deps, session } = makeDeps({
+      listBackupFiles: vi.fn(() => ['/data/backups/older.dbf', '/data/backups/chosen.dbf']),
+      chosenBackupName: 'chosen.dbf',
+    });
+
+    const ok = await runLogicalRestore(deps);
+
+    expect(ok).toBe(true);
+    const asked = vi.mocked(vscode.window.showQuickPick).mock.calls.map(([items]) => items);
+    expect(asked).toEqual([[expect.stringContaining('Fresh extent'), expect.any(String)]]);
+    const restoreCode = session.run.mock.calls.find(([, code]) =>
+      code.includes('restoreFromBackup'),
+    )?.[1];
+    expect(restoreCode).toContain('/data/backups/chosen.dbf');
+  });
+
+  it('refuses a chosen backup the stone does not list, without touching the stone', async () => {
+    const { deps } = makeDeps({
+      listBackupFiles: vi.fn(() => ['/data/backups/other.dbf']),
+      chosenBackupName: 'gone.dbf',
+    });
+
+    const ok = await runLogicalRestore(deps);
+
+    expect(ok).toBe(false);
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+      expect.stringContaining('gone.dbf'),
+    );
+    expect(deps.closeCurrentSession).not.toHaveBeenCalled();
+    expect(deps.stopStone).not.toHaveBeenCalled();
+  });
+
   it('is cancelled without teardown when the backup quick pick is dismissed', async () => {
     const { deps } = makeDeps();
     mockShowQuickPick.mockResolvedValueOnce(undefined);
@@ -335,5 +378,123 @@ describe('runLogicalRestore', () => {
 
     const item = vi.mocked(vscode.window.createStatusBarItem).mock.results.at(-1)?.value;
     expect(item.color).toEqual(new vscode.ThemeColor('charts.green'));
+  });
+});
+
+// The restore is reached from a Sessions view row, the Databases panel's
+// "Restore from" on a backup, and the Command Palette. Only the host, stone and
+// version of a session's login matter to the choice, so minimal stand-ins do.
+function fakeSession(stone: string, gem_host = 'localhost', version = '3.7.5'): ActiveSession {
+  return { login: { stone, gem_host, version } } as unknown as ActiveSession;
+}
+function sessionRow(session: ActiveSession): GemStoneSessionItem {
+  return { activeSession: session };
+}
+function panelBackup(stoneName: string): BackupFileTarget {
+  return {
+    kind: 'backupFile',
+    // Joined as the panel joins it, so on Windows it has the panel's backslashes.
+    filePath: path.join('/db', stoneName, 'backups', 'full.dbf'),
+    db: { config: { stoneName, version: '3.7.5' } },
+  };
+}
+
+describe('choosing the session a restore runs on', () => {
+  it('uses the session carried by the Sessions view row', () => {
+    const session = fakeSession('gs64stone');
+
+    const result = resolveRestoreSession(sessionRow(session), [], undefined);
+
+    expect(result).toEqual({ session });
+  });
+
+  it('restores a panel backup over the active session when it is on that database', () => {
+    const active = fakeSession('gs64stone');
+
+    const result = resolveRestoreSession(panelBackup('gs64stone'), [active], active);
+
+    expect(result).toEqual({ session: active, chosenBackupName: 'full.dbf' });
+  });
+
+  it('asks for a session on the panel backup’s database to be made active, rather than pick one', () => {
+    const onIt = fakeSession('gs64stone');
+    const active = fakeSession('otherstone');
+
+    const result = resolveRestoreSession(panelBackup('gs64stone'), [onIt, active], active);
+
+    expect(result).toEqual({ needActive: 'gs64stone' });
+  });
+
+  it('uses the Sessions view row’s own session even if the row also carries a kind', () => {
+    const session = fakeSession('gs64stone');
+    const row = Object.assign(sessionRow(session), { kind: 'backupFile' });
+
+    const result = resolveRestoreSession(row, [], undefined);
+
+    expect(result).toEqual({ session });
+  });
+
+  it('leaves the backup to be chosen when the restore starts from a Sessions view row', () => {
+    const result = resolveRestoreSession(sessionRow(fakeSession('gs64stone')), [], undefined);
+
+    expect(result).not.toHaveProperty('chosenBackupName');
+  });
+
+  it('restores a panel backup over the active session, not another one on the same database', () => {
+    const earlier = fakeSession('gs64stone');
+    const active = fakeSession('gs64stone');
+
+    const result = resolveRestoreSession(panelBackup('gs64stone'), [earlier, active], active);
+
+    expect(result).toHaveProperty('session');
+    expect((result as { session: ActiveSession }).session).toBe(active);
+  });
+
+  it('never restores a panel backup over a same-named stone on another host', () => {
+    const teamServer = fakeSession('gs64stone', 'teamserver.example.com');
+
+    const result = resolveRestoreSession(panelBackup('gs64stone'), [teamServer], teamServer);
+
+    expect(result).toEqual({ needLogin: 'gs64stone' });
+  });
+
+  it('never restores a panel backup over a same-named stone of another version', () => {
+    const otherVersion = fakeSession('gs64stone', 'localhost', '3.6.2');
+
+    const result = resolveRestoreSession(panelBackup('gs64stone'), [otherVersion], undefined);
+
+    expect(result).toEqual({ needLogin: 'gs64stone' });
+  });
+
+  it('restores a panel backup over a session that names this machine by its host name', () => {
+    const byHostName = fakeSession('gs64stone', os.hostname());
+
+    const result = resolveRestoreSession(panelBackup('gs64stone'), [byHostName], byHostName);
+
+    expect(result).toEqual({ session: byHostName, chosenBackupName: 'full.dbf' });
+  });
+
+  it('asks the user to log in when nobody is logged in to the panel backup’s database', () => {
+    const result = resolveRestoreSession(
+      panelBackup('gs64stone'),
+      [fakeSession('otherstone')],
+      undefined,
+    );
+
+    expect(result).toEqual({ needLogin: 'gs64stone' });
+  });
+
+  it('falls back to the selected session when invoked from the Command Palette', () => {
+    const selected = fakeSession('gs64stone');
+
+    const result = resolveRestoreSession(undefined, [selected], selected);
+
+    expect(result).toEqual({ session: selected });
+  });
+
+  it('reports no session when the palette is used with nothing connected', () => {
+    const result = resolveRestoreSession(undefined, [], undefined);
+
+    expect(result).toEqual({ noSession: true });
   });
 });

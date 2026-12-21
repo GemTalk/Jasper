@@ -1,9 +1,10 @@
 // Host-side tests for the Databases & Versions panel.
 //
-// Only the version lifecycle is covered here, because that is where the panel
-// makes a decision of its own rather than delegating: Install downloads *and*
-// unpacks, so Remove has to take away both — and getting that wrong is invisible
-// until a removed version reappears offering to install itself again.
+// Covered here are the places the panel decides something itself rather than
+// delegating: what a button hands its command, which files the webview may name,
+// and the version lifecycle, where Install downloads *and* unpacks, so Remove has
+// to take away both — and getting that wrong is invisible until a removed
+// version reappears offering to install itself again.
 //
 // The drawing half is covered in databasesView.test.ts.
 
@@ -1681,5 +1682,77 @@ describe("each stone's sessions", () => {
     expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(
       expect.stringMatching(/^Jasper session 2 isn't in its stone's session list/),
     );
+  });
+});
+
+describe('restoring a database from one of its backups', () => {
+  const restoreCalls = () =>
+    vi
+      .mocked(vscode.commands.executeCommand)
+      .mock.calls.filter((c) => c[0] === 'gemstone.fullLogicalRestore');
+
+  beforeEach(() => {
+    databases = [
+      {
+        dirName: 'db-1',
+        path: '/root/db-1',
+        config: {
+          version: '3.7.6',
+          stoneName: 'gs64stone',
+          ldiName: 'gs64ldi',
+          baseExtent: 'extent0.dbf',
+        },
+      },
+    ];
+  });
+
+  it('hands the restore command the clicked backup and its database', async () => {
+    const backup = path.join('/root/db-1', 'backups', 'full.dbf');
+    await openPanel();
+    vi.mocked(vscode.commands.executeCommand).mockClear();
+
+    await sendMessage({ command: 'restoreBackup', dirName: 'db-1', path: backup });
+
+    expect(restoreCalls()).toEqual([
+      [
+        'gemstone.fullLogicalRestore',
+        {
+          kind: 'backupFile',
+          filePath: backup,
+          db: expect.objectContaining({
+            dirName: 'db-1',
+            config: expect.objectContaining({ stoneName: 'gs64stone', version: '3.7.6' }),
+          }),
+        },
+      ],
+    ]);
+  });
+
+  // A restore replaces the whole repository, so the webview must not be able to
+  // aim it at a file the database does not own.
+  it.each([
+    ['a file outside every database', path.join('/etc', 'full.dbf')],
+    ['a folder whose name only starts like the database’s', path.join('/root/db-10', 'full.dbf')],
+    ['a path that climbs out of the database folder', '/root/db-1/../db-2/backups/full.dbf'],
+  ])('restores nothing from %s', async (_what, backup) => {
+    await openPanel();
+    vi.mocked(vscode.commands.executeCommand).mockClear();
+
+    await sendMessage({ command: 'restoreBackup', dirName: 'db-1', path: backup });
+
+    expect(restoreCalls()).toEqual([]);
+  });
+
+  it('restores nothing for a database the panel does not list', async () => {
+    await openPanel();
+    vi.mocked(vscode.commands.executeCommand).mockClear();
+
+    await sendMessage({
+      command: 'restoreBackup',
+      dirName: 'db-9',
+      path: path.join('/root/db-9', 'backups', 'full.dbf'),
+    });
+
+    expect(restoreCalls()).toEqual([]);
   });
 });
