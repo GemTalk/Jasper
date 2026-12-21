@@ -61,8 +61,8 @@ All three speak the same MCP wire protocol; the difference is just whether the t
 The socket and HTTPS port are global resources, so only one Jasper window can serve MCP at a time. Ownership is a race, settled at activation:
 
 - **On activation**, every Jasper window with `jasper.mcp.enabled` set writes
-  the well-known `mcpServers.jasper` entry into `~/.claude.json` and into
-  Claude Desktop's global config. Both entries point at the **fixed** socket
+  the well-known `mcpServers.jasper` entry into `~/.claude.json` and, when
+  Claude Desktop is installed, into its global config. Both entries point at the **fixed** socket
   path, so they're correct no matter which window ends up owning it. Every
   window with a folder open then attempts to bind the socket and HTTPS port
   straight away, before it has a session: Claude Code fails the proxy on a
@@ -185,11 +185,18 @@ Three clients are wired up out of the box. Each gets the same `jasper` entry poi
 - **Config file:** `~/.claude.json` (top-level `mcpServers.jasper`, user-scope)
 - **Written by:** [`client/src/claudeCodeUserMcpConfig.ts`](../client/src/claudeCodeUserMcpConfig.ts)
 - **Always on.** The Claude Code CLI is the same on all platforms, so one path covers macOS/Linux/Windows.
+- Skipped when `~/.claude.json` doesn't exist (Claude Code creates it) or can't
+  be read as JSON, so a broken file is left for you to fix rather than overwritten.
 - Claude Code snapshots its MCP server list when each session starts. The
   _first_ time Jasper writes the entry, any Claude Code session already running
   in that VS Code window won't see it via `/mcp` until it re-activates — Jasper
   detects this case and pops a one-time **"Reload Window"** prompt. Every
   subsequent VS Code launch is silent.
+- Both files are replaced in one step (a temp file beside it, renamed over it),
+  so a crash, or the client writing the file at the same moment, can't leave it
+  cut short. A symlinked file is written through to its target, even one not
+  created yet, and keeps its permissions. Where that can't work (a folder the
+  user can't write, or a file Windows holds open), the file is written in place.
 - Leftovers from earlier Jasper versions are stripped on each activation: the
   pre-rename top-level `gemstone` entry, and any project-scope `gemstone`
   entries left by older `claude mcp add` shell-outs. Only Jasper's own entries
@@ -204,6 +211,16 @@ Three clients are wired up out of the box. Each gets the same `jasper` entry poi
 - **Written by:** [`client/src/mcpSocketServer.ts`](../client/src/mcpSocketServer.ts)`#writeClaudeDesktopMcpConfig`
 - **Controlled by:** `jasper.mcp.registerWithClaudeDesktop` (default `true`).
   Set to `false` if you do not want Jasper touching this file.
+- Skipped when Claude Desktop's folder doesn't exist, so Jasper never creates it
+  for someone without Claude Desktop, and when the file can't be read as a JSON
+  object (a trailing comma, a comment), so the other servers in it are never
+  overwritten. The **GemStone Admin** output says which. For a file it can't
+  read, Jasper also warns at every start, offering **Open File** to fix it,
+  **Replace It**, which keeps a copy of the old file beside it
+  (`claude_desktop_config.json.unreadable-<time>`) and writes one holding only
+  Jasper's entry (if the file was fixed after the warning appeared, it only adds
+  Jasper's entry and replaces nothing), or **Don't Warn Again**, which turns off
+  `jasper.mcp.warnWhenClaudeDesktopConfigUnreadable`.
 - The Linux path is the conventional XDG location; an official Claude Desktop
   Linux build does not exist at the time of writing, but the path is the right
   one for community/unofficial builds and for future-proofing.

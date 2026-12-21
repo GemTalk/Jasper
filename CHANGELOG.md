@@ -4,6 +4,10 @@ All notable changes to the **GemStone Smalltalk** extension will be documented i
 
 ## [Unreleased]
 
+### Fixed
+
+- **Jasper no longer deletes your other Claude Desktop MCP servers.** When Claude Desktop's `claude_desktop_config.json` couldn't be read as JSON, because of a trailing comma, a comment, or a read that caught it mid-save, Jasper replaced the whole file with only its own `jasper` entry, and every other server you had set up there was gone. Jasper now leaves such a file as it is, skips registering with Claude Desktop, and warns you each time it starts: **Open File** to fix it yourself, **Replace It** if you don't use Claude Desktop, which keeps a copy of the old file beside it and writes one with only Jasper's entry (or, if you fixed the file after the warning appeared, just adds Jasper's entry), or **Don't Warn Again**, which turns off the new setting `jasper.mcp.warnWhenClaudeDesktopConfigUnreadable`. It also no longer creates Claude Desktop's settings folder for people who don't have Claude Desktop. Both this file and Claude Code's `~/.claude.json` are now replaced in one step, so a crash, or Claude writing the file at the same moment, can't leave either cut short; a symlinked file stays a symlink and keeps its permissions. Where that can't work, in a folder you can't write or with a file Windows holds open, the file is written in place as before. ([#1132](https://github.com/GemTalk/Jasper/issues/1132))
+
 ## [1.22.0] - 2026-12-18
 
 ### Added
