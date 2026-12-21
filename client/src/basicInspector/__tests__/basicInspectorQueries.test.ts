@@ -7,8 +7,8 @@ import * as bi from '../queries/basicInspectorQueries';
  * The parsers are exported separately from the fetchers so the payload shape can
  * be pinned without a stone; the fetchers are checked here only for the
  * properties that must hold whatever the stone answers — the guards that keep a
- * bad page request off the wire, and the fact that a stone error degrades a tab
- * to empty rather than throwing into the webview. That the doits actually run on
+ * bad page request off the wire, and that an error inside the object degrades a
+ * tab to empty while a refused read is passed on, to be reported as a failure. That the doits actually run on
  * an old stone is proven live, in enhancedInspectorRouting.integration.test.ts.
  */
 
@@ -216,12 +216,16 @@ describe('object header', () => {
     expect(bi.parseObjectHeader(odd.join('\t'))!.sizeUnit).toBe('');
   });
 
-  it('degrades to no header when the stone refuses the query', () => {
+  it('passes on a refused read, so the column can say it failed', () => {
     const failing = vi.fn(() => {
-      throw new Error('stone said no');
+      throw new Error('session busy');
     });
 
-    expect(bi.fetchObjectHeader(failing, 100n)).toBeNull();
+    expect(() => bi.fetchObjectHeader(failing, 100n)).toThrow('session busy');
+  });
+
+  it('degrades to no header when the object itself cannot answer', () => {
+    expect(bi.fetchObjectHeader(executorAnswering('BIError:nope'), 100n)).toBeNull();
   });
 });
 
@@ -415,15 +419,24 @@ describe('paged fetches', () => {
     ]);
   });
 
-  it('shows an empty tab, not an error, when the stone refuses a page', () => {
+  it('passes on a refused read, so the tab can say it failed instead of showing as empty', () => {
     const failing = vi.fn(() => {
-      throw new Error('stone said no');
+      throw new Error('session busy');
     });
 
-    expect(bi.fetchItems(failing, 100n, 1, 10)).toEqual([]);
-    expect(bi.fetchEntries(failing, 100n, 1, 10)).toEqual([]);
-    expect(bi.fetchSlots(failing, 100n)).toEqual([]);
-    expect(bi.fetchBytes(failing, 100n, 1, 10)).toEqual([]);
+    expect(() => bi.fetchItems(failing, 100n, 1, 10)).toThrow('session busy');
+    expect(() => bi.fetchEntries(failing, 100n, 1, 10)).toThrow('session busy');
+    expect(() => bi.fetchSlots(failing, 100n)).toThrow('session busy');
+    expect(() => bi.fetchBytes(failing, 100n, 1, 10)).toThrow('session busy');
+  });
+
+  it('shows an empty tab, not an error, when the object itself cannot answer', () => {
+    const objectError = executorAnswering('BIError:a printOn: failed');
+
+    expect(bi.fetchItems(objectError, 100n, 1, 10)).toEqual([]);
+    expect(bi.fetchEntries(objectError, 100n, 1, 10)).toEqual([]);
+    expect(bi.fetchSlots(objectError, 100n)).toEqual([]);
+    expect(bi.fetchBytes(objectError, 100n, 1, 10)).toEqual([]);
   });
 });
 
@@ -454,12 +467,16 @@ describe('class metadata', () => {
     expect(execute.mock.calls[0][0]).toContain('Object _objectForOop: 100');
   });
 
-  it('degrades to no metadata when the stone refuses the query', () => {
+  it('passes on a refused read, so the Meta tab can say it failed', () => {
     const failing = vi.fn(() => {
-      throw new Error('stone said no');
+      throw new Error('session busy');
     });
 
-    expect(bi.fetchObjectMeta(failing, 100n)).toBeNull();
+    expect(() => bi.fetchObjectMeta(failing, 100n)).toThrow('session busy');
+  });
+
+  it('degrades to no metadata when the object itself cannot answer', () => {
+    expect(bi.fetchObjectMeta(executorAnswering('BIError:no class'), 100n)).toBeNull();
   });
 
   it('collects the class facts and both selector lists', () => {
@@ -491,6 +508,20 @@ describe('class metadata', () => {
 });
 
 describe('method source', () => {
+  it('passes on a refused read, so it is not shown as source that is missing', () => {
+    const failing = vi.fn(() => {
+      throw new Error('session busy');
+    });
+
+    expect(() => bi.fetchMethodSource(failing, 100n, 'balance', false)).toThrow('session busy');
+  });
+
+  it('answers no source when the class has none for the selector', () => {
+    expect(
+      bi.fetchMethodSource(executorAnswering('BIError:not found'), 100n, 'balance', false),
+    ).toBeNull();
+  });
+
   it('refuses a selector that is not one, without reaching the stone', () => {
     const execute = executorAnswering('irrelevant');
 

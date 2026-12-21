@@ -282,8 +282,9 @@ export async function refreshSearch(sessionId: number): Promise<void> {
 }
 
 /**
- * The command that tells the Explorer its SYMBOL LIST changed — a dictionary put back, or
- * renamed back. Internal — deliberately not contributed in `package.json`.
+ * The command that tells the Explorer its SYMBOL LIST changed behind its back — a dictionary
+ * put back or renamed back by an undo, or removed by deleting its mirror folder. Internal —
+ * deliberately not contributed in `package.json`.
  */
 export const SYMBOL_LIST_CHANGED_COMMAND = 'gemstone.explorer.symbolListChanged';
 

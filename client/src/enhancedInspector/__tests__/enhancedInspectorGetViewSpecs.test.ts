@@ -66,12 +66,12 @@ describe('getEnhancedInspectorViewSpecs', () => {
     expect(result).toHaveLength(3);
   });
 
-  it('returns null when execute throws', () => {
-    expect.assertions(1);
+  it('passes on a refused read, so the Inspector can say it failed rather than show nothing', () => {
     const execute = vi.fn(() => {
-      throw new Error('connection lost');
+      throw new Error('session busy');
     });
-    expect(getEnhancedInspectorViewSpecs(execute, 1000n)).toBeNull();
+
+    expect(() => getEnhancedInspectorViewSpecs(execute, 1000n)).toThrow('session busy');
   });
 
   it('resolves forward view spec and merges resolvedViewName and resolvedColumnSpecifications', () => {

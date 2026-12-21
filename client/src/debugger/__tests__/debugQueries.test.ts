@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { OOP_ILLEGAL } from '../../gciConstants';
+import { GCI_ERR_OP_IN_PROGRESS, OOP_ILLEGAL } from '../../gciConstants';
 
 vi.mock('vscode', () => ({
   window: {
@@ -13,7 +13,7 @@ import { runNbCall, NbSessionBusyError, type NbRunOptions } from '../../nbRunner
 import { homeDictionaryNameExpr } from '../../queries/util';
 import { fakeActiveSession } from '../../__tests__/fakeActiveSession';
 import { sameObject } from '../../__tests__/support/sameObject';
-import { SESSION_BUSY_MESSAGE } from '../../gciLibraryError';
+import { GciLibraryError, SESSION_BUSY_MESSAGE } from '../../gciLibraryError';
 
 const noErr = {
   number: 0,
@@ -1591,9 +1591,26 @@ describe('a debugger call on a session busy with a run', () => {
       gci: {
         GciTsPerform: vi.fn(() => ({ result: 0n, err: { ...busy, context: 0n } })),
         GciTsI64ToOop: vi.fn((_h: unknown, n: bigint) => ({ result: n, err: { number: 0 } })),
+        GciTsNewString: vi.fn(() => ({ result: 0x900n, err: { number: 0 } })),
+        GciTsResolveSymbol: vi.fn(() => ({ result: 0x910n, err: { number: 0 } })),
       },
     });
   }
+
+  it('keeps a refused evaluation recognisable as refused, so it can be offered again', () => {
+    const session = busySession();
+    session.symbolListOop = 0x920n;
+    let thrown: unknown;
+
+    try {
+      debug.evaluateWithReceiverToOop(session, 0x500n, '3 + 4');
+    } catch (e) {
+      thrown = e;
+    }
+
+    expect(thrown).toBeInstanceOf(GciLibraryError);
+    expect(thrown).toMatchObject({ number: GCI_ERR_OP_IN_PROGRESS, message: SESSION_BUSY_MESSAGE });
+  });
 
   it('says so in plain words when reading the stack', () => {
     expect(() => debug.getStackDepth(busySession(), 0x500n)).toThrow(SESSION_BUSY_MESSAGE);

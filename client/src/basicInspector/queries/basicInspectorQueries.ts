@@ -44,17 +44,15 @@ import {
 export const PAGE_SIZE = 100;
 
 /**
- * Run a doit, returning null rather than throwing when the stone refuses it.
- * Every tab in this inspector degrades to "nothing to show" on failure — one
- * unprintable object must not cost the user the whole column.
+ * Run a doit, answering null when the object raises an error, so one
+ * unprintable object degrades its tab to "nothing to show" rather than costing
+ * the user the whole column. A read the session refuses, typically because a run
+ * holds it, throws instead: answered as empty, the webview would keep it as the
+ * object's real contents.
  */
 function inspectorExecute(execute: QueryExecutor, code: string): string | null {
-  try {
-    const result = execute(guarded(code));
-    return result.startsWith('BIError:') ? null : result;
-  } catch {
-    return null;
-  }
+  const result = execute(guarded(code));
+  return result.startsWith('BIError:') ? null : result;
 }
 
 /** `code`, answering `BIError:` and the message rather than raising. */

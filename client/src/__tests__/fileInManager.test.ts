@@ -20,8 +20,10 @@ vi.mock('../systemBrowser', () => ({
 }));
 
 vi.mock('../browserQueries', () => ({
-  deleteClass: vi.fn(),
-  removeDictionary: vi.fn(),
+  deleteClass: vi.fn(
+    (_s: unknown, _d: unknown, className: string) => `Deleted class: ${className}`,
+  ),
+  removeDictionary: vi.fn((_s: unknown, dict: unknown) => `Removed dictionary: ${String(dict)}`),
   getDictionaryNames: vi.fn(() => ['UserGlobals', 'Globals']),
   defaultQueryExecutorUsing: vi.fn(() => () => ''),
 }));
@@ -41,6 +43,7 @@ import { beginClassDeletion } from '../undo/recordClassEdit';
 import * as queries from '../browserQueries';
 import { captureDictionary } from '../undo/queries/dictionaryQueries';
 import { peekUndoEntry, resetUndoStacks, undoStackDepth } from '../undo/undoStack';
+import { SEARCH_RESYNC_COMMAND, SYMBOL_LIST_CHANGED_COMMAND } from '../undo/afterUndo';
 import { fakeActiveSession } from './fakeActiveSession';
 
 function createMockSession(overrides?: Partial<GemStoneLogin>): ActiveSession {
@@ -84,6 +87,7 @@ function createMockExportManager(
     ),
     isWriting: overrides.isWriting ?? false,
     removeClassFile: vi.fn(),
+    forgetDictionary: vi.fn(),
     scheduleRefresh: vi.fn(),
   } as unknown as ExportManager;
 }
@@ -96,6 +100,15 @@ describe('FileInManager', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // clearAllMocks keeps a one-shot reply a test set but never used (a delete that stopped
+    // before reaching the stone), and the next test would get it.
+    vi.mocked(queries.getDictionaryNames).mockReset().mockReturnValue(['UserGlobals', 'Globals']);
+    vi.mocked(queries.removeDictionary)
+      .mockReset()
+      .mockImplementation((_s, dict) => `Removed dictionary: ${String(dict)}`);
+    vi.mocked(queries.deleteClass)
+      .mockReset()
+      .mockImplementation((_s, _d, className) => `Deleted class: ${className}`);
     (fileInClass as ReturnType<typeof vi.fn>).mockReturnValue({
       success: true,
       errors: [],
@@ -470,6 +483,11 @@ describe('FileInManager', () => {
         name: 'Published',
         index: 3,
       });
+      vi.mocked(queries.getDictionaryNames).mockReturnValueOnce([
+        'UserGlobals',
+        'Globals',
+        'Published',
+      ]);
       const fsPath = '/workspace/gemstone/localhost/gs64stone/DataCurator/3-Published';
 
       deleteHandler({ files: [createUri(fsPath)] });
@@ -489,6 +507,7 @@ describe('FileInManager', () => {
         expect.anything(),
         'Published',
         expect.any(String),
+        3,
       );
     });
 
@@ -510,6 +529,11 @@ describe('FileInManager', () => {
     });
 
     it('removes dictionary from GemStone when directory is deleted', () => {
+      vi.mocked(queries.getDictionaryNames).mockReturnValueOnce([
+        'UserGlobals',
+        'Globals',
+        'Published',
+      ]);
       const fsPath = '/workspace/gemstone/localhost/gs64stone/DataCurator/3-Published';
       deleteHandler({ files: [createUri(fsPath)] });
 
@@ -517,6 +541,300 @@ describe('FileInManager', () => {
       // Reconcile the mirror after the dictionary is gone.
       expect(mockExportManager.scheduleRefresh).toHaveBeenCalledWith(mockSession);
       expect(SystemBrowser.refresh).toHaveBeenCalledWith(mockSession.id);
+    });
+
+    // The Explorer keys every dictionary it shows by position, and the removal shifts every
+    // dictionary after it up one.
+    it('tells the GemStone Explorer the symbol list changed', () => {
+      deleteHandler({
+        files: [createUri('/workspace/gemstone/localhost/gs64stone/DataCurator/2-Globals')],
+      });
+
+      expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
+        SYMBOL_LIST_CHANGED_COMMAND,
+        mockSession.id,
+      );
+    });
+
+    it('leaves the GemStone Explorer alone when the dictionary was not removed', () => {
+      vi.mocked(queries.removeDictionary).mockReturnValueOnce('Dictionary not found');
+
+      deleteHandler({
+        files: [createUri('/workspace/gemstone/localhost/gs64stone/DataCurator/2-Globals')],
+      });
+
+      expect(vscode.commands.executeCommand).not.toHaveBeenCalledWith(
+        SYMBOL_LIST_CHANGED_COMMAND,
+        expect.anything(),
+      );
+    });
+
+    // Deleting 2-Foo and 3-Bar together: once Foo is gone, Baz holds position 3.
+    describe("when a folder's number is out of date", () => {
+      const root = '/workspace/gemstone/localhost/gs64stone/DataCurator';
+
+      beforeEach(() => {
+        vi.mocked(queries.getDictionaryNames).mockReturnValue(['UserGlobals', 'Bar', 'Baz']);
+      });
+
+      afterEach(() => {
+        vi.mocked(queries.getDictionaryNames).mockReturnValue(['UserGlobals', 'Globals']);
+      });
+
+      // By position, never by name: the stone resolves a name through every dictionary's
+      // contents, so a global with the same name in an earlier dictionary would answer.
+      it('removes the dictionary the folder names, at the position it holds now', () => {
+        deleteHandler({ files: [createUri(`${root}/3-Bar`)] });
+
+        expect(queries.removeDictionary).toHaveBeenCalledWith(mockSession, 2);
+      });
+
+      it('removes the class from the dictionary the folder names', () => {
+        deleteHandler({ files: [createUri(`${root}/3-Bar/Account.gs`)] });
+
+        expect(queries.deleteClass).toHaveBeenCalledWith(mockSession, 2, 'Account');
+        expect(beginClassDeletion).toHaveBeenCalledWith(mockSession, [
+          { dict: 2, className: 'Account' },
+        ]);
+      });
+
+      it('drops the class from the mirror under the folder it was deleted from', () => {
+        deleteHandler({ files: [createUri(`${root}/3-Bar/Account.gs`)] });
+
+        expect(mockExportManager.removeClassFile).toHaveBeenCalledWith(
+          mockSession,
+          3,
+          'Bar',
+          'Account',
+        );
+      });
+
+      it('records Undo for, and names, the dictionary the folder names', () => {
+        resetUndoStacks();
+        vi.mocked(captureDictionary).mockReturnValue({ present: true, name: 'Bar', index: 2 });
+
+        deleteHandler({ files: [createUri(`${root}/3-Bar`)] });
+
+        expect(captureDictionary).toHaveBeenCalledWith(
+          expect.anything(),
+          'Bar',
+          expect.any(String),
+          2,
+        );
+        expect(peekUndoEntry(mockSession.id)).toMatchObject({ label: 'Remove dictionary Bar' });
+      });
+
+      // Removals only move dictionaries up, so of two with the folder's name, the one the
+      // folder stood for is the nearest at or before its number.
+      it('picks, of two dictionaries with the same name, the one the folder stood for', () => {
+        vi.mocked(queries.getDictionaryNames).mockReturnValue(['UserGlobals', 'Bar', 'Baz', 'Bar']);
+
+        deleteHandler({ files: [createUri(`${root}/5-Bar`)] });
+
+        expect(queries.removeDictionary).toHaveBeenCalledWith(mockSession, 4);
+        expect(captureDictionary).toHaveBeenCalledWith(
+          expect.anything(),
+          'Bar',
+          expect.any(String),
+          4,
+        );
+      });
+
+      it('reports a dictionary that is no longer on the symbol list, by name, and removes nothing', () => {
+        deleteHandler({ files: [createUri(`${root}/7-Gone`)] });
+
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+          expect.stringContaining('"Gone"'),
+        );
+        expect(queries.removeDictionary).not.toHaveBeenCalled();
+      });
+
+      it('deletes no class from a dictionary that is no longer on the symbol list', () => {
+        deleteHandler({ files: [createUri(`${root}/7-Gone/Account.gs`)] });
+
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+          expect.stringContaining('Account'),
+        );
+        expect(queries.deleteClass).not.toHaveBeenCalled();
+      });
+    });
+
+    it('removes exactly the dictionaries selected when several are deleted at once', () => {
+      resetUndoStacks();
+      const symbolList = ['UserGlobals', 'Foo', 'Bar', 'Baz'];
+      vi.mocked(queries.getDictionaryNames).mockImplementation(() => [...symbolList]);
+      vi.mocked(queries.removeDictionary).mockImplementation((_s, dict) => {
+        const at = typeof dict === 'number' ? dict - 1 : symbolList.indexOf(dict);
+        const [removed] = symbolList.splice(at, 1);
+        return `Removed dictionary: ${removed}`;
+      });
+      vi.mocked(captureDictionary).mockImplementation((_e, name) => ({
+        present: true,
+        name,
+        index: symbolList.indexOf(name) + 1,
+      }));
+      const root = '/workspace/gemstone/localhost/gs64stone/DataCurator';
+      try {
+        deleteHandler({ files: [createUri(`${root}/2-Foo`), createUri(`${root}/3-Bar`)] });
+
+        expect(symbolList).toEqual(['UserGlobals', 'Baz']);
+        expect(undoStackDepth(mockSession.id)).toBe(2);
+        expect(peekUndoEntry(mockSession.id)).toMatchObject({ label: 'Remove dictionary Bar' });
+      } finally {
+        vi.mocked(queries.getDictionaryNames).mockImplementation(() => ['UserGlobals', 'Globals']);
+        vi.mocked(queries.removeDictionary).mockImplementation(
+          (_s, dict) => `Removed dictionary: ${String(dict)}`,
+        );
+        vi.mocked(captureDictionary).mockReset();
+      }
+    });
+
+    it('removes a dictionary whose folder has no number, by its place in the symbol list', () => {
+      deleteHandler({
+        files: [createUri('/workspace/gemstone/localhost/gs64stone/DataCurator/Globals')],
+      });
+
+      expect(queries.removeDictionary).toHaveBeenCalledWith(mockSession, 2);
+    });
+
+    it('treats a dictionary the stone did not remove as still there', () => {
+      vi.mocked(queries.removeDictionary).mockReturnValueOnce('Dictionary not found');
+
+      deleteHandler({
+        files: [createUri('/workspace/gemstone/localhost/gs64stone/DataCurator/2-Globals')],
+      });
+
+      expect(mockExportManager.forgetDictionary).toHaveBeenCalledWith(mockSession, 2, 'Globals');
+      expect(SystemBrowser.refresh).not.toHaveBeenCalled();
+    });
+
+    it('reports a class file whose dictionary is gone, and does not say it was deleted', () => {
+      vi.mocked(queries.deleteClass).mockReturnValueOnce('Dictionary not found');
+
+      deleteHandler({
+        files: [
+          createUri('/workspace/gemstone/localhost/gs64stone/DataCurator/2-Globals/MyClass.gs'),
+        ],
+      });
+
+      expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+        expect.stringContaining('Dictionary not found'),
+      );
+      expect(classDeletion.commit).not.toHaveBeenCalled();
+    });
+
+    // The .gs is already gone from disk; with its saved hash left in place, the next sync
+    // would count the class unchanged and never write the file again.
+    it('gives the class file back at the next sync when the stone did not delete the class', () => {
+      vi.mocked(queries.deleteClass).mockImplementationOnce(() => {
+        throw new Error('GCI error');
+      });
+
+      deleteHandler({
+        files: [
+          createUri('/workspace/gemstone/localhost/gs64stone/DataCurator/1-UserGlobals/MyClass.gs'),
+        ],
+      });
+
+      expect(mockExportManager.removeClassFile).toHaveBeenCalledWith(
+        mockSession,
+        1,
+        'UserGlobals',
+        'MyClass',
+      );
+      expect(mockExportManager.scheduleRefresh).toHaveBeenCalledWith(mockSession);
+    });
+
+    it('gives a dictionary folder back at the next sync when the stone did not remove it', () => {
+      vi.mocked(queries.removeDictionary).mockImplementationOnce(() => {
+        throw new Error('session busy');
+      });
+
+      deleteHandler({
+        files: [createUri('/workspace/gemstone/localhost/gs64stone/DataCurator/2-Globals')],
+      });
+
+      expect(mockExportManager.forgetDictionary).toHaveBeenCalledWith(mockSession, 2, 'Globals');
+      expect(mockExportManager.scheduleRefresh).toHaveBeenCalledWith(mockSession);
+    });
+
+    it('tells GemStone Search and the GemStone Explorer when a class file is deleted', () => {
+      deleteHandler({
+        files: [
+          createUri('/workspace/gemstone/localhost/gs64stone/DataCurator/1-UserGlobals/MyClass.gs'),
+        ],
+      });
+
+      expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
+        SEARCH_RESYNC_COMMAND,
+        mockSession.id,
+      );
+      expect(vscode.commands.executeCommand).toHaveBeenCalledWith('gemstone.explorer.refresh');
+    });
+
+    it('says so, and deletes nothing, when the symbol list cannot be read', () => {
+      vi.mocked(queries.getDictionaryNames).mockImplementationOnce(() => {
+        throw new Error('session busy');
+      });
+
+      deleteHandler({
+        files: [createUri('/workspace/gemstone/localhost/gs64stone/DataCurator/2-Globals')],
+      });
+
+      expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+        expect.stringContaining('session busy'),
+      );
+      expect(queries.removeDictionary).not.toHaveBeenCalled();
+      expect(beginClassDeletion).not.toHaveBeenCalled();
+    });
+
+    it('ignores a deleted file in the mirror that is not a class file, without asking the stone', () => {
+      deleteHandler({
+        files: [
+          createUri('/workspace/gemstone/localhost/gs64stone/DataCurator/1-UserGlobals/notes.txt'),
+        ],
+      });
+
+      expect(queries.getDictionaryNames).not.toHaveBeenCalled();
+      expect(queries.deleteClass).not.toHaveBeenCalled();
+      expect(queries.removeDictionary).not.toHaveBeenCalled();
+    });
+
+    it('reports a dictionary that is no longer there, and offers no Undo for it', () => {
+      resetUndoStacks();
+      vi.mocked(captureDictionary).mockReturnValue({ present: true, name: 'Globals', index: 2 });
+      vi.mocked(queries.removeDictionary).mockReturnValueOnce('Dictionary not found');
+
+      deleteHandler({
+        files: [createUri('/workspace/gemstone/localhost/gs64stone/DataCurator/2-Globals')],
+      });
+
+      expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+        expect.stringContaining('"Globals"'),
+      );
+      expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+        expect.stringContaining('Dictionary not found'),
+      );
+      expect(undoStackDepth(mockSession.id)).toBe(0);
+    });
+
+    it('reports a class that is no longer there, and does not say it was deleted', () => {
+      vi.mocked(queries.deleteClass).mockReturnValueOnce('Class not found: MyClass');
+
+      deleteHandler({
+        files: [
+          createUri('/workspace/gemstone/localhost/gs64stone/DataCurator/1-UserGlobals/MyClass.gs'),
+        ],
+      });
+
+      expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+        expect.stringContaining('Class not found'),
+      );
+      const notices = vi.mocked(vscode.window.showInformationMessage).mock.calls;
+      expect(notices.map((c) => String(c[0]))).not.toContainEqual(
+        expect.stringContaining('Deleted class'),
+      );
+      expect(classDeletion.commit).not.toHaveBeenCalled();
     });
 
     it('skips files outside export root', () => {
@@ -601,6 +919,9 @@ describe('FileInManager', () => {
     });
 
     it('parses multi-digit dictionary index correctly', () => {
+      const names = Array.from({ length: 12 }, (_, i) => `Dict${i + 1}`);
+      names[11] = 'Published';
+      vi.mocked(queries.getDictionaryNames).mockReturnValueOnce(names);
       const fsPath = '/workspace/gemstone/localhost/gs64stone/DataCurator/12-Published/Account.gs';
       deleteHandler({ files: [createUri(fsPath)] });
 

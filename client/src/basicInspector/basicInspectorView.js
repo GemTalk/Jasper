@@ -114,6 +114,17 @@
     );
   }
 
+  /** A Load more or Load all the session refused, with Try again to ask for it again. */
+  function moreFailedNote(col, tab) {
+    var failed = col.moreFailed[tab];
+    if (!failed) return '';
+    return (
+      '<div class="load-note more-failed">' +
+      failedHtml("Couldn't load more: " + failed.error, 'retryMore') +
+      '</div>'
+    );
+  }
+
   /**
    * What the toolbar says when a "Load all" stopped at the ceiling rather than
    * at the end of the object: what happened, that another click continues, and
@@ -310,6 +321,7 @@
     col.metaRenderedSubTab = null;
     col.openSelector = null;
     col.methodSource = Object.create(null);
+    col.methodSourceFailed = null;
     col.bytesRadix = 16;
     col.chordArmed = false;
     col.evalVarsRequested = false;
@@ -320,6 +332,8 @@
     col.anchorRow = null;
     col.stoppedAtLimit = Object.create(null);
     col.loadAllRows = Object.create(null);
+    col.morePending = Object.create(null);
+    col.moreFailed = Object.create(null);
     col.restoreScrollTop = 0;
     col.restoreSelectedRow = null;
 
@@ -331,6 +345,14 @@
     e.headerOop.textContent = 'oop ' + col.oop;
     renderNav(col);
 
+    if (msg.failed !== undefined) {
+      e.tabBar.innerHTML = '';
+      e.contentPane.innerHTML =
+        '<div class="placeholder tab-failed">' +
+        failedHtml("Couldn't read this object: " + msg.failed, 'retryColumn') +
+        '</div>';
+      return;
+    }
     var tabs = tabsFor(col.header);
     e.tabBar.innerHTML = tabs
       .map(function (t) {
@@ -461,16 +483,25 @@
   }
 
   /**
-   * A tab whose first read failed. Its data stays unset, so clicking the tab
-   * again fetches it afresh.
+   * A tab whose first read failed. Its data stays unset, so Try again, or a
+   * click on the tab, fetches it afresh.
    */
   function renderTabFailed(col, error) {
-    var pane = col.el.contentPane;
-    pane.innerHTML = '';
-    var div = document.createElement('div');
-    div.className = 'placeholder tab-failed';
-    div.textContent = "Couldn't load this tab (click it to try again): " + error;
-    pane.appendChild(div);
+    col.el.contentPane.innerHTML =
+      '<div class="placeholder tab-failed">' +
+      failedHtml("Couldn't load this tab: " + error, 'retryTab') +
+      '</div>';
+  }
+
+  /** Why a read failed, and a Try again button with `action` for its data-action. */
+  function failedHtml(reason, action) {
+    return (
+      '<span class="tab-failed-reason">' +
+      esc(reason) +
+      '</span><button class="btn" data-action="' +
+      action +
+      '">Try again</button>'
+    );
   }
 
   // ── Row tables (Slots / Items / Entries) ──
@@ -516,7 +547,8 @@
             moreButtons(col, tab, total - rows.length)
           : '') +
         '</div>' +
-        ceilingNote(col, tab);
+        ceilingNote(col, tab) +
+        moreFailedNote(col, tab);
     }
     if (filter) html += filterNote(filter, shown.length, rows.length, partial);
     html += '<div class="table-wrap"><table class="rows"><thead><tr>';
@@ -991,6 +1023,7 @@
       '" data-radix="10" title="Show each byte as the integer it is">Dec</button>' +
       '</div>' +
       ceilingNote(col, 'bytes') +
+      moreFailedNote(col, 'bytes') +
       '<div class="bytes">' +
       (lines.length
         ? '<div class="bytes-head">' + head + '</div>' + lines.join('<br>')
@@ -1109,14 +1142,20 @@
         esc(sel) +
         '</div>';
       if (open) {
-        var key = metaSourceKey(col, sel);
-        html +=
-          '<div class="method-source-box">' +
-          esc(col.methodSource[key] === undefined ? 'Loading…' : col.methodSource[key]) +
-          '</div>';
+        html += '<div class="method-source-box">' + methodSourceHtml(col, sel) + '</div>';
       }
     }
     return html + '</div>';
+  }
+
+  function methodSourceHtml(col, selector) {
+    var key = metaSourceKey(col, selector);
+    if (col.methodSource[key] !== undefined) return esc(col.methodSource[key]);
+    var failed = col.methodSourceFailed;
+    if (failed && failed.key === key) {
+      return failedHtml("Couldn't load the source: " + failed.error, 'retrySource');
+    }
+    return 'Loading…';
   }
 
   /** Which side a fetched source belongs to; a selector can exist on both. */
@@ -1375,7 +1414,7 @@
       '<div class="eval-out' +
       (col.evalOut && !col.evalOut.ok ? ' error' : '') +
       '">' +
-      esc(col.evalOut ? col.evalOut.text : '') +
+      evalOutHtml(col) +
       '</div>' +
       '</div>' +
       renderEvalVariables(col) +
@@ -1406,8 +1445,18 @@
   function renderEvalOut(col) {
     var out = col.el.contentPane.querySelector('.eval-out');
     if (!out) return;
-    out.textContent = col.evalOut ? col.evalOut.text : '';
+    out.innerHTML = evalOutHtml(col);
     out.classList.toggle('error', !!(col.evalOut && !col.evalOut.ok));
+  }
+
+  /** The answer or the error, and Try again under a run the session refused. */
+  function evalOutHtml(col) {
+    var out = col.evalOut;
+    if (!out) return '';
+    return (
+      esc(out.text) +
+      (out.retry ? '<div><button class="btn" data-action="retryEval">Try again</button></div>' : '')
+    );
   }
 
   function setChordHint(col, html) {
@@ -1869,15 +1918,14 @@
       }
       var more = ev.target.closest('[data-more]');
       if (more) {
-        var loaded = col.loadedRows[col.activeTab] || 0;
-        post({
-          command: 'fetchTab',
-          columnId: col.id,
-          oop: col.oop,
-          tab: col.activeTab,
-          from: loaded + 1,
-          all: more.dataset.more === 'all',
-        });
+        loadMore(col, more.dataset.more === 'all');
+        return;
+      }
+      if (ev.target.closest('[data-action="retryMore"]')) {
+        var failed = col.moreFailed[col.activeTab];
+        delete col.moreFailed[col.activeTab];
+        loadMore(col, !!(failed && failed.all));
+        renderTab(col);
         return;
       }
       if (ev.target.closest('[data-slot-sort]')) {
@@ -1901,6 +1949,35 @@
       var method = ev.target.closest('.method-item');
       if (method) {
         toggleMethod(col, method.dataset.selector);
+        return;
+      }
+      if (ev.target.closest('[data-action="retryEval"]') && col.evalOut && col.evalOut.retry) {
+        post({
+          command: 'evaluate',
+          columnId: col.id,
+          oop: col.oop,
+          expression: col.evalOut.retry.expression,
+          mode: col.evalOut.retry.mode,
+        });
+        return;
+      }
+      if (ev.target.closest('[data-action="retryColumn"]')) {
+        col.el.contentPane.innerHTML = '<div class="placeholder">Loading&#8230;</div>';
+        post({
+          command: 'diveHere',
+          columnId: col.id,
+          oop: col.oop,
+          label: col.label,
+          remember: false,
+        });
+        return;
+      }
+      if (ev.target.closest('[data-action="retryTab"]')) {
+        activateTab(col, col.activeTab);
+        return;
+      }
+      if (ev.target.closest('[data-action="retrySource"]')) {
+        fetchOpenMethodSource(col);
         return;
       }
       var copyVar = ev.target.closest('[data-copy-var]');
@@ -2046,6 +2123,19 @@
     });
   }
 
+  function loadMore(col, all) {
+    var tab = col.activeTab;
+    col.morePending[tab] = { all: all };
+    post({
+      command: 'fetchTab',
+      columnId: col.id,
+      oop: col.oop,
+      tab: tab,
+      from: (col.loadedRows[tab] || 0) + 1,
+      all: all,
+    });
+  }
+
   function toggleMethod(col, selector) {
     if (col.openSelector === selector) {
       col.openSelector = null;
@@ -2053,18 +2143,21 @@
       return;
     }
     col.openSelector = selector;
-    var key = metaSourceKey(col, selector);
-    var isClassSide = col.metaSubTab === 'classMethods';
+    if (col.methodSource[metaSourceKey(col, selector)] === undefined) fetchOpenMethodSource(col);
+    else renderTab(col);
+  }
+
+  /** Ask for the open selector's source, showing Loading in place of any earlier failure. */
+  function fetchOpenMethodSource(col) {
+    col.methodSourceFailed = null;
     renderTab(col);
-    if (col.methodSource[key] === undefined) {
-      post({
-        command: 'fetchMethodSource',
-        columnId: col.id,
-        oop: col.oop,
-        selector: selector,
-        isClassSide: isClassSide,
-      });
-    }
+    post({
+      command: 'fetchMethodSource',
+      columnId: col.id,
+      oop: col.oop,
+      selector: col.openSelector,
+      isClassSide: col.metaSubTab === 'classMethods',
+    });
   }
 
   // ── Host messages ─────────────────────────
@@ -2100,6 +2193,9 @@
         if (col.quietLoad === msg.tab) col.quietLoad = null;
         if (msg.tab === 'slots') col.evalVarsRequested = false;
         showEvent("Couldn't read the " + tabLabel(col, msg.tab) + ' tab: ' + msg.error, true);
+        var pending = col.morePending[msg.tab];
+        delete col.morePending[msg.tab];
+        if (pending) col.moreFailed[msg.tab] = { error: msg.error, all: pending.all };
         if (col.activeTab !== msg.tab) return;
         // A later page that failed keeps the rows already read.
         if (col.tabData[msg.tab] !== undefined) renderTab(col);
@@ -2108,7 +2204,7 @@
       case 'evalResult':
         col = Columns.get(msg.columnId);
         if (!col) return;
-        col.evalOut = { ok: msg.ok, text: msg.text };
+        col.evalOut = { ok: msg.ok, text: msg.text, retry: msg.retry || null };
         showEvent(msg.ok ? 'Evaluated.' : 'Evaluation failed: ' + msg.text, !msg.ok);
         // Update the OUTPUT only. Re-rendering the whole pane here swapped the textarea out from
         // under the user on every run, taking the caret and the focus with it — so after
@@ -2194,6 +2290,15 @@
           msg.source;
         if (col.activeTab === 'meta') renderTab(col);
         return;
+      case 'methodSourceFailed':
+        col = Columns.get(msg.columnId);
+        if (!col) return;
+        col.methodSourceFailed = {
+          key: (msg.isClassSide ? 'class' : 'instance') + ':' + msg.selector,
+          error: msg.error,
+        };
+        if (col.activeTab === 'meta') renderTab(col);
+        return;
     }
   }
 
@@ -2211,6 +2316,8 @@
 
   /** Merge a page into the tab's accumulated data, then draw it. */
   function applyTabData(col, msg) {
+    delete col.morePending[msg.tab];
+    delete col.moreFailed[msg.tab];
     // Whether THIS read stopped at the ceiling, and what one click is worth,
     // recorded against the tab the reply is FOR. Replaced by every reply for
     // that tab, so the note disappears as soon as a later click reaches the end
@@ -2385,11 +2492,16 @@
           metaRenderedSubTab: null,
           openSelector: null,
           methodSource: Object.create(null),
+          // The source read that failed, { key, error }, kept apart so opening it again reads it again.
+          methodSourceFailed: null,
           bytesRadix: 16,
           chordArmed: false,
           evalVarsRequested: false,
           stoppedAtLimit: Object.create(null),
           loadAllRows: Object.create(null),
+          // By tab: whether a Load more asked for all, while it is out, and why one failed.
+          morePending: Object.create(null),
+          moreFailed: Object.create(null),
           // The cap the Print tab's text stopped at, or 0 when it is whole.
           printCutShortAt: 0,
           // The object a print was asked for and has not answered yet.

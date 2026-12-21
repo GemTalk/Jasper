@@ -22,6 +22,16 @@ describe('fetchEnhancedInspectorListTotal', () => {
     expect(fetchEnhancedInspectorListTotal(execute, 1000n, 'gtItemsFor:')).toBeNull();
   });
 
+  it('passes on a refused read, so no count is remembered for the view', () => {
+    const execute = vi.fn(() => {
+      throw new Error('session busy');
+    });
+
+    expect(() => fetchEnhancedInspectorListTotal(execute, 1000n, 'gtItemsFor:')).toThrow(
+      'session busy',
+    );
+  });
+
   it('returns null when response is not a number', () => {
     expect.assertions(1);
     const execute = vi.fn(() => 'not a number');
@@ -76,12 +86,14 @@ describe('fetchEnhancedInspectorListData', () => {
     expect(fetchEnhancedInspectorListData(execute, 1000n, 'gtItemsFor:', 1, 100)).toBeNull();
   });
 
-  it('returns null when execute throws', () => {
-    expect.assertions(1);
+  it('passes on a refused read, so the view can say it failed instead of showing no data', () => {
     const execute = vi.fn(() => {
-      throw new Error('connection lost');
+      throw new Error('session busy');
     });
-    expect(fetchEnhancedInspectorListData(execute, 1000n, 'gtItemsFor:', 1, 100)).toBeNull();
+
+    expect(() => fetchEnhancedInspectorListData(execute, 1000n, 'gtItemsFor:', 1, 100)).toThrow(
+      'session busy',
+    );
   });
 
   it('embeds oop, methodSelector, fromIndex, and count in emitted Smalltalk', () => {
@@ -160,12 +172,14 @@ describe('fetchEnhancedInspectorTextData', () => {
     expect(fetchEnhancedInspectorTextData(execute, 1000n, 'gtTextFor:')).toBeNull();
   });
 
-  it('returns null when execute throws', () => {
-    expect.assertions(1);
+  it('passes on a refused read, so the view can say it failed instead of showing no data', () => {
     const execute = vi.fn(() => {
-      throw new Error('connection lost');
+      throw new Error('session busy');
     });
-    expect(fetchEnhancedInspectorTextData(execute, 1000n, 'gtTextFor:')).toBeNull();
+
+    expect(() => fetchEnhancedInspectorTextData(execute, 1000n, 'gtTextFor:')).toThrow(
+      'session busy',
+    );
   });
 
   it('returns null when methodSelector is invalid', () => {
@@ -220,14 +234,14 @@ describe('fetchEnhancedInspectorPrintTabData', () => {
     expect(result.truncated).toBe(false);
   });
 
-  it('returns null data and truncated:false when execute throws', () => {
-    expect.assertions(2);
+  it('passes on a refused read, so the view can say it failed instead of showing no data', () => {
     const execute = vi.fn(() => {
-      throw new Error('connection lost');
+      throw new Error('session busy');
     });
-    const result = fetchEnhancedInspectorPrintTabData(execute, 1000n, 'gtPrintTabFor:');
-    expect(result.data).toBeNull();
-    expect(result.truncated).toBe(false);
+
+    expect(() => fetchEnhancedInspectorPrintTabData(execute, 1000n, 'gtPrintTabFor:')).toThrow(
+      'session busy',
+    );
   });
 
   it('returns null data and truncated:false when methodSelector is invalid', () => {
@@ -278,14 +292,14 @@ describe('fetchEnhancedInspectorForwardListData', () => {
     ).toBeNull();
   });
 
-  it('returns null when execute throws', () => {
-    expect.assertions(1);
+  it('passes on a refused read, so the view can say it failed instead of showing no data', () => {
     const execute = vi.fn(() => {
-      throw new Error('connection lost');
+      throw new Error('session busy');
     });
-    expect(
+
+    expect(() =>
       fetchEnhancedInspectorForwardListData(execute, 1000n, 'gtForwardFor:', 1, 100),
-    ).toBeNull();
+    ).toThrow('session busy');
   });
 
   it('returns null when forwardSelector is invalid', () => {
@@ -367,6 +381,16 @@ describe('fetchEnhancedInspectorForwardListTotal', () => {
     expect(fetchEnhancedInspectorForwardListTotal(execute, 1000n, 'gtForwardFor:')).toBeNull();
   });
 
+  it('passes on a refused read, so no count is remembered for the view', () => {
+    const execute = vi.fn(() => {
+      throw new Error('session busy');
+    });
+
+    expect(() => fetchEnhancedInspectorForwardListTotal(execute, 1000n, 'gtForwardFor:')).toThrow(
+      'session busy',
+    );
+  });
+
   it('returns null when response is not a number', () => {
     expect.assertions(1);
     const execute = vi.fn(() => 'not a number');
@@ -421,12 +445,14 @@ describe('fetchEnhancedInspectorTreeChildren', () => {
     expect(fetchEnhancedInspectorTreeChildren(execute, 1000n, 'gtTreeFor:', [1])).toBeNull();
   });
 
-  it('returns null when execute throws', () => {
-    expect.assertions(1);
+  it('passes on a refused read, so the Inspector can say it failed rather than show nothing', () => {
     const execute = vi.fn(() => {
-      throw new Error('connection lost');
+      throw new Error('session busy');
     });
-    expect(fetchEnhancedInspectorTreeChildren(execute, 1000n, 'gtTreeFor:', [1])).toBeNull();
+
+    expect(() => fetchEnhancedInspectorTreeChildren(execute, 1000n, 'gtTreeFor:', [1])).toThrow(
+      'session busy',
+    );
   });
 
   it('returns null when methodSelector is invalid', () => {
