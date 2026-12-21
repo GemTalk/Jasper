@@ -1070,7 +1070,7 @@ describe('a view whose read was refused while a run held the session', () => {
 
     exchange(page);
 
-    expect(pane(page).querySelector('.view-failed-reason')?.textContent).toBe(
+    expect(pane(page).querySelector('.view-failed .failed-reason')?.textContent).toBe(
       "Couldn't load this view: session busy",
     );
   });
@@ -1277,6 +1277,27 @@ describe('the rest of a column, when a run refuses its read', () => {
       expect(pane(page).querySelector('.range-failed')).toBeNull();
       expect(pane(page).querySelector('tr[data-nodeid="101"]')).not.toBeNull();
     });
+
+    it('drops the failure once the range is opened again by clicking it', () => {
+      const page = refusedRange();
+      vi.mocked(queries.fetchEnhancedInspectorListData).mockReturnValueOnce(rows(2, 101));
+
+      pane(page).querySelector<HTMLElement>('.range-node[data-range-start="101"]')!.click();
+      exchange(page);
+
+      expect(pane(page).querySelector('.range-failed')).toBeNull();
+      expect(pane(page).querySelector('tr[data-nodeid="101"]')).not.toBeNull();
+    });
+
+    it('shows one failure, however often the range is refused', () => {
+      const page = refusedRange();
+      vi.mocked(queries.fetchEnhancedInspectorListData).mockImplementationOnce(busy);
+
+      pane(page).querySelector<HTMLElement>('.range-node[data-range-start="101"]')!.click();
+      exchange(page);
+
+      expect(pane(page).querySelectorAll('.range-failed')).toHaveLength(1);
+    });
   });
 
   describe('a tree row being expanded', () => {
@@ -1313,6 +1334,31 @@ describe('the rest of a column, when a run refuses its read', () => {
       expect(pane(page).querySelector('.tree-failed')).toBeNull();
       expect(pane(page).querySelector('tr[data-path="[1,7]"]')).not.toBeNull();
       expect(toggle(page).dataset.state).toBe('expanded');
+    });
+
+    it('drops the failure once the row is expanded again with its arrow', () => {
+      const page = refusedExpand();
+      vi.mocked(queries.fetchEnhancedInspectorTreeChildren).mockReturnValueOnce(
+        JSON.stringify([
+          { nodeId: 7, nodeValue: { columnValues: [{ itemText: 'a' }, { itemText: 'b' }] } },
+        ]),
+      );
+
+      toggle(page).click();
+      exchange(page);
+
+      expect(pane(page).querySelector('.tree-failed')).toBeNull();
+      expect(pane(page).querySelector('tr[data-path="[1,7]"]')).not.toBeNull();
+    });
+
+    it('shows one failure, however often the row is refused', () => {
+      const page = refusedExpand();
+      vi.mocked(queries.fetchEnhancedInspectorTreeChildren).mockImplementationOnce(busy);
+
+      toggle(page).click();
+      exchange(page);
+
+      expect(pane(page).querySelectorAll('.tree-failed')).toHaveLength(1);
     });
   });
 

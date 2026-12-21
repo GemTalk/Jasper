@@ -28,6 +28,7 @@ import { SessionPanelRegistry } from '../sessionPanelRegistry';
 import { renderSymbolLegendHtml } from '../symbolGuide/symbolLegendHtml';
 import { SYMBOLS } from '../symbolGuide/symbolGuide';
 import { runReferenceScan, type ReferenceScan } from '../assistant/referenceScans';
+import { messageOf } from '../messageOf';
 
 // Column-strip model, injected into the webview as a <script> tag (read at
 // runtime, not bundled — same pattern as listFilter.js / methodListView.js).
@@ -513,7 +514,7 @@ export class EnhancedInspector {
     try {
       return read();
     } catch (e: unknown) {
-      const error = e instanceof Error ? e.message : String(e);
+      const error = messageOf(e);
       logError(this.sessionId, error);
       failed?.(error);
       return undefined;
@@ -828,7 +829,7 @@ export class EnhancedInspector {
 
     /** Why a read failed, and a Try again button that sends \`action\` back through the click handlers. */
     function failedHtml(reason, action) {
-      return esc(reason) +
+      return '<span class="failed-reason">' + esc(reason) + '</span>' +
         '<button class="table-btn" style="margin-left:8px" data-action="' + action + '">Try again</button>';
     }
 
@@ -975,14 +976,12 @@ export class EnhancedInspector {
         case 'retryRange': {
           const row = btn.closest('.range-failed');
           const node = pane.querySelector('.range-node[data-range-start="' + row.dataset.parentRange + '"]');
-          row.remove();
           if (node) node.click();
           return true;
         }
         case 'retryTree': {
           const row = btn.closest('.tree-failed');
           const toggle = row.previousElementSibling && row.previousElementSibling.querySelector('.tree-toggle');
-          row.remove();
           if (toggle) toggle.click();
           return true;
         }
@@ -994,6 +993,12 @@ export class EnhancedInspector {
         }
       }
       return false;
+    }
+
+    /** Take away the failure shown under \`row\`, as a range or tree row is asked for again. */
+    function dropFailureUnder(row, failureClass) {
+      const next = row.nextElementSibling;
+      if (next && next.classList.contains(failureClass)) next.remove();
     }
 
     /** How many cells a row of the active view spans. */
@@ -1055,6 +1060,7 @@ export class EnhancedInspector {
         rangeNode.dataset.expanded = 'false';
         rangeNode.querySelector('.range-expand').textContent = '${SYMBOLS.collapsed.glyph}';
       } else {
+        dropFailureUnder(rangeNode, 'range-failed');
         const cached = col.rangeDataCache[col.activeMethodSelector] && col.rangeDataCache[col.activeMethodSelector][start];
         if (cached) {
           insertRangeItems(col, rangeNode, cached, spec);
@@ -1177,6 +1183,7 @@ export class EnhancedInspector {
         btn.textContent = '${SYMBOLS.collapsed.glyph}';
         btn.dataset.state = 'collapsed';
       } else {
+        dropFailureUnder(tr, 'tree-failed');
         btn.textContent = '${SYMBOLS.expanded.glyph}';
         btn.dataset.state = 'expanded';
         vscode.postMessage({ command: 'fetchEnhancedInspectorTreeChildren', columnId: col.id, itemOop: col.oop, methodSelector: col.activeMethodSelector, path });
@@ -1327,9 +1334,8 @@ export class EnhancedInspector {
       } else if (msg.command === 'enhancedInspectorViewFailed') {
         if (msg.methodSelector === col.activeMethodSelector) {
           col.el.contentPane.innerHTML =
-            '<div class="placeholder view-failed"><span class="view-failed-reason">' +
-            esc("Couldn't load this view: " + msg.error) + '</span>' +
-            '<button class="table-btn" style="margin-left:8px" data-action="retryView">Try again</button></div>';
+            '<div class="placeholder view-failed">' +
+            failedHtml("Couldn't load this view: " + msg.error, 'retryView') + '</div>';
         }
 
       } else if (msg.command === 'columnReloaded') {
@@ -1836,8 +1842,8 @@ export class EnhancedInspector {
                 (cacheKey in col.methodSourceCache
                   ? (col.methodSourceCache[cacheKey] !== null ? esc(col.methodSourceCache[cacheKey]) : '<span style="color:var(--vscode-errorForeground)">Error fetching source.</span>')
                   : col.methodSourceFailed && col.methodSourceFailed.key === cacheKey
-                    ? '<span style="color:var(--vscode-errorForeground)">' + esc("Couldn't load the source: " + col.methodSourceFailed.error) + '</span>' +
-                      failedHtml('', 'retrySource')
+                    ? '<span style="color:var(--vscode-errorForeground)">' +
+                      failedHtml("Couldn't load the source: " + col.methodSourceFailed.error, 'retrySource') + '</span>'
                     : '<span style="color:var(--vscode-descriptionForeground)">Loading…</span>') +
                 '</span>' +
                 '</div>'

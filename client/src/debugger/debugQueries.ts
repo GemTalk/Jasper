@@ -1,5 +1,6 @@
 import { ActiveSession } from '../sessionManager';
 import {
+  GCI_ERR_OP_IN_PROGRESS,
   OOP_NIL,
   OOP_TRUE,
   OOP_ILLEGAL,
@@ -10,7 +11,7 @@ import {
 } from '../gciConstants';
 import type { GciError } from '../gciLibrary';
 import { logInfo, logError } from '../gciLog';
-import { explainGciError } from '../gciLibraryError';
+import { explainGciError, GciLibraryError } from '../gciLibraryError';
 import {
   ClearOptions,
   clearInBackground,
@@ -32,6 +33,16 @@ const MAX_RESULT = 256 * 1024;
 
 // ── Helpers ─────────────────────────────────────────────
 
+/**
+ * The error a failed call throws. A refusal keeps GemStone's number, so a caller can offer the
+ * same run again; others stay plain, since a GciLibraryError's number triggers session-wide
+ * handling elsewhere (a gem auto-abort's, say) that these callers have never had.
+ */
+function gciFailure(err: GciError, fallback: string): Error {
+  if (err.number === GCI_ERR_OP_IN_PROGRESS) return GciLibraryError.fromGciError(err);
+  return new Error(explainGciError(err) || fallback);
+}
+
 function gciPerform(
   session: ActiveSession,
   receiver: bigint,
@@ -39,9 +50,7 @@ function gciPerform(
   args: bigint[] = [],
 ): bigint {
   const { result, err } = session.GciTsPerform(receiver, OOP_ILLEGAL, selector, args, 0, 0);
-  if (err.number !== 0) {
-    throw new Error(explainGciError(err) || `GCI error ${err.number} in ${selector}`);
-  }
+  if (err.number !== 0) throw gciFailure(err, `GCI error ${err.number} in ${selector}`);
   return result;
 }
 
@@ -52,9 +61,7 @@ function gciPerformFetchString(
   args: bigint[] = [],
 ): string {
   const { data, err } = session.GciTsPerformFetchBytes(receiver, selector, args, MAX_RESULT);
-  if (err.number !== 0) {
-    throw new Error(explainGciError(err) || `GCI error ${err.number} in ${selector}`);
-  }
+  if (err.number !== 0) throw gciFailure(err, `GCI error ${err.number} in ${selector}`);
   return data;
 }
 
@@ -75,9 +82,7 @@ function newExpressionString(session: ActiveSession, expression: string): bigint
         0,
         0,
       );
-  if (err.number !== 0) {
-    throw new Error(explainGciError(err) || 'Cannot create expression string');
-  }
+  if (err.number !== 0) throw gciFailure(err, 'Cannot create expression string');
   return result;
 }
 

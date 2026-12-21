@@ -54,6 +54,7 @@ import { filterRegExp } from '../explorerFilter';
 import { SessionPanelRegistry } from '../sessionPanelRegistry';
 import { SYMBOLS } from '../symbolGuide/symbolGuide';
 import { runReferenceScan, type ReferenceScan } from '../assistant/referenceScans';
+import { messageOf } from '../messageOf';
 
 // All three webview scripts are read at runtime and injected as <script> tags —
 // they are NOT compiled into the bundle (see webviewAssets.ts, and the `!` lines
@@ -597,7 +598,7 @@ export class BasicInspector {
     try {
       header = fetchObjectHeader(this.makeExecutor(), oop, this.holdIn);
     } catch (e: unknown) {
-      const failed = e instanceof Error ? e.message : String(e);
+      const failed = messageOf(e);
       logError(this.sessionId, failed);
       this.panel.webview.postMessage({ ...which, failed });
       return;
@@ -705,7 +706,7 @@ export class BasicInspector {
     try {
       source = fetchMethodSource(this.makeExecutor(), oop, selector, isClassSide);
     } catch (e: unknown) {
-      const error = e instanceof Error ? e.message : String(e);
+      const error = messageOf(e);
       logError(this.sessionId, error);
       this.panel.webview.postMessage({ command: 'methodSourceFailed', ...which, error });
       return;
@@ -1479,7 +1480,7 @@ export class BasicInspector {
     try {
       return fetchBrowseLocation(this.makeExecutor(), oop);
     } catch (e: unknown) {
-      const error = e instanceof Error ? e.message : String(e);
+      const error = messageOf(e);
       logError(this.sessionId, error);
       void vscode.window
         .showWarningMessage(`Cannot browse ${what}: ${error}`, 'Try Again')
