@@ -1,4 +1,4 @@
-import { QueryExecutor } from '../../queries/types';
+import { NbQueryExecutor } from '../../queries/types';
 import { symbolListIndexOfClassExpr } from '../../queries/util';
 
 /** One method breakpoint as the gem currently holds it. */
@@ -55,8 +55,11 @@ export interface GemStoneBreakpoint {
  * name, so a class name shadowed in two dictionaries resolves to the one
  * actually holding this class.
  */
-export function getAllBreakpoints(execute: QueryExecutor): GemStoneBreakpoint[] {
-  const code = `| ws sl dictOf isCurrent |
+export async function getAllBreakpoints(execute: NbQueryExecutor): Promise<GemStoneBreakpoint[]> {
+  return parseBreakpoints(await execute(ALL_BREAKPOINTS_CODE));
+}
+
+const ALL_BREAKPOINTS_CODE = `| ws sl dictOf isCurrent |
 ws := WriteStream on: String new.
 sl := System myUserProfile symbolList.
 dictOf := [:aCls | | base idx |
@@ -96,8 +99,7 @@ isCurrent := [:meth :cls :sel |
          ifFalse: [(cls categoryOfSelector: sel) ifNil: [''] ifNotNil: [:c | c asString]]); lf]].
 ws contents`;
 
-  const raw = execute(code);
-
+function parseBreakpoints(raw: string): GemStoneBreakpoint[] {
   const results: GemStoneBreakpoint[] = [];
   for (const line of raw.split('\n')) {
     if (line.length === 0) continue;

@@ -9,6 +9,7 @@ import { compareNames } from '../methodOrder';
 import { RuleParts, appendRuleMarkdown, rowDescription } from './breakpointRuleText';
 import { SYMBOLS } from '../symbolGuide/symbolGuide';
 import { RetryWhenFree } from '../retryWhenFree';
+import { NbCancelledError } from '../nbRunner';
 
 /**
  * The session heading, a class (or metaclass) heading under it, or one
@@ -94,8 +95,8 @@ export class BreakpointTreeProvider implements vscode.TreeDataProvider<Breakpoin
   private _onDidChangeTreeData = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
 
-  /** Last fetch, so a checkbox flip doesn't have to re-query to find its row. */
-  private lastFetch: GemStoneBreakpoint[] = [];
+  /** The newest read of the gem, which every pending root request answers with. */
+  private newestRead: Promise<BreakpointNode[]> = Promise.resolve([]);
 
   /** Pending coalesced refresh — see `refresh`. */
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
@@ -242,23 +243,44 @@ export class BreakpointTreeProvider implements vscode.TreeDataProvider<Breakpoin
     return item;
   }
 
-  getChildren(element?: BreakpointNode): BreakpointNode[] {
+  async getChildren(element?: BreakpointNode): Promise<BreakpointNode[]> {
     if (element?.kind === 'session') return element.groups;
     if (element?.kind === 'class') {
       return element.breakpoints.map((bp) => ({ kind: 'breakpoint' as const, bp }));
     }
     if (element) return [];
 
+    let read = this.readGem();
+    this.newestRead = read;
+    let roots = await read;
+    // A redraw that started a newer read answers what that read finds, so an older
+    // read finishing last can't put back an earlier session's breakpoints.
+    while (this.newestRead !== read) {
+      read = this.newestRead;
+      roots = await read;
+    }
+    return roots;
+  }
+
+  private async readGem(): Promise<BreakpointNode[]> {
     const session = this.sessionManager.getSelectedSession();
     if (!session) {
-      this.lastFetch = [];
       return [{ kind: 'notice', text: 'Log in to a GemStone session to see breakpoints.' }];
     }
 
+    let fetched: GemStoneBreakpoint[];
     try {
-      this.lastFetch = queries.getAllBreakpoints(session);
+      fetched = await queries.getAllBreakpointsInTurn(session);
     } catch (e) {
-      this.lastFetch = [];
+      if (e instanceof NbCancelledError) {
+        return [
+          {
+            kind: 'notice',
+            text: 'Stopped reading breakpoints. Use Refresh to read them again.',
+            icon: 'warning',
+          },
+        ];
+      }
       if (queries.isBusyRefusal(e)) this.refusals.refused(session.id);
       return [
         {
@@ -269,7 +291,7 @@ export class BreakpointTreeProvider implements vscode.TreeDataProvider<Breakpoin
       ];
     }
 
-    if (this.lastFetch.length === 0) {
+    if (fetched.length === 0) {
       return [
         {
           kind: 'notice',
@@ -283,14 +305,9 @@ export class BreakpointTreeProvider implements vscode.TreeDataProvider<Breakpoin
       {
         kind: 'session',
         label: loginLabel(session.login),
-        groups: groupBreakpoints(this.lastFetch),
+        groups: groupBreakpoints(fetched),
       },
     ];
-  }
-
-  /** Every breakpoint the last fetch saw — for commands that act on all of them. */
-  all(): GemStoneBreakpoint[] {
-    return this.lastFetch;
   }
 }
 

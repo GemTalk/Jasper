@@ -10,6 +10,7 @@ import {
   NbCancelledError,
   pollNbResultReady,
   runNbCall,
+  setRunInProgressHandler,
   stoppedRunHolds,
 } from '../nbRunner';
 import * as queries from '../browserQueries';
@@ -17,7 +18,7 @@ import type { ActiveSession } from '../sessionManager';
 import { useIntegrationTest } from './useIntegrationTest';
 import { testActiveSession } from './testActiveSession';
 import { countPureExportSetMembersSatisfying } from './support/gemstone';
-import { SESSION_BUSY_MESSAGE } from '../gciLibraryError';
+import { READ_BUSY_MESSAGE, SESSION_BUSY_MESSAGE } from '../gciLibraryError';
 
 /**
  * The System Browser's queries against a real stone. browserQueries.test.ts
@@ -793,6 +794,36 @@ describe('browser queries (integration)', () => {
   });
 
   describe('queries that wait their turn', () => {
+    it('lets a query started behind a short read wait for it, without saying a run is going', async () => {
+      const on = loggedInSession();
+      const runInProgressNotice = vi.fn();
+      setRunInProgressHandler(runInProgressNotice);
+      onTestFinished(() => setRunInProgressHandler(undefined));
+      const read = queries.queuedNbQueryExecutorUsing(on)(
+        `(Delay forMilliseconds: 100) wait. 'read'`,
+      );
+
+      const next = queries.executeFetchStringAsync(on, `'next'`);
+
+      await expect(Promise.all([read, next])).resolves.toEqual(['read', 'next']);
+      expect(runInProgressNotice).not.toHaveBeenCalled();
+    });
+
+    it('refuses a blocking query behind a short read by saying Jasper was reading, with no Stop', async () => {
+      const on = loggedInSession();
+      const runInProgressNotice = vi.fn();
+      setRunInProgressHandler(runInProgressNotice);
+      onTestFinished(() => setRunInProgressHandler(undefined));
+      const read = queries.queuedNbQueryExecutorUsing(on)(
+        `(Delay forMilliseconds: 100) wait. 'read'`,
+      );
+
+      expect(() => queries.executeFetchString(on, `'now'`)).toThrow(READ_BUSY_MESSAGE);
+
+      await expect(read).resolves.toBe('read');
+      expect(runInProgressNotice).not.toHaveBeenCalled();
+    });
+
     it('answers queries that overlap on one session', async () => {
       const execute = queries.queuedNbQueryExecutorUsing(loggedInSession());
 
