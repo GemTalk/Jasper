@@ -87,6 +87,7 @@ function createMockExportManager(
     ),
     isWriting: overrides.isWriting ?? false,
     removeClassFile: vi.fn(),
+    forgetDictionary: vi.fn(),
     scheduleRefresh: vi.fn(),
   } as unknown as ExportManager;
 }
@@ -696,14 +697,14 @@ describe('FileInManager', () => {
       expect(queries.removeDictionary).toHaveBeenCalledWith(mockSession, 2);
     });
 
-    it('leaves the mirror and the browser alone when the dictionary was not there', () => {
+    it('treats a dictionary the stone did not remove as still there', () => {
       vi.mocked(queries.removeDictionary).mockReturnValueOnce('Dictionary not found');
 
       deleteHandler({
         files: [createUri('/workspace/gemstone/localhost/gs64stone/DataCurator/2-Globals')],
       });
 
-      expect(mockExportManager.scheduleRefresh).not.toHaveBeenCalled();
+      expect(mockExportManager.forgetDictionary).toHaveBeenCalledWith(mockSession, 2, 'Globals');
       expect(SystemBrowser.refresh).not.toHaveBeenCalled();
     });
 
@@ -741,6 +742,19 @@ describe('FileInManager', () => {
         'UserGlobals',
         'MyClass',
       );
+      expect(mockExportManager.scheduleRefresh).toHaveBeenCalledWith(mockSession);
+    });
+
+    it('gives a dictionary folder back at the next sync when the stone did not remove it', () => {
+      vi.mocked(queries.removeDictionary).mockImplementationOnce(() => {
+        throw new Error('session busy');
+      });
+
+      deleteHandler({
+        files: [createUri('/workspace/gemstone/localhost/gs64stone/DataCurator/2-Globals')],
+      });
+
+      expect(mockExportManager.forgetDictionary).toHaveBeenCalledWith(mockSession, 2, 'Globals');
       expect(mockExportManager.scheduleRefresh).toHaveBeenCalledWith(mockSession);
     });
 

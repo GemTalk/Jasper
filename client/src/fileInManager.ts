@@ -21,9 +21,11 @@ interface DictFolder {
 
 /**
  * Where the dictionary a numbered folder stood for is now. The number goes stale as soon as an
- * earlier dictionary is removed (deleting `2-Foo` and `3-Bar` together leaves Baz at 3). Removals
- * only move dictionaries up, so of several with the folder's name, the one it stood for is the
- * nearest at or before its number.
+ * earlier dictionary is removed (deleting `2-Foo` and `3-Bar` together leaves Baz at 3), so of
+ * several with the folder's name, the one it stood for is taken to be the nearest at or before
+ * its number. A dictionary inserted earlier in the list (an Undo putting one back, a new one at
+ * position 1) moves it the other way; for a unique name the fallback to the first match still
+ * finds it, but with namesakes after an insertion an earlier one can be picked.
  */
 function currentPosition(names: string[], name: string, folderIndex: number): number | undefined {
   const positions = names.flatMap((n, i) => (n === name ? [i + 1] : []));
@@ -233,6 +235,7 @@ export class FileInManager {
         const answer = queries.removeDictionary(session, position);
         if (!answer.startsWith('Removed dictionary:')) {
           failed(answer);
+          this.resyncDictionaryFolder(session, dict);
           return;
         }
         // Reconcile the mirror (the dir is gone; drop its classes from state).
@@ -242,8 +245,16 @@ export class FileInManager {
         notifyUndoable(`Removed dictionary ${dict.name}`, recording?.commit());
       } catch (e: unknown) {
         failed(messageOf(e));
+        this.resyncDictionaryFolder(session, dict);
       }
     }
+  }
+
+  /** After a dictionary removal that did not happen: the same trap as `resyncClassFile`, for
+   *  every class in the folder. */
+  private resyncDictionaryFolder(session: ActiveSession, dict: DictFolder): void {
+    this.exportManager.forgetDictionary(session, dict.folderIndex, dict.name);
+    this.exportManager.scheduleRefresh(session);
   }
 
   /**

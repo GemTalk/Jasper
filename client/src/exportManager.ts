@@ -746,6 +746,23 @@ export class ExportManager {
   }
 
   /**
+   * Forget every class written for one dictionary folder, so the next sync writes the folder
+   * again. For a folder deleted on disk while its dictionary survived: the sync compares only
+   * these saved hashes with the stone, so it would count the classes unchanged and never notice.
+   */
+  forgetDictionary(session: ActiveSession, dictIndex: number, dictName: string): void {
+    if (!shouldSyncClasses(session.login)) return;
+    const sessionRoot = this.getSessionRoot(session);
+    if (!sessionRoot) return;
+    const state = this.loadState(sessionRoot);
+    const prefix = entryKey(dictIndex, dictName, '');
+    const keys = Object.keys(state.classes).filter((k) => k.startsWith(prefix));
+    if (keys.length === 0) return;
+    for (const k of keys) delete state.classes[k];
+    this.saveState(sessionRoot, state);
+  }
+
+  /**
    * Debounced full re-sync, for structural changes (dictionary add/remove/
    * reorder, class move, file-in) where indices shift and the manifest diff is
    * the simplest correct reconciliation. Coalesces rapid changes.

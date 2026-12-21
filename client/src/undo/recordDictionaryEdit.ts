@@ -43,11 +43,7 @@ function capture(
   index?: number,
 ): DictionaryState | undefined {
   try {
-    const execute = defaultQueryExecutorUsing(session);
-    const state =
-      index === undefined
-        ? captureDictionary(execute, name, stashKey)
-        : captureDictionary(execute, name, stashKey, index);
+    const state = captureDictionary(defaultQueryExecutorUsing(session), name, stashKey, index);
     if (!state.present) {
       logInfo(`[undo] not recording: no dictionary called ${name} on the symbol list`);
       return undefined;
