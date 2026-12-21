@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { QueryExecutor } from '../../queries/types';
+import { NbQueryExecutor, QueryExecutor } from '../../queries/types';
 
 import { disableBreakAtStepPoint } from '../queries/disableBreakAtStepPoint';
 import { getAllBreakpoints } from '../queries/getAllBreakpoints';
@@ -104,34 +104,34 @@ describe('getAllBreakpoints', () => {
     ].join('\t');
   };
 
-  it('lets the kernel decode its own primitive, whose stride is version-dependent', () => {
+  it('lets the kernel decode its own primitive, whose stride is version-dependent', async () => {
     // _allMethodBreakpoints has 3-field tuples on 3.6.2 and 4-field on 3.7.5,
     // so hand-decoding it runs off the end of the array on the older release.
-    const execute = vi.fn<QueryExecutor>(() => '');
-    getAllBreakpoints(execute);
+    const execute = vi.fn<NbQueryExecutor>(async () => '');
+    await getAllBreakpoints(execute);
     const code = execute.mock.calls[0][0];
     expect(code).toContain('GsNMethod _breakReport: true');
     expect(code).not.toContain('_allMethodBreakpoints');
   });
 
-  it('skips breakpoints left on a superseded version of a method', () => {
-    const execute = vi.fn<QueryExecutor>(() => '');
-    getAllBreakpoints(execute);
+  it('skips breakpoints left on a superseded version of a method', async () => {
+    const execute = vi.fn<NbQueryExecutor>(async () => '');
+    await getAllBreakpoints(execute);
     // Identity against the currently installed method is what tells a live
     // breakpoint from a ghost a recompile left behind.
     expect(execute.mock.calls[0][0]).toContain('compiledMethodAt: sel environmentId:');
   });
 
-  it('resolves the dictionary by class identity, not by name', () => {
-    const execute = vi.fn<QueryExecutor>(() => '');
-    getAllBreakpoints(execute);
+  it('resolves the dictionary by class identity, not by name', async () => {
+    const execute = vi.fn<NbQueryExecutor>(async () => '');
+    await getAllBreakpoints(execute);
     // `== base` is what makes a name shadowed in two dictionaries resolve to the
     // dictionary actually holding this class.
     expect(execute.mock.calls[0][0]).toContain('== base');
   });
 
-  it('parses a breakpoint row', () => {
-    const result = getAllBreakpoints(vi.fn<QueryExecutor>(() => row() + '\n'));
+  it('parses a breakpoint row', async () => {
+    const result = await getAllBreakpoints(vi.fn<NbQueryExecutor>(async () => row() + '\n'));
     expect(result).toEqual([
       {
         breakNumber: 1,
@@ -148,23 +148,25 @@ describe('getAllBreakpoints', () => {
     ]);
   });
 
-  it('reads the disabled flag', () => {
-    const result = getAllBreakpoints(vi.fn<QueryExecutor>(() => row({ disabled: 'true' }) + '\n'));
+  it('reads the disabled flag', async () => {
+    const result = await getAllBreakpoints(
+      vi.fn<NbQueryExecutor>(async () => row({ disabled: 'true' }) + '\n'),
+    );
     expect(result[0].disabled).toBe(true);
   });
 
-  it('reads a class-side breakpoint as isMeta with the base class name', () => {
-    const result = getAllBreakpoints(
-      vi.fn<QueryExecutor>(() => row({ isMeta: 'true', selector: 'new' }) + '\n'),
+  it('reads a class-side breakpoint as isMeta with the base class name', async () => {
+    const result = await getAllBreakpoints(
+      vi.fn<NbQueryExecutor>(async () => row({ isMeta: 'true', selector: 'new' }) + '\n'),
     );
     expect(result[0].isMeta).toBe(true);
     expect(result[0].className).toBe('Account');
   });
 
-  it('parses a doit row, whose class and selector are empty', () => {
-    const result = getAllBreakpoints(
-      vi.fn<QueryExecutor>(
-        () => row({ className: '', selector: '', dictName: '', category: '' }) + '\n',
+  it('parses a doit row, whose class and selector are empty', async () => {
+    const result = await getAllBreakpoints(
+      vi.fn<NbQueryExecutor>(
+        async () => row({ className: '', selector: '', dictName: '', category: '' }) + '\n',
       ),
     );
     expect(result[0].className).toBe('');
@@ -172,19 +174,19 @@ describe('getAllBreakpoints', () => {
     expect(result[0].stepPoint).toBe(3);
   });
 
-  it('parses several rows', () => {
+  it('parses several rows', async () => {
     const raw = [row(), row({ breakNumber: '2', selector: 'deposit:' })].join('\n') + '\n';
-    const result = getAllBreakpoints(vi.fn<QueryExecutor>(() => raw));
+    const result = await getAllBreakpoints(vi.fn<NbQueryExecutor>(async () => raw));
     expect(result.map((b) => b.selector)).toEqual(['balance', 'deposit:']);
   });
 
-  it('returns nothing when no breakpoints are set', () => {
-    expect(getAllBreakpoints(vi.fn<QueryExecutor>(() => ''))).toEqual([]);
+  it('returns nothing when no breakpoints are set', async () => {
+    expect(await getAllBreakpoints(vi.fn<NbQueryExecutor>(async () => ''))).toEqual([]);
   });
 
-  it('skips a truncated row rather than yielding a half-parsed breakpoint', () => {
+  it('skips a truncated row rather than yielding a half-parsed breakpoint', async () => {
     const raw = row() + '\n' + '9\tAccount\tfalse\n';
-    const result = getAllBreakpoints(vi.fn<QueryExecutor>(() => raw));
+    const result = await getAllBreakpoints(vi.fn<NbQueryExecutor>(async () => raw));
     expect(result).toHaveLength(1);
   });
 });
