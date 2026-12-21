@@ -520,9 +520,14 @@ describe('replacing a JSON file in one step', () => {
     vi.mocked(fs.lstatSync).mockReturnValue({ isSymbolicLink: () => true } as fs.Stats);
     vi.mocked(fs.readlinkSync).mockReturnValue('../dotfiles/config.json');
 
-    replaceJsonFile('/home/u/cfg/config.json', { a: 1 });
+    const link = path.join('home', 'u', 'cfg', 'config.json');
 
+    replaceJsonFile(link, { a: 1 });
+
+    // path.resolve, so the expected target has this platform's form (a drive and \ on Windows).
+    const linkTarget = path.resolve(path.dirname(link), '../dotfiles/config.json');
     const [tmpPath] = vi.mocked(fs.writeFileSync).mock.calls[0];
-    expect(fs.renameSync).toHaveBeenCalledWith(tmpPath, '/home/u/dotfiles/config.json');
+    expect(fs.renameSync).toHaveBeenCalledWith(tmpPath, linkTarget);
+    expect(path.basename(path.dirname(linkTarget))).toBe('dotfiles');
   });
 });
