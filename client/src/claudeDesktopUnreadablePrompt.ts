@@ -33,8 +33,8 @@ export async function promptAboutUnreadableDesktopConfig(
   const choice = await deps.showWarningMessage(
     `Jasper couldn't read Claude Desktop's settings file (${deps.problem}), so it left it ` +
       "as it is and didn't add its MCP server there. " +
-      'If you use Claude Desktop, click Open File, fix the file, then restart VS Code so ' +
-      'Jasper adds its server. ' +
+      'If you use Claude Desktop, click Open File, fix the file, then reload the window ' +
+      '(Developer: Reload Window) so Jasper adds its server. ' +
       "If you don't use Claude Desktop, click Replace It: Jasper keeps a copy of the old file " +
       'and writes a new one.',
     OPEN_FILE,
@@ -64,7 +64,14 @@ export async function promptAboutUnreadableDesktopConfig(
       );
     }
   } else if (choice === DONT_WARN_AGAIN) {
-    await deps.turnWarningOff();
+    try {
+      await deps.turnWarningOff();
+    } catch (err) {
+      await deps.showErrorMessage(
+        `Couldn't turn off the warning about Claude Desktop's settings file: ${(err as Error).message}`,
+      );
+      return;
+    }
     await deps.showInformationMessage(
       `Jasper won't warn about Claude Desktop's settings file again. To turn the warning back ` +
         `on, set ${SETTING} to true.`,

@@ -401,6 +401,12 @@ export function replaceJsonFile(filePath: string, value: unknown): void {
   const target = linkTarget(filePath);
   const mode = fs.existsSync(target) ? fs.statSync(target).mode & 0o777 : undefined;
   const text = JSON.stringify(value, null, 2) + '\n';
+  // A rename needs only the folder to be writable, so it would replace a file the user made
+  // read-only to keep tools out. Writing in place fails on it, as it always has.
+  if (mode !== undefined && (mode & 0o200) === 0) {
+    fs.writeFileSync(target, text);
+    return;
+  }
   const tmp = `${target}.${process.pid}.tmp`;
   try {
     fs.writeFileSync(tmp, text, mode === undefined ? undefined : { mode });

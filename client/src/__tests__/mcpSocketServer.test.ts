@@ -491,6 +491,18 @@ describe('replacing a JSON file in one step', () => {
     );
   });
 
+  it('leaves a file the user made read-only to refuse the write, as a direct write does, rather than renaming over it', () => {
+    vi.mocked(fs.statSync).mockReturnValue({ mode: 0o100444 } as fs.Stats);
+    vi.mocked(fs.writeFileSync).mockImplementation(() => {
+      throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    });
+
+    expect(() => replaceJsonFile('/cfg/old.json', { a: 1 })).toThrow('EACCES');
+
+    expect(vi.mocked(fs.writeFileSync).mock.calls.map(([p]) => p)).toEqual(['/cfg/old.json']);
+    expect(fs.renameSync).not.toHaveBeenCalled();
+  });
+
   it("writes the file in place when it can't be replaced by renaming (Windows holding it open)", () => {
     vi.mocked(fs.renameSync).mockImplementation(() => {
       throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });

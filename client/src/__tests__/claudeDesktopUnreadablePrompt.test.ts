@@ -22,6 +22,7 @@ function makeDeps(
     warningOn?: boolean;
     replaceThrows?: Error;
     openRejects?: Error;
+    turnOffRejects?: Error;
     fixedMeanwhile?: boolean;
   } = {},
 ) {
@@ -31,6 +32,7 @@ function makeDeps(
     problem: 'Expected double-quoted property name in JSON at position 32 (line 1 column 33)',
     isWarningOn: () => setting.warningOn,
     turnWarningOff: vi.fn(async () => {
+      if (overrides.turnOffRejects) throw overrides.turnOffRejects;
       setting.warningOn = false;
     }),
     showWarningMessage: vi.fn(async () => overrides.choice),
@@ -56,7 +58,7 @@ describe('the warning about a Claude Desktop settings file Jasper left alone', (
 
     const [message, ...buttons] = deps.showWarningMessage.mock.calls[0] as unknown as string[];
     expect(message).toMatch(/If you use Claude Desktop, click Open File/);
-    expect(message).toMatch(/then restart VS Code/);
+    expect(message).toMatch(/then reload the window \(Developer: Reload Window\)/);
     expect(message).toMatch(/If you don't use Claude Desktop, click Replace It/);
     expect(buttons).toEqual([__test.OPEN_FILE, __test.REPLACE_IT, __test.DONT_WARN_AGAIN]);
   });
@@ -99,6 +101,20 @@ describe('the warning about a Claude Desktop settings file Jasper left alone', (
       expect.stringContaining(__test.SETTING),
     );
     expect(deps.replaceFile).not.toHaveBeenCalled();
+  });
+
+  it("tells the user when Don't Warn Again couldn't turn the warning off, rather than failing silently", async () => {
+    const { deps } = makeDeps({
+      choice: __test.DONT_WARN_AGAIN,
+      turnOffRejects: new Error('Unable to write into user settings'),
+    });
+
+    await expect(promptAboutUnreadableDesktopConfig(deps)).resolves.toBeUndefined();
+
+    expect(deps.showErrorMessage).toHaveBeenCalledWith(
+      expect.stringContaining('Unable to write into user settings'),
+    );
+    expect(deps.showInformationMessage).not.toHaveBeenCalled();
   });
 
   it('opens the file when the user picks Open File, and changes nothing', async () => {

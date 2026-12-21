@@ -195,8 +195,10 @@ Three clients are wired up out of the box. Each gets the same `jasper` entry poi
 - Both files are replaced in one step (a temp file beside it, renamed over it),
   so a crash, or the client writing the file at the same moment, can't leave it
   cut short. A symlinked file is written through to its target, even one not
-  created yet, and keeps its permissions. Where that can't work (a folder the
-  user can't write, or a file Windows holds open), the file is written in place.
+  created yet, and keeps its permissions. A file the user made read-only is
+  written in place instead, so the write fails and the file stays as it was.
+  Where renaming can't work (a folder the user can't write, or a file Windows
+  holds open), the file is also written in place.
 - Leftovers from earlier Jasper versions are stripped on each activation: the
   pre-rename top-level `gemstone` entry, and any project-scope `gemstone`
   entries left by older `claude mcp add` shell-outs. Only Jasper's own entries
