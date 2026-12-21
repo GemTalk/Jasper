@@ -319,4 +319,25 @@ describe('GemStone breakpoint semantics (integration)', () => {
     // against a method URI's className, which is always the base.
     expect(found[0].className).toBe(TEST_CLASS);
   });
+
+  it('reads breakpoints after a document read already running on the session, not refused by it', async () => {
+    const s = session();
+    setBreak(2);
+    const documentRead = queries.queuedNbQueryExecutorUsing(s)(
+      `(Delay forMilliseconds: 200) wait. 'source'`,
+    );
+
+    // Settled together, so a failure can't leave the document read running into the next test.
+    const [read, breakpoints] = await Promise.allSettled([
+      documentRead,
+      (async () => await queries.getAllBreakpointsInTurn(s))(),
+    ]);
+
+    expect(read).toEqual({ status: 'fulfilled', value: 'source' });
+    if (breakpoints.status === 'rejected') throw breakpoints.reason;
+    const onMethod = breakpoints.value.filter(
+      (b) => b.className === TEST_CLASS && b.selector === TEST_SELECTOR,
+    );
+    expect(onMethod.map((b) => b.stepPoint)).toEqual([2]);
+  });
 });

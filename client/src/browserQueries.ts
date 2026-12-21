@@ -351,7 +351,11 @@ import { setBreakAtStepPoint as sharedSetBreakAtStepPoint } from './debugger/que
 import { clearBreakAtStepPoint as sharedClearBreakAtStepPoint } from './debugger/queries/clearBreakAtStepPoint';
 import { clearAllBreaks as sharedClearAllBreaks } from './debugger/queries/clearAllBreaks';
 import { disableBreakAtStepPoint as sharedDisableBreakAtStepPoint } from './debugger/queries/disableBreakAtStepPoint';
-import { getAllBreakpoints as sharedGetAllBreakpoints } from './debugger/queries/getAllBreakpoints';
+import {
+  getAllBreakpoints as sharedGetAllBreakpoints,
+  getAllBreakpointsAsync as sharedGetAllBreakpointsAsync,
+} from './debugger/queries/getAllBreakpoints';
+import type { GemStoneBreakpoint } from './debugger/queries/getAllBreakpoints';
 import {
   enableAllBreakpoints as sharedEnableAllBreakpoints,
   disableAllBreakpoints as sharedDisableAllBreakpoints,
@@ -3388,6 +3392,16 @@ export function disableBreakAtStepPoint(
 
 export function getAllBreakpoints(session: ActiveSession) {
   return sharedGetAllBreakpoints(defaultQueryExecutorUsing(session));
+}
+
+/**
+ * {@link getAllBreakpoints}, waiting for the session's other queued reads (a
+ * document opening, say) rather than being refused by one.
+ */
+export function getAllBreakpointsInTurn(session: ActiveSession): Promise<GemStoneBreakpoint[]> {
+  return sharedGetAllBreakpointsAsync(
+    queuedNbQueryExecutorUsing(session, 'GemStone: Reading breakpoints…'),
+  );
 }
 
 export function enableAllBreakpoints(session: ActiveSession): string {

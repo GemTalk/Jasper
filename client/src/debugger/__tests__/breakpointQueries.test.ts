@@ -1,8 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
-import { QueryExecutor } from '../../queries/types';
+import { NbQueryExecutor, QueryExecutor } from '../../queries/types';
 
 import { disableBreakAtStepPoint } from '../queries/disableBreakAtStepPoint';
-import { getAllBreakpoints } from '../queries/getAllBreakpoints';
+import { getAllBreakpoints, getAllBreakpointsAsync } from '../queries/getAllBreakpoints';
 import {
   enableAllBreakpoints,
   disableAllBreakpoints,
@@ -186,5 +186,16 @@ describe('getAllBreakpoints', () => {
     const raw = row() + '\n' + '9\tAccount\tfalse\n';
     const result = getAllBreakpoints(vi.fn<QueryExecutor>(() => raw));
     expect(result).toHaveLength(1);
+  });
+
+  it('sends the same query and reads the same rows when it does not block', async () => {
+    const raw = [row(), row({ breakNumber: '2', selector: 'deposit:' })].join('\n') + '\n';
+    const blocking = vi.fn<QueryExecutor>(() => raw);
+    const nonBlocking = vi.fn<NbQueryExecutor>(async () => raw);
+
+    const expected = getAllBreakpoints(blocking);
+
+    await expect(getAllBreakpointsAsync(nonBlocking)).resolves.toEqual(expected);
+    expect(nonBlocking.mock.calls[0][0]).toBe(blocking.mock.calls[0][0]);
   });
 });

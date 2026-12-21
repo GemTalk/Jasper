@@ -3,7 +3,7 @@ vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
 import { GciLibrary } from '../../gciLibrary';
 import { OOP_CLASS_UTF8, OOP_ILLEGAL, OOP_NIL } from '../../gciConstants';
-import { runNbCall } from '../../nbRunner';
+import { runNbCall, setRunInProgressHandler } from '../../nbRunner';
 import * as queries from '../../browserQueries';
 import type { ActiveSession, SessionManager } from '../../sessionManager';
 import { useIntegrationTest } from '../../__tests__/useIntegrationTest';
@@ -237,10 +237,31 @@ describe('breakpoint changes made during a run (integration)', () => {
     view.onDidChangeTreeData(redrawn);
     const run = runFor(f.on, 1);
 
-    expect(view.getChildren()).toMatchObject([{ kind: 'notice' }]);
+    expect(await view.getChildren()).toMatchObject([{ kind: 'notice' }]);
     await run;
 
     await vi.waitFor(() => expect(redrawn).toHaveBeenCalled(), { timeout: 3000 });
-    expect(view.getChildren()).toMatchObject([{ kind: 'session' }]);
+    expect(await view.getChildren()).toMatchObject([{ kind: 'session' }]);
+  });
+
+  it('lists the gem\'s breakpoints, with no "run is still going" notice, when it redraws during a document read', async () => {
+    const f = fixture();
+    debug.addBreakpoints([f.dotOn('a := 1')]);
+    expect(f.inGem()).toHaveLength(1);
+    const runInProgressNotice = vi.fn();
+    setRunInProgressHandler(runInProgressNotice);
+    onTestFinished(() => setRunInProgressHandler(undefined));
+    const view = new BreakpointTreeProvider(f.sessionManager, f.manager);
+
+    // A queued read like an opening editor's, made long enough that the redraw always lands
+    // inside it: a method's own source comes back here within the tick that asked for it.
+    const documentRead = queries.queuedNbQueryExecutorUsing(f.on)(
+      `(Delay forMilliseconds: 200) wait. 'source'`,
+    );
+    const [source, roots] = await Promise.allSettled([documentRead, view.getChildren()]);
+
+    expect(source).toEqual({ status: 'fulfilled', value: 'source' });
+    expect(runInProgressNotice).not.toHaveBeenCalled();
+    expect(roots).toMatchObject({ status: 'fulfilled', value: [{ kind: 'session' }] });
   });
 });

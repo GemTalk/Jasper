@@ -97,6 +97,9 @@ export class BreakpointTreeProvider implements vscode.TreeDataProvider<Breakpoin
   /** Last fetch, so a checkbox flip doesn't have to re-query to find its row. */
   private lastFetch: GemStoneBreakpoint[] = [];
 
+  /** Counts root reads, so one that finishes after a newer one can't replace its answer. */
+  private reads = 0;
+
   /** Pending coalesced refresh — see `refresh`. */
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -242,23 +245,25 @@ export class BreakpointTreeProvider implements vscode.TreeDataProvider<Breakpoin
     return item;
   }
 
-  getChildren(element?: BreakpointNode): BreakpointNode[] {
+  async getChildren(element?: BreakpointNode): Promise<BreakpointNode[]> {
     if (element?.kind === 'session') return element.groups;
     if (element?.kind === 'class') {
       return element.breakpoints.map((bp) => ({ kind: 'breakpoint' as const, bp }));
     }
     if (element) return [];
 
+    const read = ++this.reads;
     const session = this.sessionManager.getSelectedSession();
     if (!session) {
       this.lastFetch = [];
       return [{ kind: 'notice', text: 'Log in to a GemStone session to see breakpoints.' }];
     }
 
+    let fetched: GemStoneBreakpoint[];
     try {
-      this.lastFetch = queries.getAllBreakpoints(session);
+      fetched = await queries.getAllBreakpointsInTurn(session);
     } catch (e) {
-      this.lastFetch = [];
+      if (read === this.reads) this.lastFetch = [];
       if (queries.isBusyRefusal(e)) this.refusals.refused(session.id);
       return [
         {
@@ -269,7 +274,8 @@ export class BreakpointTreeProvider implements vscode.TreeDataProvider<Breakpoin
       ];
     }
 
-    if (this.lastFetch.length === 0) {
+    if (read === this.reads) this.lastFetch = fetched;
+    if (fetched.length === 0) {
       return [
         {
           kind: 'notice',
@@ -283,7 +289,7 @@ export class BreakpointTreeProvider implements vscode.TreeDataProvider<Breakpoin
       {
         kind: 'session',
         label: loginLabel(session.login),
-        groups: groupBreakpoints(this.lastFetch),
+        groups: groupBreakpoints(fetched),
       },
     ];
   }
