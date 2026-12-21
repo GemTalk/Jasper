@@ -578,9 +578,28 @@ describe('a tab whose read failed', () => {
       error: 'session busy',
     });
 
-    expect(col.el.contentPane.querySelector('.tab-failed')?.textContent).toBe(
-      "Couldn't load this tab (click it to try again): session busy",
+    expect(col.el.contentPane.querySelector('.tab-failed-reason')?.textContent).toBe(
+      "Couldn't load this tab: session busy",
     );
+  });
+
+  it('fetches again when Try again is clicked', () => {
+    const col = openRoot({ namedSize: 1 });
+    clickTab(col, 'print');
+    tabReply({
+      command: 'tabFailed',
+      columnId: 0,
+      tab: 'print',
+      error: 'session busy',
+    });
+    const before = posted.filter((m) => m.command === 'fetchTab' && m.tab === 'print').length;
+
+    (col.el.contentPane.querySelector('[data-action="retryTab"]') as HTMLElement).click();
+
+    expect(posted.filter((m) => m.command === 'fetchTab' && m.tab === 'print')).toHaveLength(
+      before + 1,
+    );
+    expect(col.el.contentPane.textContent).toBe('Loading…');
   });
 
   it('fetches again when the tab is clicked again', () => {
@@ -1202,6 +1221,61 @@ describe('the evaluation pane', () => {
     view.handleHostMessage({ command: 'evalResult', columnId: 0, ok: true, text: "'Account'" });
 
     expect(col.el.contentPane.querySelector('.eval-out')!.textContent).toBe("'Account'");
+  });
+
+  describe('a run the session refused', () => {
+    const refused = {
+      command: 'evalResult',
+      columnId: 0,
+      ok: false,
+      text: 'session busy',
+      retry: { expression: 'self class name', mode: 'display' },
+    };
+    const retryButton = (col: Column) =>
+      col.el.contentPane.querySelector<HTMLElement>('.eval-out [data-action="retryEval"]');
+
+    it('offers Try again under the refusal', () => {
+      const col = openRoot();
+      typeExpression(col, 'self class name');
+
+      view.handleHostMessage(refused);
+
+      expect(retryButton(col)).not.toBeNull();
+    });
+
+    it('runs the same expression the same way again when Try again is clicked', () => {
+      const col = openRoot();
+      typeExpression(col, 'self class name');
+      view.handleHostMessage(refused);
+      typeExpression(col, 'something else');
+
+      retryButton(col)!.click();
+
+      expect(sent('evaluate').at(-1)).toMatchObject({
+        oop: '100',
+        expression: 'self class name',
+        mode: 'display',
+      });
+    });
+
+    it('still offers Try again when the tab is drawn again', () => {
+      const col = openRoot();
+      typeExpression(col, 'self class name');
+      view.handleHostMessage(refused);
+
+      (col.el.root.querySelector('[data-tab="eval"]') as HTMLElement).click();
+
+      expect(retryButton(col)).not.toBeNull();
+    });
+
+    it('offers no Try again for an error the expression itself raised', () => {
+      const col = openRoot();
+      typeExpression(col, 'self nope');
+
+      view.handleHostMessage({ command: 'evalResult', columnId: 0, ok: false, text: 'boom' });
+
+      expect(retryButton(col)).toBeNull();
+    });
   });
 
   it('clears the expression and the last result together', () => {
@@ -1902,6 +1976,69 @@ describe('the Meta tab', () => {
     expect(sent('fetchMethodSource').at(-1)).toMatchObject({
       selector: 'new',
       isClassSide: true,
+    });
+  });
+
+  describe('a source read that was refused', () => {
+    const sourceRequests = () => sent('fetchMethodSource').filter((m) => m.selector === 'balance');
+
+    function openSourceThatFails(): Column {
+      const col = openMeta();
+      (items(col)[0] as HTMLElement).click();
+      view.handleHostMessage({
+        command: 'methodSourceFailed',
+        columnId: 0,
+        selector: 'balance',
+        isClassSide: false,
+        error: 'session busy',
+      });
+      return col;
+    }
+
+    it('says the read failed and how to try again', () => {
+      const col = openSourceThatFails();
+
+      expect(col.el.contentPane.querySelector('.method-source-box')!.textContent).toBe(
+        "Couldn't load the source: session busyTry again",
+      );
+    });
+
+    it('asks the stone again when Try again is clicked', () => {
+      const col = openSourceThatFails();
+      const before = sourceRequests().length;
+
+      (col.el.contentPane.querySelector('[data-action="retrySource"]') as HTMLElement).click();
+
+      expect(sourceRequests()).toHaveLength(before + 1);
+      expect(col.el.contentPane.querySelector('.method-source-box')!.textContent).toBe('Loading…');
+    });
+
+    it('asks the stone again when the selector is opened again', () => {
+      const col = openSourceThatFails();
+      const before = sourceRequests().length;
+
+      (items(col)[0] as HTMLElement).click();
+      (items(col)[0] as HTMLElement).click();
+
+      expect(sourceRequests()).toHaveLength(before + 1);
+    });
+
+    it('shows the source once a later read answers', () => {
+      const col = openSourceThatFails();
+      (items(col)[0] as HTMLElement).click();
+      (items(col)[0] as HTMLElement).click();
+
+      view.handleHostMessage({
+        command: 'methodSource',
+        columnId: 0,
+        selector: 'balance',
+        isClassSide: false,
+        source: 'balance\n  ^balance',
+      });
+
+      expect(col.el.contentPane.querySelector('.method-source-box')!.textContent).toBe(
+        'balance\n  ^balance',
+      );
     });
   });
 
@@ -4463,5 +4600,91 @@ describe('the status line', () => {
 
       expect(event()).toBe('');
     });
+  });
+});
+
+describe('a column whose object a run kept from being read', () => {
+  function openFailedRoot(): Column {
+    view.handleHostMessage({
+      command: 'addRoot',
+      columnId: 0,
+      oop: '100',
+      label: 'anAccount',
+      failed: 'session busy',
+    });
+    return view.columns.get(0)!;
+  }
+
+  it('says so, with no tabs, rather than showing an unreadable object', () => {
+    const col = openFailedRoot();
+
+    expect(col.el.contentPane.querySelector('.tab-failed-reason')!.textContent).toBe(
+      "Couldn't read this object: session busy",
+    );
+    expect(col.el.root.querySelectorAll('.tab-bar .tab')).toHaveLength(0);
+  });
+
+  it('reads the object again in the same column when Try again is clicked', () => {
+    const col = openFailedRoot();
+
+    (col.el.contentPane.querySelector('[data-action="retryColumn"]') as HTMLElement).click();
+
+    expect(sent('diveHere').at(-1)).toEqual({
+      command: 'diveHere',
+      columnId: 0,
+      oop: '100',
+      label: 'anAccount',
+      remember: false,
+    });
+  });
+});
+
+describe('a page asked for with Load more or Load all, refused', () => {
+  function refused(which: 'page' | 'all'): Column {
+    const col = openRoot({ itemCount: 500 });
+    sendRows(0, 'items', [row({ label: '[1]' })]);
+    (col.el.contentPane.querySelector(`[data-more="${which}"]`) as HTMLElement).click();
+    tabReply({ command: 'tabFailed', columnId: 0, tab: 'items', error: 'session busy' });
+    return col;
+  }
+  const retry = (col: Column) =>
+    col.el.contentPane.querySelector<HTMLElement>('[data-action="retryMore"]');
+
+  it('says it failed and offers Try again, keeping the rows already read', () => {
+    const col = refused('page');
+
+    expect(col.el.contentPane.querySelector('.more-failed')!.textContent).toBe(
+      "Couldn't load more: session busyTry again",
+    );
+    expect(col.el.contentPane.querySelectorAll('tr[data-row]')).toHaveLength(1);
+  });
+
+  it.each([
+    ['Load more', 'page' as const, false],
+    ['Load all', 'all' as const, true],
+  ])('asks again for what %s asked for when Try again is clicked', (_what, which, all) => {
+    const col = refused(which);
+
+    retry(col)!.click();
+
+    expect(sent('fetchTab').at(-1)).toMatchObject({ tab: 'items', from: 2, all });
+  });
+
+  it('stops offering Try again once the page arrives', () => {
+    const col = refused('page');
+    retry(col)!.click();
+
+    sendRows(0, 'items', [row({ label: '[2]' })], 2);
+
+    expect(retry(col)).toBeNull();
+  });
+
+  it('offers no Try again when a re-read after a change is refused', () => {
+    const col = openRoot({ itemCount: 500 });
+    sendRows(0, 'items', [row({ label: '[1]' })]);
+
+    tabReply({ command: 'tabFailed', columnId: 0, tab: 'items', error: 'session busy' });
+
+    expect(retry(col)).toBeNull();
   });
 });

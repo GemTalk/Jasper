@@ -20,12 +20,12 @@ describe('fetchObjectMeta', () => {
     expect(fetchObjectMeta(execute, 1000n)).toBeNull();
   });
 
-  it('returns null when execute throws', () => {
-    expect.assertions(1);
+  it('passes on a refused read, so the Inspector can say it failed rather than show nothing', () => {
     const execute = vi.fn(() => {
-      throw new Error('connection lost');
+      throw new Error('session busy');
     });
-    expect(fetchObjectMeta(execute, 1000n)).toBeNull();
+
+    expect(() => fetchObjectMeta(execute, 1000n)).toThrow('session busy');
   });
 
   it('embeds oop in emitted Smalltalk', () => {
@@ -54,12 +54,12 @@ describe('fetchMethodBrowseLocation', () => {
     expect(fetchMethodBrowseLocation(execute, 1000n, 'size', false)).toBeNull();
   });
 
-  it('returns null when execute throws', () => {
-    expect.assertions(1);
+  it('passes on a refused read, so the Inspector can say it failed rather than show nothing', () => {
     const execute = vi.fn(() => {
-      throw new Error('connection lost');
+      throw new Error('session busy');
     });
-    expect(fetchMethodBrowseLocation(execute, 1000n, 'size', false)).toBeNull();
+
+    expect(() => fetchMethodBrowseLocation(execute, 1000n, 'size', false)).toThrow('session busy');
   });
 
   it('returns null when methodSelector is invalid', () => {
@@ -125,12 +125,12 @@ describe('fetchMethodSource', () => {
     expect(fetchMethodSource(execute, 1000n, 'size', false)).toBeNull();
   });
 
-  it('returns null when execute throws', () => {
-    expect.assertions(1);
+  it('passes on a refused read, so it is not shown as an error fetching the source', () => {
     const execute = vi.fn(() => {
-      throw new Error('connection lost');
+      throw new Error('session busy');
     });
-    expect(fetchMethodSource(execute, 1000n, 'size', false)).toBeNull();
+
+    expect(() => fetchMethodSource(execute, 1000n, 'size', false)).toThrow('session busy');
   });
 
   it('returns null when methodSelector is invalid', () => {

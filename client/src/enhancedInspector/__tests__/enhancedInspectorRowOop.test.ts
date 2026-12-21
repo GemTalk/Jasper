@@ -42,12 +42,12 @@ describe.each([
     expect(fn(execute, 1000n, 'gtItemsFor:', 5)).toBeNull();
   });
 
-  it('returns null when execute throws', () => {
-    expect.assertions(1);
+  it('passes on a refused read, so the Inspector can say it failed rather than show nothing', () => {
     const execute = vi.fn(() => {
-      throw new Error('connection lost');
+      throw new Error('session busy');
     });
-    expect(fn(execute, 1000n, 'gtItemsFor:', 5)).toBeNull();
+
+    expect(() => fn(execute, 1000n, 'gtItemsFor:', 5)).toThrow('session busy');
   });
 
   it('returns null when selector is invalid', () => {
