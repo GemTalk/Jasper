@@ -373,6 +373,11 @@ import {
 } from './sessionCommitAbort';
 import { writeClaudeCodeUserMcpConfig } from './claudeCodeUserMcpConfig';
 import { buildRefreshPromptDeps, promptClaudeCodeRefresh } from './claudeCodeRefreshPrompt';
+import {
+  buildUnreadablePromptDeps,
+  promptAboutUnreadableDesktopConfig,
+  reportClaudeDesktopRegistration,
+} from './claudeDesktopUnreadablePrompt';
 import { McpOwnership, McpServerTreeDeps, resolveOwnership } from './mcpServerTreeProvider';
 import { mcpReport } from './mcpWindowStatus';
 import { defaultReleaseRequestPath } from './mcpReleaseRequest';
@@ -4515,11 +4520,22 @@ export function activate(context: vscode.ExtensionContext) {
     }
     if (registerDesktop) {
       try {
-        const desktopPath = writeClaudeDesktopMcpConfig(
+        const result = writeClaudeDesktopMcpConfig(
           context.extensionPath,
           mcpSocketServer.socketPath,
         );
-        appendSysadmin(`Claude Desktop MCP config: ${desktopPath}`);
+        reportClaudeDesktopRegistration(result, {
+          log: appendSysadmin,
+          warnUnreadable: (problem) =>
+            void promptAboutUnreadableDesktopConfig(
+              buildUnreadablePromptDeps(
+                result.path,
+                problem,
+                context.extensionPath,
+                mcpSocketServer.socketPath,
+              ),
+            ),
+        });
       } catch (err) {
         appendSysadmin(`Failed to write Claude Desktop MCP config: ${(err as Error).message}`);
       }

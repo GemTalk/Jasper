@@ -641,6 +641,7 @@ The Smalltalk formatter has eleven knobs under `gemstoneSmalltalk.formatter.*` (
 | `jasper.assistant.restoreAfterRestart` | true                   | Bring the Jasper Assistant back, with its conversation, when VS Code restarts with it open; kept until **Clear**                                                                                   |
 | `jasper.mcp.httpPort`                  | 27101                  | Port on 127.0.0.1 where Jasper serves the MCP HTTPS/SSE surface                                                                                                                                    |
 | `jasper.mcp.registerWithClaudeDesktop` | true                   | Auto-register the jasper MCP server in Claude Desktop's global config                                                                                                                              |
+| `jasper.mcp.warnWhenClaudeDesktopConfigUnreadable` | true | Warn at each start when Claude Desktop's settings file can't be read and Jasper left it alone; **Don't Warn Again** turns this off |
 
 ## Privacy
 
