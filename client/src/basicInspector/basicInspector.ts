@@ -1472,25 +1472,6 @@ export class BasicInspector {
    * {@link browseMethod} is the same gesture one level in — the Meta tab's
    * selector rows — and lands in the same place, on the selector.
    */
-  /**
-   * Where to browse `oop`'s class, or undefined when the session refused the read, after a
-   * warning that says why and whose Try Again runs `retry`.
-   */
-  private browseLocation(oop: bigint, what: string, retry: () => void) {
-    try {
-      return fetchBrowseLocation(this.makeExecutor(), oop);
-    } catch (e: unknown) {
-      const error = messageOf(e);
-      logError(this.sessionId, error);
-      void vscode.window
-        .showWarningMessage(`Cannot browse ${what}: ${error}`, 'Try Again')
-        .then((choice) => {
-          if (choice === 'Try Again' && !this.disposed) retry();
-        });
-      return undefined;
-    }
-  }
-
   private browseClass(oop: bigint): void {
     const location = this.browseLocation(oop, 'this value', () => this.browseClass(oop));
     if (location === undefined) return;
@@ -1535,6 +1516,26 @@ export class BasicInspector {
       location.dictName,
       { selector, isMeta },
     );
+  }
+
+  /**
+   * Where to browse `oop`'s class, or undefined when the read failed (refused while a run holds
+   * the session, say, or the connection lost), after a warning that says why and whose Try Again
+   * runs `retry`.
+   */
+  private browseLocation(oop: bigint, what: string, retry: () => void) {
+    try {
+      return fetchBrowseLocation(this.makeExecutor(), oop);
+    } catch (e: unknown) {
+      const error = messageOf(e);
+      logError(this.sessionId, error);
+      void vscode.window
+        .showWarningMessage(`Cannot browse ${what}: ${error}`, 'Try Again')
+        .then((choice) => {
+          if (choice === 'Try Again' && !this.disposed) retry();
+        });
+      return undefined;
+    }
   }
 
   // ── Webview ──────────────────────────────────────────

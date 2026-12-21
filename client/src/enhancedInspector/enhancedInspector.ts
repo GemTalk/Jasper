@@ -507,8 +507,9 @@ export class EnhancedInspector {
   }
 
   /**
-   * What `read` answers, or undefined when the session refused it, after logging the refusal and
-   * handing it to `failed`. The webview must not keep a refusal as the object's data.
+   * What `read` answers, or undefined when it failed (refused while a run holds the session, say,
+   * or the connection lost), after logging why and handing it to `failed`. The webview must not
+   * keep a failed read as the object's data.
    */
   private readOrElse<T>(read: () => T, failed?: (error: string) => void): T | undefined {
     try {
