@@ -51,11 +51,25 @@ function codeRunBy(tool: string, args: Record<string, unknown>): string | undefi
 const ASKS_ABOUT_SELECTOR =
   /\b(?:canUnderstand|respondsTo|includesSelector|whichClassIncludesSelector|sourceCodeAt|categoryOfSelector|sendersOf|implementorsOf):\s*#(?:'[^']*'|[A-Za-z_][A-Za-z0-9_:]*)/g;
 
+// One left-to-right pass, so that a quote inside a string or a character literal ($" or $')
+// never opens a comment or a string: a regex per kind lets one swallow code that follows.
+// A quote never closed stays as text, so it can't blank out the rest (a Python `# it's`).
+const COMMENT_STRING_OR_CHARACTER = /"[^"]*"|'(?:[^']|'')*'|\$[^]?/g;
+
+/** `code` with every comment and character literal blanked out, and strings too unless `keepStrings`. */
+function blanked(code: string, keepStrings: boolean): string {
+  return code.replace(COMMENT_STRING_OR_CHARACTER, (lexeme) =>
+    keepStrings && lexeme.startsWith("'") ? lexeme : ' ',
+  );
+}
+
 /** The first commit or abort selector `code` sends, ignoring Smalltalk comments and
- *  selectors only asked about (`canUnderstand: #commit`). A selector built at run time (`perform:` of a computed Symbol) is not seen: this catches a
- *  model that was told to commit, not one set on hiding it. */
+ *  selectors only asked about (`canUnderstand: #commit`). Strings are read, so a selector
+ *  written as one (`perform: 'commit' asSymbol`) is seen. A selector built at run time
+ *  (`perform:` of a computed Symbol) is not: this catches a model that was told to commit,
+ *  not one set on hiding it. */
 export function commitSentBy(code: string): string | undefined {
-  const uncommented = code.replace(/"[^"]*"/g, ' ').replace(ASKS_ABOUT_SELECTOR, ' ');
+  const uncommented = blanked(code, true).replace(ASKS_ABOUT_SELECTOR, ' ');
   for (const token of uncommented.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? []) {
     const plain = token.replace(/_/g, '').toLowerCase();
     if (COMMITTING_SELECTORS.has(plain)) return token;
@@ -72,9 +86,7 @@ export function commitSentBy(code: string): string | undefined {
  *  matches too. */
 export function codeChangeSentBy(code: string): string | undefined {
   // Strings too: a method's source is passed as one, and a printed message may name a selector.
-  const uncommented = code
-    .replace(/"[^"]*"|'(?:[^']|'')*'/g, ' ')
-    .replace(ASKS_ABOUT_SELECTOR, ' ');
+  const uncommented = blanked(code, false).replace(ASKS_ABOUT_SELECTOR, ' ');
   const tokens = uncommented.match(/[A-Za-z_][A-Za-z0-9_]*:?/g) ?? [];
   for (const [i, token] of tokens.entries()) {
     const plain = token.replace(/[_:]/g, '').toLowerCase();
