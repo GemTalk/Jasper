@@ -3697,6 +3697,54 @@ describe('a call that finds a short read holding the session', () => {
     }
   });
 
+  it('still waits for the read after a long wait for a stopped run to clean up', async () => {
+    // A stopped Execute It cleans up for a second, an abort queues document reloads behind
+    // it, and the user presses Execute It again: the reload starts first.
+    vi.useFakeTimers();
+    const notice = vi.fn();
+    setRunInProgressHandler(notice);
+    try {
+      const { session, gci } = makeSession([{ result: 0 }]);
+      gci.GciTsNbPoll.mockReturnValue({ result: 0, err: noErr });
+      let cancel: (() => void) | undefined;
+      runNbCall(
+        session,
+        () => ({ success: true, err: noErr as never }),
+        () => 'stopped',
+        { suppressNotification: true, onStart: (c) => (cancel = c) },
+      ).catch(() => {});
+      cancel!();
+      cancel!();
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      const read = runNbCall(
+        session,
+        () => ({ success: true, err: noErr as never }),
+        () => 'read',
+        { suppressNotification: true, queuedRead: true },
+      );
+      read.catch(() => {});
+      const next = Promise.resolve(whenSessionFree(session, () => 'started'));
+      next.catch(() => {});
+
+      await vi.advanceTimersByTimeAsync(READ_WAIT_MS + 300);
+      // The clean-up ends; the read starts and is still going.
+      gci.GciTsNbPoll.mockReturnValueOnce({ result: 1, err: noErr });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(queuedReadHolds(session)).toBe(true);
+
+      gci.GciTsNbPoll.mockReturnValue({ result: 1, err: noErr });
+      await vi.advanceTimersByTimeAsync(100);
+
+      await expect(read).resolves.toBe('read');
+      await expect(next).resolves.toBe('started');
+      expect(notice).not.toHaveBeenCalled();
+    } finally {
+      setRunInProgressHandler(undefined);
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
   it('is not waited for once the user has stopped it', async () => {
     // A stopped read is finishing, not reading: the "still finishing" notice applies.
     vi.useFakeTimers();

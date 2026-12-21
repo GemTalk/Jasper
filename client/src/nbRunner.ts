@@ -687,7 +687,9 @@ export function whenSessionFree<T>(
     return start();
   }
   return (async (): Promise<Awaited<T>> => {
-    const readDeadline = performance.now() + READ_WAIT_MS;
+    // Started at the first read found holding the session, so a long drain wait before it
+    // doesn't use up the read's wait.
+    let readDeadline: number | undefined;
     for (;;) {
       // A drain's collected hook can start a clear: refused, as above.
       const pending = drainToWaitFor();
@@ -695,8 +697,10 @@ export function whenSessionFree<T>(
         await pending;
         continue;
       }
+      if (!queuedReadHolds(session)) break;
+      readDeadline ??= performance.now() + READ_WAIT_MS;
       const readTimeLeft = readDeadline - performance.now();
-      if (!queuedReadHolds(session) || readTimeLeft <= 0) break;
+      if (readTimeLeft <= 0) break;
       // Another read queued behind this one may start first; the loop waits for it too.
       await runEndsWithin(session, readTimeLeft);
     }
