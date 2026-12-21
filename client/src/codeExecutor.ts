@@ -10,6 +10,8 @@ import {
   toBigInt,
 } from './gciConstants';
 import { logError, logInfo } from './gciLog';
+import { explainGciError, GciLibraryError } from './gciLibraryError';
+import { isGemAutoAbort } from './queries/transactionMode';
 import { autoCommitAfterWrite } from './autoCommit/autoCommitRunner';
 import { revealOrInspect, routeInspect } from './inspectRouter';
 import { DebuggerPanel } from './debugger/debuggerPanel';
@@ -255,11 +257,11 @@ export class CodeExecutor {
       GCI_PERFORM_FLAG_ENABLE_DEBUG |
       GCI_PERFORM_FLAG_INTERPRETED |
       (mode === 'debug' ? GCI_PERFORM_FLAG_SINGLE_STEP : 0);
-    // clientForwarder mode: Transcript writes stream to the output channel
-    // while this execute's process runs (see transcriptSink). Any residue
-    // buffered since the last drain is displayed now. Ended in finally.
-    appendTranscriptOutput(startClientForwarderMode(session, code));
     try {
+      // clientForwarder mode: Transcript writes stream to the output channel
+      // while this execute's process runs (see transcriptSink). Any residue
+      // buffered since the last drain is displayed now. Ended in finally.
+      appendTranscriptOutput(startClientForwarderMode(session, code));
       const { success, err: startErr } = session.GciTsNbExecute(
         code,
         oopClassString,
@@ -273,9 +275,11 @@ export class CodeExecutor {
           sayBusy(session);
           return;
         }
-        const msg = startErr.message || `error ${startErr.number}`;
+        const msg = isGemAutoAbort(startErr.number)
+          ? explainGciError(startErr)
+          : startErr.message || `error ${startErr.number}`;
         logError(session.id, msg);
-        this.showCompileError(editor, selection, code, 0, msg);
+        this.showRunFailure(editor, selection, code, msg, startErr.number);
         return;
       }
 
@@ -346,7 +350,13 @@ export class CodeExecutor {
           : undefined;
         await this.promptDebuggableError(session, e.context, msg, onComplete);
       } else {
-        this.showCompileError(editor, selection, code, 0, msg);
+        this.showRunFailure(
+          editor,
+          selection,
+          code,
+          msg,
+          e instanceof GciLibraryError ? e.number : undefined,
+        );
       }
     } finally {
       editor.setDecorations(executingDecorationType, []);
@@ -595,8 +605,8 @@ export class CodeExecutor {
   ): Promise<{ raised: boolean; cancelled?: boolean; message?: string }> {
     const oopClassString = this.resolveUtf8ClassOopUsing(session);
     this.setExecuting(session.id, true);
-    appendTranscriptOutput(startClientForwarderMode(session, code));
     try {
+      appendTranscriptOutput(startClientForwarderMode(session, code));
       const { success, err: startErr } = session.GciTsNbExecute(
         code,
         oopClassString,
@@ -689,6 +699,26 @@ export class CodeExecutor {
    * code (every caller passes 0: Execute It sends the code unwrapped), then the
    * offset is converted to a line/column position relative to the selection.
    */
+  /**
+   * A run that failed before its code ran. The gem aborting the session by itself
+   * is no fault of the code, so it gets no error mark: its message already says to
+   * run again, and `handleGemAutoAborts` warns about the session.
+   */
+  private showRunFailure(
+    editor: vscode.TextEditor,
+    selection: vscode.Selection,
+    code: string,
+    message: string,
+    errorNumber: number | undefined,
+  ): void {
+    if (isGemAutoAbort(errorNumber)) {
+      this.diagnostics.delete(editor.document.uri);
+      void vscode.window.showErrorMessage(message);
+      return;
+    }
+    this.showCompileError(editor, selection, code, 0, message);
+  }
+
   private showCompileError(
     editor: vscode.TextEditor,
     selection: vscode.Selection,
@@ -1003,9 +1033,9 @@ export class CodeExecutor {
     }
 
     this.setExecuting(session.id, true);
-    // clientForwarder mode for the duration; see execute() above.
-    appendTranscriptOutput(startClientForwarderMode(session, code));
     try {
+      // clientForwarder mode for the duration; see execute() above.
+      appendTranscriptOutput(startClientForwarderMode(session, code));
       // Interpreted so a halt/error is steppable in the debugger; see execute().
       const { success, err: startErr } = session.GciTsNbExecute(
         code,

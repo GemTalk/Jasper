@@ -1600,6 +1600,34 @@ describe('SessionManager', () => {
     });
   });
 
+  describe('announcing that the gem aborted a session by itself', () => {
+    const autoAbort = { result: 0n, err: { number: 3007, message: 'TransactionBacklog' } };
+
+    it('names the session, once for the reports one task hears', async () => {
+      const session = manager.login({ ...DEFAULT_LOGIN, label: 'Idle' }, '/mock/lib');
+      const aborted: number[] = [];
+      manager.onDidGemAutoAbort((id) => aborted.push(id));
+      gciTsFetchSize.mockReturnValueOnce(autoAbort).mockReturnValueOnce(autoAbort);
+
+      session.GciTsFetchSize(1n);
+      session.GciTsFetchSize(1n);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(aborted).toEqual([session.id]);
+    });
+
+    it('tells listeners only once the call that heard it has returned', () => {
+      const session = manager.login({ ...DEFAULT_LOGIN, label: 'Idle' }, '/mock/lib');
+      const aborted: number[] = [];
+      manager.onDidGemAutoAbort((id) => aborted.push(id));
+      gciTsFetchSize.mockReturnValueOnce(autoAbort);
+
+      session.GciTsFetchSize(1n);
+
+      expect(aborted).toEqual([]);
+    });
+  });
+
   // The property the palette's Commit and Abort are built on: they read the
   // current session directly, with no picker behind them, because a window with
   // any session logged in always HAS a current one. That is held up by two
