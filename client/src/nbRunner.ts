@@ -154,7 +154,20 @@ export interface NbRunOptions {
    * that write. Not called if collection gives up. Anything it throws is logged.
    */
   onAbandonedCollected?: () => void;
+  /**
+   * Whether this is a read other reads queue behind (a document opening, say). A call
+   * that finds one holding the session waits for it, up to {@link READ_WAIT_MS}, rather
+   * than being refused as if a run were going.
+   */
+  queuedRead?: boolean;
 }
+
+/**
+ * How long a call waits for a queued read holding the session before it is refused. A
+ * document read takes about 10 ms; a read still going after this is long work, such as
+ * a repository scan, that the user should see and be able to stop, not wait behind.
+ */
+export const READ_WAIT_MS = 500;
 
 /**
  * How long a soft break gets before the runner stops waiting for the call, so one
@@ -598,10 +611,12 @@ export function ensureSessionFree(session: ActiveSession): void {
 /**
  * Tell the user what holds a session that refused a call: a stopped run still
  * finishing (Force Stop), or a run still going (Stop). Says nothing, and answers
- * false, when the runner knows of neither, since there is nothing to offer to stop.
+ * false, when the runner knows of neither, or when a queued read holds it: that is
+ * Jasper's own reading, nothing for the user to stop.
  */
 export function sayWhatHolds(session: ActiveSession): boolean {
   if (abandonedRunHolds(session)) sayStillRunning(session);
+  else if (queuedReadHolds(session)) return false;
   else if (isRunning(session)) sayRunInProgress(session);
   else return false;
   return true;
@@ -639,7 +654,8 @@ function stillBusy(session: ActiveSession): boolean {
 /**
  * Start a call once the session is free: `start` runs as soon as nothing is
  * left on the session ({@link ensureSessionFree}), after waiting out a stopped
- * call still being drained. Throws or rejects with {@link NbSessionBusyError}
+ * call still being drained, or a queued read for up to {@link READ_WAIT_MS}.
+ * Throws or rejects with {@link NbSessionBusyError}
  * otherwise. Every caller that starts a call goes through this, before its first
  * GCI call, since anything that call runs first would be refused too, or, while a
  * worker owns the session, could kill the process.
@@ -650,7 +666,7 @@ function stillBusy(session: ActiveSession): boolean {
  * other's call. With nothing to wait for, `start` runs before this returns, so a
  * call with nothing before it still begins in the same tick (see
  * {@link runNbCall}). The wait is bounded by the drain's own budget, or by
- * ABANDONED_READ_WAIT_MS.
+ * ABANDONED_READ_WAIT_MS, and for queued reads by READ_WAIT_MS.
  *
  * Once `stop` has fired, `start` never runs: when the session is free, this
  * rejects with {@link NbCancelledError} instead (see {@link NbRunOptions.stopWhileWaitingForSession}).
@@ -663,20 +679,26 @@ export function whenSessionFree<T>(
 ): T | Promise<Awaited<T>> {
   // Clean-up takes as long as the user's ensure: blocks do, too long to wait out
   // without a word: refused with the notice instead.
-  if (!draining.has(session.connection) || clearHolds(session)) {
+  const drainToWaitFor = (): Promise<unknown> | undefined =>
+    clearHolds(session) ? undefined : draining.get(session.connection);
+  if (!drainToWaitFor() && !queuedReadHolds(session)) {
     ensureSessionFree(session);
     if (stop?.aborted) throw new NbCancelledError();
     return start();
   }
   return (async (): Promise<Awaited<T>> => {
-    for (
-      let pending = draining.get(session.connection);
-      pending;
-      pending = draining.get(session.connection)
-    ) {
+    const readDeadline = performance.now() + READ_WAIT_MS;
+    for (;;) {
       // A drain's collected hook can start a clear: refused, as above.
-      if (clearHolds(session)) break;
-      await pending;
+      const pending = drainToWaitFor();
+      if (pending) {
+        await pending;
+        continue;
+      }
+      const readTimeLeft = readDeadline - performance.now();
+      if (!queuedReadHolds(session) || readTimeLeft <= 0) break;
+      // Another read queued behind this one may start first; the loop waits for it too.
+      await runEndsWithin(session, readTimeLeft);
     }
     ensureSessionFree(session);
     if (stop?.aborted) throw new NbCancelledError();
@@ -689,6 +711,23 @@ export function isRunning(session: ActiveSession): boolean {
   return live.has(session.connection);
 }
 
+/** Whether a queued read, not stopped, is what holds the session; see `NbRunOptions.queuedRead`. */
+export function queuedReadHolds(session: ActiveSession): boolean {
+  const run = live.get(session.connection);
+  return run?.queuedRead === true && !run.stopRequested();
+}
+
+/** Settles when the session's run ends, or after `ms`, whichever is first. */
+function runEndsWithin(session: ActiveSession, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    whenRunEnds(session.connection, () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
 /** What {@link trackRun} needs to stop a run, shaped like the runner's own. */
 export interface TrackedRun {
   stopRequested: () => boolean;
@@ -698,6 +737,8 @@ export interface TrackedRun {
   stop: () => Promise<unknown>;
   /** Whether its process is its own to throw away; see `NbRunOptions.disposableProcess`. */
   disposableProcess?: boolean;
+  /** See `NbRunOptions.queuedRead`. */
+  queuedRead?: boolean;
 }
 
 /** Called once each, when the session's run leaves {@link live} or the session logs out. */
@@ -1232,6 +1273,7 @@ export function pollNbToCompletion<T>(
     const liveEntry = {
       stopRequested: (): boolean => stopping.pressed(),
       disposableProcess: opts.disposableProcess === true,
+      queuedRead: opts.queuedRead === true,
       // What the run's own Cancel does.
       cancel: (): void => requestCancel(),
       stop: (): Promise<T> => {
