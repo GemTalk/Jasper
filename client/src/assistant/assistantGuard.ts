@@ -37,11 +37,14 @@ const COMMITTING_SELECTORS = new Set(
   ].map((s) => s.toLowerCase()),
 );
 
-/** Which argument of a tool holds Smalltalk (or Python) that the tool runs. */
-function codeRunBy(tool: string, args: Record<string, unknown>): string | undefined {
-  if (typeof args.code === 'string') return args.code;
+/** The Smalltalk or Python a tool runs, if it runs any. */
+function codeRunBy(
+  tool: string,
+  args: Record<string, unknown>,
+): { code: string; python: boolean } | undefined {
+  if (typeof args.code === 'string') return { code: args.code, python: false };
   if (tool === 'eval_python' && typeof args.source === 'string') {
-    return args.source;
+    return { code: args.source, python: true };
   }
   return undefined;
 }
@@ -51,13 +54,16 @@ function codeRunBy(tool: string, args: Record<string, unknown>): string | undefi
 const ASKS_ABOUT_SELECTOR =
   /\b(?:canUnderstand|respondsTo|includesSelector|whichClassIncludesSelector|sourceCodeAt|categoryOfSelector|sendersOf|implementorsOf):\s*#(?:'[^']*'|[A-Za-z_][A-Za-z0-9_:]*)/g;
 
-// One left-to-right pass, so that a quote inside a string or a character literal ($" or $')
-// never opens a comment or a string: a regex per kind lets one swallow code that follows.
-// A quote never closed stays as text, so it can't blank out the rest (a Python `# it's`).
+// Smalltalk only. One left-to-right pass, so that a quote inside a string or a character literal
+// ($" or $') never opens a comment or a string: a regex per kind lets one swallow code that
+// follows. A quote never closed stays as text, so it can't blank out the rest.
 const COMMENT_STRING_OR_CHARACTER = /"[^"]*"|'(?:[^']|'')*'|\$[^]?/g;
 
-/** `code` with every comment and character literal blanked out, and strings too unless `keepStrings`. */
-function blanked(code: string, keepStrings: boolean): string {
+/** Smalltalk `code` with every comment and character literal blanked out, and strings too
+ *  unless `keepStrings`. Python is read as it is: its `"` opens a string and `#` a comment, so
+ *  Smalltalk's rules would hide code in it, and an extra card is the safe way to be wrong. */
+function blanked(code: string, keepStrings: boolean, python: boolean): string {
+  if (python) return code;
   return code.replace(COMMENT_STRING_OR_CHARACTER, (lexeme) =>
     keepStrings && lexeme.startsWith("'") ? lexeme : ' ',
   );
@@ -68,8 +74,8 @@ function blanked(code: string, keepStrings: boolean): string {
  *  written as one (`perform: 'commit' asSymbol`) is seen. A selector built at run time
  *  (`perform:` of a computed Symbol) is not: this catches a model that was told to commit,
  *  not one set on hiding it. */
-export function commitSentBy(code: string): string | undefined {
-  const uncommented = blanked(code, true).replace(ASKS_ABOUT_SELECTOR, ' ');
+export function commitSentBy(code: string, python = false): string | undefined {
+  const uncommented = blanked(code, true, python).replace(ASKS_ABOUT_SELECTOR, ' ');
   for (const token of uncommented.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? []) {
     const plain = token.replace(/_/g, '').toLowerCase();
     if (COMMITTING_SELECTORS.has(plain)) return token;
@@ -84,9 +90,9 @@ export function commitSentBy(code: string): string | undefined {
  *  removing a key from a symbol dictionary (a class, say). Like commitSentBy, it catches a model
  *  that was told to change code, not one set on hiding it. A Python spelling (remove_selector)
  *  matches too. */
-export function codeChangeSentBy(code: string): string | undefined {
+export function codeChangeSentBy(code: string, python = false): string | undefined {
   // Strings too: a method's source is passed as one, and a printed message may name a selector.
-  const uncommented = blanked(code, false).replace(ASKS_ABOUT_SELECTOR, ' ');
+  const uncommented = blanked(code, false, python).replace(ASKS_ABOUT_SELECTOR, ' ');
   const tokens = uncommented.match(/[A-Za-z_][A-Za-z0-9_]*:?/g) ?? [];
   for (const [i, token] of tokens.entries()) {
     const plain = token.replace(/[_:]/g, '').toLowerCase();
@@ -113,11 +119,12 @@ export function approvalNeededFor(
     case 'remove_dictionary':
       return { summary: `Remove dictionary ${text(args.dictionaryName)}` };
   }
-  const code = codeRunBy(tool, args);
-  if (code === undefined) return undefined;
-  const commits = commitSentBy(code);
+  const run = codeRunBy(tool, args);
+  if (run === undefined) return undefined;
+  const { code, python } = run;
+  const commits = commitSentBy(code, python);
   if (commits) return { summary: `Run code that commits or aborts (it sends ${commits})`, code };
-  const changes = codeChangeSentBy(code);
+  const changes = codeChangeSentBy(code, python);
   if (changes) {
     return { summary: `Run code that compiles or deletes code (it sends ${changes})`, code };
   }

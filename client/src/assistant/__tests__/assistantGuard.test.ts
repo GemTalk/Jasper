@@ -124,6 +124,37 @@ describe('quote characters inside strings and character literals', () => {
   });
 });
 
+describe('Python the Assistant runs', () => {
+  const python = (source: string) => approvalNeededFor('eval_python', { source })?.summary;
+
+  it('needs approval for a commit after an apostrophe in a comment and a quote in a string', () => {
+    const source = [
+      "# it's the nightly total",
+      'label = "don\'t"',
+      'System.commitTransaction()',
+      'print("done")',
+    ].join('\n');
+
+    expect(python(source)).toBe('Run code that commits or aborts (it sends commitTransaction)');
+  });
+
+  it('needs approval for a commit named in a string', () => {
+    expect(python('getattr(System, "commitTransaction")()')).toBe(
+      'Run code that commits or aborts (it sends commitTransaction)',
+    );
+  });
+
+  it('needs approval for a code change after an apostrophe in a comment', () => {
+    const source = ["# it's", 'x = "don\'t"', 'Order.removeSelector_(sel)', 'print("done")'].join(
+      '\n',
+    );
+
+    expect(python(source)).toBe(
+      'Run code that compiles or deletes code (it sends removeSelector_)',
+    );
+  });
+});
+
 describe('what the Jasper Assistant needs approval for', () => {
   it('names each commit, abort and dictionary removal in plain words', () => {
     expect(
