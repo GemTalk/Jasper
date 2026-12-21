@@ -711,6 +711,18 @@ describe('/help', () => {
       expect.objectContaining({ command: 'send' }),
     );
   });
+
+  it('warns that code may commit, abort or change code without a warning when that is not in its text', () => {
+    mount();
+    const input = document.getElementById('input') as HTMLTextAreaElement;
+    input.value = '/help';
+
+    document.getElementById('send')!.click();
+
+    const help = document.querySelector('#log .msg.assistant')!.textContent;
+    expect(help).toMatch(/may commit.*compile or delete code.*without a warning/s);
+    expect(help).toMatch(/one of your methods that commits/);
+  });
 });
 
 describe('the cursor in the chat', () => {
