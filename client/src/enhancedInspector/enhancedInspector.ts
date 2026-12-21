@@ -28,6 +28,7 @@ import { SessionPanelRegistry } from '../sessionPanelRegistry';
 import { renderSymbolLegendHtml } from '../symbolGuide/symbolLegendHtml';
 import { SYMBOLS } from '../symbolGuide/symbolGuide';
 import { runReferenceScan, type ReferenceScan } from '../assistant/referenceScans';
+import { messageOf } from '../messageOf';
 
 // Column-strip model, injected into the webview as a <script> tag (read at
 // runtime, not bundled — same pattern as listFilter.js / methodListView.js).
@@ -105,6 +106,7 @@ type InspectorMessage =
       methodSelector: string;
       isClassSide: boolean;
     }
+  | { command: 'reloadColumn'; columnId: number; oop: string; label: string }
   | { command: 'setTitle'; title: string }
   | { command: 'closePanel' };
 
@@ -194,35 +196,64 @@ export class EnhancedInspector {
     return { title, className, specs, meta };
   }
 
+  /** What a column shows of an object, or why it could not be read: a run held the session, say. */
+  private columnContents(oop: bigint): Partial<ColumnPayload> & { failed?: string } {
+    let failed = '';
+    const payload = this.readOrElse(
+      () => this.buildColumnPayload(oop),
+      (error) => (failed = error),
+    );
+    return payload ?? { failed };
+  }
+
   private handleMessage(msg: InspectorMessage): void {
     switch (msg.command) {
       case 'ready': {
-        const payload = this.buildColumnPayload(this.currentOop);
-        this.title.setTitle(payload.title);
+        const contents = this.columnContents(this.currentOop);
+        if (contents.title !== undefined) this.title.setTitle(contents.title);
         this.panel.webview.postMessage({
           command: 'enhancedInspectorViewSpecs',
           columnId: this.rootColumnId,
           oop: this.currentOop.toString(),
-          specs: payload.specs,
-          className: payload.className,
           label: this.currentLabel,
-          meta: payload.meta,
-          title: payload.title,
+          ...contents,
+        });
+        break;
+      }
+
+      case 'reloadColumn': {
+        const contents = this.columnContents(BigInt(msg.oop));
+        if (msg.columnId === this.rootColumnId && contents.title !== undefined) {
+          this.title.setTitle(contents.title);
+        }
+        this.panel.webview.postMessage({
+          command: 'columnReloaded',
+          columnId: msg.columnId,
+          oop: msg.oop,
+          label: msg.label,
+          ...contents,
         });
         break;
       }
 
       case 'fetchEnhancedInspectorViewData': {
         const oop = BigInt(msg.oop);
+        const which = { columnId: msg.columnId, methodSelector: msg.methodSelector };
+        const failed = (error: string) =>
+          void this.panel.webview.postMessage({
+            command: 'enhancedInspectorViewFailed',
+            ...which,
+            error,
+          });
         if (
           msg.viewName === 'GtPhlowTextEditorViewSpecification' &&
           msg.methodSelector === 'gtPrintFor:'
         ) {
-          const result = fetchEnhancedInspectorPrintTabData(
-            this.makeExecutor(),
-            oop,
-            msg.methodSelector,
+          const result = this.readOrElse(
+            () => fetchEnhancedInspectorPrintTabData(this.makeExecutor(), oop, msg.methodSelector),
+            failed,
           );
+          if (!result) break;
           this.panel.webview.postMessage({
             command: 'enhancedInspectorViewData',
             columnId: msg.columnId,
@@ -231,7 +262,11 @@ export class EnhancedInspector {
             truncated: result.truncated,
           });
         } else {
-          const data = this.fetchEnhancedInspectorViewData(oop, msg.methodSelector, msg.viewName);
+          const data = this.readOrElse(
+            () => this.fetchEnhancedInspectorViewData(oop, msg.methodSelector, msg.viewName),
+            failed,
+          );
+          if (data === undefined) break;
           this.panel.webview.postMessage({
             command: 'enhancedInspectorViewData',
             columnId: msg.columnId,
@@ -243,12 +278,23 @@ export class EnhancedInspector {
       }
 
       case 'fetchMoreRows': {
-        const more = this.fetchEnhancedInspectorViewData(
-          BigInt(msg.oop),
-          msg.methodSelector,
-          msg.viewName,
-          msg.fromIndex,
+        const more = this.readOrElse(
+          () =>
+            this.fetchEnhancedInspectorViewData(
+              BigInt(msg.oop),
+              msg.methodSelector,
+              msg.viewName,
+              msg.fromIndex,
+            ),
+          (error) =>
+            void this.panel.webview.postMessage({
+              command: 'enhancedInspectorMoreRowsFailed',
+              columnId: msg.columnId,
+              methodSelector: msg.methodSelector,
+              error,
+            }),
         );
+        if (more === undefined) break;
         this.panel.webview.postMessage({
           command: 'enhancedInspectorMoreRows',
           columnId: msg.columnId,
@@ -260,17 +306,20 @@ export class EnhancedInspector {
 
       case 'fetchEnhancedInspectorViewTotal': {
         const isForward = msg.viewName === 'GtPhlowForwardViewSpecification';
-        const total = isForward
-          ? fetchEnhancedInspectorForwardListTotal(
-              this.makeExecutor(),
-              BigInt(msg.oop),
-              msg.methodSelector,
-            )
-          : fetchEnhancedInspectorListTotal(
-              this.makeExecutor(),
-              BigInt(msg.oop),
-              msg.methodSelector,
-            );
+        const readTotal = isForward
+          ? fetchEnhancedInspectorForwardListTotal
+          : fetchEnhancedInspectorListTotal;
+        const total = this.readOrElse(
+          () => readTotal(this.makeExecutor(), BigInt(msg.oop), msg.methodSelector),
+          (error) =>
+            void this.panel.webview.postMessage({
+              command: 'enhancedInspectorViewTotalFailed',
+              columnId: msg.columnId,
+              methodSelector: msg.methodSelector,
+              error,
+            }),
+        );
+        if (total === undefined) break;
         this.panel.webview.postMessage({
           command: 'enhancedInspectorViewTotal',
           columnId: msg.columnId,
@@ -281,22 +330,29 @@ export class EnhancedInspector {
       }
 
       case 'fetchEnhancedInspectorRangeData': {
-        const rangeData =
+        const readRange =
           msg.viewName === 'GtPhlowForwardViewSpecification'
-            ? fetchEnhancedInspectorForwardListData(
-                this.makeExecutor(),
-                BigInt(msg.oop),
-                msg.methodSelector,
-                msg.fromIndex,
-                PAGE_SIZE,
-              )
-            : fetchEnhancedInspectorListData(
-                this.makeExecutor(),
-                BigInt(msg.oop),
-                msg.methodSelector,
-                msg.fromIndex,
-                PAGE_SIZE,
-              );
+            ? fetchEnhancedInspectorForwardListData
+            : fetchEnhancedInspectorListData;
+        const rangeData = this.readOrElse(
+          () =>
+            readRange(
+              this.makeExecutor(),
+              BigInt(msg.oop),
+              msg.methodSelector,
+              msg.fromIndex,
+              PAGE_SIZE,
+            ),
+          (error) =>
+            void this.panel.webview.postMessage({
+              command: 'enhancedInspectorRangeDataFailed',
+              columnId: msg.columnId,
+              methodSelector: msg.methodSelector,
+              rangeStart: msg.rangeStart,
+              error,
+            }),
+        );
+        if (rangeData === undefined) break;
         this.panel.webview.postMessage({
           command: 'enhancedInspectorRangeData',
           columnId: msg.columnId,
@@ -308,12 +364,24 @@ export class EnhancedInspector {
       }
 
       case 'fetchEnhancedInspectorTreeChildren': {
-        const children = fetchEnhancedInspectorTreeChildren(
-          this.makeExecutor(),
-          BigInt(msg.itemOop),
-          msg.methodSelector,
-          msg.path,
+        const children = this.readOrElse(
+          () =>
+            fetchEnhancedInspectorTreeChildren(
+              this.makeExecutor(),
+              BigInt(msg.itemOop),
+              msg.methodSelector,
+              msg.path,
+            ),
+          (error) =>
+            void this.panel.webview.postMessage({
+              command: 'enhancedInspectorTreeChildrenFailed',
+              columnId: msg.columnId,
+              methodSelector: msg.methodSelector,
+              path: msg.path,
+              error,
+            }),
         );
+        if (children === undefined) break;
         this.panel.webview.postMessage({
           command: 'enhancedInspectorTreeChildren',
           columnId: msg.columnId,
@@ -328,78 +396,59 @@ export class EnhancedInspector {
         void this.postFullPrintString(msg.columnId, BigInt(msg.oop), msg.methodSelector);
         break;
 
-      case 'browseMethod': {
-        const loc = fetchMethodBrowseLocation(
-          this.makeExecutor(),
-          BigInt(msg.oop),
-          msg.methodSelector,
-          msg.isClassSide,
-        );
-        if (!loc) {
-          vscode.window.showWarningMessage(
-            `Cannot browse ${msg.methodSelector}: failed to locate class in GemStone.`,
-          );
-          break;
-        }
-        SystemBrowser.navigateBeside(this.session, {
-          dictName: loc.dictName,
-          className: loc.className,
-          isMeta: msg.isClassSide,
-          selector: msg.methodSelector,
-          category: loc.category,
-          environmentId: 0,
-        });
+      case 'browseMethod':
+        this.browseMethod(msg);
         break;
-      }
 
       case 'fetchMethodSource': {
-        const source = fetchMethodSource(
-          this.makeExecutor(),
-          BigInt(msg.oop),
-          msg.methodSelector,
-          msg.isClassSide,
-        );
-        this.panel.webview.postMessage({
-          command: 'methodSource',
+        const which = {
           columnId: msg.columnId,
           methodSelector: msg.methodSelector,
           isClassSide: msg.isClassSide,
-          source,
-        });
+        };
+        const source = this.readOrElse(
+          () =>
+            fetchMethodSource(
+              this.makeExecutor(),
+              BigInt(msg.oop),
+              msg.methodSelector,
+              msg.isClassSide,
+            ),
+          (error) =>
+            void this.panel.webview.postMessage({ command: 'methodSourceFailed', ...which, error }),
+        );
+        if (source === undefined) break;
+        this.panel.webview.postMessage({ command: 'methodSource', ...which, source });
         break;
       }
 
       case 'enhancedInspectRow': {
-        const rowOop =
+        const readRowOop =
           msg.viewName === 'GtPhlowForwardViewSpecification'
-            ? fetchEnhancedInspectorForwardRowOop(
-                this.makeExecutor(),
-                BigInt(msg.itemOop),
-                msg.methodSelector,
-                msg.nodeId,
-              )
-            : fetchEnhancedInspectorRowOop(
-                this.makeExecutor(),
-                BigInt(msg.itemOop),
-                msg.methodSelector,
-                msg.nodeId,
-              );
-        if (rowOop !== null) {
-          const columnId = this.nextColumnId++;
-          const label = msg.methodSelector + '[' + msg.nodeId + ']';
-          const payload = this.buildColumnPayload(rowOop);
-          this.panel.webview.postMessage({
-            command: 'addColumn',
-            columnId,
-            sourceColumnId: msg.columnId,
-            oop: rowOop.toString(),
-            specs: payload.specs,
-            className: payload.className,
-            label,
-            meta: payload.meta,
-            title: payload.title,
-          });
-        }
+            ? fetchEnhancedInspectorForwardRowOop
+            : fetchEnhancedInspectorRowOop;
+        const rowOop = this.readOrElse(
+          () =>
+            readRowOop(this.makeExecutor(), BigInt(msg.itemOop), msg.methodSelector, msg.nodeId),
+          (error) =>
+            void this.panel.webview.postMessage({
+              command: 'enhancedInspectRowFailed',
+              columnId: msg.columnId,
+              methodSelector: msg.methodSelector,
+              nodeId: msg.nodeId,
+              viewName: msg.viewName,
+              error,
+            }),
+        );
+        if (rowOop === undefined || rowOop === null) break;
+        this.panel.webview.postMessage({
+          command: 'addColumn',
+          columnId: this.nextColumnId++,
+          sourceColumnId: msg.columnId,
+          oop: rowOop.toString(),
+          label: msg.methodSelector + '[' + msg.nodeId + ']',
+          ...this.columnContents(rowOop),
+        });
         break;
       }
 
@@ -420,8 +469,57 @@ export class EnhancedInspector {
     }
   }
 
+  private browseMethod(msg: Extract<InspectorMessage, { command: 'browseMethod' }>): void {
+    const loc = this.readOrElse(
+      () =>
+        fetchMethodBrowseLocation(
+          this.makeExecutor(),
+          BigInt(msg.oop),
+          msg.methodSelector,
+          msg.isClassSide,
+        ),
+      (error) =>
+        void vscode.window
+          .showWarningMessage(`Cannot browse ${msg.methodSelector}: ${error}`, 'Try Again')
+          .then((choice) => {
+            if (choice === 'Try Again' && !this.disposed) this.browseMethod(msg);
+          }),
+    );
+    if (loc === undefined) return;
+    if (!loc) {
+      vscode.window.showWarningMessage(
+        `Cannot browse ${msg.methodSelector}: failed to locate class in GemStone.`,
+      );
+      return;
+    }
+    SystemBrowser.navigateBeside(this.session, {
+      dictName: loc.dictName,
+      className: loc.className,
+      isMeta: msg.isClassSide,
+      selector: msg.methodSelector,
+      category: loc.category,
+      environmentId: 0,
+    });
+  }
+
   private makeExecutor(): QueryExecutor {
     return (code) => executeFetchString(this.session, code);
+  }
+
+  /**
+   * What `read` answers, or undefined when it failed (refused while a run holds the session, say,
+   * or the connection lost), after logging why and handing it to `failed`. The webview must not
+   * keep a failed read as the object's data.
+   */
+  private readOrElse<T>(read: () => T, failed?: (error: string) => void): T | undefined {
+    try {
+      return read();
+    } catch (e: unknown) {
+      const error = messageOf(e);
+      logError(this.sessionId, error);
+      failed?.(error);
+      return undefined;
+    }
   }
 
   private fetchEnhancedInspectorViewData(
@@ -730,6 +828,12 @@ export class EnhancedInspector {
       return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
     }
 
+    /** Why a read failed, and a Try again button that sends \`action\` back through the click handlers. */
+    function failedHtml(reason, action) {
+      return '<span class="failed-reason">' + esc(reason) + '</span>' +
+        '<button class="table-btn" style="margin-left:8px" data-action="' + action + '">Try again</button>';
+    }
+
     function metaDataOf(col) {
       try { return col.metaData ? JSON.parse(col.metaData) : null; } catch { return null; }
     }
@@ -779,6 +883,7 @@ export class EnhancedInspector {
       col.activeMethodSelector = null;
       col.cachedViewData = {}; col.showAllOffered = {}; col.loadedRowCounts = {}; col.colWidths = {};
       col.rangesMode = {}; col.rangeTotals = {}; col.rangeDataCache = {}; col.methodSourceCache = {};
+      col.methodSourceFailed = null;
       col.metaSubTab = 'instanceMethods'; col.openMethodSel = null;
 
       const e = col.el;
@@ -787,6 +892,14 @@ export class EnhancedInspector {
       e.objSep.style.display = hasLabel ? '' : 'none';
       e.objLabel.textContent = hasLabel ? col.label : '';
       e.headerOop.textContent = 'OOP: ' + (col.oop || '');
+      if (msg.failed !== undefined) {
+        e.tabBar.innerHTML = '';
+        e.contentPane.className = 'content-pane';
+        e.contentPane.removeAttribute('style');
+        e.contentPane.innerHTML = '<div class="placeholder column-failed">' +
+          failedHtml("Couldn't read this object: " + msg.failed, 'retryColumn') + '</div>';
+        return;
+      }
       buildTabBar(col);
       // Always append a Meta tab
       e.tabBar.insertAdjacentHTML('beforeend',
@@ -820,6 +933,8 @@ export class EnhancedInspector {
           rangeTotals: {},
           rangeDataCache: {},
           methodSourceCache: {},
+          // The source read that failed, { key, error }, kept apart so opening it again reads it again.
+          methodSourceFailed: null,
           metaSubTab: 'instanceMethods',
           openMethodSel: null,
         };
@@ -840,6 +955,57 @@ export class EnhancedInspector {
         const label = full.length > 22 ? full.slice(0, 20) + '…' : full;
         return '<div class="tab" data-selector="' + esc(s.methodSelector) + '" title="' + esc(full) + '">' + esc(label) + '</div>';
       }).join('');
+    }
+
+    /** Run the read a Try again button stands for; answers whether \`btn\` was one. */
+    function retry(col, btn) {
+      if (!btn) return false;
+      const pane = col.el.contentPane;
+      switch (btn.dataset.action) {
+        case 'retryView':
+          activateTab(col, col.activeMethodSelector);
+          return true;
+        case 'retryColumn':
+          pane.innerHTML = '<div class="placeholder">Loading…</div>';
+          vscode.postMessage({ command: 'reloadColumn', columnId: col.id, oop: col.oop, label: col.label });
+          return true;
+        case 'retryTotal': {
+          const toggle = pane.querySelector('#rangesToggle');
+          if (toggle) toggle.click();
+          return true;
+        }
+        case 'retryRange': {
+          const row = btn.closest('.range-failed');
+          const node = pane.querySelector('.range-node[data-range-start="' + row.dataset.parentRange + '"]');
+          if (node) node.click();
+          return true;
+        }
+        case 'retryTree': {
+          const row = btn.closest('.tree-failed');
+          const toggle = row.previousElementSibling && row.previousElementSibling.querySelector('.tree-toggle');
+          if (toggle) toggle.click();
+          return true;
+        }
+        case 'retryDrill': {
+          btn.closest('.drill-failed').remove();
+          const d = col.drillFailed;
+          if (d) vscode.postMessage({ command: 'enhancedInspectRow', columnId: col.id, itemOop: col.oop, methodSelector: d.methodSelector, nodeId: d.nodeId, viewName: d.viewName });
+          return true;
+        }
+      }
+      return false;
+    }
+
+    /** Take away the failure shown under \`row\`, as a range or tree row is asked for again. */
+    function dropFailureUnder(row, failureClass) {
+      const next = row.nextElementSibling;
+      if (next && next.classList.contains(failureClass)) next.remove();
+    }
+
+    /** How many cells a row of the active view spans. */
+    function columnCount(col) {
+      const spec = col.specs && col.specs.find(s => s.methodSelector === col.activeMethodSelector);
+      return (spec && spec.columnSpecifications && spec.columnSpecifications.length) || 1;
     }
 
     function activateTab(col, methodSelector) {
@@ -870,6 +1036,7 @@ export class EnhancedInspector {
       if (!col) return;
       Columns.focus(col);
       if (e.target.closest('.col-close')) { Columns.close(col); return; }
+      if (retry(col, e.target.closest('[data-action]'))) return;
       const tab = e.target.closest('.tab');
       if (tab && tab.parentElement === col.el.tabBar && tab.dataset.selector) {
         activateTab(col, tab.dataset.selector);
@@ -894,6 +1061,7 @@ export class EnhancedInspector {
         rangeNode.dataset.expanded = 'false';
         rangeNode.querySelector('.range-expand').textContent = '${SYMBOLS.collapsed.glyph}';
       } else {
+        dropFailureUnder(rangeNode, 'range-failed');
         const cached = col.rangeDataCache[col.activeMethodSelector] && col.rangeDataCache[col.activeMethodSelector][start];
         if (cached) {
           insertRangeItems(col, rangeNode, cached, spec);
@@ -1016,6 +1184,7 @@ export class EnhancedInspector {
         btn.textContent = '${SYMBOLS.collapsed.glyph}';
         btn.dataset.state = 'collapsed';
       } else {
+        dropFailureUnder(tr, 'tree-failed');
         btn.textContent = '${SYMBOLS.expanded.glyph}';
         btn.dataset.state = 'expanded';
         vscode.postMessage({ command: 'fetchEnhancedInspectorTreeChildren', columnId: col.id, itemOop: col.oop, methodSelector: col.activeMethodSelector, path });
@@ -1040,6 +1209,12 @@ export class EnhancedInspector {
         vscode.postMessage({ command: 'browseMethod', columnId: col.id, oop: col.oop, methodSelector: browseBtn.dataset.sel, isClassSide: browseBtn.dataset.classSide === 'true' });
         return;
       }
+      if (e.target.closest('[data-action="retrySource"]') && col.openMethodSel) {
+        col.methodSourceFailed = null;
+        vscode.postMessage({ command: 'fetchMethodSource', columnId: col.id, oop: col.oop, methodSelector: col.openMethodSel.slice(2), isClassSide: col.openMethodSel.startsWith('c:') });
+        redrawMetaSubTab(col);
+        return;
+      }
       if (e.target.closest('.method-source-box')) return;
       const item = e.target.closest('.method-item');
       if (!item) return;
@@ -1048,6 +1223,7 @@ export class EnhancedInspector {
       const cacheKey = (isClassSide ? 'c:' : 'i:') + sel;
       col.openMethodSel = (sel && col.openMethodSel !== cacheKey) ? cacheKey : null;
       if (col.openMethodSel && !(col.openMethodSel in col.methodSourceCache)) {
+        col.methodSourceFailed = null;
         vscode.postMessage({ command: 'fetchMethodSource', columnId: col.id, oop: col.oop, methodSelector: sel, isClassSide });
       }
       redrawMetaSubTab(col);
@@ -1133,7 +1309,13 @@ export class EnhancedInspector {
     window.addEventListener('message', ev => {
       const msg = ev.data;
       if (msg.command === 'enhancedInspectorViewSpecs') { Columns.addRoot(msg); return; }
-      if (msg.command === 'addColumn') { Columns.addChild(msg); return; }
+      if (msg.command === 'addColumn') {
+        const source = Columns.get(msg.sourceColumnId);
+        const bar = source && source.el.contentPane.querySelector('.drill-failed');
+        if (bar) bar.remove();
+        Columns.addChild(msg);
+        return;
+      }
 
       const col = msg.columnId != null ? Columns.get(msg.columnId) : null;
       if (!col) return;
@@ -1148,6 +1330,62 @@ export class EnhancedInspector {
             renderEnhancedInspectorContent(col, contentPane, spec, msg.data);
             if (msg.truncated) addShowAllBar(col, contentPane, msg.methodSelector, null);
           }
+        }
+
+      } else if (msg.command === 'enhancedInspectorViewFailed') {
+        if (msg.methodSelector === col.activeMethodSelector) {
+          col.el.contentPane.innerHTML =
+            '<div class="placeholder view-failed">' +
+            failedHtml("Couldn't load this view: " + msg.error, 'retryView') + '</div>';
+        }
+
+      } else if (msg.command === 'columnReloaded') {
+        populateColumn(col, msg);
+
+      } else if (msg.command === 'enhancedInspectorMoreRowsFailed') {
+        if (msg.methodSelector !== col.activeMethodSelector) return;
+        const cell = col.el.contentPane.querySelector('.load-more-row td');
+        if (cell) cell.innerHTML = failedHtml("Couldn't load more: " + msg.error, 'retryMore');
+
+      } else if (msg.command === 'enhancedInspectorRangeDataFailed') {
+        if (msg.methodSelector !== col.activeMethodSelector) return;
+        const rangeNode = col.el.contentPane.querySelector('.range-node[data-range-start="' + msg.rangeStart + '"]');
+        if (!rangeNode) return;
+        rangeNode.querySelector('.range-expand').textContent = '${SYMBOLS.collapsed.glyph}';
+        rangeNode.insertAdjacentHTML('afterend',
+          '<tr class="range-failed" data-parent-range="' + msg.rangeStart + '"><td colspan="' + columnCount(col) + '">' +
+          failedHtml("Couldn't load this range: " + msg.error, 'retryRange') + '</td></tr>');
+
+      } else if (msg.command === 'enhancedInspectorTreeChildrenFailed') {
+        if (msg.methodSelector !== col.activeMethodSelector) return;
+        const path = JSON.stringify(msg.path);
+        const tr = Array.from(col.el.contentPane.querySelectorAll('tr[data-nodeid]'))
+          .find(r => r.dataset.path === path);
+        if (!tr) return;
+        const toggle = tr.querySelector('.tree-toggle');
+        if (toggle) { toggle.textContent = '${SYMBOLS.collapsed.glyph}'; toggle.dataset.state = 'collapsed'; }
+        // Carries the row's path, so collapsing a row above takes it away with the rest.
+        tr.insertAdjacentHTML('afterend',
+          '<tr class="tree-failed" data-path="' + esc(path) + '"><td colspan="' + columnCount(col) + '">' +
+          failedHtml("Couldn't load what this row holds: " + msg.error, 'retryTree') + '</td></tr>');
+
+      } else if (msg.command === 'enhancedInspectRowFailed') {
+        const old = col.el.contentPane.querySelector('.drill-failed');
+        if (old) old.remove();
+        col.drillFailed = { methodSelector: msg.methodSelector, nodeId: msg.nodeId, viewName: msg.viewName };
+        col.el.contentPane.insertAdjacentHTML('beforeend',
+          '<div class="drill-failed">' + failedHtml("Couldn't open that row: " + msg.error, 'retryDrill') + '</div>');
+
+      } else if (msg.command === 'enhancedInspectorViewTotalFailed') {
+        col.rangesMode[msg.methodSelector] = false;
+        if (msg.methodSelector !== col.activeMethodSelector) return;
+        const spec = col.specs && col.specs.find(s => s.methodSelector === msg.methodSelector);
+        if (!spec) return;
+        renderEnhancedInspectorContent(col, col.el.contentPane, spec, col.cachedViewData[msg.methodSelector]);
+        const toolbar = col.el.contentPane.querySelector('.table-toolbar');
+        if (toolbar) {
+          toolbar.insertAdjacentHTML('beforeend', '<span class="toolbar-label view-failed">' +
+            failedHtml("Couldn't count the items: " + msg.error, 'retryTotal') + '</span>');
         }
 
       } else if (msg.command === 'enhancedInspectorViewTotal') {
@@ -1198,6 +1436,13 @@ export class EnhancedInspector {
       } else if (msg.command === 'methodSource') {
         const cacheKey = (msg.isClassSide ? 'c:' : 'i:') + msg.methodSelector;
         col.methodSourceCache[cacheKey] = msg.source;
+        if (cacheKey === col.openMethodSel && col.activeMethodSelector === '__meta__') {
+          redrawMetaSubTab(col);
+        }
+
+      } else if (msg.command === 'methodSourceFailed') {
+        const cacheKey = (msg.isClassSide ? 'c:' : 'i:') + msg.methodSelector;
+        col.methodSourceFailed = { key: cacheKey, error: msg.error };
         if (cacheKey === col.openMethodSel && col.activeMethodSelector === '__meta__') {
           redrawMetaSubTab(col);
         }
@@ -1597,7 +1842,10 @@ export class EnhancedInspector {
                 '<span class="method-source-code">' +
                 (cacheKey in col.methodSourceCache
                   ? (col.methodSourceCache[cacheKey] !== null ? esc(col.methodSourceCache[cacheKey]) : '<span style="color:var(--vscode-errorForeground)">Error fetching source.</span>')
-                  : '<span style="color:var(--vscode-descriptionForeground)">Loading…</span>') +
+                  : col.methodSourceFailed && col.methodSourceFailed.key === cacheKey
+                    ? '<span style="color:var(--vscode-errorForeground)">' +
+                      failedHtml("Couldn't load the source: " + col.methodSourceFailed.error, 'retrySource') + '</span>'
+                    : '<span style="color:var(--vscode-descriptionForeground)">Loading…</span>') +
                 '</span>' +
                 '</div>'
               : '') +

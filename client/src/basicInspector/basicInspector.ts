@@ -29,7 +29,8 @@ import {
 import { getAutoCommitStatus } from '../autoCommit/autoCommitState';
 import { executeFetchString, queuedNbQueryExecutorUsing } from '../browserQueries';
 import { logError } from '../gciLog';
-import { SESSION_BUSY_MESSAGE } from '../gciLibraryError';
+import { GciLibraryError, SESSION_BUSY_MESSAGE } from '../gciLibraryError';
+import { GCI_ERR_OP_IN_PROGRESS } from '../gciConstants';
 import { QueryExecutor } from '../queries/types';
 import { readWebviewScript } from '../webviewAssets';
 import {
@@ -53,6 +54,7 @@ import { filterRegExp } from '../explorerFilter';
 import { SessionPanelRegistry } from '../sessionPanelRegistry';
 import { SYMBOLS } from '../symbolGuide/symbolGuide';
 import { runReferenceScan, type ReferenceScan } from '../assistant/referenceScans';
+import { messageOf } from '../messageOf';
 
 // All three webview scripts are read at runtime and injected as <script> tags —
 // they are NOT compiled into the bundle (see webviewAssets.ts, and the `!` lines
@@ -536,19 +538,7 @@ export class BasicInspector {
           void this.whileWriting(() => this.revertAdd(msg));
           return;
         case 'fetchMethodSource':
-          this.panel.webview.postMessage({
-            command: 'methodSource',
-            columnId: msg.columnId,
-            selector: msg.selector,
-            isClassSide: msg.isClassSide,
-            source:
-              fetchMethodSource(
-                this.makeExecutor(),
-                BigInt(msg.oop),
-                msg.selector,
-                msg.isClassSide,
-              ) ?? '"Source unavailable."',
-          });
+          this.postMethodSource(msg.columnId, BigInt(msg.oop), msg.selector, msg.isClassSide);
           return;
         case 'browseClass':
           this.browseClass(BigInt(msg.oop));
@@ -600,19 +590,21 @@ export class BasicInspector {
     label: string,
     extra: Record<string, unknown> = {},
   ): void {
+    const which = { command: kind, columnId, oop: oop.toString(), label, ...extra };
     // Held for as long as the panel is open: an object reached from a row is
     // otherwise alive only through its parent, and a removal or edit there
     // could let it be collected while its column still shows it.
-    const header = fetchObjectHeader(this.makeExecutor(), oop, this.holdIn);
+    let header: ObjectHeader | null;
+    try {
+      header = fetchObjectHeader(this.makeExecutor(), oop, this.holdIn);
+    } catch (e: unknown) {
+      const failed = messageOf(e);
+      logError(this.sessionId, failed);
+      this.panel.webview.postMessage({ ...which, failed });
+      return;
+    }
     this.holding = true;
-    this.panel.webview.postMessage({
-      command: kind,
-      columnId,
-      oop: oop.toString(),
-      label,
-      header: header ?? unreadableHeader(),
-      ...extra,
-    });
+    this.panel.webview.postMessage({ ...which, header: header ?? unreadableHeader() });
   }
 
   /**
@@ -628,8 +620,8 @@ export class BasicInspector {
     all = false,
     through = 0,
   ): void {
-    // Each read below turns a refusal into "no rows", which would show a full collection as
-    // empty. An edit's re-read, or an abort's, can find a queued query holding the session.
+    // Refused here without the "a run is still going" notice a refused read raises: the tab says
+    // so itself. An edit's re-read, or an abort's, can find a queued query holding the session.
     const busy = this.busyError();
     if (busy) throw new Error(busy);
     const exec = this.makeExecutor();
@@ -699,6 +691,30 @@ export class BasicInspector {
       from: 1,
       text: full.text,
       cutShortAt: full.cutShortAt,
+    });
+  }
+
+  /** A method's source for the Meta tab, or word that the read failed, which the column must not keep. */
+  private postMethodSource(
+    columnId: number,
+    oop: bigint,
+    selector: string,
+    isClassSide: boolean,
+  ): void {
+    const which = { columnId, selector, isClassSide };
+    let source: string | null;
+    try {
+      source = fetchMethodSource(this.makeExecutor(), oop, selector, isClassSide);
+    } catch (e: unknown) {
+      const error = messageOf(e);
+      logError(this.sessionId, error);
+      this.panel.webview.postMessage({ command: 'methodSourceFailed', ...which, error });
+      return;
+    }
+    this.panel.webview.postMessage({
+      command: 'methodSource',
+      ...which,
+      source: source ?? '"Source unavailable."',
     });
   }
 
@@ -1391,9 +1407,18 @@ export class BasicInspector {
    * in a new column.
    */
   private evaluate(columnId: number, oop: bigint, expression: string, mode: EvalMode): void {
+    // A refused run never started, so the pane may offer to send this same one again.
+    const refused = (text: string) =>
+      this.panel.webview.postMessage({
+        command: 'evalResult',
+        columnId,
+        ok: false,
+        text,
+        retry: { expression, mode },
+      });
     const busy = this.busyError();
     if (busy) {
-      this.panel.webview.postMessage({ command: 'evalResult', columnId, ok: false, text: busy });
+      void refused(busy);
       return;
     }
     let resultOop: bigint;
@@ -1401,10 +1426,14 @@ export class BasicInspector {
       resultOop = debug.evaluateWithReceiverToOop(this.session, oop, expression);
       autoCommitAfterWrite(this.session, 'Inspector evaluate');
     } catch (e: unknown) {
-      // Commits nothing, but the expression may have written before it raised.
-      announceWriteLanded(this.session);
       const message = e instanceof Error ? e.message : String(e);
       logError(this.sessionId, message);
+      if (e instanceof GciLibraryError && e.number === GCI_ERR_OP_IN_PROGRESS) {
+        void refused(message);
+        return;
+      }
+      // Commits nothing, but the expression may have written before it raised.
+      announceWriteLanded(this.session);
       this.panel.webview.postMessage({ command: 'evalResult', columnId, ok: false, text: message });
       return;
     }
@@ -1444,7 +1473,8 @@ export class BasicInspector {
    * selector rows — and lands in the same place, on the selector.
    */
   private browseClass(oop: bigint): void {
-    const location = fetchBrowseLocation(this.makeExecutor(), oop);
+    const location = this.browseLocation(oop, 'this value', () => this.browseClass(oop));
+    if (location === undefined) return;
     if (!location || !location.dictName) {
       void vscode.window.showWarningMessage(
         'Cannot browse this value: failed to locate its class in GemStone.',
@@ -1469,7 +1499,10 @@ export class BasicInspector {
    * side of a selector that exists on both lands on the class side.
    */
   private browseMethod(oop: bigint, selector: string, isMeta: boolean): void {
-    const location = fetchBrowseLocation(this.makeExecutor(), oop);
+    const location = this.browseLocation(oop, `#${selector}`, () =>
+      this.browseMethod(oop, selector, isMeta),
+    );
+    if (location === undefined) return;
     if (!location || !location.dictName) {
       void vscode.window.showWarningMessage(
         `Cannot browse #${selector}: failed to locate its class in GemStone.`,
@@ -1483,6 +1516,26 @@ export class BasicInspector {
       location.dictName,
       { selector, isMeta },
     );
+  }
+
+  /**
+   * Where to browse `oop`'s class, or undefined when the read failed (refused while a run holds
+   * the session, say, or the connection lost), after a warning that says why and whose Try Again
+   * runs `retry`.
+   */
+  private browseLocation(oop: bigint, what: string, retry: () => void) {
+    try {
+      return fetchBrowseLocation(this.makeExecutor(), oop);
+    } catch (e: unknown) {
+      const error = messageOf(e);
+      logError(this.sessionId, error);
+      void vscode.window
+        .showWarningMessage(`Cannot browse ${what}: ${error}`, 'Try Again')
+        .then((choice) => {
+          if (choice === 'Try Again' && !this.disposed) retry();
+        });
+      return undefined;
+    }
   }
 
   // ── Webview ──────────────────────────────────────────
@@ -1582,6 +1635,7 @@ export class BasicInspector {
     /* ── Content pane ────────────────────────── */
     .content-pane { flex: 1; overflow: hidden; display: flex; flex-direction: column; }
     .placeholder { padding: 12px 10px; color: var(--vscode-descriptionForeground); font-style: italic; }
+    .tab-failed-reason + .btn { margin-left: 8px; font-style: normal; }
     .detail-value {
       font-family: var(--vscode-editor-font-family); font-size: var(--vscode-editor-font-size);
       white-space: pre-wrap; word-break: break-word; overflow: auto;

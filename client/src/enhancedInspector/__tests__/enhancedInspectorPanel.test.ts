@@ -25,6 +25,7 @@ vi.mock('../../debugger/debugQueries', () => ({
 vi.mock('../../browserQueries', () => ({
   executeFetchString: vi.fn(() => ''),
 }));
+vi.mock('../../gciLog', () => ({ logError: vi.fn() }));
 
 vi.mock('../queries/getEnhancedInspectorViewSpecs', () => ({
   getEnhancedInspectorViewSpecs: vi.fn(),
@@ -932,5 +933,560 @@ describe("a column header's menu", () => {
       ['rootPath', 1000n],
     ]);
     expect(vi.mocked(runReferenceScan).mock.calls[0][0]).toBe(session);
+  });
+});
+
+describe('a read the session refused', () => {
+  const refuse = () => {
+    throw new Error('session busy');
+  };
+  const postsOf = (command: string) =>
+    mock.postMessage.mock.calls.map(([m]) => m).filter((m) => m.command === command);
+
+  it("tells the column a view's read failed, rather than sending it as no data", () => {
+    vi.mocked(queries.fetchEnhancedInspectorListData).mockImplementationOnce(refuse);
+    setup();
+
+    mock.sendMessage({
+      command: 'fetchEnhancedInspectorViewData',
+      columnId: 3,
+      oop: '1000',
+      methodSelector: 'gtItemsFor:',
+      viewName: 'GtPhlowListViewSpecification',
+    });
+
+    expect(postsOf('enhancedInspectorViewData')).toHaveLength(0);
+    expect(postsOf('enhancedInspectorViewFailed')).toEqual([
+      {
+        command: 'enhancedInspectorViewFailed',
+        columnId: 3,
+        methodSelector: 'gtItemsFor:',
+        error: 'session busy',
+      },
+    ]);
+  });
+
+  it('tells the column a Print view read failed the same way', () => {
+    vi.mocked(queries.fetchEnhancedInspectorPrintTabData).mockImplementationOnce(refuse);
+    setup();
+
+    mock.sendMessage({
+      command: 'fetchEnhancedInspectorViewData',
+      columnId: 3,
+      oop: '1000',
+      methodSelector: 'gtPrintFor:',
+      viewName: 'GtPhlowTextEditorViewSpecification',
+    });
+
+    expect(postsOf('enhancedInspectorViewData')).toHaveLength(0);
+    expect(postsOf('enhancedInspectorViewFailed')).toHaveLength(1);
+  });
+
+  it("tells the column a view's item count failed, rather than sending no count", () => {
+    vi.mocked(queries.fetchEnhancedInspectorListTotal).mockImplementationOnce(refuse);
+    setup();
+
+    mock.sendMessage({
+      command: 'fetchEnhancedInspectorViewTotal',
+      columnId: 3,
+      oop: '1000',
+      methodSelector: 'gtItemsFor:',
+      viewName: 'GtPhlowListViewSpecification',
+    });
+
+    expect(postsOf('enhancedInspectorViewTotal')).toHaveLength(0);
+    expect(postsOf('enhancedInspectorViewTotalFailed')).toEqual([
+      {
+        command: 'enhancedInspectorViewTotalFailed',
+        columnId: 3,
+        methodSelector: 'gtItemsFor:',
+        error: 'session busy',
+      },
+    ]);
+  });
+
+  it("tells the column a method's source read failed, rather than sending no source", () => {
+    vi.mocked(queries.fetchMethodSource).mockImplementationOnce(refuse);
+    setup();
+
+    mock.sendMessage({
+      command: 'fetchMethodSource',
+      columnId: 3,
+      oop: '1000',
+      methodSelector: 'size',
+      isClassSide: true,
+    });
+
+    expect(postsOf('methodSource')).toHaveLength(0);
+    expect(postsOf('methodSourceFailed')).toEqual([
+      {
+        command: 'methodSourceFailed',
+        columnId: 3,
+        methodSelector: 'size',
+        isClassSide: true,
+        error: 'session busy',
+      },
+    ]);
+  });
+});
+
+describe('a view whose read was refused while a run held the session', () => {
+  const refuseOnce = () =>
+    vi.mocked(queries.fetchEnhancedInspectorListData).mockImplementationOnce(() => {
+      throw new Error('session busy');
+    });
+  const rows = (n: number) =>
+    JSON.stringify(
+      Array.from({ length: n }, (_, i) => ({
+        nodeId: i + 1,
+        nodeValue: { columnValues: [{ itemText: String(i + 1) }, { itemText: 'v' }] },
+      })),
+    );
+
+  function servedPageWithItemsView(): ServedPage {
+    vi.mocked(queries.getEnhancedInspectorViewSpecs).mockReturnValue([
+      {
+        methodSelector: 'gtItemsFor:',
+        title: 'Items',
+        viewName: 'GtPhlowColumnedListViewSpecification',
+        columnSpecifications: [{ title: 'Index' }, { title: 'Value' }],
+      },
+    ] as unknown as ReturnType<typeof queries.getEnhancedInspectorViewSpecs>);
+    vi.mocked(queries.fetchEnhancedInspectorListData).mockReturnValue(rows(1));
+    setup();
+    return loadServedPage(mock.html);
+  }
+
+  const exchange = (page: ServedPage) =>
+    exchangeUntilQuiet(page, mock.sendMessage, mock.postMessage);
+  // Drawing a table clears the pane's class, so find it by where it sits.
+  const pane = (page: ServedPage) => page.document.querySelector('.column .tab-bar + div')!;
+  const tab = (page: ServedPage, selector: string) =>
+    page.document.querySelector<HTMLElement>(`.column .tab[data-selector="${selector}"]`)!;
+
+  it('says the read failed and how to try again, rather than showing no data', () => {
+    refuseOnce();
+    const page = servedPageWithItemsView();
+
+    exchange(page);
+
+    expect(pane(page).querySelector('.view-failed .failed-reason')?.textContent).toBe(
+      "Couldn't load this view: session busy",
+    );
+  });
+
+  it('reads the view again, and shows it, when Try again is clicked', () => {
+    refuseOnce();
+    const page = servedPageWithItemsView();
+    exchange(page);
+
+    pane(page).querySelector<HTMLElement>('[data-action="retryView"]')!.click();
+    exchange(page);
+
+    expect(pane(page).querySelector('.view-failed')).toBeNull();
+    expect(pane(page).querySelectorAll('.ei-table tr[data-nodeid]')).toHaveLength(1);
+  });
+
+  it('reads the view again, and shows it, when its tab is clicked again', () => {
+    refuseOnce();
+    const page = servedPageWithItemsView();
+    exchange(page);
+
+    tab(page, 'gtItemsFor:').click();
+    exchange(page);
+
+    expect(pane(page).querySelector('.view-failed')).toBeNull();
+    expect(pane(page).querySelectorAll('.ei-table tr[data-nodeid]')).toHaveLength(1);
+  });
+
+  it('turns Ranges back off when the item count is refused, so Ranges can be tried again', () => {
+    vi.mocked(queries.fetchEnhancedInspectorListTotal).mockImplementationOnce(() => {
+      throw new Error('session busy');
+    });
+    const page = servedPageWithItemsView();
+    vi.mocked(queries.fetchEnhancedInspectorListData).mockReturnValue(rows(100));
+    exchange(page);
+    const ranges = () => pane(page).querySelector<HTMLElement>('#rangesToggle')!;
+
+    ranges().click();
+    exchange(page);
+
+    expect(ranges().textContent).toBe('Ranges');
+    expect(pane(page).querySelector('.view-failed')?.textContent).toBe(
+      "Couldn't count the items: session busyTry again",
+    );
+    ranges().click();
+    exchange(page);
+    expect(queries.fetchEnhancedInspectorListTotal).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("a method's source whose read was refused", () => {
+  function servedPageOnMeta(): ServedPage {
+    vi.mocked(queries.fetchObjectMeta).mockReturnValue(
+      JSON.stringify({ className: 'Account', methodSelectors: ['size'], classMethodSelectors: [] }),
+    );
+    vi.mocked(queries.fetchMethodSource).mockImplementationOnce(() => {
+      throw new Error('session busy');
+    });
+    setup();
+    const page = loadServedPage(mock.html);
+    exchange(page);
+    page.document.querySelector<HTMLElement>('.column .tab[data-selector="__meta__"]')!.click();
+    exchange(page);
+    return page;
+  }
+
+  const exchange = (page: ServedPage) =>
+    exchangeUntilQuiet(page, mock.sendMessage, mock.postMessage);
+  const openSize = (page: ServedPage) => {
+    page.document
+      .querySelector<HTMLElement>('.method-item[data-sel="size"] .method-label')!
+      .click();
+    exchange(page);
+  };
+  const sourceShown = (page: ServedPage) =>
+    page.document.querySelector('.method-source-code')?.textContent;
+
+  it('says the read failed and how to try again, rather than an error fetching it', () => {
+    const page = servedPageOnMeta();
+
+    openSize(page);
+
+    expect(sourceShown(page)).toBe("Couldn't load the source: session busyTry again");
+  });
+
+  it('reads the source again when Try again is clicked', () => {
+    const page = servedPageOnMeta();
+    openSize(page);
+    vi.mocked(queries.fetchMethodSource).mockReturnValue('size\n  ^0');
+
+    page.document.querySelector<HTMLElement>('[data-action="retrySource"]')!.click();
+    exchange(page);
+
+    expect(sourceShown(page)).toBe('size\n  ^0');
+  });
+
+  it('reads the source again when the selector is opened again', () => {
+    const page = servedPageOnMeta();
+    openSize(page);
+    vi.mocked(queries.fetchMethodSource).mockReturnValue('size\n  ^0');
+
+    openSize(page);
+    openSize(page);
+
+    expect(sourceShown(page)).toBe('size\n  ^0');
+  });
+});
+
+describe('the rest of a column, when a run refuses its read', () => {
+  const busy = () => {
+    throw new Error('session busy');
+  };
+  const rows = (n: number, from = 1) =>
+    JSON.stringify(
+      Array.from({ length: n }, (_, i) => ({
+        nodeId: from + i,
+        nodeValue: { columnValues: [{ itemText: String(from + i) }, { itemText: 'v' }] },
+      })),
+    );
+
+  function servedPage(viewName = 'GtPhlowColumnedListViewSpecification', count = 1): ServedPage {
+    vi.mocked(queries.getEnhancedInspectorViewSpecs).mockReturnValue([
+      {
+        methodSelector: 'gtItemsFor:',
+        title: 'Items',
+        viewName,
+        columnSpecifications: [{ title: 'Index' }, { title: 'Value' }],
+      },
+    ] as unknown as ReturnType<typeof queries.getEnhancedInspectorViewSpecs>);
+    vi.mocked(queries.fetchEnhancedInspectorListData).mockReturnValueOnce(rows(count));
+    setup();
+    const page = loadServedPage(mock.html);
+    exchange(page);
+    return page;
+  }
+
+  const exchange = (page: ServedPage) =>
+    exchangeUntilQuiet(page, mock.sendMessage, mock.postMessage);
+  const columns = (page: ServedPage) => page.document.querySelectorAll('.column');
+  const pane = (page: ServedPage, i = 0) => columns(page)[i].querySelector('.tab-bar + div')!;
+  const tryAgain = (el: ParentNode, action: string) =>
+    el.querySelector<HTMLElement>(`[data-action="${action}"]`);
+
+  describe('a page asked for with Load more', () => {
+    function refusedLoadMore(): ServedPage {
+      const page = servedPage(undefined, 100);
+      vi.mocked(queries.fetchEnhancedInspectorListData).mockImplementationOnce(busy);
+      pane(page).querySelector<HTMLElement>('.load-more-row')!.click();
+      exchange(page);
+      return page;
+    }
+
+    it('says it failed, keeping the rows already shown', () => {
+      const page = refusedLoadMore();
+
+      expect(pane(page).querySelector('.load-more-row')!.textContent).toBe(
+        "Couldn't load more: session busyTry again",
+      );
+      expect(pane(page).querySelectorAll('tr[data-nodeid]')).toHaveLength(100);
+    });
+
+    it('reads the page when Try again is clicked', () => {
+      const page = refusedLoadMore();
+      vi.mocked(queries.fetchEnhancedInspectorListData).mockReturnValueOnce(rows(3, 101));
+
+      tryAgain(pane(page), 'retryMore')!.click();
+      exchange(page);
+
+      expect(pane(page).querySelectorAll('tr[data-nodeid]')).toHaveLength(103);
+    });
+  });
+
+  describe('a range being opened', () => {
+    function refusedRange(): ServedPage {
+      const page = servedPage(undefined, 100);
+      vi.mocked(queries.fetchEnhancedInspectorListTotal).mockReturnValueOnce(250);
+      pane(page).querySelector<HTMLElement>('#rangesToggle')!.click();
+      exchange(page);
+      vi.mocked(queries.fetchEnhancedInspectorListData).mockImplementationOnce(busy);
+      pane(page).querySelector<HTMLElement>('.range-node[data-range-start="101"]')!.click();
+      exchange(page);
+      return page;
+    }
+
+    it('says it failed under the range, which stays closed', () => {
+      const page = refusedRange();
+
+      expect(pane(page).querySelector('.range-failed')!.textContent).toBe(
+        "Couldn't load this range: session busyTry again",
+      );
+      expect(
+        pane(page).querySelector<HTMLElement>('.range-node[data-range-start="101"]')!.dataset
+          .expanded,
+      ).not.toBe('true');
+    });
+
+    it('reads the range when Try again is clicked', () => {
+      const page = refusedRange();
+      vi.mocked(queries.fetchEnhancedInspectorListData).mockReturnValueOnce(rows(2, 101));
+
+      tryAgain(pane(page), 'retryRange')!.click();
+      exchange(page);
+
+      expect(pane(page).querySelector('.range-failed')).toBeNull();
+      expect(pane(page).querySelector('tr[data-nodeid="101"]')).not.toBeNull();
+    });
+
+    it('drops the failure once the range is opened again by clicking it', () => {
+      const page = refusedRange();
+      vi.mocked(queries.fetchEnhancedInspectorListData).mockReturnValueOnce(rows(2, 101));
+
+      pane(page).querySelector<HTMLElement>('.range-node[data-range-start="101"]')!.click();
+      exchange(page);
+
+      expect(pane(page).querySelector('.range-failed')).toBeNull();
+      expect(pane(page).querySelector('tr[data-nodeid="101"]')).not.toBeNull();
+    });
+
+    it('shows one failure, however often the range is refused', () => {
+      const page = refusedRange();
+      vi.mocked(queries.fetchEnhancedInspectorListData).mockImplementationOnce(busy);
+
+      pane(page).querySelector<HTMLElement>('.range-node[data-range-start="101"]')!.click();
+      exchange(page);
+
+      expect(pane(page).querySelectorAll('.range-failed')).toHaveLength(1);
+    });
+  });
+
+  describe('a tree row being expanded', () => {
+    function refusedExpand(): ServedPage {
+      const page = servedPage('GtPhlowColumnedTreeViewSpecification');
+      vi.mocked(queries.fetchEnhancedInspectorTreeChildren).mockImplementationOnce(busy);
+      pane(page).querySelector<HTMLElement>('tr[data-nodeid="1"] .tree-toggle')!.click();
+      exchange(page);
+      return page;
+    }
+    const toggle = (page: ServedPage) =>
+      pane(page).querySelector<HTMLElement>('tr[data-nodeid="1"] .tree-toggle')!;
+
+    it('says it failed under the row, which stays closed', () => {
+      const page = refusedExpand();
+
+      expect(pane(page).querySelector('.tree-failed')!.textContent).toBe(
+        "Couldn't load what this row holds: session busyTry again",
+      );
+      expect(toggle(page).dataset.state).toBe('collapsed');
+    });
+
+    it('reads the row when Try again is clicked', () => {
+      const page = refusedExpand();
+      vi.mocked(queries.fetchEnhancedInspectorTreeChildren).mockReturnValueOnce(
+        JSON.stringify([
+          { nodeId: 7, nodeValue: { columnValues: [{ itemText: 'a' }, { itemText: 'b' }] } },
+        ]),
+      );
+
+      tryAgain(pane(page), 'retryTree')!.click();
+      exchange(page);
+
+      expect(pane(page).querySelector('.tree-failed')).toBeNull();
+      expect(pane(page).querySelector('tr[data-path="[1,7]"]')).not.toBeNull();
+      expect(toggle(page).dataset.state).toBe('expanded');
+    });
+
+    it('drops the failure once the row is expanded again with its arrow', () => {
+      const page = refusedExpand();
+      vi.mocked(queries.fetchEnhancedInspectorTreeChildren).mockReturnValueOnce(
+        JSON.stringify([
+          { nodeId: 7, nodeValue: { columnValues: [{ itemText: 'a' }, { itemText: 'b' }] } },
+        ]),
+      );
+
+      toggle(page).click();
+      exchange(page);
+
+      expect(pane(page).querySelector('.tree-failed')).toBeNull();
+      expect(pane(page).querySelector('tr[data-path="[1,7]"]')).not.toBeNull();
+    });
+
+    it('shows one failure, however often the row is refused', () => {
+      const page = refusedExpand();
+      vi.mocked(queries.fetchEnhancedInspectorTreeChildren).mockImplementationOnce(busy);
+
+      toggle(page).click();
+      exchange(page);
+
+      expect(pane(page).querySelectorAll('.tree-failed')).toHaveLength(1);
+    });
+  });
+
+  describe('a row being drilled into', () => {
+    function refusedDrill(): ServedPage {
+      const page = servedPage();
+      vi.mocked(queries.fetchEnhancedInspectorRowOop).mockImplementationOnce(busy);
+      pane(page)
+        .querySelector('tr[data-nodeid="1"] td')!
+        .dispatchEvent(new page.window.MouseEvent('dblclick', { bubbles: true }));
+      exchange(page);
+      return page;
+    }
+
+    it('says it failed, opening no column', () => {
+      const page = refusedDrill();
+
+      expect(columns(page)).toHaveLength(1);
+      expect(pane(page).querySelector('.drill-failed')!.textContent).toBe(
+        "Couldn't open that row: session busyTry again",
+      );
+    });
+
+    it('opens the row when Try again is clicked', () => {
+      const page = refusedDrill();
+      vi.mocked(queries.fetchEnhancedInspectorRowOop).mockReturnValueOnce(2000n);
+
+      tryAgain(pane(page), 'retryDrill')!.click();
+      exchange(page);
+
+      expect(columns(page)).toHaveLength(2);
+      expect(pane(page).querySelector('.drill-failed')).toBeNull();
+    });
+  });
+
+  describe('a column whose object could not be read', () => {
+    function refusedRoot(): ServedPage {
+      vi.mocked(queries.getEnhancedInspectorViewSpecs).mockImplementationOnce(busy);
+      setup();
+      const page = loadServedPage(mock.html);
+      exchange(page);
+      return page;
+    }
+
+    it('says it failed, rather than showing an object with no views', () => {
+      const page = refusedRoot();
+
+      expect(pane(page).querySelector('.column-failed')!.textContent).toBe(
+        "Couldn't read this object: session busyTry again",
+      );
+      expect(columns(page)[0].querySelectorAll('.tab-bar .tab')).toHaveLength(0);
+    });
+
+    it('reads the object and shows its views when Try again is clicked', () => {
+      const page = refusedRoot();
+      vi.mocked(queries.getEnhancedInspectorViewSpecs).mockReturnValueOnce([
+        {
+          methodSelector: 'gtItemsFor:',
+          title: 'Items',
+          viewName: 'GtPhlowColumnedListViewSpecification',
+          columnSpecifications: [{ title: 'Index' }, { title: 'Value' }],
+        },
+      ] as unknown as ReturnType<typeof queries.getEnhancedInspectorViewSpecs>);
+      vi.mocked(queries.fetchEnhancedInspectorListData).mockReturnValueOnce(rows(1));
+
+      tryAgain(pane(page), 'retryColumn')!.click();
+      exchange(page);
+
+      expect(columns(page)).toHaveLength(1);
+      expect(columns(page)[0].querySelector('.tab[data-selector="gtItemsFor:"]')).not.toBeNull();
+      expect(pane(page).querySelectorAll('tr[data-nodeid]')).toHaveLength(1);
+    });
+
+    it('says so in a drilled column too, which then reads on Try again', () => {
+      const page = servedPage();
+      vi.mocked(queries.fetchEnhancedInspectorRowOop).mockReturnValueOnce(2000n);
+      vi.mocked(queries.getEnhancedInspectorViewSpecs).mockImplementationOnce(busy);
+      pane(page)
+        .querySelector('tr[data-nodeid="1"] td')!
+        .dispatchEvent(new page.window.MouseEvent('dblclick', { bubbles: true }));
+      exchange(page);
+      expect(pane(page, 1).querySelector('.column-failed')).not.toBeNull();
+
+      tryAgain(pane(page, 1), 'retryColumn')!.click();
+      exchange(page);
+
+      expect(pane(page, 1).querySelector('.column-failed')).toBeNull();
+      expect(columns(page)[1].querySelector('.tab[data-selector="gtItemsFor:"]')).not.toBeNull();
+    });
+  });
+
+  it('offers Try again when the item count for Ranges is refused', () => {
+    const page = servedPage(undefined, 100);
+    vi.mocked(queries.fetchEnhancedInspectorListTotal).mockImplementationOnce(busy);
+    pane(page).querySelector<HTMLElement>('#rangesToggle')!.click();
+    exchange(page);
+    vi.mocked(queries.fetchEnhancedInspectorListTotal).mockReturnValueOnce(250);
+
+    tryAgain(pane(page), 'retryTotal')!.click();
+    exchange(page);
+
+    expect(pane(page).querySelector('.range-node[data-range-start="101"]')).not.toBeNull();
+  });
+});
+
+describe('Browse, when a run refuses its read', () => {
+  it('gives the reason and offers to try again, which browses once the session answers', async () => {
+    vi.mocked(queries.fetchMethodBrowseLocation).mockImplementationOnce(() => {
+      throw new Error('session busy');
+    });
+    const warn: (message: string, ...items: string[]) => Thenable<string | undefined> =
+      vscode.window.showWarningMessage;
+    vi.mocked(warn).mockResolvedValueOnce('Try Again');
+    vi.mocked(queries.fetchMethodBrowseLocation).mockReturnValueOnce({
+      dictName: 'Globals',
+      className: 'Array',
+      category: 'accessing',
+    });
+    setup();
+
+    mock.sendMessage({
+      command: 'browseMethod',
+      oop: '1000',
+      methodSelector: 'size',
+      isClassSide: false,
+    });
+
+    expect(warn).toHaveBeenCalledWith('Cannot browse size: session busy', 'Try Again');
+    await vi.waitFor(() => expect(SystemBrowser.navigateBeside).toHaveBeenCalled());
   });
 });

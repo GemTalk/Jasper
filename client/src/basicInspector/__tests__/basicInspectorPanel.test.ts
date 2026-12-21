@@ -100,6 +100,8 @@ import * as browser from '../../browserQueries';
 import { runReferenceScan } from '../../assistant/referenceScans';
 import { openLiveFilterBox } from '../../liveFilterBox';
 import type { ActiveSession } from '../../sessionManager';
+import { GciLibraryError } from '../../gciLibraryError';
+import { GCI_ERR_OP_IN_PROGRESS } from '../../gciConstants';
 import { fakeActiveSession, startNonBlockingCall } from '../../__tests__/fakeActiveSession';
 import {
   exchangeUntilQuiet,
@@ -335,6 +337,18 @@ describe('opening the panel', () => {
     send({ command: 'ready' });
 
     expect(postsOf('addRoot')[0].header).toMatchObject({ className: '<unreadable>' });
+  });
+
+  it('says a column failed when a run refused its read, rather than showing it as unreadable', () => {
+    vi.mocked(queries.fetchObjectHeader).mockImplementationOnce(() => {
+      throw new Error('session busy');
+    });
+    open();
+
+    send({ command: 'ready' });
+
+    expect(postsOf('addRoot')[0]).toMatchObject({ oop: '100', failed: 'session busy' });
+    expect(postsOf('addRoot')[0]).not.toHaveProperty('header');
   });
 });
 
@@ -2090,13 +2104,42 @@ describe('the evaluation pane', () => {
     expect(postsOf('addChild')).toHaveLength(0);
   });
 
-  it('refuses to evaluate while the session is mid-call', () => {
+  it('refuses to evaluate while the session is mid-call, saying what to run again', () => {
     startNonBlockingCall(session);
 
     send({ ...EVAL, mode: 'display' });
 
     expect(debug.evaluateWithReceiverToOop).not.toHaveBeenCalled();
-    expect(postsOf('evalResult').at(-1)).toMatchObject({ ok: false });
+    expect(postsOf('evalResult').at(-1)).toMatchObject({
+      ok: false,
+      retry: { expression: 'self size', mode: 'display' },
+    });
+  });
+
+  it('says what to run again when the stone refuses the call as busy', () => {
+    vi.mocked(debug.evaluateWithReceiverToOop).mockImplementationOnce(() => {
+      throw GciLibraryError.fromGciError({
+        number: GCI_ERR_OP_IN_PROGRESS,
+        message: 'in progress',
+      });
+    });
+
+    send({ ...EVAL, mode: 'execute' });
+
+    expect(postsOf('evalResult').at(-1)).toMatchObject({
+      ok: false,
+      retry: { expression: 'self size', mode: 'execute' },
+    });
+  });
+
+  it('offers nothing to run again when the expression itself failed', () => {
+    vi.mocked(debug.evaluateWithReceiverToOop).mockImplementationOnce(() => {
+      throw GciLibraryError.fromGciError({ number: 2010, message: 'doesNotUnderstand: #nope' });
+    });
+
+    send({ ...EVAL, mode: 'display' });
+
+    expect(postsOf('evalResult').at(-1)).not.toHaveProperty('retry');
   });
 });
 
@@ -2693,5 +2736,82 @@ describe('telling the page whether a change was committed', () => {
     await settle();
 
     expect(postsOf('setSlotResult').at(-1)).not.toHaveProperty('commit');
+  });
+});
+
+describe("serving a method's source", () => {
+  beforeEach(() => {
+    open();
+    send({ command: 'ready' });
+  });
+
+  const askForSource = () =>
+    send({
+      command: 'fetchMethodSource',
+      columnId: 0,
+      oop: '100',
+      selector: 'balance',
+      isClassSide: false,
+    });
+
+  it('sends the source the stone answers', () => {
+    vi.mocked(queries.fetchMethodSource).mockReturnValueOnce('balance\n  ^balance');
+
+    askForSource();
+
+    expect(postsOf('methodSource').at(-1)).toEqual({
+      command: 'methodSource',
+      columnId: 0,
+      selector: 'balance',
+      isClassSide: false,
+      source: 'balance\n  ^balance',
+    });
+  });
+
+  it('tells the column a refused read failed, rather than sending it as source that is missing', () => {
+    vi.mocked(queries.fetchMethodSource).mockImplementationOnce(() => {
+      throw new Error('session busy');
+    });
+
+    askForSource();
+
+    expect(postsOf('methodSource')).toHaveLength(0);
+    expect(postsOf('methodSourceFailed').at(-1)).toEqual({
+      command: 'methodSourceFailed',
+      columnId: 0,
+      selector: 'balance',
+      isClassSide: false,
+      error: 'session busy',
+    });
+  });
+});
+
+describe('Browse, when a run refuses its read', () => {
+  beforeEach(() => {
+    open();
+    send({ command: 'ready' });
+  });
+
+  it('gives the reason and offers to try again, which browses once the session answers', async () => {
+    vi.mocked(queries.fetchBrowseLocation)
+      .mockImplementationOnce(() => {
+        throw new Error('session busy');
+      })
+      .mockReturnValueOnce({ dictName: 'UserGlobals', className: 'Account' });
+    const warn: (message: string, ...items: string[]) => Thenable<string | undefined> =
+      vscode.window.showWarningMessage;
+    vi.mocked(warn).mockResolvedValueOnce('Try Again');
+
+    send({ command: 'browseClass', columnId: 0, oop: '100' });
+
+    expect(warn).toHaveBeenCalledWith('Cannot browse this value: session busy', 'Try Again');
+    await vi.waitFor(() =>
+      expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
+        'gemstone.explorer.findClass',
+        'Account',
+        expect.anything(),
+        'UserGlobals',
+      ),
+    );
   });
 });

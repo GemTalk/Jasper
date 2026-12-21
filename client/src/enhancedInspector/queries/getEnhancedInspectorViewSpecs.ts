@@ -24,14 +24,15 @@ export interface EnhancedInspectorViewSpec {
   }>;
 }
 
+/**
+ * Run a doit, answering null when the object raises an error. A read the session
+ * refuses, typically because a run holds it, throws instead, so the Inspector can
+ * say the read failed rather than show the object as having nothing.
+ */
 function enhancedInspectorExecute(execute: QueryExecutor, code: string): string | null {
   const wrapped = `[${code}] on: AbstractException do: [:e | 'EIError:', e messageText asString]`;
-  try {
-    const result = execute(wrapped);
-    return result.startsWith('EIError:') ? null : result;
-  } catch {
-    return null;
-  }
+  const result = execute(wrapped);
+  return result.startsWith('EIError:') ? null : result;
 }
 
 function resolveForwardViewSpec(
@@ -66,22 +67,23 @@ viewed := GtRemotePhlowViewedObject new initializeWith: (Object _objectForOop: $
 STONJSON toString: (viewed getInspectorSpecificationData at: 'views')`;
   const result = enhancedInspectorExecute(execute, code);
   if (!result) return null;
+  let specs: EnhancedInspectorViewSpec[];
   try {
-    const specs = JSON.parse(result) as EnhancedInspectorViewSpec[];
+    specs = JSON.parse(result) as EnhancedInspectorViewSpec[];
     specs.sort((a, b) => a.priority - b.priority);
-    for (const spec of specs) {
-      if (spec.viewName === 'GtPhlowForwardViewSpecification') {
-        const resolved = resolveForwardViewSpec(execute, oop, spec.methodSelector);
-        if (resolved) {
-          spec.resolvedViewName = resolved.resolvedViewName;
-          spec.resolvedColumnSpecifications = resolved.resolvedColumnSpecifications;
-        }
-      }
-    }
-    return specs;
   } catch {
     return null;
   }
+  for (const spec of specs) {
+    if (spec.viewName === 'GtPhlowForwardViewSpecification') {
+      const resolved = resolveForwardViewSpec(execute, oop, spec.methodSelector);
+      if (resolved) {
+        spec.resolvedViewName = resolved.resolvedViewName;
+        spec.resolvedColumnSpecifications = resolved.resolvedColumnSpecifications;
+      }
+    }
+  }
+  return specs;
 }
 
 /**

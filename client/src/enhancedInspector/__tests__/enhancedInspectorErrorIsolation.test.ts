@@ -32,11 +32,11 @@ describe('enhancedInspectorExecute error isolation', () => {
     expect(fetchObjectMeta(execute, 1000n)).toBe('');
   });
 
-  it('returns null when execute throws a JavaScript error', () => {
-    expect.assertions(1);
+  it('passes on a refused read, so the Inspector can say it failed rather than show nothing', () => {
     const execute = vi.fn(() => {
-      throw new Error('GCI connection lost');
+      throw new Error('session busy');
     });
-    expect(fetchObjectMeta(execute, 1000n)).toBeNull();
+
+    expect(() => fetchObjectMeta(execute, 1000n)).toThrow('session busy');
   });
 });
