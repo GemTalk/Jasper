@@ -1271,17 +1271,6 @@ function mapUnlessBusy<K, V>(read: () => Map<K, V>): Map<K, V> {
   }
 }
 
-// mapUnlessBusy for a non-blocking read, which the user can also cancel from its progress
-// notification: a cancelled read is thrown too.
-async function mapUnlessBusyAsync<K, V>(read: () => Promise<Map<K, V>>): Promise<Map<K, V>> {
-  try {
-    return await read();
-  } catch (e) {
-    if (queries.isBusyRefusal(e) || e instanceof NbCancelledError) throw e;
-    return new Map();
-  }
-}
-
 /** What selecting a dictionary shows: its classes and the details on their rows. */
 interface DictSelection {
   entries: queries.ClassCategoryEntry[];
@@ -2625,9 +2614,9 @@ export class ExplorerController {
     });
   }
 
-  // What selecting `item` would show, or undefined once the click no longer applies, so
-  // the queries it hasn't started yet are skipped. The row details mirror
-  // fetchClassRowMetadata: a detail added here must be added there too.
+  // What selecting `item` would show, or undefined once the click no longer applies. The
+  // row details come from getDictionaryListing, which mirrors fetchClassRowMetadata's
+  // queries: a detail added to one must be added to the other.
   private async readDictSelection(
     item: DictItem,
     stillApplies: () => boolean,
@@ -2635,21 +2624,11 @@ export class ExplorerController {
     const session = this.session();
     if (!stillApplies()) return undefined;
     if (!session) return { entries: [], metadata: noClassRowMetadata() };
-    const { dictIndex } = item;
-    const entries = await queries.getClassesWithCategoryAsync(session, dictIndex);
-    if (!stillApplies()) return undefined;
-    const definedIvarCounts = await mapUnlessBusyAsync(() =>
-      queries.getDefinedInstVarCountsAsync(session, dictIndex),
+    const { entries, ...metadata } = await queries.getDictionaryListingAsync(
+      session,
+      item.dictIndex,
     );
-    if (!stillApplies()) return undefined;
-    const definedClassVarCounts = await mapUnlessBusyAsync(() =>
-      queries.getDefinedClassVarCountsAsync(session, dictIndex),
-    );
-    if (!stillApplies()) return undefined;
-    const classVersions = await mapUnlessBusyAsync(() =>
-      queries.getClassVersionsAsync(session, dictIndex),
-    );
-    return { entries, metadata: { definedIvarCounts, definedClassVarCounts, classVersions } };
+    return { entries, metadata };
   }
 
   /**
@@ -3468,8 +3447,8 @@ export class ExplorerController {
   }
 
   // The row metadata of dictionary `dictIndex`. A read a busy session refused is thrown;
-  // any other failure leaves that map empty. readDictSelection reads the same details
-  // without blocking: a detail added here must be added there too.
+  // any other failure leaves that map empty. getDictionaryListing reads the same details
+  // without blocking, for readDictSelection: a detail added here must be added there too.
   private fetchClassRowMetadata(dictIndex: number | undefined): ClassRowMetadata {
     const session = this.session();
     if (!session || dictIndex === undefined) return noClassRowMetadata();

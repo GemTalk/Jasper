@@ -35,12 +35,17 @@ vi.mock('../../browserQueries', () => {
     getClassNameEntriesForAsync: vi.fn(async (_session: unknown, className: string) =>
       blocking.getAllClassNames().filter((e: { className: string }) => e.className === className),
     ),
-    getClassesWithCategoryAsync: vi.fn(answeredLike(blocking.getClassesWithCategory)),
+    getDictionaryListingAsync: vi.fn(async (...args: unknown[]) => {
+      const read = (blockingRead: (...a: unknown[]) => unknown) => blockingRead(...args);
+      return {
+        entries: read(blocking.getClassesWithCategory),
+        definedIvarCounts: read(blocking.getDefinedInstVarCounts),
+        definedClassVarCounts: read(blocking.getDefinedClassVarCounts),
+        classVersions: read(blocking.getClassVersions),
+      };
+    }),
     getClassEnvironmentsAsync: vi.fn(answeredLike(blocking.getClassEnvironments)),
     getClassHierarchyAsync: vi.fn(answeredLike(blocking.getClassHierarchy)),
-    getDefinedInstVarCountsAsync: vi.fn(answeredLike(blocking.getDefinedInstVarCounts)),
-    getDefinedClassVarCountsAsync: vi.fn(answeredLike(blocking.getDefinedClassVarCounts)),
-    getClassVersionsAsync: vi.fn(answeredLike(blocking.getClassVersions)),
   };
 });
 vi.mock('../../gciLog', () => ({

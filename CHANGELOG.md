@@ -7,6 +7,7 @@ All notable changes to the **GemStone Smalltalk** extension will be documented i
 ### Changed
 
 - **A new Activity Bar icon for the GemStone Explorer.** It now shows binoculars beside the GemStone mark, in place of the small book.
+- **Clicking a dictionary in the GemStone Explorer is quicker.** The click used to ask the stone four separate questions, one after another, about the dictionary's classes: their categories, their variables, and their versions. It now asks once. Opening a class from the Hierarchy pane that lives in another dictionary gets faster the same way. ([#906](https://github.com/GemTalk/Jasper/issues/906))
 
 ### Fixed
 
