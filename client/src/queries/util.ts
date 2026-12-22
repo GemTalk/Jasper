@@ -221,6 +221,23 @@ export function homeDictionaryNameExpr(classVar: string): string {
       value: System myUserProfile symbolList)`;
 }
 
+/** A Smalltalk EXPRESSION evaluating to a one-argument block that answers the name of the
+ *  dictionary at a 1-based index of the symbol list `symbolListExpr` evaluates to (taken once),
+ *  or '' for an unnamed one. Each dictionary is named on first use and remembered.
+ *
+ *  For a query that names a dictionary per class or per row: `aSymbolDictionary name` searches
+ *  the whole dictionary for itself, so asking it once per class takes time growing with the
+ *  square of the dictionary's size. Ask once per dictionary, through this or a temp set outside
+ *  the dictionary's own `keysAndValuesDo:`. Naming only on first use matters too: naming every
+ *  dictionary up front reads ones no row needs, and one the user may not read fails the query. */
+export function dictionaryNameAtExpr(symbolListExpr: string): string {
+  return `([:nameList | | nameCache |
+    nameCache := Array new: nameList size.
+    [:nameSlot | (nameCache at: nameSlot) ifNil: [
+      nameCache at: nameSlot put: (((nameList at: nameSlot) name ifNil: ['']) asString)]]]
+      value: ${symbolListExpr})`;
+}
+
 /**
  * The `inDictionary:` / `classDictName:` argument for a dictionary-scoped engine call.
  *

@@ -4,7 +4,7 @@ import {
   methodSerialization,
   parseMethodSearchResults,
 } from '../../queries/methodSearch';
-import { symbolListIndexOfClassExpr } from '../../queries/util';
+import { dictionaryNameAtExpr, symbolListIndexOfClassExpr } from '../../queries/util';
 import type { TableRow } from '../answerFormats';
 
 /** The most rows one table shows. */
@@ -30,11 +30,12 @@ export function tableFromCode(
   const isMethod = '((c respondsTo: #inClass) and: [c selector notNil])';
   // The method rows are written in a block of their own: methodSerialization's `sl` would clash with
   // the block argument symbolListIndexOfClassExpr names `sl`. `home`, not `idx`: see classesFromCode.
-  const raw = execute(`| tableRows ws total openers |
+  const raw = execute(`| tableRows ws total openers dictNameAt |
 tableRows := [
 ${code}
 ] value.
 ws := WriteStream on: Unicode7 new.
+dictNameAt := ${dictionaryNameAtExpr('System myUserProfile symbolList')}.
 openers := OrderedCollection new.
 total := 0.
 tableRows do: [:row | | cells cls home method |
@@ -52,7 +53,7 @@ tableRows do: [:row | | cells cls home method |
     home := cls isNil ifTrue: [0] ifFalse: [${symbolListIndexOfClassExpr('cls')}].
     ws nextPutAll: home printString; tab;
       nextPutAll: (home > 0
-        ifTrue: [((System myUserProfile symbolList at: home) name ifNil: ['']) asString]
+        ifTrue: [dictNameAt value: home]
         ifFalse: ['']); tab;
       nextPutAll: (home > 0 ifTrue: [cls name] ifFalse: ['']); tab;
       nextPutAll: (method isNil ifTrue: [0] ifFalse: [openers size]) printString.

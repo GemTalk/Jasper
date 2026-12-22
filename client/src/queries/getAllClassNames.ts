@@ -16,11 +16,12 @@ const ALL_CLASS_NAMES_CODE = `| ws sl |
 ws := WriteStream on: Unicode7 new.
 sl := System myUserProfile symbolList.
 1 to: sl size do: [:idx |
-  | dict |
+  | dict dictName |
   dict := sl at: idx.
+  dictName := dict name.
   dict keysAndValuesDo: [:k :v |
     v isBehavior ifTrue: [
-      ws nextPutAll: idx printString; tab; nextPutAll: dict name; tab; nextPutAll: k; lf]]].
+      ws nextPutAll: idx printString; tab; nextPutAll: dictName; tab; nextPutAll: k; lf]]].
 ws contents`;
 
 export function getAllClassNames(execute: QueryExecutor): ClassNameEntry[] {
