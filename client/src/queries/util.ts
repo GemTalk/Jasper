@@ -221,6 +221,18 @@ export function homeDictionaryNameExpr(classVar: string): string {
       value: System myUserProfile symbolList)`;
 }
 
+/** A Smalltalk EXPRESSION evaluating to an Array of the names of the dictionaries in the
+ *  symbol list held in temp `slVar`, in its order (nil for an unnamed one), so `names at: i`
+ *  names `slVar at: i`.
+ *
+ *  For a query that names a dictionary per class or per row: `aSymbolDictionary name` searches
+ *  the whole dictionary for itself, so asking it once per class takes time growing with the
+ *  square of the dictionary's size. Ask once per dictionary, before the loop, through this or
+ *  a temp set outside the dictionary's own `keysAndValuesDo:`. */
+export function dictionaryNamesExpr(slVar: string): string {
+  return `((1 to: ${slVar} size) collect: [:i | (${slVar} at: i) name])`;
+}
+
 /**
  * The `inDictionary:` / `classDictName:` argument for a dictionary-scoped engine call.
  *

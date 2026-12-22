@@ -55,14 +55,15 @@ export function methodSerialization(
 ): string {
   return `sl := System myUserProfile symbolList.
 classDict := IdentityDictionary new.
-sl do: [:dict |
+sl do: [:dict | | dictName |
+  dictName := dict name.
   dict keysAndValuesDo: [:k :v |
     "Only treat a dict as a class's home when it is stored under its own
      name. Otherwise an alias entry (e.g. Python's #object -> Object, which
      sorts before Globals) would mask the real home dictionary and break
      browser navigation, since the browser keys classes by their name."
     (v isBehavior and: [(classDict includesKey: v) not and: [k = v name asSymbol]])
-      ifTrue: [classDict at: v put: dict name]]].
+      ifTrue: [classDict at: v put: dictName]]].
 stream := WriteStream on: Unicode7 new.
 limit := methods size min: ${rowLimit}.
 1 to: limit do: [:i |

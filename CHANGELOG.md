@@ -8,6 +8,7 @@ All notable changes to the **GemStone Smalltalk** extension will be documented i
 
 - **A new Activity Bar icon for the GemStone Explorer.** It now shows binoculars beside the GemStone mark, in place of the small book.
 - **Clicking a dictionary in the GemStone Explorer is quicker.** The click used to ask the stone four separate questions, one after another, about the dictionary's classes: their categories, their variables, and their versions. It now asks once. Opening a class from the Hierarchy pane that lives in another dictionary gets faster the same way. ([#906](https://github.com/GemTalk/Jasper/issues/906))
+- **Searches stay quick in a large symbol dictionary.** Jasper asked a dictionary for its name once for every class in it, and GemStone answers that by searching the whole dictionary, so the time grew with the square of the dictionary's size: about 1.5 seconds per search in a dictionary of 10,000 entries. Jasper now asks each dictionary once. This speeds up senders, implementors, references, Source and regex search, GemStone Search's class, global, category and selector lists, the selector hover, test discovery, the Breakpoints view, the Hierarchy pane, and the Jasper Assistant's class lists, tables, hierarchies and profiles. ([#1148](https://github.com/GemTalk/Jasper/issues/1148))
 
 ### Fixed
 
