@@ -82,6 +82,7 @@ import {
 import { fakeActiveSession } from '../../__tests__/fakeActiveSession';
 import { RETRY_AFTER_FREE_MS } from '../../retryWhenFree';
 import { isBusyRefusal } from '../../browserQueries';
+import { logMessageExpression } from '../conditionalBreakpoints';
 
 const mockGetMethodSource = vi.mocked(getMethodSource);
 const mockGetSourceOffsets = vi.mocked(getSourceOffsets);
@@ -1427,7 +1428,7 @@ describe('BreakpointManager', () => {
 
         const [rule] = manager.breakpointRulesFor(session());
         expect(rule.label).toBe('Array>>at:');
-        expect(rule.logMessage).toBe("'x=', (x) printString");
+        expect(rule.logMessage).toBe(logMessageExpression('x={x}'));
       });
 
       it('names the method, step point and condition', () => {

@@ -632,6 +632,21 @@ describe('EnhancedInspector', () => {
       expect(debug.releaseObjs).not.toHaveBeenCalled();
     });
 
+    it('lets go of the object once a run that was going as the panel closed finishes', async () => {
+      const m = setup(1000n);
+      startNonBlockingCall(session);
+      m.close();
+
+      session.forgetUncollectedCall();
+      // Not inside the call that freed the session, where no GCI call may be made.
+      expect(debug.releaseObjs).not.toHaveBeenCalled();
+      await settle();
+
+      expect(debug.releaseObjs).toHaveBeenCalledTimes(1);
+      expect(debug.releaseObjs).toHaveBeenCalledWith(session, [1000n]);
+      expect(pins.pinCount(session.id, 1000n)).toBe(0);
+    });
+
     it('waits for a print still holding the session before letting go', async () => {
       let answer!: (v: { text: string; cutShortAt: number }) => void;
       vi.mocked(debug.fetchFullPrintString).mockReturnValueOnce(new Promise((r) => (answer = r)));

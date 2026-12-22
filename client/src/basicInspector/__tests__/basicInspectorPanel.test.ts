@@ -1897,6 +1897,8 @@ describe('keeping inspected objects alive, and letting them go', () => {
     await settle();
     expect(edits.releaseHeld).not.toHaveBeenCalled();
     session.forgetUncollectedCall();
+    // Not inside the call that freed the session, where no GCI call may be made.
+    expect(debug.releaseObjs).not.toHaveBeenCalled();
     await settle();
 
     expect(debug.releaseObjs).toHaveBeenCalledTimes(1);

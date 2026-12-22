@@ -6,6 +6,12 @@ import { OOP_ILLEGAL, toBigInt } from './gciConstants';
 import { logError, logInfo } from './gciLog';
 import { GciLibraryError } from './gciLibraryError';
 import { isGemAutoAbort } from './queries/transactionMode';
+import { resultPrintExpr } from './queries/resultPrint';
+
+/** Source for inside a quoted `compileMethod:` string. */
+function quotedForMethodSource(code: string): string {
+  return code.replace(/'/g, "''");
+}
 
 /**
  * Jade-style server-side Transcript sink.
@@ -141,7 +147,7 @@ cls compileMethod: 'jasperSetup
 cls compileMethod: 'nextPutAll: aCollection
   | str |
   str := (aCollection isKindOf: CharacterCollection)
-    ifTrue: [aCollection] ifFalse: [aCollection printString].
+    ifTrue: [aCollection] ifFalse: [${quotedForMethodSource(resultPrintExpr('aCollection'))}].
   self jasperForwarding
     ifTrue: [forwarder nextPutAll: str]
     ifFalse: [buffer nextPutAll: str].

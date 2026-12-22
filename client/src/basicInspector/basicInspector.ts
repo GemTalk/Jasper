@@ -1243,7 +1243,10 @@ export class BasicInspector {
     // it, and takes what is held with it.
     if (this.session.isBusy()) {
       try {
-        this.stopWaitingForFree ??= this.session.onFreed(() => this.releaseWhenIdle());
+        // onFreed runs inside the call that freed the session, where no GCI call may be made.
+        this.stopWaitingForFree ??= this.session.onFreed(() =>
+          setTimeout(() => this.releaseWhenIdle(), 0),
+        );
       } catch {
         // Logged out: nothing is left to release.
       }

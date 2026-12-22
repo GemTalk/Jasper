@@ -27,6 +27,7 @@ import type { StepResult } from './debugQueries';
 import type { GciError } from '../gciLibrary';
 import { appendLogpoint, showLogpointChannel } from './logpointChannel';
 import { skipLiteral } from '../smalltalkScan';
+import { cappedPrintExpr } from '../queries/resultPrint';
 
 /**
  * The rule a breakpoint carries: a condition, a trigger, a log message, or any
@@ -218,8 +219,10 @@ function closingBrace(message: string, open: number): number {
  * Each `{…}` placeholder is one expression, evaluated in the suspended frame with
  * the names a condition sees; the rest is literal. One expression for the whole
  * message, so six placeholders cost one evaluation and one fetch. Placeholders
- * are sent `printString`; GemStone has no `displayString`, so a String logs with
- * its quotes. An unclosed `{` is logged as text rather than refusing to log.
+ * are printed as `printString` prints them; GemStone has no `displayString`, so a
+ * String logs with its quotes. Each print stops just past the line's cap, so a huge
+ * object is never printed whole only to be cut. An unclosed `{` is logged as text
+ * rather than refusing to log.
  */
 export function logMessageExpression(message: string): string {
   const parts: string[] = [];
@@ -235,7 +238,7 @@ export function logMessageExpression(message: string): string {
     const expression = rest.slice(open + 1, close).trim();
     // An empty expression would not compile; log the braces.
     if (expression === '') parts.push(literal('{}'));
-    else parts.push(`(${expression}) printString`);
+    else parts.push(cappedPrintExpr(`(${expression})`, MAX_MESSAGE_CHARS));
     rest = rest.slice(close + 1);
   }
   if (rest.length > 0) parts.push(literal(rest));
@@ -386,7 +389,7 @@ decider := [:p | | answerArray fc frameMethod home sp spec idx rcvr fetch depth 
           ifFalse: [
             answerArray := Array with: ${DECISION.Failed}
                                  with: ('the condition answered ',
-                                        ([ answer printString ] on: Error do: [:ex | answer class name asString ]),
+                                        ([ ${cappedPrintExpr('answer', MAX_MESSAGE_CHARS)} ] on: Error do: [:ex | answer class name asString ]),
                                         ', not true or false') ]
           ifTrue: [ answer ifFalse: [ answerArray := Array with: ${DECISION.Go} with: nil ] ] ] ].
     "Reached: arm what waits on it before deciding about this stop, so a

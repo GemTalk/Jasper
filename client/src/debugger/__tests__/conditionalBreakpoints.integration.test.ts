@@ -38,6 +38,11 @@ import { useIntegrationTest } from '../../__tests__/useIntegrationTest';
 import { testActiveSession } from '../../__tests__/testActiveSession';
 import { knownGemStoneBugs, skipForKnownGemStoneBug } from '../../__tests__/knownGemStoneBugs';
 import { BreakpointManager } from '../breakpointManager';
+import {
+  PRINT_RECORDER_CLASS,
+  definePrintRecorder,
+  largestPrintLanded,
+} from '../../__tests__/printRecorderFixture';
 import { StepPointModel } from '../stepPointModel';
 import { buildMethodUri } from '../../gemstoneFileSystemProvider';
 import type { SessionManager } from '../../sessionManager';
@@ -871,6 +876,46 @@ describe('conditional breakpoints (integration)', () => {
     );
 
     expect(lines).toEqual(['\u00e9'.repeat(4096) + '...']);
+  });
+
+  it('prints a huge object in a log line only as far as the line is cut', async () => {
+    // Every hit prints the placeholder, inside the run being debugged.
+    fixture();
+    const execute = (code: string) => gci.executeAndFetchString(handle, code);
+    definePrintRecorder(execute);
+    const process = haltAt('countTo:', 'total := total + i', `${TEST_CLASS} new countTo: 1`);
+    const lines: string[] = [];
+
+    await applyBreakpointRules(
+      session(),
+      process,
+      [
+        {
+          methodExpr: compiledMethodExpr(TEST_CLASS, false, 'countTo:', 0),
+          stepPoint: stepPointAt('countTo:', 'total := total + i'),
+          logMessage: logMessageExpression(`{${PRINT_RECORDER_CLASS} new}`),
+        },
+      ],
+      { onLog: (text) => lines.push(text) },
+    );
+
+    expect(lines).toEqual(['x'.repeat(4096) + '...']);
+    expect(largestPrintLanded(execute)).toBeLessThan(4096 + 100);
+  });
+
+  it('prints a huge non-Boolean condition answer only as far as the report is cut', async () => {
+    fixture();
+    const execute = (code: string) => gci.executeAndFetchString(handle, code);
+    definePrintRecorder(execute);
+    const process = haltAt('countTo:', 'total := total + i', `${TEST_CLASS} new countTo: 1`);
+
+    const outcome = await applyBreakpointRules(session(), process, [
+      specFor('countTo:', 'total := total + i', `${PRINT_RECORDER_CLASS} new`),
+    ]);
+
+    expect(outcome.kind).toBe('conditionFailed');
+    expect(largestPrintLanded(execute)).toBeLessThan(4096 + 100);
+    await release(process);
   });
 
   it('reads a placeholder the way Smalltalk does: strings, characters, brace arrays', async () => {
