@@ -83,8 +83,9 @@ prefixCount := 0.
 otherCount := 0.
 needle := ${needle}.
 sl := System myUserProfile symbolList.
-1 to: sl size do: [:idx | | dict |
+1 to: sl size do: [:idx | | dict dictName |
   dict := sl at: idx.
+  dictName := dict name.
   dict keysAndValuesDo: [:k :v |
     v isBehavior ifTrue: [
       #(false true) do: [:meta | | cls |
@@ -103,7 +104,7 @@ sl := System myUserProfile symbolList.
                   ifFalse: [
                     otherCount < ${limit} ifTrue: [ws := other. otherCount := otherCount + 1]]].
             ws == nil ifFalse: [
-              ws nextPutAll: dict name; tab;
+              ws nextPutAll: dictName; tab;
                  nextPutAll: k; tab;
                  nextPutAll: (meta ifTrue: ['1'] ifFalse: ['0']); tab;
                  nextPutAll: sel asString; tab;
