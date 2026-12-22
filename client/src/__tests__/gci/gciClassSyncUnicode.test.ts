@@ -10,7 +10,7 @@ import { GCI_LIBRARY_PATH, STONE_NRS, GEM_NRS, GS_USER, GS_PASSWORD } from './gc
 import { ActiveSession } from '../../activeSession';
 import { GemStoneLogin } from '../../loginTypes';
 import * as queries from '../../browserQueries';
-import { boundLimitExecutor } from '../../browserQueries';
+import { boundLimitExecutorAsync } from '../../browserQueries';
 import { fetchBlob } from '../../sync/syncTransport';
 import { contentBuildExpr, MANIFEST_BUILD_EXPR } from '../../sync/syncProtocol';
 import { parseContent, parseManifest } from '../../sync/syncFraming';
@@ -65,9 +65,9 @@ describe('Class sync round-trip with non-ASCII source (integration)', () => {
     session?.logout();
   });
 
-  it('round-trips the file-out through the content transport with the em dash intact', () => {
-    const exec = boundLimitExecutor(session);
-    const payload = fetchBlob(
+  it('round-trips the file-out through the content transport with the em dash intact', async () => {
+    const exec = boundLimitExecutorAsync(session);
+    const payload = await fetchBlob(
       exec,
       'content',
       contentBuildExpr([{ dictIndex: ugIndex, dictName: 'UserGlobals', className: TEST_CLASS }]),
@@ -85,14 +85,14 @@ describe('Class sync round-trip with non-ASCII source (integration)', () => {
     expect(src).not.toContain('�');
   });
 
-  it('lists the class in the manifest with an integral count', () => {
-    const exec = boundLimitExecutor(session);
-    const payload = fetchBlob(exec, 'manifest', MANIFEST_BUILD_EXPR);
+  it('lists the class in the manifest with an integral count', async () => {
+    const exec = boundLimitExecutorAsync(session);
+    const payload = await fetchBlob(exec, 'manifest', MANIFEST_BUILD_EXPR);
     const manifest = parseManifest(payload);
 
     const entry = manifest.classes.find((c) => c.className === TEST_CLASS);
     expect(entry).toBeDefined();
-    expect(entry!.hash).toMatch(/^\d+$/); // decimal md5
+    expect(entry!.hash).toMatch(/^\d+$/); // decimal md5 of its fingerprint
     // The server's S-line count must agree with the parsed C lines (no truncation).
     expect(manifest.classCount).toBe(manifest.classes.length);
   });
