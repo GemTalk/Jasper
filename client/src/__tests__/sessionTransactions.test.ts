@@ -4,6 +4,7 @@ vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 vi.mock('../gciLog', () => ({ logError: vi.fn(), logInfo: vi.fn() }));
 
 import { logError } from '../gciLog';
+import { onDidChangeMethods } from '../methodsChanged';
 import { createSessionTransactions, resyncExportFolder } from '../sessionTransactions';
 import {
   _resetAutoCommitStateForTests,
@@ -84,6 +85,41 @@ describe('ending a session transaction', () => {
     expect(result).toEqual(REFUSED);
     expect(steps).toEqual([]);
   });
+
+  it.each([
+    ['a commit', 'commit'],
+    ['an abort', 'abort'],
+  ] as const)(
+    '%s that lands tells the senders and implementors counts they may be out of date',
+    async (_name, action) => {
+      const { transactions } = setUp();
+      const methodsChanged = vi.fn();
+      const subscription = onDidChangeMethods(methodsChanged);
+
+      await transactions[action](session);
+      subscription.dispose();
+
+      expect(methodsChanged).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ['a commit', 'commit'],
+    ['an abort', 'abort'],
+  ] as const)(
+    '%s that fails leaves the senders and implementors counts alone',
+    async (_name, action) => {
+      const { sessionManager, transactions } = setUp();
+      sessionManager[action].mockReturnValue(REFUSED);
+      const methodsChanged = vi.fn();
+      const subscription = onDidChangeMethods(methodsChanged);
+
+      await transactions[action](session);
+      subscription.dispose();
+
+      expect(methodsChanged).not.toHaveBeenCalled();
+    },
+  );
 
   it('a commit that lands resumes a failed auto-commit', async () => {
     const { transactions } = setUp();

@@ -126,14 +126,17 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
    * ANY CodeLens provider on that document fires a change — e.g. the debugger's
    * inline-values toggle — so without this cache every such toggle re-counted
    * senders/implementors (seconds for a method like `initialize`). Keyed by
-   * kind|selector|class|meta|session|maxEnv; cleared on `refresh()`, which runs
+   * kind|selector|session|maxEnv; cleared on `refresh()`, which runs
    * once the extension stops announcing that methods changed on the stone.
    */
   private countCache = new Map<string, number>();
 
   /**
-   * Counts whose last lookup a busy session refused, keyed like
-   * {@link countCache}, each mapped to the id of the session that refused it.
+   * Lenses whose count's last lookup a busy session refused, keyed by the count's
+   * key plus the method's class and side, each mapped to the id of the session that
+   * refused it. Every lens that was waiting on the lookup is marked, so the methods
+   * sharing a selector show no number in the same redraw and ask again together;
+   * one asking while another rests would make each redraw ask.
    * A refusal isn't cached as a count (that would show `0 senders` until
    * methods next change). The next resolve shows the lens without a number and forgets
    * the key; the resolve after that looks up again. Retrying straight away
@@ -166,9 +169,10 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
    * lens shows a spinner placeholder and the count is computed on a later tick
    * ({@link scheduleCount}); the spinner paints first and keeps animating (it
    * lives in the editor's process, not the frozen host) until the count lands.
-   * This set dedupes concurrent re-resolves so the lookup runs once per key.
+   * Maps each to the lenses waiting on it (keyed like {@link uncounted}), so the
+   * lookup runs once per key and a refusal reaches every one of them.
    */
-  private pending = new Set<string>();
+  private pending = new Map<string, Set<string>>();
 
   /**
    * The sessions that refused a lookup, or were too busy to be asked, not yet
@@ -307,15 +311,17 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
 
     const maxEnv = vscode.workspace.getConfiguration('gemstone').get<number>('maxEnvironment', 0);
     // Each lens computes only its own count. Cached so a forced re-resolve
-    // (another provider on this doc changing) doesn't repeat the server work.
-    const cacheKey = `${data.kind}|${data.selector}|${data.className ?? ''}|${data.isMeta}|${session.id}|${maxEnv}`;
+    // (another provider on this doc changing) doesn't repeat the server work. The count
+    // depends on the selector alone, so every method defining it shares one lookup.
+    const cacheKey = `${data.kind}|${data.selector}|${session.id}|${maxEnv}`;
+    const lensKey = `${cacheKey}|${data.className ?? ''}|${data.isMeta}`;
 
     const count = this.countCache.get(cacheKey);
     if (count !== undefined) {
       codeLens.command = this.countCommand(count, data, session.id);
       return codeLens;
     }
-    if (this.uncounted.delete(cacheKey)) {
+    if (this.uncounted.delete(lensKey)) {
       codeLens.command = this.countCommand(undefined, data, session.id);
       return codeLens;
     }
@@ -340,7 +346,7 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
     // Not counted yet: show a spinner and compute on a later tick (see
     // `pending`). When the count lands, scheduleCount fires a change so VS Code
     // re-resolves this lens — now a cache hit — and the number replaces the spin.
-    this.scheduleCount(data, session, maxEnv, cacheKey);
+    this.scheduleCount(data, session, maxEnv, cacheKey, lensKey);
     const noun = data.kind === 'senders' ? 'senders' : 'implementors';
     codeLens.command = { title: `$(${SYMBOLS.statusWorking.icon}) ${noun}…`, command: '' };
     return codeLens;
@@ -375,9 +381,14 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
     session: ActiveSession,
     maxEnv: number,
     cacheKey: string,
+    lensKey: string,
   ): void {
-    if (this.pending.has(cacheKey)) return;
-    this.pending.add(cacheKey);
+    const waiting = this.pending.get(cacheKey);
+    if (waiting) {
+      waiting.add(lensKey);
+      return;
+    }
+    this.pending.set(cacheKey, new Set([lensKey]));
     const timer = setTimeout(() => {
       this.countTimers.delete(timer);
       if (this.disposed) return; // editor/extension torn down before the timer fired
@@ -399,7 +410,7 @@ export class GemStoneCodeLensProvider implements vscode.CodeLensProvider, vscode
         }
       }
       if (refused) {
-        this.uncounted.set(cacheKey, session.id);
+        for (const key of this.pending.get(cacheKey) ?? []) this.uncounted.set(key, session.id);
         this.refusals.refused(session.id);
       } else if (failure !== undefined) {
         this.unavailable.set(cacheKey, failure);

@@ -270,9 +270,7 @@ import {
   RefactorCodeActionProvider,
 } from './refactoring/renameRefactorCodeActions';
 import { GemStoneWorkspaceSymbolProvider } from './gemstoneSymbolProvider';
-import { GemStoneDefinitionProvider } from './gemstoneDefinitionProvider';
 import { GemStoneReferenceProvider } from './gemstoneReferenceProvider';
-import { GemStoneHoverProvider } from './gemstoneHoverProvider';
 import { GemStoneCompletionProvider } from './gemstoneCompletionProvider';
 import { BreakpointManager } from './debugger/breakpointManager';
 import { setBreakpointRuleSource } from './debugger/conditionalBreakpoints';
@@ -299,6 +297,7 @@ import { commitFailureMessage } from './commitFailure';
 import { INSPECT_CONFLICT, SHOW_CONFLICTS } from './conflictInspect';
 import { CODE_LENS_SELECTORS, GemStoneCodeLensProvider } from './gemstoneCodeLensProvider';
 import { announceMethodsChanged } from './methodsChanged';
+import { createSelectorLookupProviders } from './selectorLookupProviders';
 import * as queries from './browserQueries';
 import { dropCachedClassOrganizer } from './classOrganizerCache';
 import { dedupeMethodResults } from './queries/methodSearch';
@@ -1461,9 +1460,12 @@ export function activate(context: vscode.ExtensionContext) {
         position,
       }),
   };
-  const definitionProvider = new GemStoneDefinitionProvider(sessionManager, selectorResolver);
-  const hoverProvider = new GemStoneHoverProvider(sessionManager, selectorResolver);
   const completionProvider = new GemStoneCompletionProvider(sessionManager);
+  const selectorLookups = createSelectorLookupProviders(
+    sessionManager,
+    selectorResolver,
+    completionProvider,
+  );
   const completionLanguages = [...new Set(COMPLETION_SELECTORS.map((f) => f.language!))];
   syncWordSuggestionRecordAcrossMachines(context.globalState);
   void syncWordSuggestions(context.globalState, completionLanguages);
@@ -1477,13 +1479,13 @@ export function activate(context: vscode.ExtensionContext) {
   const codeLensProvider = new GemStoneCodeLensProvider(sessionManager);
   const workspaceSessionLens = new WorkspaceSessionLensProvider(sessionManager);
   context.subscriptions.push(
-    vscode.languages.registerDefinitionProvider(GCI_PROVIDER_SELECTORS, definitionProvider),
+    vscode.languages.registerDefinitionProvider(GCI_PROVIDER_SELECTORS, selectorLookups.definition),
     vscode.languages.registerReferenceProvider(
       GCI_PROVIDER_SELECTORS,
       new GemStoneReferenceProvider(sessionManager, selectorResolver),
     ),
-    vscode.languages.registerHoverProvider(GCI_PROVIDER_SELECTORS, hoverProvider),
-    hoverProvider, // dispose() stops it listening for method changes
+    vscode.languages.registerHoverProvider(GCI_PROVIDER_SELECTORS, selectorLookups.hover),
+    ...selectorLookups.disposables,
     vscode.languages.registerCompletionItemProvider(COMPLETION_SELECTORS, completionProvider),
     completionProvider, // dispose() cancels a prime still waiting out its debounce
     vscode.languages.registerCodeLensProvider(CODE_LENS_SELECTORS, codeLensProvider),

@@ -561,6 +561,135 @@ foo
       expect(queries.sendersOf as ReturnType<typeof vi.fn>).toHaveBeenCalledTimes(1);
     });
 
+    it('counts a selector once for every visible method that defines it', () => {
+      const session = createMockSession();
+      sessionManager.getSelectedSession = () => session;
+      vi.mocked(queries.sendersOf).mockReturnValue([{}, {}, {}] as never);
+      vi.mocked(queries.implementorsOf).mockReturnValue([{}, {}] as never);
+      const doc = createMockDocument(`method: Account
+initialize
+  ^ self
+%
+method: Savings
+initialize
+  ^ self
+%
+classmethod: Account
+initialize
+  ^ self
+%`);
+
+      const lenses = methodLenses(provider.provideCodeLenses(doc));
+      lenses.forEach((lens) => provider.resolveCodeLens(lens));
+      vi.runAllTimers();
+      const titles = lenses.map((lens) => provider.resolveCodeLens(lens).command?.title);
+
+      expect(titles).toEqual([
+        '3 senders',
+        '2 implementors',
+        '3 senders',
+        '2 implementors',
+        '3 senders',
+        '2 implementors',
+      ]);
+      expect(queries.sendersOf).toHaveBeenCalledTimes(1);
+      expect(queries.implementorsOf).toHaveBeenCalledTimes(1);
+    });
+
+    // A refusal fires a change, and VS Code then provides and resolves every lens again. If the
+    // methods sharing a selector disagreed on whether to ask again, each redraw would ask, and
+    // a session busy in a way isBusy() can't see would be asked forever.
+    it('asks a session that refuses once, for every method sharing the selector', () => {
+      const session = createMockSession();
+      sessionManager.getSelectedSession = () => session;
+      vi.mocked(queries.sendersOf).mockImplementation(() => {
+        throw busyRefusal();
+      });
+      const doc = createMockDocument(`method: Account
+initialize
+  ^ self
+%
+method: Savings
+initialize
+  ^ self
+%`);
+      const sendersLenses = () =>
+        methodLenses(provider.provideCodeLenses(doc)).filter((_lens, i) => i % 2 === 0);
+      let redrawAsked = false;
+      provider.onDidChangeCodeLenses(() => (redrawAsked = true));
+
+      const redraw = () =>
+        sendersLenses().map((lens) => provider.resolveCodeLens(lens).command?.title);
+      let titles = redraw();
+      for (let round = 0; round < 5; round++) {
+        vi.runOnlyPendingTimers();
+        if (!redrawAsked) break;
+        redrawAsked = false;
+        titles = redraw();
+      }
+
+      expect(queries.sendersOf).toHaveBeenCalledTimes(1);
+      expect(redrawAsked).toBe(false);
+      expect(titles).toEqual(['senders', 'senders']);
+    });
+
+    it('says why the count is unavailable on every method sharing the selector, asking once', () => {
+      const session = createMockSession();
+      sessionManager.getSelectedSession = () => session;
+      vi.mocked(queries.sendersOf).mockImplementation(() => {
+        throw new Error('The connection to the gem was lost');
+      });
+      const doc = createMockDocument(`method: Account
+initialize
+  ^ self
+%
+method: Savings
+initialize
+  ^ self
+%`);
+      const senders = methodLenses(provider.provideCodeLenses(doc)).filter(
+        (_lens, i) => i % 2 === 0,
+      );
+      senders.forEach((lens) => provider.resolveCodeLens(lens));
+      vi.runAllTimers();
+
+      const shown = senders.map((lens) => provider.resolveCodeLens(lens).command);
+
+      expect(shown.map((c) => c?.title)).toEqual(['senders', 'senders']);
+      expect(shown.map((c) => c?.tooltip)).toEqual([
+        'Count unavailable: The connection to the gem was lost',
+        'Count unavailable: The connection to the gem was lost',
+      ]);
+      expect(queries.sendersOf).toHaveBeenCalledTimes(1);
+    });
+
+    it('counts each selector on its own', () => {
+      const session = createMockSession();
+      sessionManager.getSelectedSession = () => session;
+      vi.mocked(queries.sendersOf).mockImplementation(
+        (_s, selector) => (selector === 'name' ? [{}] : [{}, {}]) as never,
+      );
+      const doc = createMockDocument(`method: Account
+name
+  ^ name
+%
+method: Account
+balance
+  ^ balance
+%`);
+
+      const senders = methodLenses(provider.provideCodeLenses(doc)).filter(
+        (_lens, i) => i % 2 === 0,
+      );
+      senders.forEach((lens) => provider.resolveCodeLens(lens));
+      vi.runAllTimers();
+
+      expect(senders.map((lens) => provider.resolveCodeLens(lens).command?.title)).toEqual([
+        '1 sender',
+        '2 senders',
+      ]);
+    });
+
     it('shows no count while the session refuses the lookup', () => {
       const session = createMockSession();
       sessionManager.getSelectedSession = () => session;
