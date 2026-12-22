@@ -20,6 +20,7 @@ import {
   logMessageExpression,
 } from '../conditionalBreakpoints';
 import { OOP_NIL } from '../../gciConstants';
+import { cappedPrintExpr } from '../../queries/resultPrint';
 import { isRunning, NbCancelledError } from '../../nbRunner';
 import { logInfo } from '../../gciLog';
 import type { StepResult } from '../debugQueries';
@@ -42,6 +43,9 @@ const spec = (over: Partial<BreakpointRule> = {}): BreakpointRule => ({
 
 /** The decider for `specs`, built for a run on process 9001. */
 const decider = (specs: BreakpointRule[]): string => deciderSource(specs, 9001n);
+
+/** A placeholder's print, as a log message compiles it. */
+const printed = (expression: string) => `(jasperCappedPrint value: ${expression})`;
 
 describe('deciderSource', () => {
   it('keeps the generated source ASCII', () => {
@@ -78,17 +82,30 @@ describe('logMessageExpression', () => {
 
   it('evaluates a placeholder and prints it', () => {
     // `{each}` rather than `{each printString}` — the ceremony is ours to add.
-    expect(logMessageExpression('hit {each}')).toBe("'hit ', (each) printString");
+    expect(logMessageExpression('hit {each}')).toBe(`'hit ', ${printed('(each)')}`);
+  });
+
+  it('prints placeholders through one capped print, compiled once per run, that stops where a line is cut', () => {
+    // A huge object must not be printed whole on every hit, only to be cut; and
+    // the message, compiled on every hit, must not carry the whole print with it.
+    const source = deciderSource([], 1n);
+
+    expect(source).toContain(
+      `cappedPrint := [:jasperPrinted | ${cappedPrintExpr('jasperPrinted', 4096)} ]`,
+    );
+    expect(source).toContain('dict at: #jasperCappedPrint put: cappedPrint');
   });
 
   it('joins several placeholders into ONE expression', () => {
     // Six placeholders must cost the same single evaluation and single fetch as
     // one, or a message becomes more expensive than the breakpoint it is on.
-    expect(logMessageExpression('{a} and {b}')).toBe("(a) printString, ' and ', (b) printString");
+    expect(logMessageExpression('{a} and {b}')).toBe(
+      `${printed('(a)')}, ' and ', ${printed('(b)')}`,
+    );
   });
 
   it('takes any expression, not just a variable name', () => {
-    expect(logMessageExpression('{self orders size}')).toBe('(self orders size) printString');
+    expect(logMessageExpression('{self orders size}')).toBe(printed('(self orders size)'));
   });
 
   it('doubles a quote in the literal text', () => {

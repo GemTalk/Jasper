@@ -53,6 +53,11 @@ import {
   SOFT_BREAK_ERROR,
 } from '../gciConstants';
 import { reportedSerialOf } from './sessionGateClient';
+import {
+  PRINT_RECORDER_CLASS,
+  definePrintRecorder,
+  largestPrintLanded,
+} from './printRecorderFixture';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -471,6 +476,17 @@ tmps := SessionTemps current.
     exec("Transcript nextPutAll: 'caf', (Character codePoint: 233) asString. 'ok'");
 
     expect(drainTranscript(session())).toContain('café');
+  });
+
+  it('writes a huge object cut at 100,000 characters, and says so, as Display It does', () => {
+    definePrintRecorder(exec);
+
+    exec(`Transcript nextPutAll: ${PRINT_RECORDER_CLASS} new. 'ok'`);
+
+    expect(drainTranscript(session())).toBe(
+      `${'x'.repeat(100_000)}... (cut at 100,000 characters)`,
+    );
+    expect(largestPrintLanded(exec)).toBeLessThan(100_000 + 100);
   });
 
   it('starting clientForwarder mode returns any buffered residue', () => {

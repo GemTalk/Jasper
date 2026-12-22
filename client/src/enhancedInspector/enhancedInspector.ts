@@ -131,6 +131,8 @@ export class EnhancedInspector {
   private readonly rootColumnId = 0;
   private nextColumnId = 1;
   private disposed = false;
+  /** Stops waiting for a busy session to free up, set while a release waits for it. */
+  private stopWaitingForFree: (() => void) | undefined;
   /** The object it was opened on, claimed in the export set; see {@link claimRoot}. */
   private readonly rootOop: bigint;
   private rootClaimed = false;
@@ -612,8 +614,20 @@ export class EnhancedInspector {
   /** Let go of the root once the panel is closed and nothing it started holds the session. */
   private releaseWhenIdle(): void {
     if (!this.disposed || !this.rootClaimed || this.printsInFlight > 0) return;
-    // Asking a busy session would only be refused; the object then stays until logout.
-    if (this.session.isBusy()) return;
+    // A logout took the object with it.
+    if (this.session.isLoggedOut()) return;
+    // Asking a busy session would only be refused, so wait for it to free up. A
+    // logout never frees it, and takes the object with it.
+    if (this.session.isBusy()) {
+      try {
+        this.stopWaitingForFree ??= this.session.onFreedLater(() => this.releaseWhenIdle());
+      } catch {
+        // Logged out: nothing is left to release.
+      }
+      return;
+    }
+    this.stopWaitingForFree?.();
+    this.stopWaitingForFree = undefined;
     this.rootClaimed = false;
     try {
       pins.unpinObjects(this.session, [this.rootOop]);

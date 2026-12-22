@@ -1,4 +1,4 @@
-/** The most characters of a result that Display It, a notebook cell, MCP `execute_code` and Python evaluate show. */
+/** The most characters of a result that Display It, a notebook cell, MCP `execute_code` and Python evaluate show, and of a non-String the Transcript is given. */
 export const RESULT_PRINT_MAX_CHARS = 100_000;
 
 /**

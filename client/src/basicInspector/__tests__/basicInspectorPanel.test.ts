@@ -148,7 +148,10 @@ function makeSession(): ActiveSession {
   return fakeActiveSession({
     id: 1,
     handle: {},
-    gci: { GciTsNbExecute: () => ({ success: true, err: { number: 0 } }) },
+    gci: {
+      GciTsNbExecute: () => ({ success: true, err: { number: 0 } }),
+      logout: () => ({ sessionFreed: true }),
+    },
   });
 }
 
@@ -1897,11 +1900,37 @@ describe('keeping inspected objects alive, and letting them go', () => {
     await settle();
     expect(edits.releaseHeld).not.toHaveBeenCalled();
     session.forgetUncollectedCall();
+    // Not inside the call that freed the session, where no GCI call may be made.
+    expect(debug.releaseObjs).not.toHaveBeenCalled();
     await settle();
 
     expect(debug.releaseObjs).toHaveBeenCalledTimes(1);
     expect(debug.releaseObjs).toHaveBeenCalledWith(session, [100n]);
     expect(edits.releaseHeld).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks nothing of a session that logged out before the run it waited on was over', async () => {
+    open(100n);
+    send({ command: 'ready' });
+    await settle();
+    startNonBlockingCall(session);
+    panel.dispose();
+    await settle();
+
+    session.forgetUncollectedCall();
+    session.logout();
+    await settle();
+
+    expect(debug.releaseObjs).not.toHaveBeenCalled();
+    expect(edits.releaseHeld).not.toHaveBeenCalled();
+  });
+
+  it('closes cleanly when the session has already logged out', () => {
+    open(100n);
+    session.logout();
+
+    expect(() => BasicInspector.disposeForSession(session.id)).not.toThrow();
+    expect(debug.releaseObjs).not.toHaveBeenCalled();
   });
 
   it('leaves an object in the export set while another holder still claims it', async () => {

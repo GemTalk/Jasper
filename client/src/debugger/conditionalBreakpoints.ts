@@ -27,6 +27,7 @@ import type { StepResult } from './debugQueries';
 import type { GciError } from '../gciLibrary';
 import { appendLogpoint, showLogpointChannel } from './logpointChannel';
 import { skipLiteral } from '../smalltalkScan';
+import { cappedPrintExpr } from '../queries/resultPrint';
 
 /**
  * The rule a breakpoint carries: a condition, a trigger, a log message, or any
@@ -167,6 +168,13 @@ export const CONTINUE_FLAGS = GCI_PERFORM_FLAG_ENABLE_DEBUG | GCI_PERFORM_FLAG_I
  */
 const MAX_MESSAGE_CHARS = 4096;
 
+/**
+ * The name a log message calls to print a placeholder. The capped print is
+ * compiled once per run, not into every placeholder, since the message itself
+ * is compiled on every hit.
+ */
+const CAPPED_PRINT = 'jasperCappedPrint';
+
 /** Room for `MAX_MESSAGE_CHARS` characters of UTF-8 and the cut marker. */
 const MAX_MESSAGE_BYTES = MAX_MESSAGE_CHARS * 4 + 16;
 
@@ -218,8 +226,10 @@ function closingBrace(message: string, open: number): number {
  * Each `{…}` placeholder is one expression, evaluated in the suspended frame with
  * the names a condition sees; the rest is literal. One expression for the whole
  * message, so six placeholders cost one evaluation and one fetch. Placeholders
- * are sent `printString`; GemStone has no `displayString`, so a String logs with
- * its quotes. An unclosed `{` is logged as text rather than refusing to log.
+ * are printed as `printString` prints them; GemStone has no `displayString`, so a
+ * String logs with its quotes. Each print stops just past the line's cap, so a huge
+ * object is never printed whole only to be cut. An unclosed `{` is logged as text
+ * rather than refusing to log.
  */
 export function logMessageExpression(message: string): string {
   const parts: string[] = [];
@@ -235,7 +245,7 @@ export function logMessageExpression(message: string): string {
     const expression = rest.slice(open + 1, close).trim();
     // An empty expression would not compile; log the braces.
     if (expression === '') parts.push(literal('{}'));
-    else parts.push(`(${expression}) printString`);
+    else parts.push(`(${CAPPED_PRINT} value: (${expression}))`);
     rest = rest.slice(close + 1);
   }
   if (rest.length > 0) parts.push(literal(rest));
@@ -303,8 +313,9 @@ export function deciderSource(specs: BreakpointRule[], processOop: bigint): stri
     )
     .join('\n');
 
-  return `| proc specs armed runs old oldSpecs entry decider homeFrameOf frameSelfOf |
+  return `| proc specs armed runs old oldSpecs entry decider homeFrameOf frameSelfOf cappedPrint |
 proc := Object _objectForOop: ${processOop}.
+cappedPrint := [:jasperPrinted | ${cappedPrintExpr('jasperPrinted', MAX_MESSAGE_CHARS)} ].
 ${FRAME_SELF_SMALLTALK}
 specs := Array new.
 ${specLines}
@@ -365,6 +376,7 @@ decider := [:p | | answerArray fc frameMethod home sp spec idx rcvr fetch depth 
               ifNil: [ (fc at: 7) isNil ifTrue: [ fc at: 10 ] ifFalse: [ nil ] ].
     hArr := homeFrameOf value: fetch value: 1 value: fc value: depth.
     dict := SymbolDictionary new.
+    dict at: #${CAPPED_PRINT} put: cappedPrint.
     bind := [:a | (a at: 9) ifNotNil: [:names |
       1 to: names size do: [:k | | nm |
         nm := (names at: k) asString.
@@ -386,7 +398,7 @@ decider := [:p | | answerArray fc frameMethod home sp spec idx rcvr fetch depth 
           ifFalse: [
             answerArray := Array with: ${DECISION.Failed}
                                  with: ('the condition answered ',
-                                        ([ answer printString ] on: Error do: [:ex | answer class name asString ]),
+                                        ([ cappedPrint value: answer ] on: Error do: [:ex | answer class name asString ]),
                                         ', not true or false') ]
           ifTrue: [ answer ifFalse: [ answerArray := Array with: ${DECISION.Go} with: nil ] ] ] ].
     "Reached: arm what waits on it before deciding about this stop, so a
