@@ -297,6 +297,17 @@ export class ActiveSession {
   }
 
   /**
+   * {@link onFreed}, but `listener` runs on a later task, so it may make GCI
+   * calls. By then the session may be busy again or logged out.
+   *
+   * @returns A function that stops calling `listener`.
+   * @throws {GciLibraryError} If the session is logged out.
+   */
+  onFreedLater(listener: () => void): () => void {
+    return this.onFreed(() => setTimeout(listener, 0));
+  }
+
+  /**
    * Calls `listener` whenever a call on this session reports that the gem aborted
    * for it by itself (GemStone error 3007, or 3008 for a lost object table): the
    * session's view moved to the newest commit, and anything it had not committed

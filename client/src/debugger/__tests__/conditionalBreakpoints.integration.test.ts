@@ -914,6 +914,9 @@ describe('conditional breakpoints (integration)', () => {
     ]);
 
     expect(outcome.kind).toBe('conditionFailed');
+    if (outcome.kind !== 'conditionFailed') return;
+    const shown = 'the condition answered ' + 'x'.repeat(4096 + 1);
+    expect(outcome.message).toBe(shown.slice(0, 4096) + '...');
     expect(largestPrintLanded(execute)).toBeLessThan(4096 + 100);
     await release(process);
   });

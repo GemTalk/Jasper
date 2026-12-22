@@ -338,6 +338,22 @@ describe('telling listeners the session is free', () => {
 
     expect(listener).not.toHaveBeenCalled();
   });
+
+  it('can tell a listener on a later task, outside the call that freed the session', async () => {
+    let settle: (value: unknown) => void = () => undefined;
+    const gci = { GciTsPerformAsync: () => new Promise((resolve) => (settle = resolve)) };
+    const session = fakeActiveSession({ gci, handle: {} });
+    const listener = vi.fn();
+    session.onFreedLater(listener);
+    const call = session.GciTsPerformAsync(1n, 1n, 'wait', [], 0, 0);
+
+    settle({ result: 1n, err: { number: 0, message: '' } });
+    await call;
+    expect(listener).not.toHaveBeenCalled();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(listener).toHaveBeenCalledOnce();
+  });
 });
 
 describe('hearing that the gem aborted the session by itself', () => {

@@ -45,7 +45,7 @@ const spec = (over: Partial<BreakpointRule> = {}): BreakpointRule => ({
 const decider = (specs: BreakpointRule[]): string => deciderSource(specs, 9001n);
 
 /** A placeholder's print, as a log message compiles it. */
-const printed = (expression: string) => cappedPrintExpr(expression, 4096);
+const printed = (expression: string) => `(jasperCappedPrint value: ${expression})`;
 
 describe('deciderSource', () => {
   it('keeps the generated source ASCII', () => {
@@ -85,9 +85,15 @@ describe('logMessageExpression', () => {
     expect(logMessageExpression('hit {each}')).toBe(`'hit ', ${printed('(each)')}`);
   });
 
-  it("stops a placeholder's print just past the length a log line is cut to", () => {
-    // A huge object must not be printed whole on every hit, only to be cut.
-    expect(logMessageExpression('{each}')).toBe(cappedPrintExpr('(each)', 4096));
+  it('prints placeholders through one capped print, compiled once per run, that stops where a line is cut', () => {
+    // A huge object must not be printed whole on every hit, only to be cut; and
+    // the message, compiled on every hit, must not carry the whole print with it.
+    const source = deciderSource([], 1n);
+
+    expect(source).toContain(
+      `cappedPrint := [:jasperPrinted | ${cappedPrintExpr('jasperPrinted', 4096)} ]`,
+    );
+    expect(source).toContain('dict at: #jasperCappedPrint put: cappedPrint');
   });
 
   it('joins several placeholders into ONE expression', () => {

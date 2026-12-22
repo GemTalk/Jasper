@@ -614,14 +614,13 @@ export class EnhancedInspector {
   /** Let go of the root once the panel is closed and nothing it started holds the session. */
   private releaseWhenIdle(): void {
     if (!this.disposed || !this.rootClaimed || this.printsInFlight > 0) return;
+    // A logout took the object with it.
+    if (this.session.isLoggedOut()) return;
     // Asking a busy session would only be refused, so wait for it to free up. A
     // logout never frees it, and takes the object with it.
     if (this.session.isBusy()) {
       try {
-        // onFreed runs inside the call that freed the session, where no GCI call may be made.
-        this.stopWaitingForFree ??= this.session.onFreed(() =>
-          setTimeout(() => this.releaseWhenIdle(), 0),
-        );
+        this.stopWaitingForFree ??= this.session.onFreedLater(() => this.releaseWhenIdle());
       } catch {
         // Logged out: nothing is left to release.
       }

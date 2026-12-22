@@ -7,11 +7,7 @@ import { logError, logInfo } from './gciLog';
 import { GciLibraryError } from './gciLibraryError';
 import { isGemAutoAbort } from './queries/transactionMode';
 import { resultPrintExpr } from './queries/resultPrint';
-
-/** Source for inside a quoted `compileMethod:` string. */
-function quotedForMethodSource(code: string): string {
-  return code.replace(/'/g, "''");
-}
+import { escapeString } from './queries/util';
 
 /**
  * Jade-style server-side Transcript sink.
@@ -147,7 +143,7 @@ cls compileMethod: 'jasperSetup
 cls compileMethod: 'nextPutAll: aCollection
   | str |
   str := (aCollection isKindOf: CharacterCollection)
-    ifTrue: [aCollection] ifFalse: [${quotedForMethodSource(resultPrintExpr('aCollection'))}].
+    ifTrue: [aCollection] ifFalse: [${escapeString(resultPrintExpr('aCollection'))}].
   self jasperForwarding
     ifTrue: [forwarder nextPutAll: str]
     ifFalse: [buffer nextPutAll: str].
