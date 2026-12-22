@@ -33,13 +33,14 @@ export function getClassesWithCategory(
 
 // The class category of the class in Smalltalk variable `cls`, as text. One that is
 // missing, empty or can't be read is reported as 'as yet unclassified'. The kind of answer
-// is checked inside the guard, so the caller can write it out without failing. Halt is
-// caught too: it is not an Error, and a halt left in an override would otherwise escape.
+// is checked inside the guard, so the caller can write it out without failing. A halt left
+// in an override, and one that calls itself until the stack runs out, are not Errors, so
+// Halt and AlmostOutOfStack are caught too.
 export function classCategoryExpr(cls: string): string {
   return `([| c | c := ${cls} category.
     (c isNil or: [c isEmpty]) ifFalse: [c := c asString].
     ((c isKindOf: CharacterCollection) and: [c notEmpty]) ifTrue: [c] ifFalse: ['as yet unclassified']]
-      on: Error, Halt do: [:e | 'as yet unclassified'])`;
+      on: Error, Halt, AlmostOutOfStack do: [:e | 'as yet unclassified'])`;
 }
 
 function classesWithCategoryCode(dict: number | string): string {

@@ -350,6 +350,27 @@ describe('explorer queries (integration)', () => {
       expect(categoryOf(WIDGET)).toBe('as yet unclassified');
     });
 
+    // Running out of stack is signalled as a notification, not an Error, so an Error guard
+    // alone lets it through.
+    it('still lists a class whose detail reads call themselves forever', async () => {
+      defineClass(WIDGET, 'JasperIt-Core');
+      defineClass(GADGET, 'JasperIt-Core');
+      for (const selector of ['instVarNames', 'classVarNames', 'classHistory', 'category'])
+        q.compileMethod(session(), WIDGET, true, 'recursive', `${selector} ^self ${selector}`);
+
+      const merged = await listing();
+
+      expect(merged.entries).toContainEqual({
+        className: WIDGET,
+        category: 'as yet unclassified',
+        hasComment: false,
+      });
+      expect(merged.definedIvarCounts.get(WIDGET)).toBe(0);
+      expect(merged.definedClassVarCounts.get(WIDGET)).toBe(0);
+      expect(merged.classVersions.has(WIDGET)).toBe(false);
+      expect(merged.entries.some((e) => e.className === GADGET)).toBe(true);
+    });
+
     // A halt left in a class-side override is not an Error, so an Error guard alone lets
     // it through.
     it('still lists a class whose details stop at a halt', async () => {

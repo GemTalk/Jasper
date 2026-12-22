@@ -32,7 +32,7 @@ export function classVersionExpr(cls: string): string {
     n := hist isNil ifTrue: [0] ifFalse: [hist size].
     ((n isKindOf: Integer) and: [n > 1]) ifTrue: [i := hist indexOf: ${cls}].
     ((i isKindOf: Integer) and: [i > 0]) ifTrue: [Array with: i with: n] ifFalse: [nil]]
-        on: Error, Halt do: [:e | nil])`;
+        on: Error, Halt, AlmostOutOfStack do: [:e | nil])`;
 }
 
 function classVersionsCode(dict: number | string): string {

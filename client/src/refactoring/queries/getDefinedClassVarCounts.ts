@@ -17,7 +17,7 @@ export function getDefinedClassVarCounts(
 // they can't be read. Guarded as classCategoryExpr is.
 export function definedClassVarCountExpr(cls: string): string {
   return `([| n | n := ${cls} classVarNames size. (n isKindOf: Integer) ifTrue: [n] ifFalse: [0]]
-    on: Error, Halt do: [:e | 0])`;
+    on: Error, Halt, AlmostOutOfStack do: [:e | 0])`;
 }
 
 function definedClassVarCountsCode(dict: number | string): string {

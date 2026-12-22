@@ -17,7 +17,7 @@ export function getDefinedInstVarCounts(
 // they can't be read. Guarded as classCategoryExpr is.
 export function definedInstVarCountExpr(cls: string): string {
   return `([| n | n := ${cls} instVarNames size. (n isKindOf: Integer) ifTrue: [n] ifFalse: [0]]
-    on: Error, Halt do: [:e | 0])`;
+    on: Error, Halt, AlmostOutOfStack do: [:e | 0])`;
 }
 
 function definedInstVarCountsCode(dict: number | string): string {
