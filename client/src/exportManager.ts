@@ -714,7 +714,8 @@ export class ExportManager {
           }
         }
 
-        if (!silent && !cancelled && !auditFailed) {
+        // A sync that gave way or was stopped is unfinished: it has nothing to report.
+        if (!silent && !cancelled && !gaveWay && !stopped && !auditFailed) {
           vscode.window.showInformationMessage(
             fetched + deleted === 0
               ? 'GemStone classes already up to date.'

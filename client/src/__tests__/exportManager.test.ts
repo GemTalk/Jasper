@@ -1238,6 +1238,7 @@ describe('ExportManager (incremental sync)', () => {
       expect(mirrored(session, 'MyClass')).toBe(false);
       expect(finished).toBe(false);
       expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+      expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
 
       session.forgetUncollectedCall();
       await sync;

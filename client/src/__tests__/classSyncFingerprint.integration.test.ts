@@ -162,6 +162,18 @@ UserGlobals at: #JasperFingerprintPoolRenamed put: pool. 'ok'`);
       expect(await manifestHash()).not.toBe(before.hash);
     });
 
+    it('adding a trait with no methods', async (ctx) => {
+      if (run(`(Class canUnderstand: #addTrait:) printString`) !== 'true') ctx.skip();
+      makeProbe();
+      const before = { fileOut: fileOutHash(), hash: await manifestHash() };
+
+      run(`| trait | trait := Trait name: #JasperFingerprintTrait instVars: #() classVars: #()
+  classInstVars: #() inDictionary: UserGlobals. ${cls} addTrait: trait. 'ok'`);
+
+      expect(fileOutHash()).not.toBe(before.fileOut);
+      expect(await manifestHash()).not.toBe(before.hash);
+    });
+
     it('a class that writes its own file-out is hashed from that file-out', async () => {
       makeProbe();
       run(`${cls} class compileMethod: 'fileOutPreClassOn: aStream aStream nextPutAll: ''! first''; lf'
@@ -180,6 +192,19 @@ UserGlobals at: #JasperFingerprintPoolRenamed put: pool. 'ok'`);
     it('does not change when nothing does', async () => {
       makeProbe();
       expect(await manifestHash()).toBe(await manifestHash());
+    });
+
+    // A stone rebuilt or restored from the same extent can give an edited method the id the old
+    // one had, so the hash has to come from the source, not the method object.
+    it('does not change when a method is compiled again from the same source', async () => {
+      makeProbe();
+      const before = await manifestHash();
+
+      run(
+        `${cls} compileMethod: 'foo ^1' dictionaries: ${sl} category: 'one' environmentId: 0. 'ok'`,
+      );
+
+      expect(await manifestHash()).toBe(before);
     });
 
     it('is the same from a single-class update as from the manifest', async () => {

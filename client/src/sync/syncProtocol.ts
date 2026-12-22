@@ -62,9 +62,10 @@ const FINGERPRINT_TEMPS = 'home hooks overrides overridesFileOut fingerprint';
 
 // Smalltalk statements that leave `fingerprint`, a one-argument block answering
 // a class's hash: a String that changes whenever its file-out would, without
-// building the file-out. It is the md5 of every input of a file-out: the class
-// and each method object (a compile makes a new one), each method's category, and
-// the class definition's parts. `definition` itself is not called, because its
+// building the file-out. It is the md5 of every input of a file-out: the class,
+// each method's source and category, the class definition's parts, and its traits.
+// A method is summarised by its source, not its object id: a stone rebuilt or
+// restored from the same extent can give the edited method the same id. `definition` itself is not called, because its
 // `inDictionary:` and pool names each search the whole symbol list per class;
 // `home` finds them once for every class, mapping each global to the first
 // dictionary and key it appears under, as `dictionariesAndSymbolsOf:` would, and
@@ -81,7 +82,7 @@ const FINGERPRINT_SETUP = `
     #fileOutPreClassOn: #definition #_definitionInContext: #_definitionInContext:withConstraints:
     #fileOutCommentOn: #commentForFileout #fileOutClassCategoryOn: #fileOutMethodsOn:environmentId:
     #fileOutMethodRemovalOn:name:environmentId: #fileOutPreMethodsOn:environmentId:
-    #fileOutPostMethodsOn: #fileOutMethod:environmentId:on:).
+    #fileOutPostMethodsOn: #fileOutMethod:environmentId:on: #fileOutTraitsOn:).
   overrides := IdentityDictionary new.
   overridesFileOut := nil.
   overridesFileOut := [:mc | (mc isNil or: [mc isMeta not])
@@ -109,12 +110,16 @@ const FINGERPRINT_SETUP = `
           nextPutAll: v _optionsStringForDefinition; lf;
           nextPutAll: (v commentForFileout ifNil: ['']); lf;
           nextPutAll: (v _classCategory ifNil: ['']); lf.
+        (v respondsTo: #traits) ifTrue: [
+          (v traits ifNil: [#()]) do: [:t | ws nextPutAll: t name; space]. ws lf.
+          (v classTraits ifNil: [#()]) do: [:t | ws nextPutAll: t name; space]. ws lf].
         (Array with: v class with: v) do: [:b |
           ws nextPut: $!; lf.
           b categoryNames do: [:cat |
             ws nextPutAll: cat; lf.
-            (b selectorsIn: cat) do: [:s |
-              ws nextPutAll: s; tab; print: (b compiledMethodAt: s) asOop; lf]]].
+            (b selectorsIn: cat) do: [:s | | src |
+              src := (b compiledMethodAt: s) sourceString.
+              ws nextPutAll: s; tab; print: src size; space; print: src hash; lf]]].
         ws contents md5sum printString]].`;
 
 // Expression evaluating to the manifest String: one D line per dictionary (even

@@ -24,10 +24,10 @@ The manifest then cost the same on every commit and abort. Most of it was not th
 methods but `definition`, which each file-out starts with: its `inDictionary:`
 and pool names each search the whole symbol list, so the cost grew with
 classes × globals, faster than the image. The manifest now builds a fingerprint
-instead (below): on a 1,749-class 3.7.5 image, 70 ms instead of 440 ms; on a
-593-class 3.6.2 image, 47 ms instead of 140 ms; with 10,000 empty classes added
-to the 3.7.5 image (11,749 in all), 0.3 s instead of 10 s, and at 21,749
-classes, 0.5 s instead of 44 s
+instead (below): on a 1,749-class 3.7.5 image, about 110 ms instead of 470 ms;
+on a 593-class 3.6.2 image, 70 ms instead of 155 ms; with 10,000 empty classes
+added to the 3.7.5 image (11,749 in all), 0.3 s instead of 10.7 s, and at 21,749
+classes, 0.6 s instead of 43 s
 ([#1149](https://github.com/GemTalk/Jasper/issues/1149)).
 
 ## How
@@ -38,10 +38,12 @@ A **manifest + delta** sync (`client/src/sync/`, orchestrated by
 1. **Manifest** — one server-built payload listing every dictionary and a
    fingerprint of each class. Built in the user's session, so it reflects that
    session's view (including its own uncommitted edits). The fingerprint is the
-   md5 of what a file-out is made of, without building the file-out: the class
-   and each method object (every compile makes a new one), each method's
-   category, and the parts of the class definition, its dictionary and pool
-   names found in one pass over the symbol list for all classes. It changes
+   md5 of what a file-out is made of, without building the file-out: the class,
+   each method's source and category, the class's traits, and the parts of the
+   class definition, its dictionary and pool names found in one pass over the
+   symbol list for all classes. Methods are summarised by their source, not
+   their object ids: a stone rebuilt or restored from the same extent can give
+   an edited method the id the old one had. It changes
    whenever the file-out would, and is the same from any session that sees the
    same classes. A class that overrides a file-out hook (`fileOutPreClassOn:`
    and the like) is fingerprinted from its real file-out instead.
