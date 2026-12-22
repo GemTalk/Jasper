@@ -56,10 +56,11 @@ export function profileFromCode(execute: QueryExecutor, code: string): Profile {
   const raw =
     execute(`| code prof start ms failure classDict root top busiest ws count minTally walk report |
 classDict := IdentityDictionary new.
-System myUserProfile symbolList do: [:dict |
+System myUserProfile symbolList do: [:dict | | dictName |
+  dictName := dict name.
   dict keysAndValuesDo: [:k :v |
     (v isBehavior and: [(classDict includesKey: v) not and: [k = v name asSymbol]])
-      ifTrue: [classDict at: v put: dict name]]].
+      ifTrue: [classDict at: v put: dictName]]].
 code := [
 ${code}
 ].

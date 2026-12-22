@@ -49,14 +49,15 @@ export function discoverTestClasses(execute: QueryExecutor): TestClassInfo[] {
   const code = `| ws sl classDict |
 sl := System myUserProfile symbolList.
 classDict := IdentityDictionary new.
-1 to: sl size do: [:i |
+1 to: sl size do: [:i | | dictName |
+  dictName := (sl at: i) name.
   (sl at: i) keysAndValuesDo: [:k :v |
     (v isBehavior
       and: [k == v name asSymbol
       and: [(v isSubclassOf: TestCase)
       and: [v ~~ TestCase
       and: [(classDict includesKey: v) not]]]])
-        ifTrue: [classDict at: v put: (Array with: (sl at: i) name with: i)]]].
+        ifTrue: [classDict at: v put: (Array with: dictName with: i)]]].
 ws := WriteStream on: Unicode7 new.
 classDict keysAndValuesDo: [:cls :dictInfo |
   ws nextPutAll: (dictInfo at: 1); tab;

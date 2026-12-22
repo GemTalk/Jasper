@@ -1,6 +1,6 @@
 import { NbQueryExecutor, QueryExecutor } from './types';
 import { classOrganizerExpr, subclassesOfBlock, superclassesOfBlock } from './classOrganizer';
-import { classLookupExpr } from './util';
+import { classLookupExpr, dictionaryNameAtExpr } from './util';
 import { classHomeIndexStatement } from './classHomeIndex';
 
 export interface ClassHierarchyEntry {
@@ -58,12 +58,13 @@ function classHierarchyCode(className: string, dict?: number | string): string {
    * name); omit it for the unscoped global first-match. Scoping matters when a class name is
    * shadowed across dictionaries — an unscoped lookup could offer the wrong class's lineage.
    */
-  return `| organizer class supers subs stream classDict sl row |
+  return `| organizer class supers subs stream classDict sl dictNameAt row |
 organizer := ${classOrganizerExpr()}.
 class := ${classLookupExpr(className, dict)}.
 supers := ${superclassesOfBlock('organizer')} value: class.
 subs := ${subclassesOfBlock('organizer')} value: class.
 sl := System myUserProfile symbolList.
+dictNameAt := ${dictionaryNameAtExpr('sl')}.
 ${classHomeIndexStatement('classDict', 'sl')}
 row := [:each :kind | | idx binding cur |
   idx := classDict at: each ifAbsent: [0].
@@ -77,7 +78,7 @@ row := [:each :kind | | idx binding cur |
           (cur notNil and: [cur ~~ each and: [cur isBehavior]])
             ifTrue: ['superseded']
             ifFalse: ['unbound']]].
-  stream nextPutAll: (idx = 0 ifTrue: [''] ifFalse: [(sl at: idx) name]); tab;
+  stream nextPutAll: (idx = 0 ifTrue: [''] ifFalse: [dictNameAt value: idx]); tab;
     nextPutAll: each name; tab; nextPutAll: kind; tab; nextPutAll: idx printString; tab;
     nextPutAll: binding; lf].
 stream := WriteStream on: Unicode7 new.
