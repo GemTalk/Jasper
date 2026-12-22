@@ -34,32 +34,162 @@ function productionFiles(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-/** The text of every string and template literal, with HTML entities and CSS escapes decoded. */
-function literalTexts(file: string): { text: string; line: number }[] {
-  const source = ts.createSourceFile(
+// Taken out of `ts` once: under vitest every `ts.…` lookup is about 50 times slower than a local one.
+const {
+  createScanner,
+  createSourceFile,
+  forEachChild,
+  isNoSubstitutionTemplateLiteral,
+  isStringLiteral,
+  isTemplateLiteralToken,
+  LanguageVariant,
+  ScriptKind,
+  ScriptTarget,
+  SyntaxKind,
+} = ts;
+
+const ENDS_EXPRESSION = new Set([
+  SyntaxKind.Identifier,
+  SyntaxKind.PrivateIdentifier,
+  SyntaxKind.CloseParenToken,
+  SyntaxKind.CloseBracketToken,
+  SyntaxKind.CloseBraceToken,
+  SyntaxKind.StringLiteral,
+  SyntaxKind.NumericLiteral,
+  SyntaxKind.BigIntLiteral,
+  SyntaxKind.NoSubstitutionTemplateLiteral,
+  SyntaxKind.TemplateTail,
+  SyntaxKind.RegularExpressionLiteral,
+  SyntaxKind.PlusPlusToken,
+  SyntaxKind.MinusMinusToken,
+]);
+
+const KEYWORDS_BEFORE_AN_OPERAND = new Set([
+  SyntaxKind.AwaitKeyword,
+  SyntaxKind.CaseKeyword,
+  SyntaxKind.DefaultKeyword,
+  SyntaxKind.DeleteKeyword,
+  SyntaxKind.DoKeyword,
+  SyntaxKind.ElseKeyword,
+  SyntaxKind.InKeyword,
+  SyntaxKind.InstanceOfKeyword,
+  SyntaxKind.NewKeyword,
+  SyntaxKind.OfKeyword,
+  SyntaxKind.ReturnKeyword,
+  SyntaxKind.ThrowKeyword,
+  SyntaxKind.TypeOfKeyword,
+  SyntaxKind.VoidKeyword,
+  SyntaxKind.YieldKeyword,
+]);
+
+// Whether a `/` after this token divides rather than starting a regex. Other keywords count as
+// names: `this`, `null`, and words like `number` or `type` that are names (`e.number / 1000`) in
+// most places. Wrong for a regex straight after the `)` of `if (…)` or the `}` that ends a block;
+// see the fallback below.
+const endsExpression = (kind: ts.SyntaxKind) =>
+  ENDS_EXPRESSION.has(kind) ||
+  (kind >= SyntaxKind.FirstKeyword &&
+    kind <= SyntaxKind.LastKeyword &&
+    !KEYWORDS_BEFORE_AN_OPERAND.has(kind));
+
+const LITERAL_TOKENS = new Set([
+  SyntaxKind.StringLiteral,
+  SyntaxKind.NoSubstitutionTemplateLiteral,
+  SyntaxKind.TemplateHead,
+  SyntaxKind.TemplateMiddle,
+  SyntaxKind.TemplateTail,
+]);
+
+const decoded = (text: string) =>
+  text
+    .replace(/&#(\d+);/g, (_, d: string) => String.fromCodePoint(Number(d)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, h: string) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/\\([0-9a-f]{4,6})/gi, (_, h: string) => String.fromCodePoint(parseInt(h, 16)));
+
+function parsedLiteralTexts(file: string, source: string): { text: string; line: number }[] {
+  const tree = createSourceFile(
     file,
-    fs.readFileSync(file, 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-    file.endsWith('.js') ? ts.ScriptKind.JS : ts.ScriptKind.TS,
+    source,
+    ScriptTarget.Latest,
+    false,
+    file.endsWith('.js') ? ScriptKind.JS : ScriptKind.TS,
   );
   const texts: { text: string; line: number }[] = [];
   const visit = (node: ts.Node) => {
     if (
-      ts.isStringLiteral(node) ||
-      ts.isNoSubstitutionTemplateLiteral(node) ||
-      ts.isTemplateLiteralToken(node)
-    ) {
-      const text = node.text
-        .replace(/&#(\d+);/g, (_, d: string) => String.fromCodePoint(Number(d)))
-        .replace(/&#x([0-9a-f]+);/gi, (_, h: string) => String.fromCodePoint(parseInt(h, 16)))
-        .replace(/\\([0-9a-f]{4,6})/gi, (_, h: string) => String.fromCodePoint(parseInt(h, 16)));
-      texts.push({ text, line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1 });
-    }
-    ts.forEachChild(node, visit);
+      isStringLiteral(node) ||
+      isNoSubstitutionTemplateLiteral(node) ||
+      isTemplateLiteralToken(node)
+    )
+      texts.push({
+        text: decoded(node.text),
+        line: tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1,
+      });
+    forEachChild(node, visit);
   };
-  visit(source);
+  visit(tree);
   return texts;
+}
+
+/**
+ * The text of every string and template literal, with HTML entities and CSS escapes decoded.
+ * Scans tokens rather than parsing: parsing every production file took five times as long and
+ * ran past the 5 s limit on slow CI runners (issue #1156). A scan that misreads a regex almost
+ * always leaves a literal unterminated, so a file the scanner reports an error in is parsed instead.
+ */
+function literalTexts(file: string): { text: string; line: number }[] {
+  const source = fs.readFileSync(file, 'utf8');
+  let misread = false;
+  const scanner = createScanner(
+    ScriptTarget.Latest,
+    true,
+    LanguageVariant.Standard,
+    source,
+    () => (misread = true),
+  );
+  // The line breaks TypeScript counts, so a reported line matches the editor's.
+  const lineStarts = [
+    0,
+    ...[...source.matchAll(/\r\n?|[\n\u2028\u2029]/g)].map((m) => m.index + m[0].length),
+  ];
+  const lineOf = (pos: number) => {
+    let low = 0;
+    let high = lineStarts.length - 1;
+    while (low < high) {
+      const mid = (low + high + 1) >> 1;
+      if (lineStarts[mid] <= pos) low = mid;
+      else high = mid - 1;
+    }
+    return low + 1;
+  };
+  // A `}` closes either a block or a template's `${…}`; only the second resumes the template.
+  const openBraces: ('block' | 'template')[] = [];
+  const texts: { text: string; line: number }[] = [];
+  let slashDivides = false;
+  let afterDot = false;
+  for (let token = scanner.scan(); token !== SyntaxKind.EndOfFileToken; token = scanner.scan()) {
+    if ((token === SyntaxKind.SlashToken || token === SyntaxKind.SlashEqualsToken) && !slashDivides)
+      token = scanner.reScanSlashToken();
+    if (token === SyntaxKind.OpenBraceToken) openBraces.push('block');
+    if (token === SyntaxKind.TemplateHead) openBraces.push('template');
+    if (token === SyntaxKind.CloseBraceToken && openBraces.pop() === 'template') {
+      token = scanner.reScanTemplateToken(false);
+      if (token === SyntaxKind.TemplateMiddle) openBraces.push('template');
+    }
+    if (LITERAL_TOKENS.has(token))
+      texts.push({
+        text: decoded(scanner.getTokenValue()),
+        line: lineOf(scanner.getTokenStart()),
+      });
+    // A `!` after a value is the non-null assertion (`x! / 2`) and leaves it a value; any word
+    // after `.` or `?.` is a property name (`opts.default / 2`), even a keyword.
+    if (token !== SyntaxKind.ExclamationToken)
+      slashDivides =
+        endsExpression(token) ||
+        (afterDot && token >= SyntaxKind.FirstKeyword && token <= SyntaxKind.LastKeyword);
+    afterDot = token === SyntaxKind.DotToken || token === SyntaxKind.QuestionDotToken;
+  }
+  return misread ? parsedLiteralTexts(file, source) : texts;
 }
 
 describe('the symbol guide', () => {
