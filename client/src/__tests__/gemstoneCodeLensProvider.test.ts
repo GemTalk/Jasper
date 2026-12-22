@@ -239,7 +239,7 @@ true
       // Topaz reader fails in a way that reads as a broken file.
       const doc = { ...createMockDocument('run\ntrue\n%'), languageId: 'gemstone-tonel' };
 
-      expect(fileInLenses(provider.provideCodeLenses(doc as TextDocument))).toEqual([]);
+      expect(fileInLenses(provider.provideCodeLenses(doc))).toEqual([]);
     });
 
     it('offers the Tonel lens on a .st file', () => {
@@ -266,14 +266,14 @@ true
         languageId: 'gemstone-tonel',
       };
 
-      expect(tonelFileInLenses(provider.provideCodeLenses(doc as TextDocument))).toEqual([]);
+      expect(tonelFileInLenses(provider.provideCodeLenses(doc))).toEqual([]);
     });
 
     it('keeps the Tonel lens off an empty file', () => {
       // Same rule as the Topaz lens: nothing to file in, so no offer to.
       const doc = { ...createMockDocument('   \n'), languageId: 'gemstone-tonel' };
 
-      expect(tonelFileInLenses(provider.provideCodeLenses(doc as TextDocument))).toEqual([]);
+      expect(tonelFileInLenses(provider.provideCodeLenses(doc))).toEqual([]);
     });
 
     it('comes back from resolveCodeLens exactly as it went in', () => {
@@ -1190,10 +1190,7 @@ foo
       ...createMockDocument("Class {\n\t#name : 'Widget'\n}\n"),
       languageId: 'gemstone-tonel',
     };
-    const emitted = [
-      ...provider.provideCodeLenses(topaz),
-      ...provider.provideCodeLenses(tonel as TextDocument),
-    ]
+    const emitted = [...provider.provideCodeLenses(topaz), ...provider.provideCodeLenses(tonel)]
       .map((l) => l.command?.command)
       .filter((c): c is string => typeof c === 'string');
 
