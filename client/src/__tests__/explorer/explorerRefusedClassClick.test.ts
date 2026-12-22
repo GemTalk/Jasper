@@ -8,10 +8,7 @@ vi.mock('../../browserQueries', async (orig) => ({
   getClassEnvironmentsAsync: vi.fn(),
   getClassHierarchyAsync: vi.fn(),
   getClassesWithCategory: vi.fn(),
-  getClassesWithCategoryAsync: vi.fn(),
-  getDefinedInstVarCountsAsync: vi.fn(),
-  getDefinedClassVarCountsAsync: vi.fn(),
-  getClassVersionsAsync: vi.fn(),
+  getDictionaryListingAsync: vi.fn(),
   getDictionaryNames: vi.fn(),
   getDictionaryNamesAsync: vi.fn(),
   getAllClassNames: vi.fn(),
@@ -42,10 +39,7 @@ import {
   getClassHierarchy,
   getClassHierarchyAsync,
   getClassesWithCategory,
-  getClassesWithCategoryAsync,
-  getDefinedInstVarCountsAsync,
-  getDefinedClassVarCountsAsync,
-  getClassVersionsAsync,
+  getDictionaryListingAsync,
   getDictionaryNames,
   getDictionaryNamesAsync,
   getAllClassNames,
@@ -70,6 +64,12 @@ const hierarchyOf = (className: string) => [
   { className, dictName: 'UserGlobals', kind: 'self' as const, binding: 'bound' as const },
 ];
 const busy = () => new BrowserQueryError('busy', GCI_ERR_OP_IN_PROGRESS);
+const listingOf = (entries: { className: string; category: string; hasComment: boolean }[]) => ({
+  entries,
+  definedIvarCounts: new Map<string, number>(),
+  definedClassVarCounts: new Map<string, number>(),
+  classVersions: new Map(),
+});
 const gammaNode = () =>
   new HierarchyItem('Gamma', 'UserGlobals', 'ancestor', 0, true, undefined, 1);
 // The selected class's own row, as the Hierarchy pane shows it.
@@ -99,10 +99,7 @@ beforeEach(() => {
       if (sessionBusy) throw busy();
       return answer();
     };
-  vi.mocked(getClassesWithCategoryAsync).mockImplementation(answerUnlessBusy(() => []));
-  vi.mocked(getDefinedInstVarCountsAsync).mockImplementation(answerUnlessBusy(() => new Map()));
-  vi.mocked(getDefinedClassVarCountsAsync).mockImplementation(answerUnlessBusy(() => new Map()));
-  vi.mocked(getClassVersionsAsync).mockImplementation(answerUnlessBusy(() => new Map()));
+  vi.mocked(getDictionaryListingAsync).mockImplementation(answerUnlessBusy(() => listingOf([])));
   vi.mocked(getDictionaryNamesAsync).mockImplementation(answerUnlessBusy(() => ['UserGlobals']));
   vi.mocked(getClassNameEntriesForAsync).mockImplementation(answerUnlessBusy(() => []));
 });
@@ -954,8 +951,8 @@ describe('a Hierarchy node whose class is in another dictionary', () => {
   it("selects the class with that dictionary's classes listed", async () => {
     const { ctl } = controllerOnClass('Alpha');
     vi.mocked(getDictionaryNamesAsync).mockResolvedValue(['UserGlobals', 'Globals']);
-    vi.mocked(getClassesWithCategoryAsync).mockImplementation(async (_s, d) =>
-      d === 2 ? [{ className: 'Object', category: 'Kernel', hasComment: false }] : [],
+    vi.mocked(getDictionaryListingAsync).mockImplementation(async (_s, d) =>
+      listingOf(d === 2 ? [{ className: 'Object', category: 'Kernel', hasComment: false }] : []),
     );
 
     await ctl.selectHierarchyNode(

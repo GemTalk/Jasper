@@ -7,6 +7,7 @@ vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 import { useIntegrationTest } from '../useIntegrationTest';
 import { GciLibrary } from '../../gciLibrary';
 import * as q from '../../browserQueries';
+import { getDictionaryListingAsync } from '../../queries/getDictionaryListing';
 import { isRunning } from '../../nbRunner';
 import type { ActiveSession } from '../../sessionManager';
 import { testActiveSession } from '../testActiveSession';
@@ -225,6 +226,149 @@ describe('explorer queries (integration)', () => {
       const refl = q.getGrailStubReflection(session(), 'JasperItNoSuchClass', userIndex());
 
       expect(refl.found).toBe(false);
+    });
+  });
+
+  describe('the dictionary listing a click reads in one round trip', () => {
+    const listing = () => getDictionaryListingAsync(async (code) => exec(code), userIndex());
+
+    it('answers what the separate class, variable and version reads answer', async () => {
+      const define = (ivars: string) =>
+        q.compileClassDefinition(
+          session(),
+          `Object subclass: '${WIDGET}' instVarNames: #(${ivars}) classVars: #(Shared) ` +
+            `classInstVars: #() poolDictionaries: #() inDictionary: UserGlobals`,
+        );
+      define('a b');
+      define('a b c');
+      q.setClassComment(session(), WIDGET, 'A widget.', userIndex());
+      defineClass(GADGET, 'JasperIt-Core');
+      exec(`UserGlobals at: #JasperItNotAClass put: 3. 'ok'`);
+      exec(
+        `(UserGlobals at: #'${WIDGET}') category: 'JasperIt', (String with: Character tab), 'Odd'. 'ok'`,
+      );
+
+      const merged = await listing();
+
+      expect(merged.entries).toEqual(q.getClassesWithCategory(session(), userIndex()));
+      expect(merged.definedIvarCounts).toEqual(q.getDefinedInstVarCounts(session(), userIndex()));
+      expect(merged.definedClassVarCounts).toEqual(
+        q.getDefinedClassVarCounts(session(), userIndex()),
+      );
+      expect(merged.classVersions).toEqual(q.getClassVersions(session(), userIndex()));
+      // Guard: the fixture really has every detail, so the comparison can't pass on empties.
+      expect(merged.entries.find((e) => e.className === WIDGET)).toEqual({
+        className: WIDGET,
+        category: 'JasperIt\tOdd',
+        hasComment: true,
+      });
+      expect(merged.entries.find((e) => e.className === GADGET)?.hasComment).toBe(false);
+      expect(merged.entries.some((e) => e.className === 'JasperItNotAClass')).toBe(false);
+      expect(merged.definedIvarCounts.has('JasperItNotAClass')).toBe(false);
+      expect(merged.definedIvarCounts.get(WIDGET)).toBe(3);
+      expect(merged.definedClassVarCounts.get(WIDGET)).toBe(1);
+      expect(merged.classVersions.get(WIDGET)).toEqual({ current: 2, total: 2 });
+    });
+
+    it('lists nothing for a dictionary position past the end of the symbol list', async () => {
+      const past = parseInt(exec('System myUserProfile symbolList size printString'), 10) + 1;
+
+      const merged = await getDictionaryListingAsync(async (code) => exec(code), past);
+
+      expect(merged.entries).toEqual([]);
+    });
+
+    // Each detail has its own error guard, so a class whose details can't be read still
+    // lists, and the classes around it keep theirs.
+    it('still lists a class whose details raise errors, with those details left blank', async () => {
+      defineClass(WIDGET, 'JasperIt-Core');
+      defineClass(GADGET, 'JasperIt-Core');
+      for (const selector of ['instVarNames', 'classVarNames', 'classHistory', 'category'])
+        q.compileMethod(session(), WIDGET, true, 'broken', `${selector} ^self error: 'broken'`);
+
+      const merged = await listing();
+
+      expect(merged.entries).toContainEqual({
+        className: WIDGET,
+        category: 'as yet unclassified',
+        hasComment: false,
+      });
+      expect(merged.definedIvarCounts.get(WIDGET)).toBe(0);
+      expect(merged.definedClassVarCounts.get(WIDGET)).toBe(0);
+      expect(merged.classVersions.has(WIDGET)).toBe(false);
+      expect(merged.entries).toContainEqual({
+        className: GADGET,
+        category: 'JasperIt-Core',
+        hasComment: false,
+      });
+    });
+
+    // The guard covers using an answer as well as getting it: a category that is not a
+    // string, or a class history whose size raises an error.
+    it('still lists a class whose details answer an unusable object', async () => {
+      defineClass(WIDGET, 'JasperIt-Core');
+      defineClass(GADGET, 'JasperIt-Core');
+      q.compileMethod(session(), GADGET, false, 'broken', `size ^self error: 'broken'`);
+      q.compileMethod(session(), WIDGET, true, 'broken', 'category ^42');
+      q.compileMethod(session(), WIDGET, true, 'broken', `classHistory ^${GADGET} new`);
+
+      const merged = await listing();
+
+      expect(merged.entries).toContainEqual({
+        className: WIDGET,
+        category: 'as yet unclassified',
+        hasComment: false,
+      });
+      expect(merged.classVersions.has(WIDGET)).toBe(false);
+      expect(merged.entries.some((e) => e.className === GADGET)).toBe(true);
+      // The blocking reads share these guards.
+      expect(categoryOf(WIDGET)).toBe('as yet unclassified');
+      expect(q.getClassVersions(session(), userIndex()).has(WIDGET)).toBe(false);
+    });
+
+    // An answer that reads fine but is the wrong kind of object would otherwise fail later,
+    // outside the guard, when it is written out.
+    it('still lists a class whose details answer the wrong kind of object', async () => {
+      defineClass(WIDGET, 'JasperIt-Core');
+      defineClass(GADGET, 'JasperIt-Core');
+      q.compileMethod(session(), GADGET, false, 'odd', 'asString ^42');
+      q.compileMethod(session(), GADGET, false, 'odd', 'isEmpty ^false');
+      q.compileMethod(session(), GADGET, false, 'odd', `size ^'many'`);
+      q.compileMethod(session(), WIDGET, true, 'odd', `category ^${GADGET} new`);
+      q.compileMethod(session(), WIDGET, true, 'odd', `instVarNames ^${GADGET} new`);
+      q.compileMethod(session(), WIDGET, true, 'odd', `classVarNames ^${GADGET} new`);
+
+      const merged = await listing();
+
+      expect(merged.entries).toContainEqual({
+        className: WIDGET,
+        category: 'as yet unclassified',
+        hasComment: false,
+      });
+      expect(merged.definedIvarCounts.get(WIDGET)).toBe(0);
+      expect(merged.definedClassVarCounts.get(WIDGET)).toBe(0);
+      expect(categoryOf(WIDGET)).toBe('as yet unclassified');
+    });
+
+    // A halt left in a class-side override is not an Error, so an Error guard alone lets
+    // it through.
+    it('still lists a class whose details stop at a halt', async () => {
+      defineClass(WIDGET, 'JasperIt-Core');
+      defineClass(GADGET, 'JasperIt-Core');
+      for (const selector of ['instVarNames', 'classVarNames', 'classHistory', 'category'])
+        q.compileMethod(session(), WIDGET, true, 'halted', `${selector} ^self halt`);
+
+      const merged = await listing();
+
+      expect(merged.entries).toContainEqual({
+        className: WIDGET,
+        category: 'as yet unclassified',
+        hasComment: false,
+      });
+      expect(merged.definedIvarCounts.get(WIDGET)).toBe(0);
+      expect(merged.definedClassVarCounts.get(WIDGET)).toBe(0);
+      expect(merged.classVersions.has(WIDGET)).toBe(false);
+      expect(merged.entries.some((e) => e.className === GADGET)).toBe(true);
     });
   });
 

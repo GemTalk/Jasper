@@ -7,10 +7,7 @@ vi.mock('../../browserQueries', async (orig) => ({
   getDefinedInstVarCounts: vi.fn(),
   getDefinedClassVarCounts: vi.fn(),
   getClassVersions: vi.fn(),
-  getClassesWithCategoryAsync: vi.fn(),
-  getDefinedInstVarCountsAsync: vi.fn(),
-  getDefinedClassVarCountsAsync: vi.fn(),
-  getClassVersionsAsync: vi.fn(),
+  getDictionaryListingAsync: vi.fn(),
   getClassEnvironments: vi.fn(() => []),
   getClassHierarchy: vi.fn(() => []),
   getClassEnvironmentsAsync: vi.fn(),
@@ -30,16 +27,14 @@ import {
   getDefinedInstVarCounts,
   getDefinedClassVarCounts,
   getClassVersions,
-  getClassesWithCategoryAsync,
-  getDefinedInstVarCountsAsync,
-  getDefinedClassVarCountsAsync,
-  getClassVersionsAsync,
+  getDictionaryListingAsync,
   getClassEnvironmentsAsync,
   getClassHierarchyAsync,
   getDictionaryNames,
 } from '../../browserQueries';
 import { logWarning } from '../../gciLog';
 import { GCI_ERR_OP_IN_PROGRESS } from '../../gciConstants';
+import { NbCancelledError } from '../../nbRunner';
 import type { SessionManager, ActiveSession } from '../../sessionManager';
 import { fakeViews } from '../helpers/explorerContainerFocus';
 import { highlightMoveHeldBack, settle } from '../helpers/explorerClicks';
@@ -55,6 +50,12 @@ const classesOf = (dictIndex: number) => [
   { className: `Class${dictIndex}`, category: `Category${dictIndex}`, hasComment: false },
 ];
 const ivarCountsOf = (dictIndex: number) => new Map([[`Class${dictIndex}`, 1]]);
+const listingOf = (dictIndex: number) => ({
+  entries: classesOf(dictIndex),
+  definedIvarCounts: ivarCountsOf(dictIndex),
+  definedClassVarCounts: new Map<string, number>(),
+  classVersions: new Map(),
+});
 const busy = () => new BrowserQueryError('busy', GCI_ERR_OP_IN_PROGRESS);
 
 let sessionBusy = false;
@@ -67,21 +68,9 @@ beforeEach(() => {
   vi.mocked(getDefinedClassVarCounts).mockImplementation(() => new Map());
   vi.mocked(getClassVersions).mockImplementation(() => new Map());
   vi.mocked(getDictionaryNames).mockReturnValue(['AlphaDict', 'BetaDict']);
-  vi.mocked(getClassesWithCategoryAsync).mockImplementation(async (_s, d) => {
+  vi.mocked(getDictionaryListingAsync).mockImplementation(async (_s, d) => {
     if (sessionBusy) throw busy();
-    return classesOf(d as number);
-  });
-  vi.mocked(getDefinedInstVarCountsAsync).mockImplementation(async (_s, d) => {
-    if (sessionBusy) throw busy();
-    return ivarCountsOf(d as number);
-  });
-  vi.mocked(getDefinedClassVarCountsAsync).mockImplementation(async () => {
-    if (sessionBusy) throw busy();
-    return new Map();
-  });
-  vi.mocked(getClassVersionsAsync).mockImplementation(async () => {
-    if (sessionBusy) throw busy();
-    return new Map();
+    return listingOf(d as number);
   });
   vi.mocked(getClassEnvironmentsAsync).mockImplementation(async () => {
     if (sessionBusy) throw busy();
@@ -105,17 +94,17 @@ function failTitleUpdates(view: { description: string }) {
 
 // Holds back the classes of dictionary `dictIndex` until the test answers them.
 function classesHeldBack(dictIndex: number) {
-  let answer!: (entries: ReturnType<typeof classesOf>) => void;
+  let answer!: (listing: ReturnType<typeof listingOf>) => void;
   let refuse!: (e: unknown) => void;
-  const held = new Promise<ReturnType<typeof classesOf>>((resolve, reject) => {
+  const held = new Promise<ReturnType<typeof listingOf>>((resolve, reject) => {
     answer = resolve;
     refuse = reject;
   });
-  const others = vi.mocked(getClassesWithCategoryAsync).getMockImplementation()!;
-  vi.mocked(getClassesWithCategoryAsync).mockImplementation((s, d) =>
+  const others = vi.mocked(getDictionaryListingAsync).getMockImplementation()!;
+  vi.mocked(getDictionaryListingAsync).mockImplementation((s, d) =>
     d === dictIndex ? held : others(s, d),
   );
-  return { answer: () => answer(classesOf(dictIndex)), refuse: (e: unknown = busy()) => refuse(e) };
+  return { answer: () => answer(listingOf(dictIndex)), refuse: (e: unknown = busy()) => refuse(e) };
 }
 
 // Holds back the methods of `className` until the test answers them.
@@ -129,8 +118,7 @@ function methodsHeldBack(className: string) {
   return { answer };
 }
 
-const classesReadFor = () => vi.mocked(getClassesWithCategoryAsync).mock.calls.map((c) => c[1]);
-const versionsReadFor = () => vi.mocked(getClassVersionsAsync).mock.calls.map((c) => c[1]);
+const classesReadFor = () => vi.mocked(getDictionaryListingAsync).mock.calls.map((c) => c[1]);
 
 function controllerOnAlpha() {
   const session = { id: 1 } as ActiveSession;
@@ -153,6 +141,21 @@ describe('a dictionary click', () => {
     expect(ctl.state.dictName).toBe('BetaDict');
     expect(ctl.filteredCategoryPaths()).toEqual(['Category2']);
     expect(ctl.classHasDefinedVars('Class2')).toBe(true);
+  });
+
+  it("shows the class rows' class variables and versions from the same read", async () => {
+    const { ctl } = controllerOnAlpha();
+    vi.mocked(getDictionaryListingAsync).mockResolvedValue({
+      ...listingOf(2),
+      definedIvarCounts: new Map(),
+      definedClassVarCounts: new Map([['Class2', 1]]),
+      classVersions: new Map([['Class2', { current: 2, total: 3 }]]),
+    });
+
+    await ctl.selectDictFromTree(BETA);
+
+    expect(ctl.classHasDefinedVars('Class2')).toBe(true);
+    expect(ctl.classVersion('Class2')).toEqual({ current: 2, total: 3 });
   });
 
   it('reads the dictionary without a call that blocks VS Code', async () => {
@@ -215,15 +218,6 @@ describe('a dictionary click while the session is busy', () => {
 
     expect(dict.reveal).toHaveBeenCalledTimes(1);
     expect(dict.reveal.mock.calls[0][0]).toMatchObject({ dictName: 'AlphaDict', dictIndex: 1 });
-  });
-
-  it("keeps the previous dictionary when only the class rows' details are refused", async () => {
-    const { ctl } = controllerOnAlpha();
-    vi.mocked(getClassVersionsAsync).mockRejectedValue(busy());
-
-    await ctl.selectDictFromTree(BETA);
-
-    expect(ctl.state.dictName).toBe('AlphaDict');
   });
 
   it('does not log the refusal again', async () => {
@@ -309,20 +303,6 @@ describe('a dictionary click refused while no dictionary is selected', () => {
   });
 });
 
-describe('a dictionary click whose class row details fail for another reason', () => {
-  it('selects the dictionary with plain class rows', async () => {
-    const { ctl } = controllerOnAlpha();
-    vi.mocked(getDefinedInstVarCountsAsync).mockRejectedValue(
-      new BrowserQueryError('no such dictionary'),
-    );
-
-    await ctl.selectDictFromTree(BETA);
-
-    expect(ctl.state.dictName).toBe('BetaDict');
-    expect(ctl.classHasDefinedVars('Class2')).toBe(false);
-  });
-});
-
 describe('a dictionary click that fails once the dictionary is selected', () => {
   it('logs the failure instead of hiding it', async () => {
     const { ctl, dict } = controllerOnAlpha();
@@ -340,6 +320,59 @@ describe('a dictionary click that fails once the dictionary is selected', () => 
     await ctl.selectDictFromTree(BETA);
 
     expect(dict.reveal).not.toHaveBeenCalled();
+  });
+});
+
+// The classes and their row details are read together, so an error reading any of them
+// fails the whole click rather than listing the classes with blank details.
+describe('a dictionary click whose read fails with a GemStone error', () => {
+  const readFails = () =>
+    vi
+      .mocked(getDictionaryListingAsync)
+      .mockRejectedValue(new BrowserQueryError('a GemStone error'));
+
+  it('leaves the previous dictionary and its classes selected', async () => {
+    const { ctl } = controllerOnAlpha();
+    readFails();
+
+    await ctl.selectDictFromTree(BETA);
+
+    expect(ctl.state.dictName).toBe('AlphaDict');
+    expect(ctl.filteredCategoryPaths()).toEqual(['Category1']);
+    expect(ctl.classHasDefinedVars('Class1')).toBe(true);
+  });
+
+  it('moves the highlight back to the previous dictionary', async () => {
+    const { ctl, dict } = controllerOnAlpha();
+    readFails();
+
+    await ctl.selectDictFromTree(BETA);
+
+    expect(dict.reveal).toHaveBeenCalledTimes(1);
+    expect(dict.reveal.mock.calls[0][0]).toMatchObject({ dictName: 'AlphaDict', dictIndex: 1 });
+  });
+
+  // The query layer logs a GemStone error as it fails.
+  it('does not log the error a second time', async () => {
+    const { ctl } = controllerOnAlpha();
+    readFails();
+
+    await ctl.selectDictFromTree(BETA);
+
+    expect(logWarning).not.toHaveBeenCalled();
+  });
+});
+
+describe('a dictionary click cancelled from its progress notification', () => {
+  it('leaves the previous dictionary selected, with the highlight back on it, and logs nothing', async () => {
+    const { ctl, dict } = controllerOnAlpha();
+    vi.mocked(getDictionaryListingAsync).mockRejectedValue(new NbCancelledError());
+
+    await ctl.selectDictFromTree(BETA);
+
+    expect(ctl.state.dictName).toBe('AlphaDict');
+    expect(dict.reveal.mock.calls[0][0]).toMatchObject({ dictName: 'AlphaDict', dictIndex: 1 });
+    expect(logWarning).not.toHaveBeenCalled();
   });
 });
 
@@ -369,7 +402,7 @@ describe('dictionary clicks made before the previous one answers', () => {
     expect(ctl.filteredCategoryPaths()).toEqual(['Category3']);
   });
 
-  it('skip the reads a replaced click has not started', async () => {
+  it('skip the read of a click replaced before it started', async () => {
     const { ctl } = controllerOnAlpha();
     const beta = classesHeldBack(2);
     const first = ctl.selectDictFromTree(BETA);
@@ -380,7 +413,6 @@ describe('dictionary clicks made before the previous one answers', () => {
     await Promise.all([first, ...later]);
 
     expect(classesReadFor()).toEqual([2, 4]);
-    expect(versionsReadFor()).toEqual([4]);
   });
 
   it('keep a jump made while a click waits', async () => {
@@ -408,7 +440,6 @@ describe('dictionary clicks made before the previous one answers', () => {
     await click;
 
     expect(ctl.state.dictName).toBe('AlphaDict');
-    expect(versionsReadFor()).toEqual([]);
   });
 
   it('keep a class category chosen while a click waits', async () => {

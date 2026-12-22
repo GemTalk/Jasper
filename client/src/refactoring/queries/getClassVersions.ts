@@ -1,4 +1,4 @@
-import { NbQueryExecutor, QueryExecutor } from '../../queries/types';
+import { QueryExecutor } from '../../queries/types';
 import { splitLines, dictLookupExpr } from '../../queries/util';
 
 /** A class's position in its class history: the 1-based index of the currently
@@ -24,11 +24,15 @@ export function getClassVersions(
   return parseClassVersions(execute(classVersionsCode(dict)));
 }
 
-export async function getClassVersionsAsync(
-  execute: NbQueryExecutor,
-  dict: number | string,
-): Promise<Map<string, ClassVersionInfo>> {
-  return parseClassVersions(await execute(classVersionsCode(dict)));
+// For the class in Smalltalk variable `cls`, an Array of its 1-based position in its class
+// history and the history's size, both Integers; nil when it has only one version or its
+// history can't be read. Guarded as classCategoryExpr is.
+export function classVersionExpr(cls: string): string {
+  return `([| hist n i | hist := ${cls} classHistory.
+    n := hist isNil ifTrue: [0] ifFalse: [hist size].
+    ((n isKindOf: Integer) and: [n > 1]) ifTrue: [i := hist indexOf: ${cls}].
+    ((i isKindOf: Integer) and: [i > 0]) ifTrue: [Array with: i with: n] ifFalse: [nil]]
+        on: Error, Halt do: [:e | nil])`;
 }
 
 function classVersionsCode(dict: number | string): string {
@@ -39,10 +43,10 @@ dict ifNil: [^ ''].
 ws := WriteStream on: String new.
 dict keysAndValuesDo: [:k :v |
   v isBehavior ifTrue: [
-    | hist |
-    hist := [v classHistory] on: Error do: [:e | nil].
-    (hist notNil and: [hist size > 1]) ifTrue: [
-      ws nextPutAll: k; tab; print: (hist indexOf: v); tab; print: hist size; lf]]].
+    | version |
+    version := ${classVersionExpr('v')}.
+    version ifNotNil: [
+      ws nextPutAll: k; tab; print: (version at: 1); tab; print: (version at: 2); lf]]].
 ws contents`;
 }
 

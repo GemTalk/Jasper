@@ -1,4 +1,4 @@
-import { NbQueryExecutor, QueryExecutor } from '../../queries/types';
+import { QueryExecutor } from '../../queries/types';
 import { splitLines, dictLookupExpr } from '../../queries/util';
 
 // className → number of class variables DEFINED in that class (not inherited),
@@ -13,11 +13,11 @@ export function getDefinedClassVarCounts(
   return parseDefinedClassVarCounts(execute(definedClassVarCountsCode(dict)));
 }
 
-export async function getDefinedClassVarCountsAsync(
-  execute: NbQueryExecutor,
-  dict: number | string,
-): Promise<Map<string, number>> {
-  return parseDefinedClassVarCounts(await execute(definedClassVarCountsCode(dict)));
+// How many class variables the class in Smalltalk variable `cls` defines itself; 0 when
+// they can't be read. Guarded as classCategoryExpr is.
+export function definedClassVarCountExpr(cls: string): string {
+  return `([| n | n := ${cls} classVarNames size. (n isKindOf: Integer) ifTrue: [n] ifFalse: [0]]
+    on: Error, Halt do: [:e | 0])`;
 }
 
 function definedClassVarCountsCode(dict: number | string): string {
@@ -28,9 +28,7 @@ dict ifNil: [^ ''].
 ws := WriteStream on: String new.
 dict keysAndValuesDo: [:k :v |
   v isBehavior ifTrue: [
-    | n |
-    n := [v classVarNames size] on: Error do: [:e | 0].
-    ws nextPutAll: k; tab; print: n; lf]].
+    ws nextPutAll: k; tab; print: ${definedClassVarCountExpr('v')}; lf]].
 ws contents`;
 }
 

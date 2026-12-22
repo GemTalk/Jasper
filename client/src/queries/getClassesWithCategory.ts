@@ -1,4 +1,4 @@
-import { NbQueryExecutor, QueryExecutor } from './types';
+import { QueryExecutor } from './types';
 import { splitLines, dictLookupExpr } from './util';
 import { hasRealCommentExpr } from './classCommentPresence';
 
@@ -31,11 +31,15 @@ export function getClassesWithCategory(
   return parseClassesWithCategory(execute(classesWithCategoryCode(dict)));
 }
 
-export async function getClassesWithCategoryAsync(
-  execute: NbQueryExecutor,
-  dict: number | string,
-): Promise<ClassCategoryEntry[]> {
-  return parseClassesWithCategory(await execute(classesWithCategoryCode(dict)));
+// The class category of the class in Smalltalk variable `cls`, as text. One that is
+// missing, empty or can't be read is reported as 'as yet unclassified'. The kind of answer
+// is checked inside the guard, so the caller can write it out without failing. Halt is
+// caught too: it is not an Error, and a halt left in an override would otherwise escape.
+export function classCategoryExpr(cls: string): string {
+  return `([| c | c := ${cls} category.
+    (c isNil or: [c isEmpty]) ifFalse: [c := c asString].
+    ((c isKindOf: CharacterCollection) and: [c notEmpty]) ifTrue: [c] ifFalse: ['as yet unclassified']]
+      on: Error, Halt do: [:e | 'as yet unclassified'])`;
 }
 
 function classesWithCategoryCode(dict: number | string): string {
@@ -46,11 +50,9 @@ dict ifNil: [^ ''].
 ws := WriteStream on: String new.
 dict keysAndValuesDo: [:k :v |
   v isBehavior ifTrue: [
-    | cat cmt |
-    cat := [v category] on: Error do: [:e | nil].
-    (cat isNil or: [cat isEmpty]) ifTrue: [cat := 'as yet unclassified'].
+    | cmt |
     cmt := ${hasRealCommentExpr('v')}.
-    ws nextPutAll: cat asString; tab;
+    ws nextPutAll: ${classCategoryExpr('v')}; tab;
        nextPutAll: (cmt ifTrue: ['1'] ifFalse: ['0']); tab;
        nextPutAll: k; lf]].
 ws contents`;

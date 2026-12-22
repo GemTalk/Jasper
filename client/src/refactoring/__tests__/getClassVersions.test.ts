@@ -27,9 +27,9 @@ describe('getClassVersions query', () => {
 
     const code = execute.mock.calls[0][0];
     expect(code).toContain('classHistory');
-    expect(code).toContain('hist size > 1');
+    expect(code).toContain('n > 1');
     expect(code).toContain('hist indexOf: v');
-    expect(code).toContain('print: hist size');
+    expect(code).toContain('version ifNotNil:');
   });
 
   it('scopes the lookup to a dictionary index when given a number', () => {
