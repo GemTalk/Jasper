@@ -125,7 +125,10 @@ function createMockSession(): ActiveSession {
   return fakeActiveSession({
     id: 1,
     // Lets a test start a non-blocking call, so the session is busy.
-    gci: { GciTsNbExecute: () => ({ success: true, err: { number: 0 } }) },
+    gci: {
+      GciTsNbExecute: () => ({ success: true, err: { number: 0 } }),
+      logout: () => ({ sessionFreed: true }),
+    },
     handle: {},
     login: { label: 'Test' },
     stoneVersion: '3.7.5',
@@ -629,6 +632,41 @@ describe('EnhancedInspector', () => {
 
       m.close();
 
+      expect(debug.releaseObjs).not.toHaveBeenCalled();
+    });
+
+    it('lets go of the object once a run that was going as the panel closed finishes', async () => {
+      const m = setup(1000n);
+      startNonBlockingCall(session);
+      m.close();
+
+      session.forgetUncollectedCall();
+      // Not inside the call that freed the session, where no GCI call may be made.
+      expect(debug.releaseObjs).not.toHaveBeenCalled();
+      await settle();
+
+      expect(debug.releaseObjs).toHaveBeenCalledTimes(1);
+      expect(debug.releaseObjs).toHaveBeenCalledWith(session, [1000n]);
+      expect(pins.pinCount(session.id, 1000n)).toBe(0);
+    });
+
+    it('asks nothing of a session that logged out before the run it waited on was over', async () => {
+      const m = setup(1000n);
+      startNonBlockingCall(session);
+      m.close();
+
+      session.forgetUncollectedCall();
+      session.logout();
+      await settle();
+
+      expect(debug.releaseObjs).not.toHaveBeenCalled();
+    });
+
+    it('closes cleanly when the session has already logged out', () => {
+      setup(1000n);
+      session.logout();
+
+      expect(() => EnhancedInspector.disposeForSession(session.id)).not.toThrow();
       expect(debug.releaseObjs).not.toHaveBeenCalled();
     });
 

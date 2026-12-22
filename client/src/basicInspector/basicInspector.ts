@@ -1238,12 +1238,14 @@ export class BasicInspector {
    */
   private releaseWhenIdle(): void {
     if (!this.disposed || this.printsInFlight > 0 || this.writesInFlight > 0) return;
+    // A logout took what was held with it.
+    if (this.session.isLoggedOut()) return;
     // Asking a busy session would only be refused, with a notice about a run the
     // user did not start here, so wait for it to free up. A logout never frees
     // it, and takes what is held with it.
     if (this.session.isBusy()) {
       try {
-        this.stopWaitingForFree ??= this.session.onFreed(() => this.releaseWhenIdle());
+        this.stopWaitingForFree ??= this.session.onFreedLater(() => this.releaseWhenIdle());
       } catch {
         // Logged out: nothing is left to release.
       }

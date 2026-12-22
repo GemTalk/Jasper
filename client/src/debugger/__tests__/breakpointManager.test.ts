@@ -1427,7 +1427,7 @@ describe('BreakpointManager', () => {
 
         const [rule] = manager.breakpointRulesFor(session());
         expect(rule.label).toBe('Array>>at:');
-        expect(rule.logMessage).toBe("'x=', (x) printString");
+        expect(rule.logMessage).toBe("'x=', (jasperCappedPrint value: (x))");
       });
 
       it('names the method, step point and condition', () => {
