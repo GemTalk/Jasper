@@ -2,7 +2,7 @@ import { NbQueryExecutor } from '../../queries/types';
 import { ClassNameEntry } from '../../queries/getAllClassNames';
 import {
   classLookupExpr,
-  dictionaryNamesExpr,
+  dictionaryNameAtExpr,
   symbolListIndexOfClassExpr,
 } from '../../queries/util';
 
@@ -23,9 +23,9 @@ export async function superclassChains(
     .map((c) => `(${classLookupExpr(c.className, c.dictIndex > 0 ? c.dictIndex : c.dictName)})`);
   // `home`, not `idx`: symbolListIndexOfClassExpr declares an `idx` of its own, and GemStone
   // refuses a name redefined in an enclosing scope.
-  const raw = await execute(`| ws dictNames |
+  const raw = await execute(`| ws dictNameAt |
 ws := WriteStream on: Unicode7 new.
-dictNames := ${dictionaryNamesExpr('System myUserProfile symbolList')}.
+dictNameAt := ${dictionaryNameAtExpr('System myUserProfile symbolList')}.
 { ${lookups.join('.\n')} } do: [:found | | chain k |
   found isBehavior ifTrue: [
     chain := OrderedCollection new.
@@ -36,7 +36,7 @@ dictNames := ${dictionaryNamesExpr('System myUserProfile symbolList')}.
         home := ${symbolListIndexOfClassExpr('each')}.
         ws nextPutAll: home printString; tab;
           nextPutAll: (home > 0
-            ifTrue: [((dictNames at: home) ifNil: ['']) asString]
+            ifTrue: [dictNameAt value: home]
             ifFalse: ['']); tab;
           nextPutAll: each name]
       separatedBy: [ws tab].

@@ -1,6 +1,6 @@
 import { QueryExecutor } from '../../queries/types';
 import { ClassNameEntry } from '../../queries/getAllClassNames';
-import { dictionaryNamesExpr, symbolListIndexOfClassExpr } from '../../queries/util';
+import { dictionaryNameAtExpr, symbolListIndexOfClassExpr } from '../../queries/util';
 
 /** The most classes one call shows. */
 export const CLASSES_FROM_CODE_LIMIT = 5000;
@@ -16,12 +16,12 @@ export const CLASSES_FROM_CODE_LIMIT = 5000;
 export function classesFromCode(execute: QueryExecutor, code: string): ClassNameEntry[] {
   // `home`, not `idx`: symbolListIndexOfClassExpr declares an `idx` of its own, and GemStone
   // refuses a name redefined in an enclosing scope.
-  const raw = execute(`| classes ws seen count dictNames |
+  const raw = execute(`| classes ws seen count dictNameAt |
 classes := [
 ${code}
 ] value.
 ws := WriteStream on: Unicode7 new.
-dictNames := ${dictionaryNamesExpr('System myUserProfile symbolList')}.
+dictNameAt := ${dictionaryNameAtExpr('System myUserProfile symbolList')}.
 seen := IdentitySet new.
 count := 0.
 classes do: [:each | | cls home |
@@ -33,7 +33,7 @@ classes do: [:each | | cls home |
       home > 0 ifTrue: [
         count := count + 1.
         ws nextPutAll: home printString; tab;
-          nextPutAll: ((dictNames at: home) ifNil: ['']) asString; tab;
+          nextPutAll: (dictNameAt value: home); tab;
           nextPutAll: cls name; lf]]]].
 ws contents`);
   return raw

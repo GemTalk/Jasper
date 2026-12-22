@@ -3,7 +3,9 @@
 // GemStone answers `aSymbolDictionary name` by searching the dictionary for itself, so a query that
 // asks once per class takes time growing with the square of the dictionary's size (issue #1148).
 // Each test puts a dictionary on the symbol list that counts how often it is asked its name, fills
-// it with classes, and runs one query over it.
+// it with classes, and runs one query over it. Queries that name only the dictionaries their rows
+// need are also run with a dictionary after it that fails when named, as one the user may not
+// read does.
 //
 // Fully transient: the harness aborts after each test, and the breakpoints test clears its own.
 
@@ -32,6 +34,7 @@ const TEST_PREFIX = 'JasperNameCountTest';
 const PROBE = 'jasperNameCountProbe';
 const TARGET = 'jasperNameCountTarget';
 const COUNTER = 'JasperNameCountSends';
+const UNREADABLE = 'JasperNameCountUnreadable';
 const CLASS_COUNT = 30;
 
 describe('a query asks a dictionary its name once, however many classes it holds', () => {
@@ -86,6 +89,21 @@ root := Object subclass: '${ROOT}' instVarNames: #() classVars: #() classInstVar
       ),
     );
 
+  /** Puts a dictionary last on the symbol list that raises an error when asked its name. A test
+   *  can't commit the security policy a really unreadable dictionary needs, so this stands in. */
+  function addUnreadableDictionary(): void {
+    exec(`| sl cls d |
+sl := System myUserProfile symbolList.
+cls := SymbolDictionary subclass: '${UNREADABLE}Dictionary' instVarNames: #() classVars: #()
+  classInstVars: #() poolDictionaries: #() inDictionary: UserGlobals options: #().
+cls compileMethod: 'name ^ self error: ''not readable''' dictionaries: sl category: 'reading'
+  environmentId: 0.
+d := cls new.
+d at: #${UNREADABLE} put: d.
+sl addLast: d.
+'added'`);
+  }
+
   /** How often DICT has been asked its name since the last call. */
   const nameSends = (): number =>
     Number(
@@ -121,7 +139,7 @@ n printString`),
     const mine = result.filter((r) => r.className.startsWith(PREFIX));
     expect(mine).toHaveLength(CLASS_COUNT);
     expect(mine.every((r) => r.dictName === DICT)).toBe(true);
-    expect(sends).toBeLessThanOrEqual(1);
+    expect(sends).toBe(1);
   });
 
   it('lists implementors of a selector with each method in its dictionary', async () => {
@@ -129,7 +147,7 @@ n printString`),
 
     expect(result).toHaveLength(CLASS_COUNT);
     expect(result.every((r) => r.dictName === DICT)).toBe(true);
-    expect(sends).toBeLessThanOrEqual(1);
+    expect(sends).toBe(1);
   });
 
   it('lists every class name with its dictionary', async () => {
@@ -137,7 +155,7 @@ n printString`),
 
     const mine = result.filter((r) => r.dictName === DICT);
     expect(mine.map((r) => r.className)).toEqual(expect.arrayContaining([ROOT, ...classNames]));
-    expect(sends).toBeLessThanOrEqual(1);
+    expect(sends).toBe(1);
   });
 
   it('finds selectors by name with each class in its dictionary', async () => {
@@ -147,7 +165,7 @@ n printString`),
 
     expect(result).toHaveLength(CLASS_COUNT);
     expect(result.every((r) => r.dictName === DICT)).toBe(true);
-    expect(sends).toBeLessThanOrEqual(1);
+    expect(sends).toBe(1);
   });
 
   it('lists every global that is not a class with its dictionary', async () => {
@@ -156,7 +174,7 @@ n printString`),
     const mine = result.filter((r) => r.name.startsWith(`${PREFIX}Global`));
     expect(mine).toHaveLength(CLASS_COUNT);
     expect(mine.every((r) => r.dictName === DICT)).toBe(true);
-    expect(sends).toBeLessThanOrEqual(1);
+    expect(sends).toBe(1);
   });
 
   it('lists every class category with its dictionary', async () => {
@@ -165,7 +183,7 @@ n printString`),
     const mine = result.filter((r) => r.category.startsWith(`${PREFIX}Category`));
     expect(mine).toHaveLength(CLASS_COUNT);
     expect(mine.every((r) => r.dictName === DICT)).toBe(true);
-    expect(sends).toBeLessThanOrEqual(1);
+    expect(sends).toBe(1);
   });
 
   it('finds every test class with its dictionary', async () => {
@@ -174,7 +192,7 @@ n printString`),
     const mine = result.filter((r) => r.className.startsWith(TEST_PREFIX));
     expect(mine).toHaveLength(CLASS_COUNT);
     expect(mine.every((r) => r.dictName === DICT)).toBe(true);
-    expect(sends).toBeLessThanOrEqual(1);
+    expect(sends).toBe(1);
   });
 
   it("shows a class's subclasses in the hierarchy with their dictionary", async () => {
@@ -183,7 +201,7 @@ n printString`),
     const subs = result.filter((r) => r.kind === 'subclass');
     expect(subs).toHaveLength(CLASS_COUNT);
     expect(subs.every((r) => r.dictName === DICT)).toBe(true);
-    expect(sends).toBeLessThanOrEqual(1);
+    expect(sends).toBe(1);
   });
 
   it("lists a class's descendants with their dictionary", async () => {
@@ -191,7 +209,7 @@ n printString`),
 
     expect(result).toHaveLength(CLASS_COUNT);
     expect(result.every((r) => r.dictName === DICT)).toBe(true);
-    expect(sends).toBeLessThanOrEqual(1);
+    expect(sends).toBe(1);
   });
 
   it("draws each class's superclasses with their dictionary", async () => {
@@ -204,7 +222,7 @@ n printString`),
 
     expect(result).toHaveLength(CLASS_COUNT);
     expect(result.every((chain) => chain.at(-1)?.dictName === DICT)).toBe(true);
-    expect(sends).toBeLessThanOrEqual(1);
+    expect(sends).toBe(1);
   });
 
   it('lists the classes some code answers with their dictionary', async () => {
@@ -212,7 +230,7 @@ n printString`),
 
     expect(result).toHaveLength(CLASS_COUNT);
     expect(result.every((r) => r.dictName === DICT)).toBe(true);
-    expect(sends).toBeLessThanOrEqual(1);
+    expect(sends).toBe(1);
   });
 
   it('tabulates the classes some code answers, each opening in its dictionary', async () => {
@@ -225,7 +243,7 @@ n printString`),
       result.rows.every((r) => r.opens?.kind === 'class' && r.opens.entry.dictName === DICT),
     ).toBe(true);
     // Once for the class rows and once more for the method rows, which the method searches write.
-    expect(sends).toBeLessThanOrEqual(2);
+    expect(sends).toBe(2);
   });
 
   it('profiles code without asking each class for its dictionary name', async () => {
@@ -234,7 +252,7 @@ n printString`),
     );
 
     expect(result.error).toBeUndefined();
-    expect(sends).toBeLessThanOrEqual(1);
+    expect(sends).toBe(1);
   });
 
   it('lists breakpoints with the dictionary of each method', async () => {
@@ -252,9 +270,43 @@ n printString`),
       const mine = result.filter((b) => b.className.startsWith(PREFIX));
       expect(mine).toHaveLength(CLASS_COUNT);
       expect(mine.every((b) => b.dictName === DICT)).toBe(true);
-      expect(sends).toBeLessThanOrEqual(1);
+      expect(sends).toBe(1);
     } finally {
       breakAll('clearAllBreaks');
     }
+  });
+
+  describe('a dictionary that cannot be read, which no row needs', () => {
+    it('leaves the drawn superclasses working', async () => {
+      const { result } = await measure((index) => {
+        addUnreadableDictionary();
+        return superclassChains(
+          execNb,
+          classNames.map((className) => ({ dictIndex: index, dictName: DICT, className })),
+        );
+      });
+
+      expect(result).toHaveLength(CLASS_COUNT);
+      expect(result.every((chain) => chain.at(-1)?.dictName === DICT)).toBe(true);
+    });
+
+    it('leaves the classes some code answers working', async () => {
+      const { result } = await measure(() => {
+        addUnreadableDictionary();
+        return classesFromCode(exec, `${ROOT} subclasses`);
+      });
+
+      expect(result).toHaveLength(CLASS_COUNT);
+      expect(result.every((r) => r.dictName === DICT)).toBe(true);
+    });
+
+    it('leaves the breakpoint list working', async () => {
+      const { result } = await measure(() => {
+        addUnreadableDictionary();
+        return getAllBreakpoints(execNb);
+      });
+
+      expect(result.filter((b) => b.className.startsWith(PREFIX))).toEqual([]);
+    });
   });
 });

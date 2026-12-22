@@ -1,5 +1,5 @@
 import { NbQueryExecutor } from '../../queries/types';
-import { dictionaryNamesExpr, symbolListIndexOfClassExpr } from '../../queries/util';
+import { dictionaryNameAtExpr, symbolListIndexOfClassExpr } from '../../queries/util';
 
 /** One method breakpoint as the gem currently holds it. */
 export interface GemStoneBreakpoint {
@@ -59,14 +59,14 @@ export async function getAllBreakpoints(execute: NbQueryExecutor): Promise<GemSt
   return parseBreakpoints(await execute(ALL_BREAKPOINTS_CODE));
 }
 
-const ALL_BREAKPOINTS_CODE = `| ws sl dictNames dictOf isCurrent |
+const ALL_BREAKPOINTS_CODE = `| ws sl dictNameAt dictOf isCurrent |
 ws := WriteStream on: String new.
 sl := System myUserProfile symbolList.
-dictNames := ${dictionaryNamesExpr('sl')}.
+dictNameAt := ${dictionaryNameAtExpr('sl')}.
 dictOf := [:aCls | | base idx |
   base := aCls isMeta ifTrue: [aCls thisClass] ifFalse: [aCls].
   idx := ${symbolListIndexOfClassExpr('base')}.
-  idx = 0 ifTrue: [''] ifFalse: [((dictNames at: idx) ifNil: ['']) asString]].
+  idx = 0 ifTrue: [''] ifFalse: [dictNameAt value: idx]].
 "Is this GsNMethod still the one installed for its class and selector? A
  recompile leaves the old method object holding its breakpoints, and the gem
  goes on reporting them."

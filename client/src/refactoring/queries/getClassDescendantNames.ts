@@ -1,6 +1,6 @@
 import { QueryExecutor } from '../../queries/types';
 import { classOrganizerExpr, subclassesOfBlock } from '../../queries/classOrganizer';
-import { classLookupExpr, dictionaryNamesExpr } from '../../queries/util';
+import { classLookupExpr, dictionaryNameAtExpr } from '../../queries/util';
 import { classHomeIndexStatement } from '../../queries/classHomeIndex';
 
 /** A descendant class of some class, with its immediate parent (for display context)
@@ -32,11 +32,11 @@ export function getClassDescendantNames(
   className: string,
   dict?: number | string,
 ): DescendantClass[] {
-  const code = `| organizer subsOf cls frontier seen out sl dictNames classDict |
+  const code = `| organizer subsOf cls frontier seen out sl dictNameAt classDict |
 cls := ${classLookupExpr(className, dict)}.
 cls isNil ifTrue: [^ ''].
 sl := System myUserProfile symbolList.
-dictNames := ${dictionaryNamesExpr('sl')}.
+dictNameAt := ${dictionaryNameAtExpr('sl')}.
 ${classHomeIndexStatement('classDict', 'sl')}
 organizer := ${classOrganizerExpr()}.
 subsOf := ${subclassesOfBlock('organizer')}.
@@ -52,7 +52,7 @@ out := WriteStream on: String new.
     out nextPutAll: c name asString; tab;
       nextPutAll: (c superclass ifNil: [''] ifNotNil: [:s | s name asString]); tab;
       nextPutAll: idx printString; tab;
-      nextPutAll: (idx = 0 ifTrue: [''] ifFalse: [(dictNames at: idx) asString]); lf.
+      nextPutAll: (idx = 0 ifTrue: [''] ifFalse: [dictNameAt value: idx]); lf.
     frontier addAll: ((subsOf value: c) asSortedCollection: [:a :b | a name <= b name])]].
 out contents`;
   const raw = execute(code);
