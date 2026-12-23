@@ -8,6 +8,7 @@
 import { ActiveSession } from '../sessionManager';
 import { ERR_NOT_IN_TRANSACTION } from '../queries/transactionMode';
 import { logInfo, logWarning } from '../gciLog';
+import { announceMethodsChanged } from '../methodsChanged';
 import {
   clearAutoCommitPending,
   getAutoCommitStatus,
@@ -124,6 +125,8 @@ function commitNow(session: ActiveSession, what: string): AutoCommitOutcome {
     const { success, err } = session.GciTsCommit();
     if (success) {
       logInfo(`[autoCommit] session ${session.id}: committed (${what})`);
+      // The session now sees others' committed methods, as after a manual Commit.
+      announceMethodsChanged();
       try {
         committedHandler?.(session);
       } catch {

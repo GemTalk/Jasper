@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, onTestFinished, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 // Stub the query layer: removeMethod scans for senders and calls deleteMethod, and its
@@ -33,6 +33,7 @@ import { captureMethodSlots } from '../../undo/queries/methodSlotQueries';
 import { peekUndoEntry, resetUndoStacks } from '../../undo/undoStack';
 import type { SessionManager, ActiveSession } from '../../sessionManager';
 import type { MethodSearchResult } from '../../queries/methodSearch';
+import { onDidChangeMethods } from '../../methodsChanged';
 
 /**
  * The Explorer's Remove Method action. Removal is guarded by a sender scan: a selector
@@ -654,5 +655,28 @@ describe('ExplorerController.removeMethod — the selector also lives in another
     expect(showInformationMessage).not.toHaveBeenCalledWith(
       expect.stringContaining('still implements'),
     );
+  });
+});
+
+describe('removing a method tells the hover and Go to Definition it is gone', () => {
+  it('says methods changed once the method is removed', async () => {
+    const changed = vi.fn();
+    const subscription = onDidChangeMethods(changed);
+    onTestFinished(() => subscription.dispose());
+
+    await makeController().removeMethod(methodItem());
+
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it('says nothing when the stone refuses the removal', async () => {
+    deleteMethod.mockReturnValue('Selector not found: Array >> at:');
+    const changed = vi.fn();
+    const subscription = onDidChangeMethods(changed);
+    onTestFinished(() => subscription.dispose());
+
+    await makeController().removeMethod(methodItem());
+
+    expect(changed).not.toHaveBeenCalled();
   });
 });

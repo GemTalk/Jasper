@@ -622,6 +622,121 @@ describe('when the cached answers stop being true', () => {
   });
 });
 
+// The hover and Go to Definition read class names from this list, so a hover over a capital
+// word no longer reads every class name in the image each time.
+describe('the class list the hover and Go to Definition read', () => {
+  beforeEach(resetQueries);
+
+  const session = (id: number) =>
+    fakeActiveSession({
+      id,
+      gci: {},
+      handle: `h${id}`,
+      login: { label: 'T' },
+      stoneVersion: '3.7.2',
+    });
+  const ARRAY_TWICE = [
+    { className: 'Array', dictName: 'Globals', dictIndex: 1 },
+    { className: 'Array', dictName: 'UserGlobals', dictIndex: 2 },
+  ];
+
+  it('gives every class in every dictionary it is in, reading the stone once', () => {
+    const provider = new GemStoneCompletionProvider(makeSessionManager(true));
+    mockGetAllClassNames.mockReturnValue(ARRAY_TWICE);
+
+    provider.classNameEntries(session(1));
+
+    expect(provider.classNameEntries(session(1))).toEqual(ARRAY_TWICE);
+    expect(mockGetAllClassNames).toHaveBeenCalledTimes(1);
+  });
+
+  it('is the list completion already read', () => {
+    const provider = new GemStoneCompletionProvider(makeSessionManager(true));
+    mockGetAllClassNames.mockReturnValue(ARRAY_TWICE);
+    complete(provider, METHOD, 'A');
+
+    expect(provider.classNameEntries(session(1))).toEqual(ARRAY_TWICE);
+    expect(mockGetAllClassNames).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads each session's own list", () => {
+    const provider = new GemStoneCompletionProvider(makeSessionManager(true));
+    provider.classNameEntries(session(1));
+
+    provider.classNameEntries(session(2));
+
+    expect(mockGetAllClassNames.mock.calls.map(([s]) => s.id)).toEqual([1, 2]);
+  });
+
+  it('reads the list again once class names may have changed', () => {
+    const provider = new GemStoneCompletionProvider(makeSessionManager(true));
+    provider.classNameEntries(session(1));
+
+    provider.invalidateNames();
+    mockGetAllClassNames.mockReturnValue(ARRAY_TWICE);
+
+    expect(provider.classNameEntries(session(1))).toEqual(ARRAY_TWICE);
+    expect(mockGetAllClassNames).toHaveBeenCalledTimes(2);
+  });
+
+  // A hover over a capital word must not raise the busy notice while a run holds the session.
+  it('reads the class list quietly', () => {
+    const provider = new GemStoneCompletionProvider(makeSessionManager(true));
+    const quietly: boolean[] = [];
+    mockGetAllClassNames.mockImplementation(() => {
+      quietly.push(quiet.on);
+      return ARRAY_TWICE;
+    });
+
+    provider.classNameEntries(session(1));
+
+    expect(quietly).toEqual([true]);
+  });
+
+  it('gives every class even when the dictionary or global names cannot be read', () => {
+    const provider = new GemStoneCompletionProvider(makeSessionManager(true));
+    mockGetAllClassNames.mockReturnValue(ARRAY_TWICE);
+    mockGetAllGlobalNames.mockImplementation(() => {
+      throw new Error('A global could not be read');
+    });
+
+    expect(provider.classNameEntries(session(1))).toEqual(ARRAY_TWICE);
+  });
+
+  it('reads the class names once for both itself and completion', () => {
+    const provider = new GemStoneCompletionProvider(makeSessionManager(true));
+    mockGetAllClassNames.mockReturnValue(ARRAY_TWICE);
+    provider.classNameEntries(session(1));
+
+    complete(provider, METHOD, 'A');
+
+    expect(mockGetAllClassNames).toHaveBeenCalledTimes(1);
+  });
+
+  it('says nothing in the GCI output when the names cannot be read, since nobody was completing', () => {
+    const provider = new GemStoneCompletionProvider(makeSessionManager(true));
+    vi.mocked(logInfo).mockClear();
+    mockGetAllClassNames.mockImplementation(() => {
+      throw new Error('Session is busy');
+    });
+
+    provider.classNameEntries(session(1));
+
+    expect(logInfo).not.toHaveBeenCalled();
+  });
+
+  it('gives no classes, and keeps nothing, when the names cannot be read', () => {
+    const provider = new GemStoneCompletionProvider(makeSessionManager(true));
+    mockGetAllClassNames.mockImplementationOnce(() => {
+      throw new Error('The connection to the gem was lost');
+    });
+
+    expect(provider.classNameEntries(session(1))).toEqual([]);
+    mockGetAllClassNames.mockReturnValue(ARRAY_TWICE);
+    expect(provider.classNameEntries(session(1))).toEqual(ARRAY_TWICE);
+  });
+});
+
 // provideCompletionItems is synchronous, so the FIRST request for a class paid
 // getAllSelectors and getInstVarNames inline, on the keystroke. Selecting a class in
 // the Explorer is the strongest signal its methods are about to be read, so the fetch

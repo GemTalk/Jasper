@@ -270,9 +270,7 @@ import {
   RefactorCodeActionProvider,
 } from './refactoring/renameRefactorCodeActions';
 import { GemStoneWorkspaceSymbolProvider } from './gemstoneSymbolProvider';
-import { GemStoneDefinitionProvider } from './gemstoneDefinitionProvider';
 import { GemStoneReferenceProvider } from './gemstoneReferenceProvider';
-import { GemStoneHoverProvider } from './gemstoneHoverProvider';
 import { GemStoneCompletionProvider } from './gemstoneCompletionProvider';
 import { BreakpointManager } from './debugger/breakpointManager';
 import { setBreakpointRuleSource } from './debugger/conditionalBreakpoints';
@@ -299,6 +297,7 @@ import { commitFailureMessage } from './commitFailure';
 import { INSPECT_CONFLICT, SHOW_CONFLICTS } from './conflictInspect';
 import { CODE_LENS_SELECTORS, GemStoneCodeLensProvider } from './gemstoneCodeLensProvider';
 import { announceMethodsChanged } from './methodsChanged';
+import { createSelectorLookupProviders } from './selectorLookupProviders';
 import * as queries from './browserQueries';
 import { dropCachedClassOrganizer } from './classOrganizerCache';
 import { dedupeMethodResults } from './queries/methodSearch';
@@ -1372,11 +1371,18 @@ export function activate(context: vscode.ExtensionContext) {
       });
     },
     // A dictionary add/remove/rename changes the symbol list — refresh an open GemStone Search so the
-    // new/renamed dictionary shows up without waiting for a commit.
-    (sid) => omniSearch?.notifySessionSynced(sid),
+    // new/renamed dictionary shows up without waiting for a commit. The class list the hover and
+    // Go to Definition read goes too: a removed dictionary takes its classes with it.
+    (sid) => {
+      omniSearch?.notifySessionSynced(sid);
+      completionProvider?.invalidateNames();
+    },
     // A removed class has to leave GemStone Search's cached class corpus the same way, but one class at a
-    // time — Remove Class takes the whole subtree with it.
-    (sid, className) => omniSearch?.notifyClassRemoved(sid, className),
+    // time — Remove Class takes the whole subtree with it. Move Class reports here too.
+    (sid, className) => {
+      omniSearch?.notifyClassRemoved(sid, className);
+      completionProvider?.invalidateNames();
+    },
     {
       isTestClass: (dictName, className) => sunitTests?.isTestClass(dictName, className) ?? false,
       isTestItemUri: (uri) => sunitTests?.isTestItemUri(uri) ?? false,
@@ -1406,6 +1412,8 @@ export function activate(context: vscode.ExtensionContext) {
     // palette-only "Refresh Browser" command, named after a browser Jasper no longer
     // uses and reachable from no Explorer surface at all.
     () => completionProvider?.invalidateCache(),
+    // A reshape can rename a class or add one (Rename Class, Insert or Extract Superclass).
+    () => completionProvider?.invalidateNames(),
   );
 
   // ── GemStone FileSystem Provider ─────────────────────────
@@ -1465,9 +1473,12 @@ export function activate(context: vscode.ExtensionContext) {
         position,
       }),
   };
-  const definitionProvider = new GemStoneDefinitionProvider(sessionManager, selectorResolver);
-  const hoverProvider = new GemStoneHoverProvider(sessionManager, selectorResolver);
   const completionProvider = new GemStoneCompletionProvider(sessionManager);
+  const selectorLookups = createSelectorLookupProviders(
+    sessionManager,
+    selectorResolver,
+    completionProvider,
+  );
   const completionLanguages = [...new Set(COMPLETION_SELECTORS.map((f) => f.language!))];
   syncWordSuggestionRecordAcrossMachines(context.globalState);
   void syncWordSuggestions(context.globalState, completionLanguages);
@@ -1481,13 +1492,13 @@ export function activate(context: vscode.ExtensionContext) {
   const codeLensProvider = new GemStoneCodeLensProvider(sessionManager);
   const workspaceSessionLens = new WorkspaceSessionLensProvider(sessionManager);
   context.subscriptions.push(
-    vscode.languages.registerDefinitionProvider(GCI_PROVIDER_SELECTORS, definitionProvider),
+    vscode.languages.registerDefinitionProvider(GCI_PROVIDER_SELECTORS, selectorLookups.definition),
     vscode.languages.registerReferenceProvider(
       GCI_PROVIDER_SELECTORS,
       new GemStoneReferenceProvider(sessionManager, selectorResolver),
     ),
-    vscode.languages.registerHoverProvider(GCI_PROVIDER_SELECTORS, hoverProvider),
-    hoverProvider, // dispose() stops it listening for method changes
+    vscode.languages.registerHoverProvider(GCI_PROVIDER_SELECTORS, selectorLookups.hover),
+    ...selectorLookups.disposables,
     vscode.languages.registerCompletionItemProvider(COMPLETION_SELECTORS, completionProvider),
     completionProvider, // dispose() cancels a prime still waiting out its debounce
     vscode.languages.registerCodeLensProvider(CODE_LENS_SELECTORS, codeLensProvider),
@@ -2098,6 +2109,8 @@ export function activate(context: vscode.ExtensionContext) {
     session: ActiveSession,
     waitForExport = true,
   ): Promise<void> => {
+    // Before the resync, which can take seconds: the hover and Go to Definition read this list.
+    completionProvider.invalidateNames();
     await resyncExportFolder(exportManager, session, waitForExport);
     SystemBrowser.refresh(session.id);
     // A sync can surface classes/globals/dicts added elsewhere (incl. other sessions) — rebuild
@@ -2106,7 +2119,6 @@ export function activate(context: vscode.ExtensionContext) {
     // against.
     dropCachedClassOrganizer(session);
     omniSearch?.notifySessionSynced(session.id);
-    completionProvider.invalidateNames();
   };
 
   /**
@@ -2139,6 +2151,8 @@ export function activate(context: vscode.ExtensionContext) {
       session,
       waitForExport,
       async () => {
+        // Before the resync, which can take seconds: the hover and Go to Definition read this list.
+        completionProvider.invalidateNames();
         void GlobalsBrowser.refreshForSession(session.id);
         void BasicInspector.refreshForSession(session.id);
         explorer.onSessionAborted(session.id);
@@ -2169,7 +2183,6 @@ export function activate(context: vscode.ExtensionContext) {
         // ClassOrganizer whose class list they would be searched against.
         dropCachedClassOrganizer(session);
         omniSearch?.notifySessionSynced(session.id);
-        completionProvider.invalidateNames();
       },
     );
   };
