@@ -9,7 +9,7 @@
 //   Manifest  — line oriented, used to diff what changed:
 //       S \t <classCount> \t <methodCount>            (server's own count, for audit)
 //       D \t <dictIndex> \t <dictName>
-//       C \t <dictIndex> \t <className> \t <md5-decimal>
+//       C \t <dictIndex> \t <className> \t <fingerprint>
 //   Content   — a count header then length-framed records (the source body
 //       contains newlines, tabs and '%' / '!' from Topaz, so we never scan it):
 //       N \t <classCount> \t <methodCount>            (for the end-of-batch audit)

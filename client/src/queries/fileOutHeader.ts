@@ -16,8 +16,8 @@ import { QueryExecutor } from './types';
 // query) so a file-out that concatenates several bodies — a class category's
 // classes, a multi-selection of methods — carries exactly one header, and so
 // `fileOutClass` keeps answering the same bytes for the same class: the class-sync
-// engine md5s that text, and a timestamp in it would make every class look changed
-// on every sync.
+// engine md5s that text for a class that writes its own file-out, and a timestamp
+// in it would make such a class look changed on every sync.
 export function fileOutHeader(execute: QueryExecutor): string {
   const code = `| ws lines |
 ws := WriteStream on: String new.

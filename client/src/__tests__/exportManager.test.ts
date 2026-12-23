@@ -6,6 +6,12 @@ import * as os from 'os';
 // ── Fake GemStone server ─────────────────────────────────────────────────────
 // ExportManager runs the real sync transport/framing/diff against this in-memory
 // image (only the GCI executor is mocked), then writes real files to a temp dir.
+// A progress token nobody cancels yet; tests set isCancellationRequested to cancel.
+const quietToken = vi.hoisted(() => () => ({
+  isCancellationRequested: false,
+  onCancellationRequested: () => ({ dispose: () => {} }),
+}));
+
 const h = vi.hoisted(() => {
   interface FakeClass {
     dictIndex: number;
@@ -109,7 +115,7 @@ const h = vi.hoisted(() => {
           }
           payload = contentPayload(state.image, refs);
         }
-        const cm = code.match(/min: (\d+)/);
+        const cm = code.match(/firstEnd := payload size min: (\d+)/);
         const chunk = cm ? parseInt(cm[1], 10) : payload.length;
         const cps = [...payload];
         if (cps.length > chunk) stored = payload;
@@ -160,11 +166,18 @@ const h = vi.hoisted(() => {
     contentPrepares: () => state.contentPrepares,
     fetchedClasses: () => state.fetchedClasses,
     makeExecutor,
-    boundLimitExecutor: vi.fn(() => makeExecutor()),
+    boundLimitExecutorAsync: vi.fn(
+      (_session?: unknown, _onStart?: (cancel: () => void) => void, _stop?: AbortSignal) => {
+        const exec = makeExecutor();
+        return async (label: string, code: string, max: number) => exec(label, code, max);
+      },
+    ),
   };
 });
 
-vi.mock('../browserQueries', () => ({ boundLimitExecutor: h.boundLimitExecutor }));
+vi.mock('../browserQueries', () => ({
+  boundLimitExecutorAsync: h.boundLimitExecutorAsync,
+}));
 
 vi.mock('vscode', () => {
   const configValues: Record<string, unknown> = {};
@@ -186,7 +199,7 @@ vi.mock('vscode', () => {
       })),
       withProgress: vi.fn(
         async (_opts: unknown, task: (p: unknown, t: unknown) => Promise<void>) =>
-          await task({ report: vi.fn() }, { isCancellationRequested: false }),
+          await task({ report: vi.fn() }, quietToken()),
       ),
     },
     commands: { executeCommand: vi.fn() },
@@ -201,16 +214,23 @@ vi.mock('vscode', () => {
   };
 });
 
-import { ExportManager, claimSlot, isInsideRoot, writeOwner } from '../exportManager';
+import {
+  ExportManager,
+  claimSlot,
+  isInsideRoot,
+  stoppableSyncExecutor,
+  writeOwner,
+} from '../exportManager';
+import { NbCancelledError } from '../nbRunner';
 import { ActiveSession } from '../sessionManager';
 import { GemStoneLogin } from '../loginTypes';
 import * as vscode from 'vscode';
-import { fakeActiveSession } from './fakeActiveSession';
+import { fakeActiveSession, startNonBlockingCall } from './fakeActiveSession';
 
-function createMockSession(overrides?: Partial<GemStoneLogin>): ActiveSession {
+function createMockSession(overrides?: Partial<GemStoneLogin>, gci: object = {}): ActiveSession {
   return fakeActiveSession({
     id: 1,
-    gci: {},
+    gci,
     handle: {},
     login: {
       label: 'Test',
@@ -287,12 +307,12 @@ type HeldWrite = ReturnType<typeof holdFirstWriteOf>;
 function countOpenProgress() {
   const counts = { open: 0, most: 0, tokens: [] as { isCancellationRequested: boolean }[] };
   vi.mocked(vscode.window.withProgress).mockImplementation(async (_opts, task) => {
-    const token = { isCancellationRequested: false };
+    const token = quietToken();
     counts.tokens.push(token);
     counts.open++;
     counts.most = Math.max(counts.most, counts.open);
     try {
-      return await task({ report: vi.fn() }, token as vscode.CancellationToken);
+      return await task({ report: vi.fn() }, token);
     } finally {
       counts.open--;
     }
@@ -980,7 +1000,7 @@ describe('ExportManager (incremental sync)', () => {
       hold.release();
       await Promise.all([first, ...more]);
 
-      expect(h.boundLimitExecutor).toHaveBeenCalledTimes(2);
+      expect(h.boundLimitExecutorAsync).toHaveBeenCalledTimes(2);
     });
 
     it('picks up a change made after the running sync read the class', async () => {
@@ -1092,7 +1112,7 @@ describe('ExportManager (incremental sync)', () => {
       expect(progress.most).toBe(1);
       expect(vscode.window.withProgress).toHaveBeenCalledTimes(1);
       // One executor for the sync, then one per saved class.
-      expect(h.boundLimitExecutor).toHaveBeenCalledTimes(4);
+      expect(h.boundLimitExecutorAsync).toHaveBeenCalledTimes(4);
     });
 
     it('still writes directly when no sync is running', async () => {
@@ -1105,6 +1125,192 @@ describe('ExportManager (incremental sync)', () => {
 
       expect(myClassText(session)).toBe('! fileout of MyClass saved\n');
       expect(vscode.window.withProgress).toHaveBeenCalledTimes(1); // only the first sync
+    });
+  });
+
+  describe('a sync while it waits for the stone', () => {
+    /** Holds the next sync's first request whose label starts with `step`, until `release`. */
+    function holdRequest(step: string, then: 'answer' | 'stop' = 'answer') {
+      let reached!: () => void;
+      let release!: () => void;
+      const atRequest = new Promise<void>((r) => (reached = r));
+      const released = new Promise<void>((r) => (release = r));
+      h.boundLimitExecutorAsync.mockImplementationOnce(() => {
+        const exec = h.makeExecutor();
+        let held = false;
+        return async (label: string, code: string, max: number) => {
+          if (!held && label.startsWith(step)) {
+            held = true;
+            reached();
+            await released;
+            if (then === 'stop') throw new NbCancelledError();
+          }
+          return exec(label, code, max);
+        };
+      });
+      return { atRequest, release };
+    }
+
+    it('lets the user change mirror files meanwhile', async () => {
+      const session = createMockSession();
+      const held = holdRequest('content');
+
+      const sync = manager.exportSession(session, true);
+      await held.atRequest;
+      expect(manager.isWriting).toBe(false);
+      held.release();
+      await sync;
+
+      expect(fs.existsSync(path.join(root(session), '1-UserGlobals', 'MyClass.gs'))).toBe(true);
+    });
+
+    it('reports nothing and records nothing when a logout stops it', async () => {
+      const session = createMockSession();
+      const held = holdRequest('manifest', 'stop');
+
+      const sync = manager.exportSession(session);
+      await held.atRequest;
+      const folder = manager.getSessionRoot(session)!;
+      manager.releaseSession(session.id);
+      held.release();
+      await sync;
+
+      expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(folder, '.manifest.json'))).toBe(false);
+    });
+
+    it('writes no class once the session has logged out', async () => {
+      const session = createMockSession();
+      const held = holdRequest('content');
+
+      const sync = manager.exportSession(session);
+      await held.atRequest;
+      const folder = manager.getSessionRoot(session)!;
+      manager.releaseSession(session.id);
+      held.release();
+      await sync;
+
+      expect(fs.existsSync(path.join(folder, '1-UserGlobals', 'MyClass.gs'))).toBe(false);
+      expect(fs.existsSync(path.join(folder, '.manifest.json'))).toBe(false);
+      expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("a sync gives way to the user's own calls", () => {
+    // Lets the test start a call of the user's, as Execute It does.
+    const startsCalls = { GciTsNbExecute: () => ({ success: true, err: { number: 0 } }) };
+    const mirrored = (session: ActiveSession, cls: string) =>
+      fs.existsSync(path.join(root(session), '1-UserGlobals', `${cls}.gs`));
+    const gaveWay = () =>
+      vi
+        .mocked(manager.ensureLogChannel()!.appendLine)
+        .mock.calls.some(([line]) => line.includes('gave way'));
+
+    function holdManifest() {
+      let reached!: () => void;
+      let release!: () => void;
+      const atRequest = new Promise<void>((r) => (reached = r));
+      const released = new Promise<void>((r) => (release = r));
+      h.boundLimitExecutorAsync.mockImplementationOnce(() => {
+        const exec = h.makeExecutor();
+        return async (label: string, code: string, max: number) => {
+          if (label.startsWith('manifest')) {
+            reached();
+            await released;
+          }
+          return exec(label, code, max);
+        };
+      });
+      return { atRequest, release };
+    }
+
+    it('stops without a message while the user runs something, then finishes once it ends', async () => {
+      const session = createMockSession(undefined, startsCalls);
+      const held = holdManifest();
+      let finished = false;
+
+      const sync = manager.exportSession(session).then(() => (finished = true));
+      await held.atRequest;
+      startNonBlockingCall(session);
+      held.release();
+      await vi.waitFor(() => expect(gaveWay()).toBe(true));
+
+      expect(mirrored(session, 'MyClass')).toBe(false);
+      expect(finished).toBe(false);
+      expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+      expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+
+      session.forgetUncollectedCall();
+      await sync;
+      expect(mirrored(session, 'MyClass')).toBe(true);
+      expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+    });
+
+    it("writes a saved class once the user's run ends", async () => {
+      const session = createMockSession(undefined, startsCalls);
+      await manager.exportSession(session);
+      h.addClass(1, 'FreshClass', '! fileout of FreshClass\n');
+      startNonBlockingCall(session);
+
+      const write = manager.syncClass(session, 'UserGlobals', 'FreshClass');
+      await vi.waitFor(() => expect(gaveWay()).toBe(true));
+      expect(mirrored(session, 'FreshClass')).toBe(false);
+
+      session.forgetUncollectedCall();
+      await write;
+      expect(mirrored(session, 'FreshClass')).toBe(true);
+    });
+
+    it('stops waiting when the session logs out', async () => {
+      const session = createMockSession(undefined, startsCalls);
+      startNonBlockingCall(session);
+
+      const sync = manager.exportSession(session);
+      await vi.waitFor(() => expect(gaveWay()).toBe(true));
+      manager.releaseSession(session.id);
+
+      await sync;
+      expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("a sync's Cancel", () => {
+    function cancellableToken() {
+      const listeners: (() => void)[] = [];
+      const token = {
+        isCancellationRequested: false,
+        onCancellationRequested: (listener: () => void) => {
+          listeners.push(listener);
+          return { dispose: () => {} };
+        },
+      };
+      const cancel = () => {
+        token.isCancellationRequested = true;
+        for (const listener of listeners) listener();
+      };
+      return { token: token as unknown as vscode.CancellationToken, cancel };
+    }
+
+    it('starts no request after it', async () => {
+      const sent = vi.fn(async () => 'answer');
+      h.boundLimitExecutorAsync.mockImplementationOnce(() => sent);
+      const { token, cancel } = cancellableToken();
+      const { exec } = stoppableSyncExecutor(createMockSession(), token);
+
+      cancel();
+
+      await expect(exec('content:fetch', 'code', 10)).rejects.toBeInstanceOf(NbCancelledError);
+      expect(sent).not.toHaveBeenCalled();
+    });
+
+    it('stops a request still waiting for the session', () => {
+      const { token, cancel } = cancellableToken();
+      stoppableSyncExecutor(createMockSession(), token);
+      const waitingStop = h.boundLimitExecutorAsync.mock.lastCall?.[2];
+
+      cancel();
+
+      expect(waitingStop?.aborted).toBe(true);
     });
   });
 
@@ -1144,7 +1350,7 @@ describe('ExportManager (incremental sync)', () => {
     it('a second save of one class waits for the first and ends with the newer source', async () => {
       const session = createMockSession();
       await manager.exportSession(session, true);
-      vi.mocked(h.boundLimitExecutor).mockClear();
+      vi.mocked(h.boundLimitExecutorAsync).mockClear();
       hold = holdFirstWriteOf('MyClass.gs');
 
       h.setClassSource(1, 'MyClass', '! v2\n');
@@ -1152,7 +1358,7 @@ describe('ExportManager (incremental sync)', () => {
       await hold.reached;
       h.setClassSource(1, 'MyClass', '! v3\n');
       const second = manager.syncClass(session, 'UserGlobals', 'MyClass');
-      expect(h.boundLimitExecutor).toHaveBeenCalledTimes(1);
+      expect(h.boundLimitExecutorAsync).toHaveBeenCalledTimes(1);
 
       hold.release();
       await Promise.all([first, second]);
@@ -1163,9 +1369,7 @@ describe('ExportManager (incremental sync)', () => {
       const session = createMockSession();
       hold = holdFirstWriteOf('MyClass.gs');
       vi.mocked(vscode.window.withProgress).mockImplementationOnce(async (_opts, task) => {
-        await task({ report: vi.fn() }, {
-          isCancellationRequested: false,
-        } as vscode.CancellationToken);
+        await task({ report: vi.fn() }, quietToken());
         throw new Error('sync failed');
       });
 
@@ -1200,12 +1404,16 @@ describe('ExportManager (incremental sync)', () => {
     });
 
     const failNextSyncOn = (step: string) => () => {
-      h.boundLimitExecutor.mockImplementationOnce(() => {
+      const failing = () => {
         const exec = h.makeExecutor();
         return (label: string, code: string, max: number) => {
           if (label.startsWith(step)) throw new Error('GCI error');
           return exec(label, code, max);
         };
+      };
+      h.boundLimitExecutorAsync.mockImplementationOnce(() => {
+        const exec = failing();
+        return async (label: string, code: string, max: number) => exec(label, code, max);
       });
     };
 
@@ -1229,6 +1437,51 @@ describe('ExportManager (incremental sync)', () => {
 
       await Promise.all([busy, failing, saved]);
       expect(text(session, '1-UserGlobals', 'MyClass.gs')).toBe('! fileout of MyClass saved\n');
+    });
+
+    it.each([
+      ['its check for changes', 'manifest'],
+      ['its class fetch', 'content'],
+    ])("stops %s on the stone when the sync's notice is cancelled", async (_, step) => {
+      const listeners: (() => void)[] = [];
+      const token = {
+        isCancellationRequested: false,
+        onCancellationRequested: (listener: () => void) => {
+          listeners.push(listener);
+          return { dispose: () => {} };
+        },
+      };
+      vi.mocked(vscode.window.withProgress).mockImplementationOnce(
+        async (_opts, task) =>
+          await task({ report: vi.fn() }, token as unknown as vscode.CancellationToken),
+      );
+      const stopOnStone = vi.fn();
+      let started!: () => void;
+      const running = new Promise<void>((r) => (started = r));
+      h.boundLimitExecutorAsync.mockImplementationOnce((_session, onStart) => {
+        const exec = h.makeExecutor();
+        return async (label: string, code: string, max: number) => {
+          if (!label.startsWith(step)) return exec(label, code, max);
+          return await new Promise<string>((_resolve, reject) => {
+            onStart?.(() => {
+              stopOnStone();
+              reject(new Error('stopped'));
+            });
+            started();
+          });
+        };
+      });
+      const session = createMockSession();
+
+      const sync = manager.exportSession(session);
+      await running;
+      token.isCancellationRequested = true;
+      for (const listener of listeners) listener();
+      await sync;
+
+      expect(stopOnStone).toHaveBeenCalledOnce();
+      expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(root(session), '1-UserGlobals', 'MyClass.gs'))).toBe(false);
     });
 
     it('a cancelled sync drops the syncs asked for during it, but still writes saves', async () => {
