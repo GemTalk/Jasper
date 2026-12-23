@@ -442,15 +442,141 @@ describe('GemStoneHoverProvider', () => {
       );
     });
 
+    describe("remembering a selector's implementors", () => {
+      const resolver: SelectorResolver = { getSelector: vi.fn(async () => 'size') };
+      const arrayImplementor = (className = 'Array') => ({
+        dictName: 'Globals',
+        className,
+        isMeta: false,
+        selector: 'size',
+        category: 'accessing',
+        environmentId: 0,
+      });
+      const hoverText = async (provider: GemStoneHoverProvider) =>
+        (
+          (await provider.provideHover(makeDocument('self size'), pos(0, 5)))!
+            .contents as unknown as MarkdownString
+        ).value;
+
+      it('asks the stone once, however often the selector is hovered', async () => {
+        mockImplementorsOf.mockReturnValue([arrayImplementor()]);
+        const provider = new GemStoneHoverProvider(makeSessionManager(true), resolver);
+
+        await hoverText(provider);
+        const again = await hoverText(provider);
+
+        expect(again).toContain('1 implementor](command:gemstone.implementorsOfSelector?');
+        expect(again).toContain('`Array` (accessing)');
+        expect(mockImplementorsOf).toHaveBeenCalledTimes(1);
+      });
+
+      it('asks again once methods change on the stone', async () => {
+        const methodsChanged = new EventEmitter<void>();
+        mockImplementorsOf
+          .mockReturnValueOnce([arrayImplementor()])
+          .mockReturnValue([arrayImplementor(), arrayImplementor('String')]);
+        const provider = new GemStoneHoverProvider(
+          makeSessionManager(true),
+          resolver,
+          methodsChanged.event,
+        );
+        await hoverText(provider);
+
+        methodsChanged.fire();
+
+        expect(await hoverText(provider)).toContain(
+          '2 implementors](command:gemstone.implementorsOfSelector?',
+        );
+      });
+
+      it('asks again for the same selector in another session', async () => {
+        mockImplementorsOf.mockReturnValue([arrayImplementor()]);
+        const provider = new GemStoneHoverProvider(makeSessionManager(true, [2]), resolver);
+        const docIn = (id: number): vscode.TextDocument =>
+          Object.assign(makeDocument('self size'), {
+            uri: Uri.parse(`gemstone://${id}/Globals/Array/instance/accessing/size`),
+          });
+
+        await provider.provideHover(docIn(1), pos(0, 5));
+        await provider.provideHover(docIn(2), pos(0, 5));
+
+        expect(mockImplementorsOf.mock.calls.map(([s]) => s.id)).toEqual([1, 2]);
+      });
+
+      it('asks again for another selector', async () => {
+        mockImplementorsOf.mockReturnValue([arrayImplementor()]);
+        const selectors = ['size', 'at:'];
+        const provider = new GemStoneHoverProvider(makeSessionManager(true), {
+          getSelector: vi.fn(async () => selectors.shift()!),
+        });
+
+        await hoverText(provider);
+        await hoverText(provider);
+
+        expect(mockImplementorsOf.mock.calls.map(([, sel]) => sel)).toEqual(['size', 'at:']);
+      });
+
+      it('asks again once the maximum environment setting changes', async () => {
+        mockImplementorsOf.mockReturnValue([arrayImplementor()]);
+        const provider = new GemStoneHoverProvider(makeSessionManager(true), resolver);
+        await hoverText(provider);
+
+        __setConfig('gemstone', 'maxEnvironment', 1);
+        await hoverText(provider);
+
+        expect(mockImplementorsOf.mock.calls.map(([, , env]) => env)).toEqual([0, 0, 1]);
+      });
+
+      it('does not ask again after a failure, until methods change', async () => {
+        const methodsChanged = new EventEmitter<void>();
+        mockImplementorsOf
+          .mockImplementationOnce(() => {
+            throw new Error('The connection to the gem was lost');
+          })
+          .mockReturnValue([arrayImplementor()]);
+        mockSendersOf.mockReturnValue([{} as never]);
+        const provider = new GemStoneHoverProvider(
+          makeSessionManager(true),
+          resolver,
+          methodsChanged.event,
+        );
+        await hoverText(provider);
+
+        const again = await hoverText(provider);
+        expect(again).toContain('$(symbol-method) implementors](command:');
+        expect(again).toContain('Count unavailable: The connection to the gem was lost');
+        expect(mockImplementorsOf).toHaveBeenCalledTimes(1);
+
+        methodsChanged.fire();
+        expect(await hoverText(provider)).toContain(
+          '1 implementor](command:gemstone.implementorsOfSelector?',
+        );
+      });
+
+      it('asks again once a busy session frees up', async () => {
+        mockImplementorsOf
+          .mockImplementationOnce(() => {
+            throw busyRefusal();
+          })
+          .mockReturnValue([arrayImplementor()]);
+        const provider = new GemStoneHoverProvider(makeSessionManager(true), resolver);
+        expect(await provider.provideHover(makeDocument('self size'), pos(0, 5))).toBeNull();
+
+        expect(await hoverText(provider)).toContain(
+          '1 implementor](command:gemstone.implementorsOfSelector?',
+        );
+      });
+    });
+
     it('stops listening for method changes once disposed', () => {
       const release = vi.fn();
-      const provider = new GemStoneHoverProvider(makeSessionManager(true), undefined, () => ({
-        dispose: release,
-      }));
+      const listen = vi.fn(() => ({ dispose: release }));
+      const provider = new GemStoneHoverProvider(makeSessionManager(true), undefined, listen);
 
       provider.dispose();
 
-      expect(release).toHaveBeenCalledTimes(1);
+      expect(listen).toHaveBeenCalled();
+      expect(release).toHaveBeenCalledTimes(listen.mock.calls.length);
     });
 
     it('names the environment on an implementor found above 0', async () => {
@@ -755,6 +881,30 @@ describe('GemStoneHoverProvider', () => {
       expect(md.value).toContain('**Array**');
       expect(md.value).toContain('*Globals*');
       expect(md.value).toContain('variable-length ordered collections');
+    });
+
+    it('finds the class in the class list it was given, without reading every class name again', async () => {
+      const classNameEntries = vi.fn((_session: { id: number }) => [
+        { dictIndex: 2, dictName: 'UserGlobals', className: 'Array' },
+        { dictIndex: 1, dictName: 'Globals', className: 'Array' },
+      ]);
+      const provider = new GemStoneHoverProvider(
+        makeSessionManager(true, [2]),
+        { getSelector: vi.fn(async () => null) },
+        undefined,
+        { classNames: { classNameEntries } },
+      );
+      const inSession2 = Object.assign(makeDocument('Array new'), {
+        uri: Uri.parse('gemstone://2/Globals/Array/instance/accessing/size'),
+      });
+
+      const result = await provider.provideHover(inSession2, pos(0, 0));
+
+      expect((result!.contents as unknown as MarkdownString).value).toContain(
+        '**Array** *UserGlobals*',
+      );
+      expect(classNameEntries.mock.calls.map(([s]) => s.id)).toEqual([2]);
+      expect(mockGetAllClassNames).not.toHaveBeenCalled();
     });
 
     it('truncates long comments to 500 characters', async () => {

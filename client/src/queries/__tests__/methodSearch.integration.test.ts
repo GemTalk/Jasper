@@ -66,6 +66,93 @@ describe('literalSymbolReferences (integration)', () => {
   });
 });
 
+// Senders of a LIST of selectors walks the image once, testing each method against the whole set,
+// where `ClassOrganizer>>sendersOf:` walks it once per selector. The walk is our own Smalltalk, so
+// what is pinned is that it answers exactly what asking for each selector in turn answers --
+// including the two kinds `sendersOf:` treats specially: optimized selectors (`_isArray`),
+// found through literal references, and `not`, which the method's selector pool can list
+// where `sendersOf:` does not report it (3.7.5 reports no senders of `not` at all).
+describe('sendersOf a list of selectors (integration)', () => {
+  let gci: GciLibrary;
+  let handle: unknown;
+  useIntegrationTest((testContext) => {
+    gci = testContext.gciLibrary;
+    handle = testContext.session;
+  });
+
+  const session = (): ActiveSession => testActiveSession(gci, handle);
+
+  const CLS = 'SendersListDemo';
+
+  // A transient fixture (rolled back by the harness's abort). Selector spellings are unique to it.
+  const defineFixture = (): void => {
+    q.compileClassDefinition(
+      session(),
+      `Object subclass: '${CLS}' instVarNames: #() classVars: #() ` +
+        'classInstVars: #() poolDictionaries: #() inDictionary: UserGlobals',
+    );
+    const m = (src: string, isMeta = false, env = 0): void => {
+      q.compileMethod(session(), CLS, isMeta, 'accessing', src, env);
+    };
+    m('sendsAlpha\n\t^self slAlpha');
+    m('sendsBetaInBlock\n\t^#(1) collect: [:x | x slBeta]');
+    m('sendsBoth\n\tself slAlpha.\n\t^self slBeta');
+    m('sendsGamma\n\t^self slGamma', true);
+    m('namesAlphaAsData\n\t^#slAlpha');
+    m('namesAlphaInComment\n\t"self slAlpha"\n\t^0');
+    m('sendsDeltaInEnvOne\n\t^self slDelta', false, 1);
+  };
+
+  const key = (r: {
+    className: string;
+    isMeta: boolean;
+    selector: string;
+    environmentId: number;
+  }) => `${r.className}${r.isMeta ? ' class' : ''}>>${r.selector}@${r.environmentId}`;
+
+  const fixtureSenders = (selectors: string[], env = 0): string[] =>
+    q
+      .sendersOf(session(), selectors, env)
+      .filter((r) => r.className === CLS)
+      .map(key)
+      .sort();
+
+  it('finds every method that sends any of the selectors, each once', () => {
+    defineFixture();
+
+    expect(fixtureSenders(['slAlpha', 'slBeta', 'slGamma'])).toEqual([
+      `${CLS} class>>sendsGamma@0`,
+      `${CLS}>>sendsAlpha@0`,
+      `${CLS}>>sendsBetaInBlock@0`,
+      `${CLS}>>sendsBoth@0`,
+    ]);
+  });
+
+  it('finds the senders compiled into the environment it was asked about', () => {
+    defineFixture();
+
+    expect(fixtureSenders(['slDelta', 'slAlpha'], 1)).toEqual([`${CLS}>>sendsDeltaInEnvOne@1`]);
+    expect(fixtureSenders(['slDelta', 'slAlpha'], 0)).not.toContain(`${CLS}>>sendsDeltaInEnvOne@1`);
+  });
+
+  // Base-image selectors with few senders, so neither answer reaches the result cap.
+  const MIXED = ['slAlpha', 'slBeta', 'basicAt:', 'perform:', 'not', '_isArray'];
+
+  it.each([0, 1])(
+    'answers the same methods as asking for each selector in turn, in environment %i',
+    (env) => {
+      defineFixture();
+
+      const one = (s: string) => q.sendersOf(session(), s, env);
+      const eachInTurn = [...new Set(MIXED.flatMap((s) => one(s).map(key)))].sort();
+      const together = q.sendersOf(session(), MIXED, env).map(key).sort();
+
+      expect(eachInTurn.length).toBeLessThan(500);
+      expect(together).toEqual(eachInTurn);
+    },
+  );
+});
+
 describe('hierarchyImplementorsOf (integration)', () => {
   let gci: GciLibrary;
   let handle: unknown;

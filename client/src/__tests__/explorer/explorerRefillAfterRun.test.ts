@@ -29,10 +29,7 @@ vi.mock('../../browserQueries', async (orig) => ({
   getDefinedClassVarCounts: vi.fn(),
   getClassVersions: vi.fn(),
   classRowContents: vi.fn(),
-  getClassesWithCategoryAsync: vi.fn(),
-  getDefinedInstVarCountsAsync: vi.fn(),
-  getDefinedClassVarCountsAsync: vi.fn(),
-  getClassVersionsAsync: vi.fn(),
+  getDictionaryListingAsync: vi.fn(),
   getClassEnvironmentsAsync: vi.fn(),
   getClassHierarchyAsync: vi.fn(),
   ...(await import('./nonBlockingClassReads.js')).nonBlockingClassReads(),
@@ -59,10 +56,7 @@ import {
   getDefinedClassVarCounts,
   getClassVersions,
   classRowContents,
-  getClassesWithCategoryAsync,
-  getDefinedInstVarCountsAsync,
-  getDefinedClassVarCountsAsync,
-  getClassVersionsAsync,
+  getDictionaryListingAsync,
   getClassEnvironmentsAsync,
   getClassHierarchyAsync,
 } from '../../browserQueries';
@@ -72,6 +66,12 @@ import type { SessionManager, ActiveSession } from '../../sessionManager';
 import { fakeViews } from '../helpers/explorerContainerFocus';
 
 const busy = () => new BrowserQueryError('busy', GCI_ERR_OP_IN_PROGRESS);
+const gammaListing = () => ({
+  entries: [{ className: 'Gamma', category: 'Other', hasComment: false }],
+  definedIvarCounts: new Map([['Gamma', 2]]),
+  definedClassVarCounts: new Map<string, number>(),
+  classVersions: new Map(),
+});
 
 // What the stone holds. A test changes it to show that a read happened after the change.
 let dictionaries: string[];
@@ -174,12 +174,7 @@ beforeEach(() => {
     classVarNames: [],
     ivarsCanMoveDown: false,
   });
-  vi.mocked(getClassesWithCategoryAsync).mockImplementation(async () => [
-    { className: 'Gamma', category: 'Other', hasComment: false },
-  ]);
-  vi.mocked(getDefinedInstVarCountsAsync).mockImplementation(async () => new Map([['Gamma', 2]]));
-  vi.mocked(getDefinedClassVarCountsAsync).mockImplementation(async () => new Map());
-  vi.mocked(getClassVersionsAsync).mockImplementation(async () => new Map());
+  vi.mocked(getDictionaryListingAsync).mockImplementation(async () => gammaListing());
   vi.mocked(getClassEnvironmentsAsync).mockImplementation(async () => []);
   vi.mocked(getClassHierarchyAsync).mockImplementation(async (_s, className) =>
     hierarchyOf(className),
@@ -690,14 +685,14 @@ describe('a click made while the Explorer waits to read again', () => {
   function dictClickHeldBack() {
     let answer!: () => void;
     const held = new Promise<void>((resolve) => (answer = resolve));
-    vi.mocked(getClassesWithCategoryAsync).mockImplementation(async () => {
+    vi.mocked(getDictionaryListingAsync).mockImplementation(async () => {
       callsInFlight++;
       try {
         await held;
       } finally {
         callsInFlight--;
       }
-      return [{ className: 'Gamma', category: 'Other', hasComment: false }];
+      return gammaListing();
     });
     return answer;
   }

@@ -31,9 +31,10 @@ const STILL_BLOCKING: Record<string, number> = {
   'queries/getAllClassNames.ts': 1,
   'browserQueries.ts': 1,
   // Hover, completion, Go to Definition and document symbols wait on faster non-blocking calls.
+  // The hover and Go to Definition read completion's list; selectorProviders.ts holds the load
+  // they fall back on when given none.
   'gemstoneCompletionProvider.ts': 1,
-  'gemstoneDefinitionProvider.ts': 1,
-  'gemstoneHoverProvider.ts': 1,
+  'selectorProviders.ts': 1,
   'gemstoneSymbolProvider.ts': 1,
   // Moves with the MCP server's other queries.
   'mcpTools.ts': 1,

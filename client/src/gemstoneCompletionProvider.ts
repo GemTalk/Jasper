@@ -27,6 +27,9 @@ const RECEIVER_BEFORE_WORD = /([A-Za-z_][A-Za-z0-9_]*)\s+$/;
 
 export class GemStoneCompletionProvider implements vscode.CompletionItemProvider {
   private nameCache = new Map<number, { items: vscode.CompletionItem[]; classes: Set<string> }>();
+  /** Kept apart from {@link nameCache} so the hover and Go to Definition still find a class
+   *  when the dictionary or global names can't be read. */
+  private classCache = new Map<number, queries.ClassNameEntry[]>();
   private selectorCache = new Map<string, vscode.CompletionItem[]>();
   private prefixCache = new Map<string, PrefixLookup>();
   private instVarCache = new Map<string, vscode.CompletionItem[]>();
@@ -52,6 +55,7 @@ export class GemStoneCompletionProvider implements vscode.CompletionItemProvider
 
   invalidateCache(): void {
     this.nameCache.clear();
+    this.classCache.clear();
     this.selectorCache.clear();
     this.prefixCache.clear();
     this.instVarCache.clear();
@@ -75,9 +79,11 @@ export class GemStoneCompletionProvider implements vscode.CompletionItemProvider
   }
 
   /** Drop the image-wide list of class, dictionary and global names, for a change
-   *  that can add or remove one: a class definition, a commit or an abort. */
+   *  that can add or remove one: a class definition, a commit or an abort, and the
+   *  Explorer removing, moving, renaming or adding a class or removing a dictionary. */
   invalidateNames(): void {
     this.nameCache.clear();
+    this.classCache.clear();
   }
 
   /**
@@ -216,6 +222,28 @@ export class GemStoneCompletionProvider implements vscode.CompletionItemProvider
     return parts[1];
   }
 
+  /** Every class in the session, once for each dictionary that holds it: the list the
+   *  hover and Go to Definition read, so they don't read every class name in the image on
+   *  each hover. Empty, and not kept, when the names can't be read; nothing is logged, as no
+   *  one was completing. */
+  classNameEntries(session: ActiveSession): queries.ClassNameEntry[] {
+    try {
+      return queries.quietly(() => this.loadClassEntries(session));
+    } catch {
+      return [];
+    }
+  }
+
+  /** Throws when the names can't be read, keeping nothing. */
+  private loadClassEntries(session: ActiveSession): queries.ClassNameEntry[] {
+    let classes = this.classCache.get(session.id);
+    if (!classes) {
+      classes = queries.getAllClassNames(session);
+      this.classCache.set(session.id, classes);
+    }
+    return classes;
+  }
+
   private isClassName(session: ActiveSession, name: string): boolean {
     this.getNameItems(session);
     return this.nameCache.get(session.id)?.classes.has(name) ?? false;
@@ -230,7 +258,7 @@ export class GemStoneCompletionProvider implements vscode.CompletionItemProvider
 
     try {
       const { classes, dictionaries, globals } = queries.quietly(() => ({
-        classes: queries.getAllClassNames(session),
+        classes: this.loadClassEntries(session),
         dictionaries: queries.getDictionaryNames(session),
         globals: queries.getAllGlobalNames(session),
       }));

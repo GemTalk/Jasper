@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 vi.mock('../../browserQueries', () => ({
@@ -31,6 +31,7 @@ import {
 } from '../../autoCommit/autoCommitState';
 import { autoCommitAfterWrite } from '../../autoCommit/autoCommitRunner';
 import type { MethodSearchResult } from '../../queries/methodSearch';
+import { onDidChangeMethods } from '../../methodsChanged';
 import { peekUndoEntry, resetUndoStacks, undoStackDepth } from '../../undo/undoStack';
 import type { MethodSlot } from '../../undo/undoTypes';
 
@@ -770,5 +771,41 @@ describe('removing several methods on an auto-commit session', () => {
     expect(vi.mocked(window.showErrorMessage).mock.calls.at(-1)?.[0]).toContain(
       'Nothing was committed',
     );
+  });
+});
+
+describe('removing several methods tells the hover and Go to Definition they are gone', () => {
+  it('says methods changed once, however many were removed', async () => {
+    const changed = vi.fn();
+    const subscription = onDidChangeMethods(changed);
+    onTestFinished(() => subscription.dispose());
+
+    await removeMethods(makeController(), [row('at:'), row('size')]);
+
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it('says methods changed when only some of them were removed', async () => {
+    deleteMethod
+      .mockReturnValueOnce('Deleted: Array >> at:')
+      .mockReturnValueOnce('Selector not found: Array >> size');
+    const changed = vi.fn();
+    const subscription = onDidChangeMethods(changed);
+    onTestFinished(() => subscription.dispose());
+
+    await removeMethods(makeController(), [row('at:'), row('size')]);
+
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it('says nothing when the stone removed none of them', async () => {
+    deleteMethod.mockReturnValue('Selector not found');
+    const changed = vi.fn();
+    const subscription = onDidChangeMethods(changed);
+    onTestFinished(() => subscription.dispose());
+
+    await removeMethods(makeController(), [row('at:'), row('size')]);
+
+    expect(changed).not.toHaveBeenCalled();
   });
 });

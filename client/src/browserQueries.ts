@@ -43,8 +43,8 @@ import { getClassNames as sharedGetClassNames } from './queries/getClassNames';
 import {
   ClassCategoryEntry,
   getClassesWithCategory as sharedGetClassesWithCategory,
-  getClassesWithCategoryAsync as sharedGetClassesWithCategoryAsync,
 } from './queries/getClassesWithCategory';
+import { getDictionaryListingAsync as sharedGetDictionaryListingAsync } from './queries/getDictionaryListing';
 import { getDictionaryClassFileOutOrder as sharedGetDictionaryClassFileOutOrder } from './queries/getDictionaryClassFileOutOrder';
 import { getDictionaryEntries as sharedGetDictionaryEntries } from './queries/getDictionaryEntries';
 import { getGlobalsForDictionary as sharedGetGlobalsForDictionary } from './globalsBrowser/queries/getGlobalsForDictionary';
@@ -115,23 +115,16 @@ import {
   ShadowingHolder,
 } from './refactoring/queries/dictionariesShadowedByRename';
 export type { ShadowingHolder };
-import {
-  getDefinedInstVarCounts as sharedGetDefinedInstVarCounts,
-  getDefinedInstVarCountsAsync as sharedGetDefinedInstVarCountsAsync,
-} from './queries/getDefinedInstVarCounts';
+import { getDefinedInstVarCounts as sharedGetDefinedInstVarCounts } from './queries/getDefinedInstVarCounts';
 import {
   classRowContents as sharedClassRowContents,
   type ClassRowContents,
 } from './queries/classRowContents';
 import { getDefinedClassVarNames as sharedGetDefinedClassVarNames } from './refactoring/queries/getDefinedClassVarNames';
 import { getVisibleClassVarNames as sharedGetVisibleClassVarNames } from './refactoring/queries/getVisibleClassVarNames';
-import {
-  getDefinedClassVarCounts as sharedGetDefinedClassVarCounts,
-  getDefinedClassVarCountsAsync as sharedGetDefinedClassVarCountsAsync,
-} from './refactoring/queries/getDefinedClassVarCounts';
+import { getDefinedClassVarCounts as sharedGetDefinedClassVarCounts } from './refactoring/queries/getDefinedClassVarCounts';
 import {
   getClassVersions as sharedGetClassVersions,
-  getClassVersionsAsync as sharedGetClassVersionsAsync,
   ClassVersionInfo,
 } from './refactoring/queries/getClassVersions';
 import {
@@ -378,6 +371,7 @@ export type {
 export type { GlobalEntry } from './globalsBrowser/queries/getGlobalsForDictionary';
 export type { ClassNameEntry } from './queries/getAllClassNames';
 export type { ClassCategoryEntry } from './queries/getClassesWithCategory';
+export type { DictionaryListing } from './queries/getDictionaryListing';
 export type { EnvCategoryLine } from './queries/getClassEnvironments';
 export type { MethodInstVarAccess } from './queries/getMethodInstVarAccess';
 export type { ClassHierarchyEntry } from './queries/getClassHierarchy';
@@ -522,6 +516,7 @@ async function fetchStringNonBlocking(
     | 'stopWhileWaitingForSession'
     | 'queuedRead'
   >,
+  maxBytes?: number,
 ): Promise<string> {
   const refused = (): Error => {
     const error = refusedAsBusy(session);
@@ -565,7 +560,9 @@ async function fetchStringNonBlocking(
           throw queryFailed(session, msg, err.number);
         }
         try {
-          return session.fetchStringAndRelease(result);
+          return maxBytes === undefined
+            ? session.fetchStringAndRelease(result)
+            : session.fetchStringAndRelease(result, maxBytes);
         } catch (e) {
           throw queryFailed(
             session,
@@ -774,10 +771,9 @@ export function executeFetchStringNb(
 }
 
 // Like executeFetchString but with a caller-chosen result-buffer size instead
-// of executeAndFetchString's own paging. The class-sync transport (see
-// client/src/sync/) moves multi-MB chunks in one call, slicing on code-point boundaries so the UTF-8
-// decode here is always lossless. Result data is not logged — chunks can be
-// megabytes.
+// of executeAndFetchString's own paging, so a multi-MB result comes back in one
+// call. Result data is not logged: it can be megabytes. The class-sync transport
+// uses the non-blocking form below.
 export function executeFetchStringWithLimit(
   session: ActiveSession,
   label: string,
@@ -806,10 +802,50 @@ export function executeFetchStringWithLimit(
   return data;
 }
 
-// A LimitExecutor bound to a session, for the sync transport.
-export function boundLimitExecutor(session: ActiveSession) {
+/**
+ * The same query as {@link executeFetchStringWithLimit}, without blocking the
+ * extension host while the stone builds the result. Other calls on the session
+ * wait for it as they would for a document read (see `queuedRead`), and only
+ * reading the result back blocks. No notification of its own: the caller shows
+ * progress and stops it through `onStart`'s cancel, or before it starts through
+ * `stopWhileWaitingForSession`.
+ *
+ * @throws {@link BrowserQueryError} (as a rejection) if the session is busy, the
+ * code fails, or the result is longer than `maxBytes`.
+ * @throws {@link NbCancelledError} (as a rejection) if the call is stopped.
+ */
+export function executeFetchStringWithLimitAsync(
+  session: ActiveSession,
+  label: string,
+  code: string,
+  maxBytes: number,
+  onStart?: NbRunOptions['onStart'],
+  stopWhileWaitingForSession?: AbortSignal,
+): Promise<string> {
+  return fetchStringNonBlocking(
+    session,
+    code,
+    { stopped: () => new NbCancelledError(), busyAsNbSessionBusyError: false },
+    { label, suppressNotification: true, onStart, stopWhileWaitingForSession, queuedRead: true },
+    maxBytes,
+  );
+}
+
+/** A `LimitExecutor` bound to a session, for the sync transport; see {@link executeFetchStringWithLimitAsync}. */
+export function boundLimitExecutorAsync(
+  session: ActiveSession,
+  onStart?: NbRunOptions['onStart'],
+  stopWhileWaitingForSession?: AbortSignal,
+) {
   return (label: string, code: string, maxBytes: number) =>
-    executeFetchStringWithLimit(session, label, code, maxBytes);
+    executeFetchStringWithLimitAsync(
+      session,
+      label,
+      code,
+      maxBytes,
+      onStart,
+      stopWhileWaitingForSession,
+    );
 }
 
 export function checkEnhancedInspectorAvailable(session: ActiveSession): boolean {
@@ -1012,8 +1048,8 @@ export function getClassesWithCategory(
   return sharedGetClassesWithCategory(defaultQueryExecutorUsing(session), dict);
 }
 
-export function getClassesWithCategoryAsync(session: ActiveSession, dict: number | string) {
-  return sharedGetClassesWithCategoryAsync(
+export function getDictionaryListingAsync(session: ActiveSession, dict: number | string) {
+  return sharedGetDictionaryListingAsync(
     queuedNbQueryExecutorUsing(session, 'GemStone: Loading classes…'),
     dict,
   );
@@ -1421,13 +1457,6 @@ export function getDefinedInstVarCounts(
   return sharedGetDefinedInstVarCounts(defaultQueryExecutorUsing(session), dict);
 }
 
-export function getDefinedInstVarCountsAsync(session: ActiveSession, dict: number | string) {
-  return sharedGetDefinedInstVarCountsAsync(
-    queuedNbQueryExecutorUsing(session, 'GemStone: Loading classes…'),
-    dict,
-  );
-}
-
 export function getDefiningClassOfInstVar(
   session: ActiveSession,
   className: string,
@@ -1528,25 +1557,11 @@ export function getDefinedClassVarCounts(
   return sharedGetDefinedClassVarCounts(defaultQueryExecutorUsing(session), dict);
 }
 
-export function getDefinedClassVarCountsAsync(session: ActiveSession, dict: number | string) {
-  return sharedGetDefinedClassVarCountsAsync(
-    queuedNbQueryExecutorUsing(session, 'GemStone: Loading classes…'),
-    dict,
-  );
-}
-
 export function getClassVersions(
   session: ActiveSession,
   dict: number | string,
 ): Map<string, ClassVersionInfo> {
   return sharedGetClassVersions(defaultQueryExecutorUsing(session), dict);
-}
-
-export function getClassVersionsAsync(session: ActiveSession, dict: number | string) {
-  return sharedGetClassVersionsAsync(
-    queuedNbQueryExecutorUsing(session, 'GemStone: Loading classes…'),
-    dict,
-  );
 }
 
 export function startRenameInstVarPreview(

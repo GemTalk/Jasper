@@ -19,8 +19,9 @@ ws := WriteStream on: Unicode7 new.
 seen := Set new.
 sl := System myUserProfile symbolList.
 1 to: sl size do: [:idx |
-  | dict |
+  | dict dictName |
   dict := sl at: idx.
+  dictName := dict name.
   dict keysAndValuesDo: [:k :v |
     v isBehavior ifTrue: [
       | cat key |
@@ -29,7 +30,7 @@ sl := System myUserProfile symbolList.
       key := idx printString , '|' , cat asString.
       (seen includes: key) ifFalse: [
         seen add: key.
-        ws nextPutAll: idx printString; tab; nextPutAll: dict name; tab; nextPutAll: cat asString; lf]]]].
+        ws nextPutAll: idx printString; tab; nextPutAll: dictName; tab; nextPutAll: cat asString; lf]]]].
 ws contents`;
 
   const raw = execute(code);

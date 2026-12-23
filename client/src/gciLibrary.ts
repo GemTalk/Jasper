@@ -3555,15 +3555,36 @@ export class GciLibrary {
    * @param session - The GemStone session to operate in.
    * @param resultOop - The oop to fetch as a string. Released afterwards,
    *   whether the fetch succeeds or not.
+   * @param maxBytes - When given, the most UTF-8 bytes the result may have: it
+   *   is read in one round trip, and a longer one is an error, never cut short.
    * @returns `resultOop`'s contents, decoded as a UTF-8 JS string.
    * @throws {GciLibraryError} If `resultOop` cannot be sent `encodeAsUTF8`,
    *   or if the underlying GCI calls fail.
+   * @throws Error If the result is longer than `maxBytes`.
    */
-  public fetchStringAndRelease(session: unknown, resultOop: bigint): string {
+  public fetchStringAndRelease(session: unknown, resultOop: bigint, maxBytes?: number): string {
     return this.releaseAfterUse(session, resultOop, (oop) =>
-      this.performAndRelease(session, oop, 'encodeAsUTF8', (utf8StringOop) =>
-        this.fetchUtf8String(session, utf8StringOop, GciLibrary.FETCH_STRING_PAGE_SIZE_BYTES),
-      ),
+      this.performAndRelease(session, oop, 'encodeAsUTF8', (utf8StringOop) => {
+        if (maxBytes === undefined) {
+          return this.fetchUtf8String(
+            session,
+            utf8StringOop,
+            GciLibrary.FETCH_STRING_PAGE_SIZE_BYTES,
+          );
+        }
+        // One byte over the limit, so a result that is too long shows as one.
+        const { bytesReturned, data, err } = this.GciTsFetchBytes(
+          session,
+          utf8StringOop,
+          1n,
+          maxBytes + 1,
+        );
+        this.throwUnless(bytesReturned >= 0, err);
+        if (bytesReturned > maxBytes) {
+          throw new Error(`The result is larger than its ${maxBytes}-byte limit.`);
+        }
+        return data.subarray(0, Number(bytesReturned)).toString('utf8');
+      }),
     );
   }
 

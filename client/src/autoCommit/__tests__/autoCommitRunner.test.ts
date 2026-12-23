@@ -5,9 +5,11 @@ vi.mock('vscode', () => ({
 }));
 
 vi.mock('../../gciLog', () => ({ logInfo: vi.fn(), logWarning: vi.fn() }));
+vi.mock('../../methodsChanged', () => ({ announceMethodsChanged: vi.fn() }));
 
 import { ActiveSession } from '../../sessionManager';
 import { logInfo } from '../../gciLog';
+import { announceMethodsChanged } from '../../methodsChanged';
 import { fakeActiveSession } from '../../__tests__/fakeActiveSession';
 import {
   _resetAutoCommitStateForTests,
@@ -348,6 +350,30 @@ describe('after a commit lands', () => {
     autoCommitAfterWrite(session, 'method compile');
 
     expect(committed).toHaveBeenCalledWith(session);
+  });
+
+  it('tells the senders and implementors counts they may be out of date', () => {
+    vi.mocked(announceMethodsChanged).mockClear();
+    registerSessionAutoCommit(1, true);
+
+    autoCommitAfterWrite(makeSession(), 'method compile');
+
+    expect(announceMethodsChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the senders and implementors counts alone when the commit was refused', () => {
+    vi.mocked(announceMethodsChanged).mockClear();
+    registerSessionAutoCommit(1, true);
+
+    autoCommitAfterWrite(
+      makeSession(
+        1,
+        vi.fn(() => CONFLICT),
+      ),
+      'method compile',
+    );
+
+    expect(announceMethodsChanged).not.toHaveBeenCalled();
   });
 
   it('does not tell it about a commit that was refused', () => {

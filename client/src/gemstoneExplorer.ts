@@ -1271,17 +1271,6 @@ function mapUnlessBusy<K, V>(read: () => Map<K, V>): Map<K, V> {
   }
 }
 
-// mapUnlessBusy for a non-blocking read, which the user can also cancel from its progress
-// notification: a cancelled read is thrown too.
-async function mapUnlessBusyAsync<K, V>(read: () => Promise<Map<K, V>>): Promise<Map<K, V>> {
-  try {
-    return await read();
-  } catch (e) {
-    if (queries.isBusyRefusal(e) || e instanceof NbCancelledError) throw e;
-    return new Map();
-  }
-}
-
 /** What selecting a dictionary shows: its classes and the details on their rows. */
 interface DictSelection {
   entries: queries.ClassCategoryEntry[];
@@ -1587,10 +1576,12 @@ export class ExplorerController {
   constructor(
     private readonly sessionManager: SessionManager,
     /** Called after a symbol-list structural change (dictionary add/remove/rename) so other views —
-     *  e.g. GemStone Search's cached dictionary corpus — can refresh. Uncommitted, but visible in-session. */
+     *  e.g. GemStone Search's cached dictionary corpus, or the class-name list — can refresh.
+     *  Uncommitted, but visible in-session. */
     private readonly onSymbolListChanged?: (sessionId: number) => void,
-    /** Called once per class removed by Remove Class, so views holding a cached class corpus (GemStone
-     *  Search) can drop it. Per class, not per command: the delete takes the whole subtree. */
+    /** Called once per class removed by Remove Class or moved by Move Class, so views holding a
+     *  cached class corpus (GemStone Search, the class-name list) can drop it. Per class, not per
+     *  command: the delete takes the whole subtree. */
     private readonly onClassRemoved?: (sessionId: number, className: string) => void,
     /** Extension global storage: the one-time "how to keep methods open" hint, and the
      *  directory File Out and File In remember between them. */
@@ -1613,6 +1604,9 @@ export class ExplorerController {
      *  the one they cannot see — a class or method created by executing code in a
      *  workspace, which the stone announces to nobody. */
     private readonly onImageReread?: () => void,
+    /** Called when a class may have been renamed or added, so a cached list of class names
+     *  drops it. */
+    private readonly onClassNamesChanged?: () => void,
   ) {
     this.retryWhenFree = new RetryWhenFree(sessionManager, {
       retry: (id) => this.readAgain(id),
@@ -2625,9 +2619,9 @@ export class ExplorerController {
     });
   }
 
-  // What selecting `item` would show, or undefined once the click no longer applies, so
-  // the queries it hasn't started yet are skipped. The row details mirror
-  // fetchClassRowMetadata: a detail added here must be added there too.
+  // What selecting `item` would show, or undefined once the click no longer applies. The
+  // row details come from getDictionaryListing, which mirrors fetchClassRowMetadata's
+  // queries: a detail added to one must be added to the other.
   private async readDictSelection(
     item: DictItem,
     stillApplies: () => boolean,
@@ -2635,21 +2629,11 @@ export class ExplorerController {
     const session = this.session();
     if (!stillApplies()) return undefined;
     if (!session) return { entries: [], metadata: noClassRowMetadata() };
-    const { dictIndex } = item;
-    const entries = await queries.getClassesWithCategoryAsync(session, dictIndex);
-    if (!stillApplies()) return undefined;
-    const definedIvarCounts = await mapUnlessBusyAsync(() =>
-      queries.getDefinedInstVarCountsAsync(session, dictIndex),
+    const { entries, ...metadata } = await queries.getDictionaryListingAsync(
+      session,
+      item.dictIndex,
     );
-    if (!stillApplies()) return undefined;
-    const definedClassVarCounts = await mapUnlessBusyAsync(() =>
-      queries.getDefinedClassVarCountsAsync(session, dictIndex),
-    );
-    if (!stillApplies()) return undefined;
-    const classVersions = await mapUnlessBusyAsync(() =>
-      queries.getClassVersionsAsync(session, dictIndex),
-    );
-    return { entries, metadata: { definedIvarCounts, definedClassVarCounts, classVersions } };
+    return { entries, metadata };
   }
 
   /**
@@ -3468,8 +3452,8 @@ export class ExplorerController {
   }
 
   // The row metadata of dictionary `dictIndex`. A read a busy session refused is thrown;
-  // any other failure leaves that map empty. readDictSelection reads the same details
-  // without blocking: a detail added here must be added there too.
+  // any other failure leaves that map empty. getDictionaryListing reads the same details
+  // without blocking, for readDictSelection: a detail added here must be added there too.
   private fetchClassRowMetadata(dictIndex: number | undefined): ClassRowMetadata {
     const session = this.session();
     if (!session || dictIndex === undefined) return noClassRowMetadata();
@@ -4963,6 +4947,7 @@ export class ExplorerController {
     // its first match.
     inDict?: number | string,
   ): Promise<void> {
+    this.onClassNamesChanged?.();
     const session = this.session();
     let { dictName, dictIndex } = this.state;
     const isSelection = typeof inDict === 'number' ? inDict === dictIndex : inDict === dictName;
@@ -6542,6 +6527,7 @@ export class ExplorerController {
     // Undo rather than stacking a second message on top of it (#434).
     const undoEntry = recording?.commit();
     if (decision === 'silent') notifyUndoable(silentDeleteMessage(target), undoEntry);
+    announceMethodsChanged();
     this.reloadCurrentClassMethods();
   }
 
@@ -6579,9 +6565,9 @@ export class ExplorerController {
   }
 
   // The senders of `scanned` that survive removing `removing`: one query for all of them, under
-  // one progress notification, however many there are. Nothing to scan answers nothing. One
-  // query is not one image walk -- the server still walks once per distinct selector, see
-  // `sendersOf`.
+  // one progress notification, and one image walk however many there are, plus one for each
+  // optimized selector (see `sendersOf`).
+  // Nothing to scan answers nothing.
   //
   // Environment 0 only. The pane removes the environment-0 method (EXPLORER_METHOD_ENVIRONMENT),
   // and a send resolves in the environment it was compiled in -- a method compiled in
@@ -6604,7 +6590,7 @@ export class ExplorerController {
     // One entry per distinct selector. A selection can hold both sides of the same name --
     // Array >> #size and Array class >> #size are two rows -- but `sendersOf:` asks who sends
     // the NAME, and which side a send lands on is decided at run time, so both sides have the
-    // same answer. Asking twice walks the whole image twice for it.
+    // same answer, and one entry asks it.
     const selectors = [...new Set(scanned.map((n) => n.info.selector))];
     const title =
       selectors.length === 1
@@ -6751,6 +6737,7 @@ export class ExplorerController {
         undoEntry,
       );
     } else if (decision === 'silent') notifyUndoable(silentDeleteMessage(target), undoEntry);
+    if (removed.length > 0) announceMethodsChanged();
     this.reloadCurrentClassMethods();
   }
 
@@ -8344,6 +8331,7 @@ export class ExplorerController {
     // Search until the next commit/abort resync. Notify the ones that ACTUALLY went, so a partial
     // failure doesn't drop a class that is still there.
     for (const name of removed) this.onClassRemoved?.(session.id, name);
+    if (removed.length > 0) announceMethodsChanged();
 
     const undoEntry = removed.length > 0 ? recording?.commit() : undefined;
 
@@ -10196,11 +10184,11 @@ export function registerGemStoneExplorer(
   // triggered Rename Method to target a SENT selector under the cursor. Optional
   // so tests (and a not-yet-started LSP) degrade to renaming the edited method.
   selectorAtPosition: SelectorAtPosition = () => Promise.resolve(null),
-  // Called after a dictionary add/remove/rename so other views (GemStone Search) can refresh their
-  // cached symbol-list corpus.
+  // Called after a dictionary add/remove/rename so other views (GemStone Search, the class-name
+  // list) can refresh what they cached from the symbol list.
   onSymbolListChanged?: (sessionId: number) => void,
-  // Called once per class that Remove Class actually deleted, so GemStone Search can drop it from its
-  // cached corpus instead of showing (and offering to open) a class that no longer exists.
+  // Called once per class that Remove Class actually deleted or Move Class moved, so GemStone Search
+  // and the class-name list drop it instead of showing (and offering to open) a class that is gone.
   onClassRemoved?: (sessionId: number, className: string) => void,
   // Test affordances on class/method rows. Late-bound, because the SUnit controller is
   // built after this one.
@@ -10213,6 +10201,8 @@ export function registerGemStoneExplorer(
   onClassSelected?: (sessionId: number, className: string) => void,
   // Called when the Refresh button re-reads the image, so caches derived from it drop.
   onImageReread?: () => void,
+  // Called when a reshape may have renamed or added a class.
+  onClassNamesChanged?: () => void,
 ): ExplorerHandle {
   const ctl = new ExplorerController(
     sessionManager,
@@ -10223,6 +10213,7 @@ export function registerGemStoneExplorer(
     notifyDocumentChanged,
     onClassSelected,
     onImageReread,
+    onClassNamesChanged,
   );
 
   // A run starting or finishing changes what these rows should say, so repaint the

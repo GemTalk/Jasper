@@ -276,6 +276,30 @@ describe('sendersOf', () => {
     expect(code).toContain('methods := IdentitySet new');
   });
 
+  it('walks the method dictionaries once for a list of selectors, not once per selector', () => {
+    const execute = vi.fn<QueryExecutor>(() => '');
+    sendersOf(execute, ['at:', 'size', 'printOn:']);
+    const code = execute.mock.calls[0][0];
+    expect(code.match(/_fullMethodDictEnv:/g)).toHaveLength(1);
+    // Only an optimized selector, which has no send to find, still goes to `sendersOf:`.
+    expect(code).toMatch(
+      /\(optimized includes: each\)\s*ifTrue: \[methods addAll: \(\(organizer sendersOf: each\) at: 1\)\]/,
+    );
+  });
+
+  // A method that needs recompiling answers no selector pool (`_debugInfoAccess:` gives nil), so
+  // the pre-check cannot be used on it. `sendersOf:` counts such a method as not a sender; the
+  // list walk must do the same rather than fail the whole scan.
+  it('tests a method whose sent selectors cannot be read the way sendersOf: does, not by failing', () => {
+    const execute = vi.fn<QueryExecutor>(() => '');
+    sendersOf(execute, ['at:', 'size']);
+    const code = execute.mock.calls[0][0];
+    expect(code).toMatch(
+      /\[m _selectorPool\] on: MessageNotUnderstood do: \[:e \| e return: nil\]/,
+    );
+    expect(code).toMatch(/\(pool ifNil: \[wanted\]\) anySatisfy:/);
+  });
+
   it('propagates environmentId to both the query and the serialization', () => {
     const execute = vi.fn<QueryExecutor>(() => '');
     sendersOf(execute, 'x', 3);

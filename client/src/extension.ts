@@ -271,9 +271,7 @@ import {
   RefactorCodeActionProvider,
 } from './refactoring/renameRefactorCodeActions';
 import { GemStoneWorkspaceSymbolProvider } from './gemstoneSymbolProvider';
-import { GemStoneDefinitionProvider } from './gemstoneDefinitionProvider';
 import { GemStoneReferenceProvider } from './gemstoneReferenceProvider';
-import { GemStoneHoverProvider } from './gemstoneHoverProvider';
 import { GemStoneCompletionProvider } from './gemstoneCompletionProvider';
 import { BreakpointManager } from './debugger/breakpointManager';
 import { setBreakpointRuleSource } from './debugger/conditionalBreakpoints';
@@ -300,6 +298,7 @@ import { commitFailureMessage } from './commitFailure';
 import { INSPECT_CONFLICT, SHOW_CONFLICTS } from './conflictInspect';
 import { CODE_LENS_SELECTORS, GemStoneCodeLensProvider } from './gemstoneCodeLensProvider';
 import { announceMethodsChanged } from './methodsChanged';
+import { createSelectorLookupProviders } from './selectorLookupProviders';
 import * as queries from './browserQueries';
 import { dropCachedClassOrganizer } from './classOrganizerCache';
 import { dedupeMethodResults } from './queries/methodSearch';
@@ -364,7 +363,11 @@ import {
 import { CLASSES_FROM_CODE_LIMIT } from './assistant/queries/classesFromCode';
 import { readOmniConfig } from './omniSearch/omniConfig';
 import type { McpUiHooks } from './mcpTools';
-import { createSessionTransactions, resyncExportFolder } from './sessionTransactions';
+import {
+  createSessionTransactions,
+  refreshAroundExport,
+  resyncExportFolder,
+} from './sessionTransactions';
 import {
   type SessionActionResult,
   abortConfirmMessage,
@@ -1369,11 +1372,18 @@ export function activate(context: vscode.ExtensionContext) {
       });
     },
     // A dictionary add/remove/rename changes the symbol list — refresh an open GemStone Search so the
-    // new/renamed dictionary shows up without waiting for a commit.
-    (sid) => omniSearch?.notifySessionSynced(sid),
+    // new/renamed dictionary shows up without waiting for a commit. The class list the hover and
+    // Go to Definition read goes too: a removed dictionary takes its classes with it.
+    (sid) => {
+      omniSearch?.notifySessionSynced(sid);
+      completionProvider?.invalidateNames();
+    },
     // A removed class has to leave GemStone Search's cached class corpus the same way, but one class at a
-    // time — Remove Class takes the whole subtree with it.
-    (sid, className) => omniSearch?.notifyClassRemoved(sid, className),
+    // time — Remove Class takes the whole subtree with it. Move Class reports here too.
+    (sid, className) => {
+      omniSearch?.notifyClassRemoved(sid, className);
+      completionProvider?.invalidateNames();
+    },
     {
       isTestClass: (dictName, className) => sunitTests?.isTestClass(dictName, className) ?? false,
       isTestItemUri: (uri) => sunitTests?.isTestItemUri(uri) ?? false,
@@ -1403,6 +1413,8 @@ export function activate(context: vscode.ExtensionContext) {
     // palette-only "Refresh Browser" command, named after a browser Jasper no longer
     // uses and reachable from no Explorer surface at all.
     () => completionProvider?.invalidateCache(),
+    // A reshape can rename a class or add one (Rename Class, Insert or Extract Superclass).
+    () => completionProvider?.invalidateNames(),
   );
 
   // ── GemStone FileSystem Provider ─────────────────────────
@@ -1457,9 +1469,12 @@ export function activate(context: vscode.ExtensionContext) {
         position,
       }),
   };
-  const definitionProvider = new GemStoneDefinitionProvider(sessionManager, selectorResolver);
-  const hoverProvider = new GemStoneHoverProvider(sessionManager, selectorResolver);
   const completionProvider = new GemStoneCompletionProvider(sessionManager);
+  const selectorLookups = createSelectorLookupProviders(
+    sessionManager,
+    selectorResolver,
+    completionProvider,
+  );
   const completionLanguages = [...new Set(COMPLETION_SELECTORS.map((f) => f.language!))];
   syncWordSuggestionRecordAcrossMachines(context.globalState);
   void syncWordSuggestions(context.globalState, completionLanguages);
@@ -1473,13 +1488,13 @@ export function activate(context: vscode.ExtensionContext) {
   const codeLensProvider = new GemStoneCodeLensProvider(sessionManager);
   const workspaceSessionLens = new WorkspaceSessionLensProvider(sessionManager);
   context.subscriptions.push(
-    vscode.languages.registerDefinitionProvider(GCI_PROVIDER_SELECTORS, definitionProvider),
+    vscode.languages.registerDefinitionProvider(GCI_PROVIDER_SELECTORS, selectorLookups.definition),
     vscode.languages.registerReferenceProvider(
       GCI_PROVIDER_SELECTORS,
       new GemStoneReferenceProvider(sessionManager, selectorResolver),
     ),
-    vscode.languages.registerHoverProvider(GCI_PROVIDER_SELECTORS, hoverProvider),
-    hoverProvider, // dispose() stops it listening for method changes
+    vscode.languages.registerHoverProvider(GCI_PROVIDER_SELECTORS, selectorLookups.hover),
+    ...selectorLookups.disposables,
     vscode.languages.registerCompletionItemProvider(COMPLETION_SELECTORS, completionProvider),
     completionProvider, // dispose() cancels a prime still waiting out its debounce
     vscode.languages.registerCodeLensProvider(CODE_LENS_SELECTORS, codeLensProvider),
@@ -2090,6 +2105,8 @@ export function activate(context: vscode.ExtensionContext) {
     session: ActiveSession,
     waitForExport = true,
   ): Promise<void> => {
+    // Before the resync, which can take seconds: the hover and Go to Definition read this list.
+    completionProvider.invalidateNames();
     await resyncExportFolder(exportManager, session, waitForExport);
     SystemBrowser.refresh(session.id);
     // A sync can surface classes/globals/dicts added elsewhere (incl. other sessions) — rebuild
@@ -2098,7 +2115,6 @@ export function activate(context: vscode.ExtensionContext) {
     // against.
     dropCachedClassOrganizer(session);
     omniSearch?.notifySessionSynced(session.id);
-    completionProvider.invalidateNames();
   };
 
   /**
@@ -2126,38 +2142,45 @@ export function activate(context: vscode.ExtensionContext) {
     // The transaction a failed auto-commit was stuck on is gone with the old view,
     // so auto-commit has something to work with again.
     if (viewReplaced) autoCommitTransactionSettled(session.id);
-    await resyncExportFolder(exportManager, session, waitForExport);
-    SystemBrowser.refresh(session.id);
-    void GlobalsBrowser.refreshForSession(session.id);
-    void BasicInspector.refreshForSession(session.id);
-    // The new view can hold classes/globals/dicts committed by other sessions —
-    // rebuild an open GemStone Search's cached corpora so they show up, and drop
-    // the cached ClassOrganizer whose class list they would be searched against.
-    dropCachedClassOrganizer(session);
-    omniSearch?.notifySessionSynced(session.id);
-    completionProvider.invalidateNames();
-    explorer.onSessionAborted(session.id);
-    void proposalPanels?.refresh(session.id);
-    // The view moved underneath every recorded undo, so each entry now describes a
-    // "before" state that never existed in the transaction the session is now in.
-    // Offering them would put back source this view never had.
-    clearUndoStack(session.id);
-    refreshUndoUi(sessionManager.getSelectedSession());
-    // Last, and behind its own guard. The editors were the one thing this resync
-    // did not reach: a tab left over a method the new view does not have stays
-    // editable, and saving it compiles the method straight back into a transaction
-    // that no longer holds it. It runs after the state above because the view has
-    // already moved and cannot be moved back — anything that throws here must not
-    // leave the undo stack un-cleared, nor reach a caller's catch, which would
-    // report a failure over an operation that succeeded and was already announced.
-    try {
-      await resyncEditorsAfterAbort(session);
-    } catch (e: unknown) {
-      logError(
-        session.id,
-        `Could not resync open editors after the view moved: ${e instanceof Error ? e.message : String(e)}`,
-      );
-    }
+    await refreshAroundExport(
+      exportManager,
+      session,
+      waitForExport,
+      async () => {
+        // Before the resync, which can take seconds: the hover and Go to Definition read this list.
+        completionProvider.invalidateNames();
+        void GlobalsBrowser.refreshForSession(session.id);
+        void BasicInspector.refreshForSession(session.id);
+        explorer.onSessionAborted(session.id);
+        void proposalPanels?.refresh(session.id);
+        // The view moved underneath every recorded undo, so each entry now describes a
+        // "before" state that never existed in the transaction the session is now in.
+        // Offering them would put back source this view never had.
+        clearUndoStack(session.id);
+        refreshUndoUi(sessionManager.getSelectedSession());
+        // Behind its own guard. A tab left over a method the new view does not have stays
+        // editable, and saving it compiles the method straight back into a transaction that
+        // no longer holds it. The view has already moved and cannot be moved back, so a
+        // failure here must not reach a caller's catch, which would report a failure over an
+        // operation that succeeded and was already announced.
+        try {
+          await resyncEditorsAfterAbort(session);
+        } catch (e: unknown) {
+          logError(
+            session.id,
+            `Could not resync open editors after the view moved: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        }
+      },
+      () => {
+        SystemBrowser.refresh(session.id);
+        // The new view can hold classes/globals/dicts committed by other sessions — rebuild an
+        // open GemStone Search's cached corpora so they show up, and drop the cached
+        // ClassOrganizer whose class list they would be searched against.
+        dropCachedClassOrganizer(session);
+        omniSearch?.notifySessionSynced(session.id);
+      },
+    );
   };
 
   context.subscriptions.push(

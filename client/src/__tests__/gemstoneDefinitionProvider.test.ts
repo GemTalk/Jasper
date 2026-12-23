@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 
-vi.mock('../browserQueries', () => ({
+vi.mock('../browserQueries', async (importOriginal) => ({
+  isBusyRefusal: (await importOriginal<typeof import('../browserQueries')>()).isBusyRefusal,
   implementorsOf: vi.fn(() => []),
   getAllClassNames: vi.fn(() => []),
   quietly: vi.fn((query: () => unknown) => query()),
@@ -15,6 +16,7 @@ import { SelectorResolver } from '../selectorProviders';
 import { SessionManager } from '../sessionManager';
 import { implementorsOf, getAllClassNames, quietly } from '../browserQueries';
 import { fakeActiveSession } from './fakeActiveSession';
+import { GCI_ERR_OP_IN_PROGRESS } from '../gciConstants';
 
 // Cast mock Position to vscode.Position to satisfy type checker
 const pos = (line: number, char: number) => new Position(line, char) as unknown as vscode.Position;
@@ -249,6 +251,52 @@ describe('GemStoneDefinitionProvider', () => {
       expect(results).toEqual([]);
     });
 
+    it("asks the stone for a selector's implementors once, however often it is followed", async () => {
+      mockImplementorsOf.mockReturnValue([
+        {
+          dictName: 'Globals',
+          className: 'Array',
+          isMeta: false,
+          selector: 'size',
+          category: 'accessing',
+          environmentId: 0,
+        },
+      ]);
+      const resolver: SelectorResolver = { getSelector: vi.fn(async () => 'size') };
+      const provider = new GemStoneDefinitionProvider(makeSessionManager(true), resolver);
+
+      await provider.provideDefinition(makeDocument('self size'), pos(0, 5));
+      const again = await provider.provideDefinition(makeDocument('self size'), pos(0, 5));
+
+      expect(again.map((l) => l.uri.path)).toEqual(['/Globals/Array/instance/accessing/size']);
+      expect(mockImplementorsOf).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks again after a busy session turned the lookup away', async () => {
+      const actual = await vi.importActual<typeof import('../browserQueries')>('../browserQueries');
+      mockImplementorsOf
+        .mockImplementationOnce(() => {
+          throw new actual.BrowserQueryError('Session is busy', GCI_ERR_OP_IN_PROGRESS);
+        })
+        .mockReturnValue([
+          {
+            dictName: 'Globals',
+            className: 'Array',
+            isMeta: false,
+            selector: 'size',
+            category: 'accessing',
+            environmentId: 0,
+          },
+        ]);
+      const resolver: SelectorResolver = { getSelector: vi.fn(async () => 'size') };
+      const provider = new GemStoneDefinitionProvider(makeSessionManager(true), resolver);
+
+      expect(await provider.provideDefinition(makeDocument('self size'), pos(0, 5))).toEqual([]);
+      const again = await provider.provideDefinition(makeDocument('self size'), pos(0, 5));
+
+      expect(again).toHaveLength(1);
+    });
+
     it('returns empty when selector has no implementors', async () => {
       mockImplementorsOf.mockReturnValue([]);
       const resolver: SelectorResolver = {
@@ -320,6 +368,26 @@ describe('GemStoneDefinitionProvider', () => {
 
       expect(results).toHaveLength(1);
       expect(results[0].uri.path).toContain('/Array/definition');
+    });
+
+    it('takes every dictionary a class is in from the class list it was given, not the stone', async () => {
+      const classNameEntries = vi.fn(() => [
+        { dictIndex: 1, dictName: 'Globals', className: 'Array' },
+        { dictIndex: 2, dictName: 'UserGlobals', className: 'Array' },
+        { dictIndex: 2, dictName: 'UserGlobals', className: 'Bag' },
+      ]);
+      const provider = new GemStoneDefinitionProvider(makeSessionManager(true), undefined, {
+        classNames: { classNameEntries },
+      });
+
+      const results = await provider.provideDefinition(makeDocument('Array new'), pos(0, 0));
+
+      expect(results.map((r) => r.uri.path)).toEqual([
+        '/Globals/Array/definition',
+        '/UserGlobals/Array/definition',
+      ]);
+      expect(classNameEntries).toHaveBeenCalledWith(expect.objectContaining({ id: 1 }));
+      expect(mockGetAllClassNames).not.toHaveBeenCalled();
     });
 
     it('returns multiple locations when class exists in multiple dictionaries', async () => {
