@@ -43,9 +43,9 @@ import type { MessageOptions } from 'vscode';
  * picked. Both are stated as comparisons between a small selection and a larger one, which is
  * the invariant itself.
  *
- * What is NOT pinned here is how many times the image is walked: one query carrying N selectors
- * still costs the server N walks (see `sendersOf`). What the environment sweep multiplied, and
- * what the fix took away, is round trips and notifications — so those are what this counts.
+ * What is NOT pinned here is how many times the image is walked: that happens inside the one
+ * query, and `sendersOf`'s own tests pin it. What the environment sweep multiplied, and what the
+ * fix took away, is round trips and notifications — so those are what this counts.
  *
  * What the scan FINDS matters as much, so the last selector in a selection is checked to still
  * reach the confirmation.
@@ -92,8 +92,7 @@ const showWarningMessage = vi.mocked(showStringWarning);
 const withProgress = window.withProgress as ReturnType<typeof vi.fn>;
 
 /** How many sender queries the run issued: one per `sendersOf` call, which takes the whole list
- *  of selectors at once. Not the number of image walks -- one query carrying N selectors still
- *  costs the server N walks. */
+ *  of selectors at once. */
 const senderQueries = (): number => sendersOf.mock.calls.length;
 
 /** Every selector the run scanned for, whether asked about one at a time or as a list. */

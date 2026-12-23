@@ -6565,9 +6565,9 @@ export class ExplorerController {
   }
 
   // The senders of `scanned` that survive removing `removing`: one query for all of them, under
-  // one progress notification, however many there are. Nothing to scan answers nothing. One
-  // query is not one image walk -- the server still walks once per distinct selector, see
-  // `sendersOf`.
+  // one progress notification, and one image walk however many there are, plus one for each
+  // optimized selector (see `sendersOf`).
+  // Nothing to scan answers nothing.
   //
   // Environment 0 only. The pane removes the environment-0 method (EXPLORER_METHOD_ENVIRONMENT),
   // and a send resolves in the environment it was compiled in -- a method compiled in
@@ -6590,7 +6590,7 @@ export class ExplorerController {
     // One entry per distinct selector. A selection can hold both sides of the same name --
     // Array >> #size and Array class >> #size are two rows -- but `sendersOf:` asks who sends
     // the NAME, and which side a send lands on is decided at run time, so both sides have the
-    // same answer. Asking twice walks the whole image twice for it.
+    // same answer, and one entry asks it.
     const selectors = [...new Set(scanned.map((n) => n.info.selector))];
     const title =
       selectors.length === 1

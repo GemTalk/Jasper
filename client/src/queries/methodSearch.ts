@@ -301,15 +301,11 @@ ${scan}
 ${methodSerialization(0)}`;
 }
 
-// A list of selectors is answered in one round trip, each method once however many of them it
-// sends -- so removing several methods costs one round trip under one progress notification, not
-// one of each per selector per environment.
-//
-// It is NOT one image walk. `ClassOrganizer>>sendersOf:` sorts the class set and walks every
-// class's method dictionary, instance and class side, on every call, so N selectors still cost N
-// walks inside the one doit: measured on a 3.7.5 base image, ~200ms for ten against ~20ms for
-// one. Folding them into a single walk that tests each method against the whole selector set
-// costs ~60ms, and is worth doing if a selection ever grows big enough to feel.
+// A list of selectors is answered in one round trip and one image walk (plus one for each
+// optimized selector, see `sendersOfCode`), each method once however many of them it sends -- so
+// removing several methods costs about what removing one does.
+// `ClassOrganizer>>sendersOf:` walks every method on every call: on a 3.7.5 base image ten
+// selectors took ~450ms that way, against ~65ms walked once (see `sendersOfCode`).
 export function sendersOf(
   execute: QueryExecutor,
   selector: string | readonly string[],
@@ -326,6 +322,13 @@ export async function sendersOfAsync(
   return parseMethodSearchResults(await execute(sendersOfCode(selector, environmentId)));
 }
 
+// The list walk mirrors `ClassOrganizer>>_sendersOf:in:includeOptimized:` so it answers the same
+// methods. An optimized selector has no send to find, and `sendersOf:` answers it from literal
+// references, so those still go to `sendersOf:` one by one. The selector pool is only a cheap
+// pre-check: it can list a selector `sendersOf:` does not report (`not`, on 3.7.5), so a hit is
+// confirmed with the same `_sourceOffsetOfFirstSendOf:` test `sendersOf:` uses. A method that
+// needs recompiling has no pool (its debug info reads as nil, and `_selectorPool` then fails), so
+// it gets that test for every wanted selector, which answers "not a sender" as `sendersOf:` does.
 function sendersOfCode(selector: string | readonly string[], environmentId: number): string {
   const selectors = typeof selector === 'string' ? [selector] : selector;
   const symbols = selectors.map((s) => `#'${escapeString(s)}'`);
@@ -334,10 +337,23 @@ function sendersOfCode(selector: string | readonly string[], environmentId: numb
       ? `methods := (${classOrganizerExpr(environmentId)}
   sendersOf: ${symbols[0]}) at: 1.`
       : `organizer := ${classOrganizerExpr(environmentId)}.
+optimized := IdentitySet withAll: GsNMethod optimizedSelectors.
+wanted := IdentitySet new.
 methods := IdentitySet new.
-#(${symbols.join(' ')}) do: [:each | methods addAll: ((organizer sendersOf: each) at: 1)].
+#(${symbols.join(' ')}) do: [:each |
+  (optimized includes: each)
+    ifTrue: [methods addAll: ((organizer sendersOf: each) at: 1)]
+    ifFalse: [wanted add: each]].
+wanted isEmpty ifFalse: [
+  organizer classes do: [:cls |
+    { cls. cls class } do: [:side |
+      (side _fullMethodDictEnv: organizer environmentId) valuesDo: [:m | | pool |
+        pool := [m _selectorPool] on: MessageNotUnderstood do: [:e | e return: nil].
+        ((pool ifNil: [wanted]) anySatisfy: [:s |
+            (wanted includes: s) and: [(m _sourceOffsetOfFirstSendOf: s) notNil]])
+          ifTrue: [methods add: m]]]]].
 methods := methods asArray.`;
-  return `| organizer methods stream limit classDict sl |
+  return `| organizer optimized wanted methods stream limit classDict sl |
 ${collect}
 ${methodSerialization(environmentId)}`;
 }
