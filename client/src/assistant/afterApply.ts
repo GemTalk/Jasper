@@ -50,8 +50,8 @@ export function createdClasses(
 
 /**
  * Show the classes `applied` created: one in the Explorer with its methods listed, several in a
- * list each with its methods; then the proposal's example in a Workspace, checked now that its
- * classes exist, with what is wrong with it said at its top. When it created no class, show the
+ * list each with its methods. The proposal's example is not opened here: the proposal's tab
+ * offers it (showProposalExample) once everything is applied. When it created no class, show the
  * class it moved, or else select the first method it added or changed. After a deletion or a
  * move, read the Explorer again first; that is all it does when the user has turned off
  * "Show results in Jasper".
@@ -88,10 +88,8 @@ export async function showWhatApplyCreated(
     }
     return;
   }
-  const example = proposal.example;
-  const checksExample = example && created.some((c) => c.className === example.className);
   // Every read before anything is shown, so a retried read cannot show a class twice.
-  const { classes, methods, notes, problems } = await ui.whenFree(() => {
+  const { classes, methods, notes } = await ui.whenFree(() => {
     const classes = classesFromCode(
       execute,
       `{ ${created.map((c) => classLookupExpr(c.className, c.dictName)).join('. ')} }`,
@@ -103,8 +101,7 @@ export async function showWhatApplyCreated(
       const found = startingPoints(execute, c.className, c.dictName);
       if (found) for (const [k, v] of startingPointNotes(found)) notes.set(k, v);
     }
-    const problems = checksExample ? checkExample(execute, example.code) : [];
-    return { classes, methods, notes, problems };
+    return { classes, methods, notes };
   });
   if (classes.length === 1) {
     const [only] = classes;
@@ -115,7 +112,18 @@ export async function showWhatApplyCreated(
   } else if (classes.length > 1) {
     await ui.showClassList(`Classes created for ${proposal.title}`, classes, methods, notes);
   }
-  if (!checksExample) return;
+}
+
+/** Open `proposal`'s example in a Workspace, checked against the stone, with what is wrong with
+ *  it said at its top. Offered once everything it proposes is applied, so its classes exist. */
+export async function showProposalExample(
+  execute: QueryExecutor,
+  ui: Pick<AfterApplyHooks, 'showExample' | 'whenFree'>,
+  proposal: Proposal,
+): Promise<void> {
+  const example = proposal.example;
+  if (!example) return;
+  const problems = await ui.whenFree(() => checkExample(execute, example.code));
   const warning = problems.length
     ? `"Jasper found problems in this example: ${problems.join(' ').replace(/"/g, '""')}"\n\n`
     : '';

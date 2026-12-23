@@ -68,9 +68,9 @@ describe('the formats an answer is offered in', () => {
     const counts = Object.values(ordinary).map((m) => m.suggested.length + m.more.length);
     const menu = formatMenu();
 
-    expect(new Set(counts)).toEqual(new Set([18]));
+    expect(new Set(counts)).toEqual(new Set([19]));
     expect([methodHistory, configuration].map((m) => m.suggested.length + m.more.length)).toEqual([
-      19, 19,
+      20, 20,
     ]);
     expect(menu.methods.more.map((f) => f.label)).toEqual([
       'Bar Chart',
@@ -84,6 +84,7 @@ describe('the formats an answer is offered in', () => {
       'Path to Root',
       'Proposed Changes',
       'Reference Graph',
+      'Sequence Diagram',
       'Steps',
       'Table',
       'Timeline',
@@ -753,6 +754,239 @@ describe('a timeline', () => {
     expect(answerTimeline(counts)).toBeUndefined();
     expect(needsAssistant(counts, 'timeline')).toBe(true);
     expect(needsAssistant(locks, 'timeline')).toBe(false);
+  });
+});
+
+describe('a sequence of steps', () => {
+  const story: AnswerData = {
+    kind: 'sequence',
+    title: 'From an order to its truck',
+    startedBy: 'Customer',
+    methods: [
+      { method: method('Order', 'receive') },
+      { method: method('Order', 'check') },
+      { method: method('Truck', 'load:') },
+      { method: method('Order', 'new', true) },
+    ],
+    steps: [
+      { to: 3, note: 'makes the order', found: true },
+      { from: 3, to: 0, found: true },
+      { from: 0, to: 1, found: true },
+      { from: 0, to: 2, waits: 'until a truck is free', note: 'loads it', found: false },
+    ],
+  };
+
+  it('opens as a sequence diagram first, then as steps, a table or text', () => {
+    expect(formatMenu().sequence.suggested.map((f) => f.id)).toEqual([
+      'sequenceDiagram',
+      'trail',
+      'table',
+      'text',
+    ]);
+    expect(defaultFormat(story)).toBe('sequenceDiagram');
+  });
+
+  it('is drawn by Jasper from steps it was given, and asked of the assistant from a trail', () => {
+    expect(needsAssistant(story, 'sequenceDiagram')).toBe(false);
+    expect(needsAssistant(methods, 'sequenceDiagram')).toBe(true);
+    expect(formatMenu().trail.suggested.map((f) => f.id)).toContain('sequenceDiagram');
+  });
+
+  it("draws a column per class, a class's two sides in one, after whatever starts it", () => {
+    const chart = answerChart(story, 'sequenceDiagram');
+
+    expect(chart?.type).toBe('sequence');
+    if (chart?.type !== 'sequence') return;
+    expect(chart.lanes).toEqual([
+      { name: 'Customer', outside: true },
+      { name: 'Order', group: 'UserGlobals' },
+      { name: 'Truck', group: 'UserGlobals' },
+    ]);
+    expect(chart.steps.map((st) => [st.from, st.to, st.selector, st.found])).toEqual([
+      [0, 1, 'class new', true],
+      [1, 1, 'receive', true],
+      [1, 1, 'check', true],
+      [1, 2, 'load:', false],
+    ]);
+    expect(chart.steps[3].waits).toBe('until a truck is free');
+  });
+
+  it('puts the classes of one dictionary side by side, in the order the story meets them', () => {
+    const inDict = (className: string, selector: string, dictName: string) => ({
+      method: { ...method(className, selector), dictName },
+    });
+    const crossing: AnswerData = {
+      kind: 'sequence',
+      title: 'Across dictionaries',
+      methods: [
+        inDict('Order', 'a', 'Freight'),
+        inDict('Dictionary', 'at:', 'Globals'),
+        inDict('Truck', 'b', 'Freight'),
+      ],
+      steps: [
+        { to: 0, found: true },
+        { from: 0, to: 1, found: true },
+        { from: 0, to: 2, found: true },
+      ],
+    };
+
+    const chart = answerChart(crossing, 'sequenceDiagram');
+
+    expect(chart?.type === 'sequence' && chart.lanes.map((l) => [l.name, l.group])).toEqual([
+      ['Start', undefined],
+      ['Order', 'Freight'],
+      ['Truck', 'Freight'],
+      ['Dictionary', 'Globals'],
+    ]);
+    expect(chart?.type === 'sequence' && chart.steps.map((st) => [st.from, st.to])).toEqual([
+      [0, 1],
+      [1, 3],
+      [1, 2],
+    ]);
+  });
+
+  it('puts the exception classes of a dictionary to the right of its other classes', () => {
+    const inDict = (className: string, selector: string, dictName: string) => ({
+      method: { ...method(className, selector), dictName },
+    });
+    const refusing: AnswerData = {
+      kind: 'sequence',
+      title: 'A refused booking',
+      methods: [
+        inDict('FreightRoot', 'book:', 'Freight'),
+        inDict('CreditLimitExceeded', 'signal', 'Freight'),
+        inDict('Customer', 'canBook:', 'Freight'),
+        inDict('Error', 'signal:', 'Globals'),
+        inDict('Dictionary', 'at:', 'Globals'),
+      ],
+      steps: [
+        { to: 0, found: true },
+        { from: 0, to: 1, found: true },
+        { from: 0, to: 2, found: true },
+        { from: 0, to: 3, found: true },
+        { from: 0, to: 4, found: true },
+      ],
+      exceptions: ['CreditLimitExceeded', 'Error'],
+    };
+
+    const chart = answerChart(refusing, 'sequenceDiagram');
+
+    expect(chart?.type === 'sequence' && chart.lanes.map((l) => l.name)).toEqual([
+      'Start',
+      'FreightRoot',
+      'Customer',
+      'CreditLimitExceeded',
+      'Dictionary',
+      'Error',
+    ]);
+  });
+
+  it('lists a row per step, in order, each opening the method that runs', () => {
+    const { columns, rows } = answerTable(story);
+
+    expect(columns).toEqual(['Step', 'From', 'Runs', 'Note', 'Inside', 'In its code']);
+    expect(rows.map((r) => r.cells)).toEqual([
+      ['1', 'Customer', 'Order class>>new', 'makes the order', '', ''],
+      ['2', 'Order class>>new', 'Order>>receive', '', '', 'Yes'],
+      ['3', 'Order>>receive', 'Order>>check', '', '', 'Yes'],
+      [
+        '4',
+        'Order>>receive',
+        'Truck>>load:',
+        'after waiting until a truck is free; loads it',
+        '',
+        'Not found',
+      ],
+    ]);
+    expect(rows[3].opens).toEqual({ kind: 'method', method: method('Truck', 'load:') });
+  });
+
+  it('opens each step at the lines its note is about', () => {
+    const steps = story.kind === 'sequence' ? story.steps : [];
+    const focused: AnswerData = {
+      ...story,
+      steps: steps.map((st, i) => (i === 1 ? { ...st, focus: 'self check' } : st)),
+    };
+
+    expect(answerSteps(focused).map((st) => st.focus)).toEqual([
+      undefined,
+      'self check',
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it('reads as the methods that run, in order, as steps', () => {
+    expect(answerSteps(story).map((st) => [st.method.selector, st.note])).toEqual([
+      ['new', 'makes the order'],
+      ['receive', ''],
+      ['check', ''],
+      ['load:', 'loads it'],
+    ]);
+  });
+
+  describe('with loops, branches and answers', () => {
+    const framed: AnswerData = {
+      ...story,
+      steps: story.steps.map((st, i) => (i === 2 ? { ...st, answers: 'whether it is valid' } : st)),
+      frames: [
+        {
+          kind: 'alt',
+          sections: [
+            { condition: 'valid', first: 2, last: 2 },
+            { condition: 'else', first: 3, last: 3 },
+          ],
+        },
+        { kind: 'loop', sections: [{ condition: 'each line', first: 1, last: 3 }] },
+      ],
+    };
+
+    it('says in the table which frames each step is inside, outermost first, and what it answers', () => {
+      const { rows } = answerTable(framed);
+
+      expect(rows.map((r) => r.cells[4])).toEqual([
+        '',
+        'loop [each line]',
+        'loop [each line], alt [valid]',
+        'loop [each line], alt [else]',
+      ]);
+      expect(rows[2].cells[3]).toBe('answers whether it is valid');
+    });
+
+    it('marks in the text where each frame and branch starts and ends', () => {
+      expect(answerText(framed).split('\n').slice(2)).toEqual([
+        '1. Customer -> `Order class>>new` — makes the order',
+        '   _loop [each line]:_',
+        '2. `Order class>>new` -> `Order>>receive`',
+        '   _alt [valid]:_',
+        '3. `Order>>receive` -> `Order>>check`, answering whether it is valid',
+        '   _else:_',
+        '   _Then, until a truck is free:_',
+        "4. `Order>>receive` -> `Truck>>load:` — loads it (not found in its caller's code)",
+        '   _end of alt_',
+        '   _end of loop_',
+      ]);
+    });
+
+    it('draws the frames with the diagram', () => {
+      const chart = answerChart(framed, 'sequenceDiagram');
+
+      expect(chart?.type === 'sequence' && chart.frames?.map((f) => f.kind)).toEqual([
+        'alt',
+        'loop',
+      ]);
+      expect(chart?.type === 'sequence' && chart.steps[2].answers).toBe('whether it is valid');
+    });
+  });
+
+  it('writes a numbered line per step, with the waits between them', () => {
+    expect(answerText(story).split('\n').slice(2)).toEqual([
+      '1. Customer -> `Order class>>new` — makes the order',
+      '2. `Order class>>new` -> `Order>>receive`',
+      '3. `Order>>receive` -> `Order>>check`',
+      '   _Then, until a truck is free:_',
+      "4. `Order>>receive` -> `Truck>>load:` — loads it (not found in its caller's code)",
+    ]);
   });
 });
 

@@ -1969,3 +1969,31 @@ describe('Enter before the results arrive (paste, then Enter)', () => {
     expect(posted(vscode, 'activate')).toEqual([{ command: 'activate', id: 0, side: false }]);
   });
 });
+
+describe('Assistant Results steps linked to a chart', () => {
+  const steps = () =>
+    resultsMsg({ rows: [row(0, '1. A>>a'), row(1, '2. B>>b'), row(2, '3. C>>c')], shownCount: 3 });
+
+  it('selects the step a chart asks for', () => {
+    const { handle } = mount();
+    document.body.className = 'results-only';
+    handle.onMessage({ data: steps() });
+
+    handle.onMessage({ data: { command: 'selectRow', index: 2 } });
+
+    expect(handle.activeRowId()).toBe(2);
+  });
+
+  it('says which step is picked in Assistant Results, and not in GemStone Search', () => {
+    const { handle, vscode } = mount();
+    handle.onMessage({ data: steps() });
+    handle.setActive(1);
+    const inSearch = vscode.postMessage.mock.calls.filter((c) => c[0].command === 'rowPicked');
+    document.body.className = 'results-only';
+
+    handle.setActive(2);
+
+    expect(inSearch).toEqual([]);
+    expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'rowPicked', id: 2 });
+  });
+});

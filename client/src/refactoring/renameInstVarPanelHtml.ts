@@ -156,11 +156,13 @@ export function renderPreviewPage(opts: {
   groupable?: { order: ListOrder; byPart?: boolean };
   /** Offer a button that draws the classes the changes touch. */
   diagram?: boolean;
+  /** Offer a button that opens the example of what the changes made, once they are all in. */
+  example?: boolean;
   /** The class whose changes are scrolled to at first. */
   goTo?: string;
 }): string {
   const { pageTitle, headingHtml, cardsHtml: cards, count: n, nonce, script, hint } = opts;
-  const { tickAll, reportTicks, groupable, diagram, goTo } = opts;
+  const { tickAll, reportTicks, groupable, diagram, example, goTo } = opts;
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -292,6 +294,8 @@ export function renderPreviewPage(opts: {
     .note { padding: 0 12px 8px 36px; opacity: 0.85; }
     .reason.missing-parts { color: var(--vscode-editorWarning-foreground, inherit); opacity: 1; }
     .reason { font-size: 0.85em; opacity: 0.85; margin-top: 4px; }
+    .reason.outcome { opacity: 1; font-weight: 600; }
+    .reason.outcome.failed { color: var(--vscode-errorForeground, inherit); }
     pre.diff {
       margin: 0;
       padding: 6px 0;
@@ -318,6 +322,10 @@ export function renderPreviewPage(opts: {
     <div class="actions">${
       diagram
         ? '\n      <button id="diagram" class="secondary" title="Draw these classes and how they relate, as they would be once applied">Class Diagram</button>'
+        : ''
+    }${
+      example
+        ? '\n      <button id="example" title="Open the example of what was applied in a Workspace">Open Example</button>'
         : ''
     }
       <button id="apply">Apply <span id="count">${n}</span></button>

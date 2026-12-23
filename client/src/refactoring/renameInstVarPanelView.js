@@ -184,9 +184,34 @@
       syncToggleAll();
       (g && g.key === name ? g.head : li).scrollIntoView({ block: 'center' });
     };
+    // Optional (the Jasper Assistant's proposed changes only): the change Apply is on, so one
+    // that never finishes shows where it stopped.
+    const showApplying = function (m) {
+      if (!applyBtn) return;
+      applyBtn.textContent = 'Applying ' + m.step + ' of ' + m.total + '\u2026';
+      let now = doc.getElementById('applyingNow');
+      if (!now) {
+        now = doc.createElement('div');
+        now.id = 'applyingNow';
+        now.className = 'reason outcome';
+        now.setAttribute('role', 'status');
+        const title = doc.querySelector('header .title');
+        if (title) title.appendChild(now);
+      }
+      now.textContent = 'Applying ' + m.name;
+    };
     doc.defaultView.addEventListener('message', function (event) {
-      if (event.data && event.data.command === 'goTo') goToClass(event.data.className);
+      if (!event.data) return;
+      if (event.data.command === 'goTo') goToClass(event.data.className);
+      if (event.data.command === 'applying') showApplying(event.data);
     });
+
+    const exampleBtn = doc.getElementById('example');
+    if (exampleBtn) {
+      exampleBtn.addEventListener('click', function () {
+        vscode.postMessage({ command: 'example' });
+      });
+    }
 
     const diagramBtn = doc.getElementById('diagram');
     if (diagramBtn) {
@@ -382,6 +407,12 @@
         const ids = selectedIds();
         applying = true;
         refresh();
+        // The host draws the page again when it is done, which puts the label back.
+        if (applyBtn.firstChild && applyBtn.firstChild.nodeType === 3) {
+          applyBtn.firstChild.nodeValue = 'Applying ';
+        }
+        applyBtn.appendChild(doc.createTextNode('\u2026'));
+        applyBtn.setAttribute('aria-busy', 'true');
         vscode.postMessage({ command: 'apply', ids: ids });
       });
     }

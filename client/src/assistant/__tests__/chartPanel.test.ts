@@ -214,6 +214,93 @@ describe('the chart tabs', () => {
     expect(openWorkspace).toHaveBeenCalledWith('Filling a Set', 'Set new add: 3', undefined);
     expect(vscode.env.clipboard.writeText).toHaveBeenCalledWith('Set new add: 3');
   });
+
+  describe('a sequence diagram beside its steps', () => {
+    const m = (selector: string) => ({
+      dictName: 'UserGlobals',
+      className: 'Order',
+      isMeta: false,
+      selector,
+      category: 'x',
+      environmentId: 0,
+    });
+    const story: Chart = {
+      type: 'sequence',
+      title: 'An order',
+      lanes: [{ name: 'Order' }],
+      steps: [
+        { from: 0, to: 0, name: 'Order>>a', selector: 'a', found: true, method: m('a') },
+        { from: 0, to: 0, name: 'Order>>b', selector: 'b', found: true, method: m('b') },
+      ],
+    };
+
+    it('takes a click on an arrow to its step in the list of steps', async () => {
+      const showStep = vi.fn(async () => true);
+      charts = new ChartPanels({ openRow, openWorkspace, editPrompt, showStep });
+      charts.show(story, 'DataCurator on gs64stone');
+
+      await lastPanel().send({ command: 'open', index: 1 });
+
+      expect(showStep).toHaveBeenCalledWith('An order', 1);
+      expect(openRow).not.toHaveBeenCalled();
+    });
+
+    it("opens the step's method itself once its list of steps is closed", async () => {
+      charts = new ChartPanels({ openRow, openWorkspace, editPrompt, showStep: async () => false });
+      charts.show(story, 'DataCurator on gs64stone');
+
+      await lastPanel().send({ command: 'open', index: 1 });
+
+      expect(openRow).toHaveBeenCalledWith({
+        cells: [],
+        opens: { kind: 'method', method: m('b') },
+      });
+    });
+
+    it('opens the class a column stands for, in its dictionary, but nothing for what starts the story', async () => {
+      charts = new ChartPanels({ openRow, openWorkspace, editPrompt });
+      charts.show(
+        {
+          ...story,
+          lanes: [
+            { name: 'Seeding', outside: true },
+            { name: 'Order', group: 'Freight' },
+          ],
+        },
+        'DataCurator on gs64stone',
+      );
+
+      await lastPanel().send({ command: 'openLane', index: 0 });
+      await lastPanel().send({ command: 'openLane', index: 1 });
+
+      expect(openRow.mock.calls).toEqual([
+        [
+          {
+            cells: [],
+            opens: {
+              kind: 'class',
+              entry: { dictIndex: 0, dictName: 'Freight', className: 'Order' },
+            },
+          },
+        ],
+      ]);
+    });
+
+    it('lights the arrow of the step picked in its list, and leaves other charts alone', () => {
+      charts.show(chart, 'DataCurator on gs64stone');
+      const bars = lastPanel().panel;
+      charts.show(story, 'DataCurator on gs64stone');
+      const diagram = lastPanel().panel;
+
+      charts.lightStep('An order', 1);
+      charts.lightStep('Methods per class', 0);
+
+      expect(diagram.webview.postMessage).toHaveBeenCalledWith({ command: 'lightStep', index: 1 });
+      expect(bars.webview.postMessage).not.toHaveBeenCalledWith(
+        expect.objectContaining({ command: 'lightStep' }),
+      );
+    });
+  });
 });
 
 describe('a timeline tab', () => {

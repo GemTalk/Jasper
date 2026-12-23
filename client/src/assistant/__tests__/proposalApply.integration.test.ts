@@ -21,7 +21,7 @@ import {
   rereadProposal,
   type ChangeSpec,
 } from '../queries/proposalSources';
-import { showWhatApplyCreated, type AfterApplyHooks } from '../afterApply';
+import { showProposalExample, showWhatApplyCreated, type AfterApplyHooks } from '../afterApply';
 import type { QueryExecutor } from '../../queries/types';
 import { recordAsOne, clearUndoStack, peekUndoEntry } from '../../undo/undoStack';
 import { undoLastCommand } from '../../undo/undoLastCommand';
@@ -403,7 +403,7 @@ describe('applying proposed changes that reshape a class (integration)', () => {
       return { proposal, applied: result.applied };
     };
 
-    it('shows one created class in the Explorer, its methods, and its example', async () => {
+    it('shows one created class in the Explorer and its methods, and its example when asked', async () => {
       const { shown, ui } = recordingUi();
       const { proposal, applied } = await applyAll(
         [
@@ -414,7 +414,10 @@ describe('applying proposed changes that reshape a class (integration)', () => {
       );
 
       await showWhatApplyCreated(exec, ui, proposal, applied);
+      const byApply = [...shown];
+      await showProposalExample(exec, ui, proposal);
 
+      expect(byApply).toEqual([`class ${NEW}`, `Methods created in ${NEW}: qty`]);
       expect(shown).toEqual([
         `class ${NEW}`,
         `Methods created in ${NEW}: qty`,
@@ -433,6 +436,7 @@ describe('applying proposed changes that reshape a class (integration)', () => {
       );
 
       await showWhatApplyCreated(readWhenFree, ui, proposal, applied);
+      await showProposalExample(readWhenFree, ui, proposal);
 
       expect(shown).toEqual([
         `class ${NEW}`,
@@ -441,7 +445,7 @@ describe('applying proposed changes that reshape a class (integration)', () => {
       ]);
     });
 
-    it('lists several created classes, and says what is wrong with an example at its top', async () => {
+    it('lists several created classes, and says what is wrong with an example at its top when asked', async () => {
       const { shown, ui } = recordingUi();
       const { proposal, applied } = await applyAll(
         [
@@ -455,6 +459,7 @@ describe('applying proposed changes that reshape a class (integration)', () => {
       );
 
       await showWhatApplyCreated(exec, ui, proposal, applied);
+      await showProposalExample(exec, ui, proposal);
 
       expect(shown[0]).toBe(`Classes created for Drop the rate: ${NEW}, ${NEW}Rush; 0 methods`);
       expect(shown[1]).toMatch(

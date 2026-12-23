@@ -35,6 +35,7 @@ describe("the assistant's display tools on the stone (integration)", () => {
       showTable: vi.fn(async () => 'shown'),
       showProfile: vi.fn(async () => 'shown'),
       showCallGraph: vi.fn(async () => 'shown'),
+      showSequence: vi.fn(async () => 'shown'),
       showClassDiagram: vi.fn(async () => 'diagram shown.'),
       proposals: vi.fn(() => []),
       showCodeHighlights: vi.fn(async () => 'shown'),
@@ -128,6 +129,24 @@ rows`;
     const [, found] = vi.mocked(ui.showTrail).mock.calls[0];
     expect(found.map((s) => s.method.selector)).toEqual(['add:']);
     expect(reply.content[0].text).toContain('OrderedCollection>>noSuchSelectorHere');
+  });
+
+  it("shows a sequence of steps between methods that exist, checking each against its caller's code", async () => {
+    const reply = await tools.get('show_sequence_diagram_in_jasper')!({
+      title: 'Printing an object',
+      steps: [
+        { callee: 'Object>>printString', note: 'asked for its print string' },
+        { caller: 'Object>>printString', callee: 'Object>>halt' },
+        { caller: 'Object>>printString', callee: 'Object>>noSuchSelectorHere' },
+      ],
+    });
+
+    const [, , sequence] = vi.mocked(ui.showSequence).mock.calls[0];
+    expect(sequence.steps.map((st) => [st.from, st.to, st.found])).toEqual([
+      [undefined, 0, true],
+      [0, 1, false],
+    ]);
+    expect(reply.content[0].text).toContain('Object>>noSuchSelectorHere');
   });
 
   it("highlights code quoted from a method's source as the stone holds it, on the lines it is on", async () => {
