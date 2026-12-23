@@ -133,9 +133,11 @@ function parsedLiteralTexts(file: string, source: string): { text: string; line:
 
 /**
  * The text of every string and template literal, with HTML entities and CSS escapes decoded.
- * Scans tokens rather than parsing: parsing every production file took five times as long and
- * ran past the 5 s limit on slow CI runners (issue #1156). A scan that misreads a regex almost
- * always leaves a literal unterminated, so a file the scanner reports an error in is parsed instead.
+ * Scans tokens rather than parsing: parsing every production file takes about three times as
+ * long, which left little margin under the 5 s limit on slow CI runners (issue #1156). A scan that
+ * misreads a regex usually leaves a literal unterminated, so a file the scanner reports an error in
+ * is parsed instead. Not always: a misread can also hide code as a comment or a regex with no
+ * error, as after `if (a) /[//]/` or with a variable named `of`, and that code's strings go unchecked.
  */
 function literalTexts(file: string): { text: string; line: number }[] {
   const source = fs.readFileSync(file, 'utf8');
