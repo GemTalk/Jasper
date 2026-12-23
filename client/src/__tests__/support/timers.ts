@@ -6,8 +6,10 @@ import { expect } from 'vitest';
  * on time for at least `expectedResponsiveTimeMs` of the operation.
  *
  * Each firing, and the stretch after the last one, is credited with at most
- * `pollTimeMs`. A firing that comes late stands for one tick only: the rest of
- * its gap is time the loop was held, and must not count as responsive.
+ * two intervals. Whatever a late firing's gap holds beyond that is time the
+ * loop was held, and must not count as responsive.
+ * The allowance is two intervals, not one, because Windows rounds timers up
+ * to its 15.6 ms clock tick: a free loop's 20 ms timer fires every ~31 ms there.
  * Times come from `performance.now()`, which a wall-clock change can't move.
  *
  * @param pollTimeMs - how often, in milliseconds, a free event loop fires the timer.
@@ -23,7 +25,7 @@ export async function expectEventLoopToRemainResponsiveDuring(
   let lastSampleAt = performance.now();
   const sample = () => {
     const now = performance.now();
-    responsiveTimeMs += Math.min(now - lastSampleAt, pollTimeMs);
+    responsiveTimeMs += Math.min(now - lastSampleAt, 2 * pollTimeMs);
     lastSampleAt = now;
   };
   const timer = setInterval(sample, pollTimeMs);
