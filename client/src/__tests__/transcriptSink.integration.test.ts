@@ -316,23 +316,27 @@ tmps := SessionTemps current.
     // Cancel pressed twice while the Transcript streams: the runner stops waiting
     // while a koffi worker thread owns the session for GciTsContinueWith. Polling
     // the session from the main thread then kills the extension host (measured on
-    // 3.6.2 and 3.7.5), and a process stopped holding the Transcript semaphore
-    // fails every later write until it is cleared.
+    // 3.6.2 and 3.7.5), so the next call must wait for the worker, and the
+    // Transcript must work once it has.
     //
     // The run writes first, which puts it on the worker, then holds the semaphore
-    // in a loop of short waits, resuming the break, so it is still inside when the
-    // runner stops waiting. Short waits rather than one long one, because on 3.6.2
-    // resuming the break cuts a single Delay short. Bounded, so it can't hang.
+    // in a spin that outlasts the break. The break goes unhandled, so the run
+    // stops holding the semaphore, and only clearing the stopped run releases it:
+    // without that clear the follow-up write fails with 2366. It spins rather
+    // than waiting on a Delay: on 3.6.x a break can stop the process inside the
+    // ensure: block a Delay runs as it wakes, and clearing a process stopped
+    // inside a running ensure: block skips the outer ones, including the one
+    // critical: releases the semaphore in (#1158).
     let wroteOnce: () => void = () => {};
     const onWorker = new Promise<void>((resolve) => {
       wroteOnce = resolve;
     });
     let cancel: (() => void) | undefined;
     const run = executeForwarding(
-      "[Transcript nextPutAll: 'streaming'. " +
-        '(SessionTemps current at: #TranscriptStream_SessionMutex) ' +
-        'critical: [200 timesRepeat: [(Delay forMilliseconds: 50) wait]]] ' +
-        'on: Break do: [:e | e resume]. 42',
+      "Transcript nextPutAll: 'streaming'. " +
+        '(SessionTemps current at: #TranscriptStream_SessionMutex) critical: [' +
+        '| end | end := Time millisecondClockValue + 5000. ' +
+        '[Time millisecondClockValue < end] whileTrue: []]. 42',
       () => wroteOnce(),
       {
         onStart: (c) => {
@@ -350,8 +354,7 @@ tmps := SessionTemps current.
       await expect(run).rejects.toBeInstanceOf(NbCancelledError);
 
       // Not another forwarded execute: starting the mode repairs a held
-      // semaphore by itself, and would pass this with the break's process
-      // left uncleared.
+      // semaphore by itself, and would hide one.
       const { result, err } = await executeNb("Transcript nextPutAll: 'after'. 3 + 4");
       expect(err.number).toBe(0);
       expect(gci.oopToInteger(handle, result)).toBe(7n);
@@ -365,10 +368,10 @@ tmps := SessionTemps current.
       await run.catch(() => {});
       await sessionFree().catch(() => {});
     }
-    // Far past the 5s default: the run's handler resumes the break, so the gem
-    // carries on to the end of its wait loop before the worker returns, and the
-    // follow-up write waits for that worker by design.
-  }, 30_000);
+    // Past the 5s default: a gem that never acts on the break spins its full 5s
+    // before the worker returns, and the follow-up write waits for that worker
+    // by design.
+  }, 10_000);
 
   it('a logout refused while output streams succeeds once the run is stopped', async () => {
     // GemStone refuses a logout while a koffi worker thread owns the session,
