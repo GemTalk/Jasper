@@ -449,6 +449,10 @@ export async function settleNbResult(
  * a live stone: clear immediately and the next write succeeds; let one other
  * write queue on the semaphore first and clearing is no longer enough, because
  * the signal is handed to that now-dead waiter. Hence "immediately".
+ * One exception, on 3.6.x only: a process stopped while one of its `ensure:`
+ * blocks is running (as a Delay wakes, say) has the outer ones skipped when
+ * cleared, so the semaphore stays held. The next start of clientForwarder mode
+ * repairs it (#1158).
  *
  * `abandoned` is the runner's signal that it stopped waiting (see
  * `pollNbToCompletion`). Once it fires the caller already has NbCancelledError,

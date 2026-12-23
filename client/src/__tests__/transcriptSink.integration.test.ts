@@ -320,9 +320,11 @@ tmps := SessionTemps current.
     // fails every later write until it is cleared.
     //
     // The run writes first, which puts it on the worker, then holds the semaphore
-    // in a loop of short waits, resuming the break, so it is still inside when the
-    // runner stops waiting. Short waits rather than one long one, because on 3.6.2
-    // resuming the break cuts a single Delay short. Bounded, so it can't hang.
+    // for 2s, resuming the break, so it is still inside when the runner stops
+    // waiting. It spins rather than waiting on a Delay: on 3.6.x a break can stop
+    // the process inside the ensure: block a Delay runs as it wakes, and clearing
+    // a process stopped inside a running ensure: block skips the outer ones,
+    // including the one critical: releases the semaphore in (#1158).
     let wroteOnce: () => void = () => {};
     const onWorker = new Promise<void>((resolve) => {
       wroteOnce = resolve;
@@ -330,8 +332,9 @@ tmps := SessionTemps current.
     let cancel: (() => void) | undefined;
     const run = executeForwarding(
       "[Transcript nextPutAll: 'streaming'. " +
-        '(SessionTemps current at: #TranscriptStream_SessionMutex) ' +
-        'critical: [200 timesRepeat: [(Delay forMilliseconds: 50) wait]]] ' +
+        '(SessionTemps current at: #TranscriptStream_SessionMutex) critical: [' +
+        '| end | end := Time millisecondClockValue + 2000. ' +
+        '[Time millisecondClockValue < end] whileTrue: []]] ' +
         'on: Break do: [:e | e resume]. 42',
       () => wroteOnce(),
       {
@@ -365,8 +368,8 @@ tmps := SessionTemps current.
       await run.catch(() => {});
       await sessionFree().catch(() => {});
     }
-    // Far past the 5s default: the run's handler resumes the break, so the gem
-    // carries on to the end of its wait loop before the worker returns, and the
+    // Past the 5s default: the run's handler resumes the break, so the gem
+    // carries on to the end of its loop before the worker returns, and the
     // follow-up write waits for that worker by design.
   }, 30_000);
 
