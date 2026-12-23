@@ -243,10 +243,12 @@ sink == nil ifTrue: [''] ifFalse: [sink jasperDrain encodeAsUTF8]`;
  * then on every write raises 2366 (rtErrSchedulerDeadlocked) rather than
  * printing — [#646](https://github.com/GemTalk/Jasper/issues/646).
  * {@link settleNbResult} clears such a process as it goes, which releases the
- * semaphore properly; this is the backstop for the states that cannot reach,
- * chiefly a write that already queued behind the dead holder, after which the
- * signal goes to that dead waiter and clearing the stack no longer helps.
- * Dropping the key is the only repair verified to work from there.
+ * semaphore properly; this is the backstop for the states that cannot reach:
+ * a write that already queued behind the dead holder, after which the signal
+ * goes to that dead waiter and clearing the stack no longer helps, and on
+ * 3.6.x a process stopped inside a running `ensure:` block (see
+ * {@link continueThroughForwarderSends}). Dropping the key is the only repair
+ * verified to work from there.
  *
  * Deliberately NOT done at login: SessionTemps is empty in a fresh session, so
  * the key does not exist yet and removing it there is a no-op (verified). The
@@ -449,10 +451,11 @@ export async function settleNbResult(
  * a live stone: clear immediately and the next write succeeds; let one other
  * write queue on the semaphore first and clearing is no longer enough, because
  * the signal is handed to that now-dead waiter. Hence "immediately".
- * One exception, on 3.6.x only: a process stopped while one of its `ensure:`
- * blocks is running (as a Delay wakes, say) has the outer ones skipped when
- * cleared, so the semaphore stays held. The next start of clientForwarder mode
- * repairs it (#1158).
+ * One exception, measured on 3.6.2 (3.7.6 does not have it): a process
+ * stopped while one of its `ensure:` blocks is running (as a Delay wakes, say)
+ * has the outer ones skipped when cleared, so the semaphore stays held. The
+ * next start of clientForwarder mode repairs it
+ * ([#1158](https://github.com/GemTalk/Jasper/issues/1158)).
  *
  * `abandoned` is the runner's signal that it stopped waiting (see
  * `pollNbToCompletion`). Once it fires the caller already has NbCancelledError,
