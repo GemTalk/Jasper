@@ -17,20 +17,38 @@ link saw multi-minute syncs (≈ `5500 × ~40 ms`). The same full re-export ran 
 
 Measured on a live 1266-class image: 1266 classes, 11 MB of total file-out,
 manifest build (file-out + md5 of every class) **448 ms** of server CPU.
-Extrapolated to 5500 classes: ~48 MB content, ~330 KB manifest, ~2 s server CPU.
+Extrapolated to 5500 classes: ~48 MB content, ~330 KB manifest.
 The bottleneck was never the data volume — it was the per-class round trips.
+
+The manifest then cost the same on every commit and abort. Most of it was not the
+methods but `definition`, which each file-out starts with: its `inDictionary:`
+and pool names each search the whole symbol list, so the cost grew with
+classes × globals, faster than the image. The manifest now builds a fingerprint
+instead (below): on a 1,749-class 3.7.5 image, about 110 ms instead of 470 ms;
+on a 593-class 3.6.2 image, 70 ms instead of 155 ms; with 10,000 empty classes
+added to the 3.7.5 image (11,749 in all), 0.3 s instead of 10.7 s, and at 21,749
+classes, 0.6 s instead of 43 s
+([#1149](https://github.com/GemTalk/Jasper/issues/1149)).
 
 ## How
 
 A **manifest + delta** sync (`client/src/sync/`, orchestrated by
 `ExportManager`):
 
-1. **Manifest** — one server-built payload listing every dictionary and the md5
-   of each class's file-out. Built in the user's session, so it reflects that
-   session's view (including its own uncommitted edits). md5 of an ASCII
-   file-out equals standard MD5; the file-out is deterministic (methods emitted
-   in sorted-selector order, no timestamps), so an unchanged class hashes the
-   same across sessions.
+1. **Manifest** — one server-built payload listing every dictionary and a
+   fingerprint of each class. Built in the user's session, so it reflects that
+   session's view (including its own uncommitted edits). The fingerprint is the
+   md5 of what a file-out is made of, without building the file-out: the class,
+   each method's source and category, the class's traits, and the parts of the
+   class definition, its dictionary and pool names found in one pass over the
+   symbol list for all classes. Methods are summarised by their source, not
+   their object ids: a stone rebuilt or restored from the same extent can give
+   an edited method the id the old one had. It changes
+   whenever the file-out would, and is the same from any session that sees the
+   same classes. A class that overrides a file-out hook (`fileOutPreClassOn:`
+   and the like) is fingerprinted from its real file-out instead.
+   `classSyncFingerprint.integration.test.ts` makes each kind of change to a
+   class and checks that a changed file-out always changes the fingerprint.
 2. **Diff** — the manifest is compared against persisted state
    (`<root>/.manifest.json`). Only changed/new classes are fetched; vanished
    classes are deleted. Entries are keyed by `(dictIndex, dictName, className)`,
@@ -50,6 +68,7 @@ classes that actually changed.
 - One primitive (`fetchBlob`) used for both the manifest and content. Server
   stashes large payloads in `SessionTemps` and serves code-point slices;
   small payloads come back in the prepare call with nothing stored to release.
+  Each prepare first drops a payload that a stopped transfer left stored.
 - Slicing happens on **code-point** boundaries, and each chunk is then
   `encodeAsUTF8`'d server-side so the GCI wrapper's UTF-8 decode is always
   correct. This last part is essential: a file-out containing any non-ASCII
@@ -61,8 +80,10 @@ classes that actually changed.
   `Object` ≈ 220 KB) simply spans chunks. This also fixes a latent truncation
   bug: the old single-fetch path silently cut off any class whose file-out
   exceeded the 256 KB result cap.
-- `browserQueries.executeFetchStringWithLimit` fetches each chunk in one call,
-  into a buffer of the size the caller chooses.
+- `browserQueries.executeFetchStringWithLimitAsync` fetches each chunk in one
+  call, into a buffer of the size the caller chooses, without blocking the
+  extension host while the stone builds it. A chunk longer than the buffer is
+  an error, never cut short.
 - **Self-audit + timing.** Each payload carries a count header (`S`/`N` lines)
   so the client can verify it received every class it asked for and that the
   framing parsed cleanly — any shortfall is surfaced as a warning with the
@@ -90,10 +111,15 @@ classes that actually changed.
   folders are not cleaned up: each holds a full copy. Only syncs claim a folder;
   looking one up never touches the disk. Changing `gemstone.mirrorFolder` moves
   live sessions and syncs them into the new folder straight away.
-- Foreground, **cancellable** progress; the loop yields between batches so the
-  Cancel button stays responsive (the GCI calls are synchronous and block the
-  event loop). A cancelled sync leaves a consistent partial mirror that the next
-  sync completes (state is persisted to reflect exactly what's on disk).
+- Foreground, **cancellable** progress. Every request is made without blocking
+  the extension host, and Cancel stops the one running on the stone. Reading a
+  chunk back still blocks briefly. While a sync runs, other calls on the session
+  wait for it as for a document read, then are refused as busy. When a call of
+  the user's holds the session at one of the sync's requests, the sync sends
+  nothing, ends without a message and runs again once the session is free; a
+  single class's update after a save does the same. A cancelled sync leaves a
+  consistent partial mirror that the next sync completes (state is persisted to
+  reflect exactly what's on disk).
 - Per-login **`sync_classes`** flag (checkbox in the login editor, defaults on).
   Turn it off for slow/remote connections; server-side search still works.
 - Mirror files are written read-only (`chmod 0o444`) by default so they aren't
@@ -138,9 +164,6 @@ session and still reconcile on the IDE session's next sync.
 
 ## Deferred / follow-ups
 
-- **Async GCI for the manifest fetch.** The manifest build (~2 s on 5500
-  classes) is one synchronous call that briefly stalls the event loop. Moving
-  the transport to the async GCI path ("Display It") removes the stall.
-- **Server-side change tracking.** The manifest re-hashes every class each sync
-  (server CPU, O(classes)). A GemStone "what changed since commit N" primitive
-  would make refresh O(changes). Not available today.
+- **Server-side change tracking.** The manifest still fingerprints every class
+  each sync (server CPU, O(classes)). A GemStone "what changed since commit N"
+  primitive would make refresh O(changes). Not available today.

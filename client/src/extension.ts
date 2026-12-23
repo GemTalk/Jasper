@@ -363,7 +363,11 @@ import {
 import { CLASSES_FROM_CODE_LIMIT } from './assistant/queries/classesFromCode';
 import { readOmniConfig } from './omniSearch/omniConfig';
 import type { McpUiHooks } from './mcpTools';
-import { createSessionTransactions, resyncExportFolder } from './sessionTransactions';
+import {
+  createSessionTransactions,
+  refreshAroundExport,
+  resyncExportFolder,
+} from './sessionTransactions';
 import {
   type SessionActionResult,
   abortConfirmMessage,
@@ -2130,38 +2134,44 @@ export function activate(context: vscode.ExtensionContext) {
     // The transaction a failed auto-commit was stuck on is gone with the old view,
     // so auto-commit has something to work with again.
     if (viewReplaced) autoCommitTransactionSettled(session.id);
-    await resyncExportFolder(exportManager, session, waitForExport);
-    SystemBrowser.refresh(session.id);
-    void GlobalsBrowser.refreshForSession(session.id);
-    void BasicInspector.refreshForSession(session.id);
-    // The new view can hold classes/globals/dicts committed by other sessions —
-    // rebuild an open GemStone Search's cached corpora so they show up, and drop
-    // the cached ClassOrganizer whose class list they would be searched against.
-    dropCachedClassOrganizer(session);
-    omniSearch?.notifySessionSynced(session.id);
-    completionProvider.invalidateNames();
-    explorer.onSessionAborted(session.id);
-    void proposalPanels?.refresh(session.id);
-    // The view moved underneath every recorded undo, so each entry now describes a
-    // "before" state that never existed in the transaction the session is now in.
-    // Offering them would put back source this view never had.
-    clearUndoStack(session.id);
-    refreshUndoUi(sessionManager.getSelectedSession());
-    // Last, and behind its own guard. The editors were the one thing this resync
-    // did not reach: a tab left over a method the new view does not have stays
-    // editable, and saving it compiles the method straight back into a transaction
-    // that no longer holds it. It runs after the state above because the view has
-    // already moved and cannot be moved back — anything that throws here must not
-    // leave the undo stack un-cleared, nor reach a caller's catch, which would
-    // report a failure over an operation that succeeded and was already announced.
-    try {
-      await resyncEditorsAfterAbort(session);
-    } catch (e: unknown) {
-      logError(
-        session.id,
-        `Could not resync open editors after the view moved: ${e instanceof Error ? e.message : String(e)}`,
-      );
-    }
+    await refreshAroundExport(
+      exportManager,
+      session,
+      waitForExport,
+      async () => {
+        void GlobalsBrowser.refreshForSession(session.id);
+        void BasicInspector.refreshForSession(session.id);
+        explorer.onSessionAborted(session.id);
+        void proposalPanels?.refresh(session.id);
+        // The view moved underneath every recorded undo, so each entry now describes a
+        // "before" state that never existed in the transaction the session is now in.
+        // Offering them would put back source this view never had.
+        clearUndoStack(session.id);
+        refreshUndoUi(sessionManager.getSelectedSession());
+        // Behind its own guard. A tab left over a method the new view does not have stays
+        // editable, and saving it compiles the method straight back into a transaction that
+        // no longer holds it. The view has already moved and cannot be moved back, so a
+        // failure here must not reach a caller's catch, which would report a failure over an
+        // operation that succeeded and was already announced.
+        try {
+          await resyncEditorsAfterAbort(session);
+        } catch (e: unknown) {
+          logError(
+            session.id,
+            `Could not resync open editors after the view moved: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        }
+      },
+      () => {
+        SystemBrowser.refresh(session.id);
+        // The new view can hold classes/globals/dicts committed by other sessions — rebuild an
+        // open GemStone Search's cached corpora so they show up, and drop the cached
+        // ClassOrganizer whose class list they would be searched against.
+        dropCachedClassOrganizer(session);
+        omniSearch?.notifySessionSynced(session.id);
+        completionProvider.invalidateNames();
+      },
+    );
   };
 
   context.subscriptions.push(

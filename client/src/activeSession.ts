@@ -675,8 +675,8 @@ export class ActiveSession {
   }
 
   /** See {@link GciLibrary.fetchStringAndRelease}. */
-  fetchStringAndRelease(resultOop: bigint) {
-    return this.gci.fetchStringAndRelease(this.handle(), resultOop);
+  fetchStringAndRelease(resultOop: bigint, maxBytes?: number) {
+    return this.gci.fetchStringAndRelease(this.handle(), resultOop, maxBytes);
   }
 
   /** See {@link GciLibrary.oopToInteger}. */
