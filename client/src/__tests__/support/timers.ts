@@ -1,15 +1,18 @@
 import { expect } from 'vitest';
 
+const WINDOWS_TIMER_TICK_MS = 16;
+
 /**
  * Asserts that the event loop stays free to do other work while `callback`'s
  * returned promise is pending: a timer set every `pollTimeMs` must keep firing
- * on time for at least `expectedResponsiveTimeMs` of the operation.
+ * within one interval and one Windows clock tick of the last firing, for at
+ * least `expectedResponsiveTimeMs` of the operation.
  *
  * Each firing, and the stretch after the last one, is credited with at most
- * two intervals. Whatever a late firing's gap holds beyond that is time the
- * loop was held, and must not count as responsive.
- * The allowance is two intervals, not one, because Windows rounds timers up
- * to its 15.6 ms clock tick: a free loop's 20 ms timer fires every ~31 ms there.
+ * `pollTimeMs` plus that tick. Whatever a late firing's gap holds beyond that
+ * is time the loop was held, and must not count as responsive. The tick is
+ * allowed because Windows rounds timers up to its 15.6 ms clock: a free loop's
+ * 100 ms timer fires about every 109 ms there.
  * Times come from `performance.now()`, which a wall-clock change can't move.
  *
  * @param pollTimeMs - how often, in milliseconds, a free event loop fires the timer.
@@ -25,7 +28,7 @@ export async function expectEventLoopToRemainResponsiveDuring(
   let lastSampleAt = performance.now();
   const sample = () => {
     const now = performance.now();
-    responsiveTimeMs += Math.min(now - lastSampleAt, 2 * pollTimeMs);
+    responsiveTimeMs += Math.min(now - lastSampleAt, pollTimeMs + WINDOWS_TIMER_TICK_MS);
     lastSampleAt = now;
   };
   const timer = setInterval(sample, pollTimeMs);
