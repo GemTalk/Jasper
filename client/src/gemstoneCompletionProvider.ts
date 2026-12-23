@@ -79,7 +79,8 @@ export class GemStoneCompletionProvider implements vscode.CompletionItemProvider
   }
 
   /** Drop the image-wide list of class, dictionary and global names, for a change
-   *  that can add or remove one: a class definition, a commit or an abort. */
+   *  that can add or remove one: a class definition, a commit or an abort, and the
+   *  Explorer removing, moving, renaming or adding a class or removing a dictionary. */
   invalidateNames(): void {
     this.nameCache.clear();
     this.classCache.clear();

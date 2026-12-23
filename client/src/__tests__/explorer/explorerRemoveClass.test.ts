@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 vi.mock('../../browserQueries', async (orig) => ({
@@ -42,6 +42,7 @@ import {
 } from '../../autoCommit/autoCommitState';
 import { autoCommitAfterWrite } from '../../autoCommit/autoCommitRunner';
 import type { MethodSearchResult } from '../../queries/methodSearch';
+import { onDidChangeMethods } from '../../methodsChanged';
 
 const commit = vi.fn(() => ({ success: true, err: { number: 0, message: '' } }));
 
@@ -611,5 +612,28 @@ describe('ExplorerController.removeClass on an auto-commit session', () => {
 
     expect(commit).not.toHaveBeenCalled();
     expect(error.mock.calls.at(-1)?.[0]).toContain('Nothing was committed');
+  });
+});
+
+describe('removing a class tells the hover and Go to Definition its methods are gone', () => {
+  it('says methods changed once the class is removed', async () => {
+    const changed = vi.fn();
+    const subscription = onDidChangeMethods(changed);
+    onTestFinished(() => subscription.dispose());
+
+    await makeController().removeClass();
+
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it('says nothing when the stone removed no class', async () => {
+    deleteClassMock.mockReturnValue('Error: could not delete Doomed');
+    const changed = vi.fn();
+    const subscription = onDidChangeMethods(changed);
+    onTestFinished(() => subscription.dispose());
+
+    await makeController().removeClass();
+
+    expect(changed).not.toHaveBeenCalled();
   });
 });

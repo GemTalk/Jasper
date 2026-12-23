@@ -437,8 +437,8 @@ export function registerMcpTools(
    *  waits for the user's approval (assistant/assistantGuard.ts), nothing is auto-committed, and
    *  it changes code only by proposing it (PROPOSED_INSTEAD). */
   assistant?: AssistantConnection,
-  /** Told which session's classes a tool defined, or classes or methods it deleted, so Jasper's
-   *  views catch up. Defaults to doing nothing. */
+  /** Told which session's classes a tool defined, or classes, methods or a dictionary it
+   *  deleted, so Jasper's views catch up. Defaults to doing nothing. */
   onCodeChanged: (sessionId: number) => void = () => {},
   /** The abort and commit the Commit and Abort buttons use, refresh included. Defaults to the
    *  same shared code with nothing to refresh. */
@@ -1125,7 +1125,9 @@ export function registerMcpTools(
     { dictionaryName: z.string().describe('Name of the dictionary to remove') },
     async (args) =>
       wrap<typeof args>((session, a) => {
-        return queries.removeDictionary(session, a.dictionaryName);
+        const answer = queries.removeDictionary(session, a.dictionaryName);
+        if (answer.startsWith('Removed dictionary')) onCodeChanged(session.id);
+        return answer;
       })(args),
   );
 

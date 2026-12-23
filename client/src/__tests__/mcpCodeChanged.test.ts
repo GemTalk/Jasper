@@ -5,6 +5,7 @@ vi.mock('../browserQueries', () => ({
   executeFetchString: vi.fn((_session: unknown, _code: string) => ''),
   deleteClass: vi.fn(() => ''),
   deleteMethod: vi.fn(() => ''),
+  removeDictionary: vi.fn(() => ''),
   compileMethod: vi.fn(() => ''),
   saveClassDefinition: vi.fn(() => ({ className: 'MvBase' })),
   BrowserQueryError: class BrowserQueryError extends Error {},
@@ -61,12 +62,22 @@ describe("Jasper's views hear about code an MCP tool deletes", () => {
     expect(changed).toHaveBeenCalledWith(7);
   });
 
+  it('a removed dictionary is announced for the session it was removed in', async () => {
+    vi.mocked(queries.removeDictionary).mockReturnValue('Removed dictionary: MvDict');
+
+    await tools.get('remove_dictionary')!({ dictionaryName: 'MvDict' });
+
+    expect(changed).toHaveBeenCalledWith(7);
+  });
+
   it('nothing is announced when there was nothing to delete', async () => {
     vi.mocked(queries.deleteClass).mockReturnValue('Class not found: MvBase');
     vi.mocked(queries.deleteMethod).mockReturnValue('Selector not found: MvBase >> total');
+    vi.mocked(queries.removeDictionary).mockReturnValue('Dictionary not found');
 
     await tools.get('delete_class')!({ className: 'MvBase', dictionaryName: 'UserGlobals' });
     await tools.get('delete_method')!({ className: 'MvBase', isMeta: false, selector: 'total' });
+    await tools.get('remove_dictionary')!({ dictionaryName: 'MvDict' });
 
     expect(changed).not.toHaveBeenCalled();
   });
