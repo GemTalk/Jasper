@@ -80,12 +80,12 @@ although they could reuse its `sendersOfAsync` and `sweepEnvironmentsAsync`.
 Most other GemStone calls still block too; the hand-off's
 [Where it stands](non-blocking-gemstone-calls.md#where-it-stands) lists them under "Still blocking".
 
-| Feature                                                                         | Code                                                        |
-| ------------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| GemStone Search (Omni Search): references to a class, and senders of a selector | `omniSearch/omniSearchCommand.ts`, `resolveReferencesUsing` |
-| The **Senders of…** command                                                     | `extension.ts`, `gemstone.sendersOf`                        |
-| Senders of a method in the GemStone Explorer                                    | `gemstoneExplorer.ts`                                       |
-| Sender and implementor counts in hover and CodeLens                             | `gemstoneHoverProvider.ts`, `gemstoneCodeLensProvider.ts`   |
+| Feature                                                                         | Code                                                                              |
+| ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| GemStone Search (Omni Search): references to a class, and senders of a selector | `omniSearch/omniSearchCommand.ts`, `resolveReferencesUsing`                       |
+| The **Senders of…** command                                                     | `extension.ts`, `gemstone.sendersOf`                                              |
+| Senders of a method in the GemStone Explorer                                    | `gemstoneExplorer.ts`                                                             |
+| Sender and implementor counts in hover and CodeLens                             | `gemstoneHoverProvider.ts`, `implementorsCache.ts`, `gemstoneCodeLensProvider.ts` |
 
 ## Remaining work
 

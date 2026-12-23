@@ -1,11 +1,17 @@
 import * as vscode from 'vscode';
 import { SessionManager } from './sessionManager';
-import { SelectorResolver, sessionForDocument } from './selectorProviders';
-import { dedupeMethodResults } from './queries/methodSearch';
+import {
+  ClassNameSource,
+  classNamesFromStone,
+  SelectorResolver,
+  SharedLookups,
+  sessionForDocument,
+} from './selectorProviders';
 import { compareMethods } from './methodOrder';
 import { maxEnvironment, sweepEnvironments } from './methodEnvironments';
 import * as queries from './browserQueries';
 import { onDidChangeMethods } from './methodsChanged';
+import { ImplementorsCache } from './implementorsCache';
 
 /** A senders or implementors count, or why it couldn't be had: a lookup that threw
  *  in any environment leaves only part of the total, so none is shown. */
@@ -30,22 +36,34 @@ export class GemStoneHoverProvider implements vscode.HoverProvider, vscode.Dispo
     private sessionManager: SessionManager,
     private selectorResolver?: SelectorResolver,
     methodsChanged: vscode.Event<unknown> = onDidChangeMethods,
+    shared: SharedLookups = {},
   ) {
     this.methodsChangedSubscription = methodsChanged(() => this.sendersCountCache.clear());
+    if (shared.implementors) {
+      this.implementors = shared.implementors;
+    } else {
+      this.implementors = this.ownImplementors = new ImplementorsCache(methodsChanged);
+    }
+    this.classNames = shared.classNames ?? classNamesFromStone;
   }
 
   private methodsChangedSubscription: vscode.Disposable;
+  private implementors: ImplementorsCache;
+  /** Set only when no cache was shared in, so dispose leaves a shared one to its owner. */
+  private ownImplementors?: ImplementorsCache;
+  private classNames: ClassNameSource;
 
   dispose(): void {
     this.methodsChangedSubscription.dispose();
+    this.ownImplementors?.dispose();
   }
 
   /**
    * Senders counts, keyed by `selector|sessionId|maxEnv`. `sendersOf` blocks the
    * host and can be costly for a popular selector, and a hover fires on every mouse
    * rest — so once counted, a re-hover of the same selector is instant. (The
-   * implementors count is free: the hover already runs `implementorsOf` to list
-   * the classes.) A failed count is kept too, so a lost connection isn't asked again on
+   * implementors count is free: it is the length of the list the hover shows, kept by
+   * {@link ImplementorsCache}.) A failed count is kept too, so a lost connection isn't asked again on
    * every hover; a busy refusal is not. Cleared when methods change on the stone.
    */
   private sendersCountCache = new Map<string, Count>();
@@ -96,31 +114,22 @@ export class GemStoneHoverProvider implements vscode.HoverProvider, vscode.Dispo
     }
 
     if (selector) {
-      // Captured as a const: TypeScript drops the null-narrowing inside the sweep callbacks.
+      // Captured as a const: TypeScript drops the null-narrowing inside the sweep callback.
       const sel = selector;
-      // `gemstone.maxEnvironment` is a ceiling — see sweepEnvironments, which carries the rule.
-      // A thrown query (browser/RB plugin absent, lost connection) must not reject the whole
-      // hover; that silently shows nothing. Guarding INSIDE the callback rather than around the
-      // sweep keeps what the other environments found for the list; the count, like the
-      // CodeLens's, is left off, since it would be only part of the total. A busy session's
-      // refusal is different: it says nothing about the answer, so the hover shows nothing.
+      // A lookup that threw (browser/RB plugin absent, lost connection) must not reject the
+      // whole hover; that silently shows nothing. Its count, like the CodeLens's, is left off,
+      // since it would be only part of the total. A busy session's refusal is different: it
+      // says nothing about the answer, so the hover shows nothing.
+      const implementors = this.implementors.lookup(session, sel);
+      if (implementors.refused) return null;
+      const implementorsFailure = implementors.failure;
+      const results = [...implementors.rows].sort(compareMethods);
+
       let refused = false;
       const failureOf = (e: unknown): string => {
         if (queries.isBusyRefusal(e)) refused = true;
         return messageOf(e);
       };
-      let implementorsFailure: string | undefined;
-      const results = dedupeMethodResults(
-        sweepEnvironments((env) => {
-          try {
-            return queries.quietly(() => queries.implementorsOf(session, sel, env));
-          } catch (e) {
-            implementorsFailure ??= failureOf(e);
-            return [];
-          }
-        }),
-      ).sort(compareMethods);
-      if (refused) return null;
 
       // Senders count (cached — sendersOf is costly and a hover fires easily).
       const sKey = `${sel}|${session.id}|${maxEnvironment()}`;
@@ -186,8 +195,8 @@ export class GemStoneHoverProvider implements vscode.HoverProvider, vscode.Dispo
       return null;
     }
 
-    const classEntries = queries
-      .quietly(() => queries.getAllClassNames(session))
+    const classEntries = this.classNames
+      .classNameEntries(session)
       .filter((e) => e.className === word);
     if (classEntries.length === 0) return null;
 

@@ -6,6 +6,7 @@ import type { ReportedGciError } from './gciLibraryError';
 import { logError } from './gciLog';
 import { messageOf } from './messageOf';
 import { autoCommitTransactionSettled } from './autoCommit/autoCommitRunner';
+import { announceMethodsChanged } from './methodsChanged';
 
 export interface TransactionResult {
   success: boolean;
@@ -37,6 +38,9 @@ export function createSessionTransactions(deps: SessionTransactionDeps): Session
     if (!result.success) return result;
     // Either one settles whatever conflict a failed auto-commit was stuck on.
     autoCommitTransactionSettled(session.id);
+    // The session now sees others' committed methods, so the senders and implementors
+    // counts are stale.
+    announceMethodsChanged();
     // The transaction has moved and cannot be moved back, so nothing that fails after this may
     // turn it into a failure for the caller, nor stop the refresh.
     const survive = async (what: string, step: () => unknown) => {

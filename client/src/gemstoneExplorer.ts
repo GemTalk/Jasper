@@ -1576,10 +1576,12 @@ export class ExplorerController {
   constructor(
     private readonly sessionManager: SessionManager,
     /** Called after a symbol-list structural change (dictionary add/remove/rename) so other views —
-     *  e.g. GemStone Search's cached dictionary corpus — can refresh. Uncommitted, but visible in-session. */
+     *  e.g. GemStone Search's cached dictionary corpus, or the class-name list — can refresh.
+     *  Uncommitted, but visible in-session. */
     private readonly onSymbolListChanged?: (sessionId: number) => void,
-    /** Called once per class removed by Remove Class, so views holding a cached class corpus (GemStone
-     *  Search) can drop it. Per class, not per command: the delete takes the whole subtree. */
+    /** Called once per class removed by Remove Class or moved by Move Class, so views holding a
+     *  cached class corpus (GemStone Search, the class-name list) can drop it. Per class, not per
+     *  command: the delete takes the whole subtree. */
     private readonly onClassRemoved?: (sessionId: number, className: string) => void,
     /** Extension global storage: the one-time "how to keep methods open" hint, and the
      *  directory File Out and File In remember between them. */
@@ -1602,6 +1604,9 @@ export class ExplorerController {
      *  the one they cannot see — a class or method created by executing code in a
      *  workspace, which the stone announces to nobody. */
     private readonly onImageReread?: () => void,
+    /** Called when a class may have been renamed or added, so a cached list of class names
+     *  drops it. */
+    private readonly onClassNamesChanged?: () => void,
   ) {
     this.retryWhenFree = new RetryWhenFree(sessionManager, {
       retry: (id) => this.readAgain(id),
@@ -4942,6 +4947,7 @@ export class ExplorerController {
     // its first match.
     inDict?: number | string,
   ): Promise<void> {
+    this.onClassNamesChanged?.();
     const session = this.session();
     let { dictName, dictIndex } = this.state;
     const isSelection = typeof inDict === 'number' ? inDict === dictIndex : inDict === dictName;
@@ -6521,6 +6527,7 @@ export class ExplorerController {
     // Undo rather than stacking a second message on top of it (#434).
     const undoEntry = recording?.commit();
     if (decision === 'silent') notifyUndoable(silentDeleteMessage(target), undoEntry);
+    announceMethodsChanged();
     this.reloadCurrentClassMethods();
   }
 
@@ -6730,6 +6737,7 @@ export class ExplorerController {
         undoEntry,
       );
     } else if (decision === 'silent') notifyUndoable(silentDeleteMessage(target), undoEntry);
+    if (removed.length > 0) announceMethodsChanged();
     this.reloadCurrentClassMethods();
   }
 
@@ -8323,6 +8331,7 @@ export class ExplorerController {
     // Search until the next commit/abort resync. Notify the ones that ACTUALLY went, so a partial
     // failure doesn't drop a class that is still there.
     for (const name of removed) this.onClassRemoved?.(session.id, name);
+    if (removed.length > 0) announceMethodsChanged();
 
     const undoEntry = removed.length > 0 ? recording?.commit() : undefined;
 
@@ -10175,11 +10184,11 @@ export function registerGemStoneExplorer(
   // triggered Rename Method to target a SENT selector under the cursor. Optional
   // so tests (and a not-yet-started LSP) degrade to renaming the edited method.
   selectorAtPosition: SelectorAtPosition = () => Promise.resolve(null),
-  // Called after a dictionary add/remove/rename so other views (GemStone Search) can refresh their
-  // cached symbol-list corpus.
+  // Called after a dictionary add/remove/rename so other views (GemStone Search, the class-name
+  // list) can refresh what they cached from the symbol list.
   onSymbolListChanged?: (sessionId: number) => void,
-  // Called once per class that Remove Class actually deleted, so GemStone Search can drop it from its
-  // cached corpus instead of showing (and offering to open) a class that no longer exists.
+  // Called once per class that Remove Class actually deleted or Move Class moved, so GemStone Search
+  // and the class-name list drop it instead of showing (and offering to open) a class that is gone.
   onClassRemoved?: (sessionId: number, className: string) => void,
   // Test affordances on class/method rows. Late-bound, because the SUnit controller is
   // built after this one.
@@ -10192,6 +10201,8 @@ export function registerGemStoneExplorer(
   onClassSelected?: (sessionId: number, className: string) => void,
   // Called when the Refresh button re-reads the image, so caches derived from it drop.
   onImageReread?: () => void,
+  // Called when a reshape may have renamed or added a class.
+  onClassNamesChanged?: () => void,
 ): ExplorerHandle {
   const ctl = new ExplorerController(
     sessionManager,
@@ -10202,6 +10213,7 @@ export function registerGemStoneExplorer(
     notifyDocumentChanged,
     onClassSelected,
     onImageReread,
+    onClassNamesChanged,
   );
 
   // A run starting or finishing changes what these rows should say, so repaint the

@@ -1,16 +1,28 @@
 import * as vscode from 'vscode';
 import { SessionManager } from './sessionManager';
-import { SelectorResolver, sessionForDocument } from './selectorProviders';
+import {
+  ClassNameSource,
+  classNamesFromStone,
+  SelectorResolver,
+  SharedLookups,
+  sessionForDocument,
+} from './selectorProviders';
 import { buildMethodUri } from './gemstoneFileSystemProvider';
-import { dedupeMethodResults } from './queries/methodSearch';
-import { sweepEnvironments } from './methodEnvironments';
-import * as queries from './browserQueries';
+import { ImplementorsCache } from './implementorsCache';
 
 export class GemStoneDefinitionProvider implements vscode.DefinitionProvider {
+  private implementors: ImplementorsCache;
+  private classNames: ClassNameSource;
+
+  /** Without a shared cache it keeps its own, which then lives as long as the provider. */
   constructor(
     private sessionManager: SessionManager,
     private selectorResolver?: SelectorResolver,
-  ) {}
+    shared: SharedLookups = {},
+  ) {
+    this.implementors = shared.implementors ?? new ImplementorsCache();
+    this.classNames = shared.classNames ?? classNamesFromStone;
+  }
 
   async provideDefinition(
     document: vscode.TextDocument,
@@ -30,21 +42,12 @@ export class GemStoneDefinitionProvider implements vscode.DefinitionProvider {
     }
 
     if (selector) {
-      // Captured as a const: TypeScript drops the null-narrowing inside the sweep callback.
-      const sel = selector;
-      // `gemstone.maxEnvironment` is a ceiling — see sweepEnvironments, which carries the rule.
-      // Quiet, and empty on a throw: a Find All References search can hold the session in the
-      // background, and a refusal then must not raise a notice or lose the other environments.
-      const all = sweepEnvironments((env) => {
-        try {
-          return queries.quietly(() => queries.implementorsOf(session, sel, env));
-        } catch {
-          return [];
-        }
-      });
+      // A Find All References search can hold the session in the background; a refusal then
+      // raises no notice, and the environments that answered still give their implementors.
+      const { rows } = this.implementors.lookup(session, selector);
       // Spread the row in: it carries the environment it was found in, and without that an
       // implementor above environment 0 opens the environment-0 method of the same name.
-      return dedupeMethodResults(all).map(
+      return rows.map(
         (r) =>
           new vscode.Location(
             buildMethodUri({ kind: 'method', sessionId: session.id, ...r }),
@@ -61,9 +64,9 @@ export class GemStoneDefinitionProvider implements vscode.DefinitionProvider {
       return [];
     }
 
-    let classNames: ReturnType<typeof queries.getAllClassNames>;
+    let classNames: ReturnType<ClassNameSource['classNameEntries']>;
     try {
-      classNames = queries.quietly(() => queries.getAllClassNames(session));
+      classNames = this.classNames.classNameEntries(session);
     } catch {
       return [];
     }
