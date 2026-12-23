@@ -6565,7 +6565,8 @@ export class ExplorerController {
   }
 
   // The senders of `scanned` that survive removing `removing`: one query for all of them, under
-  // one progress notification, and one image walk, however many there are (see `sendersOf`).
+  // one progress notification, and one image walk however many there are, plus one for each
+  // optimized selector (see `sendersOf`).
   // Nothing to scan answers nothing.
   //
   // Environment 0 only. The pane removes the environment-0 method (EXPLORER_METHOD_ENVIRONMENT),

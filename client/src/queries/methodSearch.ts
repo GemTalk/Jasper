@@ -301,8 +301,9 @@ ${scan}
 ${methodSerialization(0)}`;
 }
 
-// A list of selectors is answered in one round trip and one image walk, each method once however
-// many of them it sends -- so removing several methods costs about what removing one does.
+// A list of selectors is answered in one round trip and one image walk (plus one for each
+// optimized selector, see `sendersOfCode`), each method once however many of them it sends -- so
+// removing several methods costs about what removing one does.
 // `ClassOrganizer>>sendersOf:` walks every method on every call: on a 3.7.5 base image ten
 // selectors took ~450ms that way, against ~65ms walked once (see `sendersOfCode`).
 export function sendersOf(
