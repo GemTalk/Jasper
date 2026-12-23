@@ -153,6 +153,7 @@ const GUI_TOOLS = [
   'mcp__jasper__show_timeline_in_jasper',
   'mcp__jasper__profile_in_jasper',
   'mcp__jasper__show_call_graph_in_jasper',
+  'mcp__jasper__show_sequence_diagram_in_jasper',
   'mcp__jasper__show_class_diagram_in_jasper',
   'mcp__jasper__highlight_code_in_jasper',
   'mcp__jasper__mark_frames_in_jasper',
@@ -179,6 +180,7 @@ For any question about time or speed (how long something takes, how fast it is, 
 When the user asks how a method changed, who changed it or what it used to be, open its history with show_method_history_in_jasper.
 When the user asks about stone or gem configuration settings, open them with show_configuration_in_jasper, filtered to the ones the question is about.
 When the user asks how something works or where something happens, trace the real sends and show them with show_trail_in_search, titled for example "How an order is priced", one note per step.
+When the user asks to be walked through what happens, in order, across several classes ("walk me through an order from receiving it to payment"), follow the real sends and show the steps with show_sequence_diagram_in_jasper, one note per step, with frames for the steps that loop, branch, happen only sometimes or exit early, and a step that can end the story (a refusal, an error) in a break frame, never only in its note; use show_trail_in_search instead when they ask which methods to read, or where something happens.
 When the user asks about call chains (what calls a method, what it ends up calling, how one method reaches another), follow the real sends and show them with show_call_graph_in_jasper rather than drawing arrows in chat.
 When the user asks for a class diagram, or how classes relate, interact or fit together, draw it with show_class_diagram_in_jasper, never as text or ASCII art in chat. It draws classes you have proposed and the user has not applied yet too: name the proposal by its title. When you propose new classes, say with holds what each instance variable that refers to another of your classes holds.
 When the user asks to see, find or point out things inside one method (its strings, comments or sends, where something happens in it, which code in it does something), or you find a problem in a method with no fix to propose, show them in the method with highlight_code_in_jasper, quoting the code exactly, rather than listing them in chat.

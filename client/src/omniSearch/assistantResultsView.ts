@@ -62,6 +62,7 @@ export class AssistantResultsView implements vscode.WebviewViewProvider {
   /** Counts again from 1 once no tab is left, so the names say how far back a list is. */
   private nextNumber = 1;
   private questionSource: () => string | undefined = () => undefined;
+  private rowPicked: (title: string, index: number) => void = () => {};
   private readonly grower = new ViewGrower();
 
   /** Where to learn the question being answered when a list arrives. */
@@ -131,6 +132,25 @@ export class AssistantResultsView implements vscode.WebviewViewProvider {
     }
     // A view still loading reports its height late, so wait longer for it.
     if (this.tabs.length === 1) await this.grower.growTo(ASSISTANT_RESULTS_MIN_HEIGHT, 3000);
+  }
+
+  /** Who to tell, by its tab's title and its place in the whole list, which row the user picks. */
+  setRowPickedListener(listener: (title: string, index: number) => void): void {
+    this.rowPicked = listener;
+  }
+
+  /** Show and select row `index` of the newest tab titled `title`, unfiltered; its source shows
+   *  in the view's preview, so nothing opens in an editor. False when no such tab or row is open. */
+  async showRow(title: string, index: number): Promise<boolean> {
+    const tab = this.tabs.filter((t) => t.title === title).pop();
+    const result = tab?.results[index];
+    if (!tab || !result) return false;
+    this.activeId = tab.id;
+    tab.filter = '';
+    this.view?.show(true);
+    await this.showActive();
+    this.post({ command: 'selectRow', index });
+    return true;
   }
 
   /** Show the newest tab titled `title`; false when none is open. */
@@ -248,6 +268,15 @@ export class AssistantResultsView implements vscode.WebviewViewProvider {
         this.post({ command: 'setInput', value: '' });
         const view = await engine.search('');
         if (view) this.postView(tab, view);
+        return;
+      }
+      case 'rowPicked': {
+        const result = engine.resultFor(m.id ?? -1);
+        // A filtered list holds copies of its rows, marked where they match.
+        const same = (r: OmniResult) =>
+          r.label === result?.label && JSON.stringify(r.action) === JSON.stringify(result.action);
+        const index = result ? tab.results.findIndex(same) : -1;
+        if (index >= 0) this.rowPicked(tab.title, index);
         return;
       }
       case 'activate': {

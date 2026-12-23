@@ -289,6 +289,13 @@
     var showUses = true;
     var showTests = false;
     var lastAcross = false;
+    // The call graph's zoom, as a scale of its drawn size; while fitting it is worked out afresh
+    // on every draw, so the whole graph stays in the tab as the tab is resized.
+    var graphZoom = 1;
+    var graphFitting = false;
+    // Where the graph was last scrolled to while its tab was showing. A redraw starts the page
+    // again at the top left, and a hidden tab reads as scrolled to 0, so the place is kept here.
+    var graphPlace = null;
     var zoomAllEl = doc.getElementById('zoomAll');
     var reportEl = doc.getElementById('report');
     var codeBox = doc.getElementById('codeBox');
@@ -489,8 +496,8 @@
       if (chart.type === 'flame') {
         return renderFlame({ ink: ink, muted: muted, surface: surface, font: font, width: width });
       }
-      if (chart.type === 'callGraph') {
-        return renderCallGraph({
+      if (isGraph()) {
+        (chart.type === 'sequence' ? renderSequence : renderCallGraph)({
           colors: colors,
           ink: ink,
           muted: muted,
@@ -498,6 +505,11 @@
           font: font,
           width: width,
         });
+        if (graphPlace) {
+          plotEl.scrollLeft = graphPlace.left;
+          plotEl.scrollTop = graphPlace.top;
+        }
+        return;
       }
       if (chart.type === 'timeline') {
         return renderTimeline({
@@ -1535,6 +1547,654 @@
       svg.setAttribute('height', height);
       svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
       plotEl.appendChild(svg);
+      showGraphZoom();
+    }
+
+    /** Whether the chart is drawn as boxes and arrows the user zooms and drags. */
+    function isGraph() {
+      return !!chart && (chart.type === 'callGraph' || chart.type === 'sequence');
+    }
+
+    // The step picked in its list of steps, or by a click on its arrow: drawn lit until another is.
+    var litStep = null;
+    var stepLooks = [];
+
+    /** Light step `k`'s arrow, and bring it into view when it is out of sight. */
+    function lightStep(k) {
+      litStep = k;
+      stepLooks.forEach(function (look, i) {
+        look(i === k);
+      });
+      var g = plotEl.querySelector('[data-node="' + k + '"]');
+      if (!g || !g.getBoundingClientRect) return;
+      var box = g.getBoundingClientRect();
+      var view = plotEl.getBoundingClientRect();
+      if (box.top < view.top || box.bottom > view.bottom) {
+        plotEl.scrollTop += box.top - view.top - view.height / 3;
+      }
+      if (box.left < view.left || box.right > view.right) {
+        plotEl.scrollLeft += box.left - view.left - view.width / 3;
+      }
+    }
+
+    var SEQ_ROW = 62;
+    var SEQ_FRAME_HEAD = 34;
+    var SEQ_FRAME_DIVIDER = 32;
+    var SEQ_FRAME_END = 16;
+    var SEQ_BACK = 30;
+    var SEQ_FAN = 22;
+
+    /** The frames, a frame before every frame it holds, as answerFormats.ts orders them. */
+    function outermostFirst(frames) {
+      var span = function (f) {
+        return f.sections[f.sections.length - 1].last - f.sections[0].first;
+      };
+      return frames.slice().sort(function (a, b) {
+        return span(b) - span(a) || a.sections[0].first - b.sections[0].first;
+      });
+    }
+
+    /** The frames' depths: how many frames each sits inside, `frames` being outermost first. */
+    function frameDepths(frames) {
+      return frames.map(function (f, i) {
+        return frames.slice(0, i).filter(function (o) {
+          return o.first <= f.first && f.last <= o.last;
+        }).length;
+      });
+    }
+
+    /** A box round each frame's steps, as wide as the lanes its steps touch, a frame inside
+     *  another a little narrower; its kind in a tab at its top left, each section's condition
+     *  beside it or on the dashed line that starts the section. A condition Jasper did not find
+     *  in the code dashes its frame. */
+    function drawFrames(c, svg, frames, steps, laneX, laneW) {
+      var layer = el('g', { class: 'frames' }, svg);
+      var depths = frameDepths(frames);
+      frames.forEach(function (f, i) {
+        var lo = Infinity;
+        var hi = -Infinity;
+        var selfAtEdge = false;
+        for (var k = f.first; k <= f.last; k++) {
+          lo = Math.min(lo, steps[k].from, steps[k].to);
+          hi = Math.max(hi, steps[k].from, steps[k].to);
+        }
+        for (var j = f.first; j <= f.last; j++) {
+          if (steps[j].from === steps[j].to && steps[j].to === hi) selfAtEdge = true;
+        }
+        var inset = 6 + depths[i] * 7;
+        var left = laneX(lo) - laneW / 2 + inset;
+        var right = laneX(hi) + (selfAtEdge ? SEQ_SELF + 8 : laneW / 2) - inset;
+        if (selfAtEdge) right = Math.max(right, laneX(hi) + laneW / 2 - inset);
+        var unchecked = f.sections.some(function (sec) {
+          return sec.codeFound === false;
+        });
+        var g = el('g', { class: 'frame', 'data-frame': f.kind }, layer);
+        el(
+          'rect',
+          {
+            x: left,
+            y: f.top,
+            width: right - left,
+            height: f.bottom - f.top,
+            fill: 'none',
+            stroke: unchecked ? c.colors[1] : c.muted,
+            'stroke-dasharray': unchecked ? '5 4' : 'none',
+            rx: 2,
+          },
+          g,
+        );
+        var tagW = 8 + 7 * f.kind.length;
+        el(
+          'path',
+          {
+            d: 'M' + left + ',' + f.top + ' h' + tagW + ' v12 l-6,6 h-' + (tagW - 6) + ' z',
+            fill: c.surface,
+            stroke: unchecked ? c.colors[1] : c.muted,
+          },
+          g,
+        );
+        text(g, left + 4, f.top + 13, f.kind, {
+          fill: c.ink,
+          'font-weight': 'bold',
+          'font-size': 11,
+        });
+        var cond = function (x, yAt, sec) {
+          text(g, x, yAt, '[' + sec.condition + ']', {
+            class: 'condition',
+            fill: sec.codeFound === false ? c.colors[1] : c.muted,
+            'font-size': 11,
+          });
+        };
+        cond(left + tagW + 8, f.top + 13, f.sections[0]);
+        f.dividers.forEach(function (div) {
+          el(
+            'path',
+            {
+              d: 'M' + left + ',' + div.y + ' H' + right,
+              stroke: c.muted,
+              'stroke-dasharray': '6 4',
+            },
+            g,
+          );
+          cond(left + 6, div.y + 14, div.section);
+        });
+      });
+    }
+    var SEQ_WAIT = 36;
+    var SEQ_HEAD = 30;
+    // Room right of a lane for a message a class sends itself, and the step's words beside it.
+    var SEQ_SELF = 34;
+
+    /** A column for each class, and an arrow for each step, in order, down the page. */
+    /** `words` in at most two lines of about `chars` characters, the second cut short with
+     *  "..." when they do not fit. */
+    function twoLines(words, chars) {
+      var lines = [''];
+      words.split(/\s+/).forEach(function (w) {
+        var at = lines.length - 1;
+        if (!lines[at] || (lines[at] + ' ' + w).length <= chars) {
+          lines[at] = lines[at] ? lines[at] + ' ' + w : w;
+        } else lines.push(w);
+      });
+      if (lines.length > 2) lines = [lines[0], lines.slice(1).join(' ')];
+      if (lines[1] && lines[1].length > chars) lines[1] = lines[1].slice(0, chars - 3) + '...';
+      return lines;
+    }
+
+    /** The loops of one step from one class to another, drawn as a fan of arrows, not a box. */
+    function fanSteps(frames, steps) {
+      var fans = {};
+      frames.forEach(function (f) {
+        var sec = f.sections[0];
+        var s = steps[sec.first];
+        if (f.kind !== 'loop' || sec.first !== sec.last || s.from === s.to) return;
+        var shared = frames.some(function (o) {
+          return o !== f && o.first <= sec.first && sec.first <= o.last && o.first === o.last;
+        });
+        if (!shared) fans[sec.first] = sec;
+      });
+      return fans;
+    }
+
+    /** A column for each class, and an arrow for each step, in order, down the page: each
+     *  labelled in plain words by its note, its selector small under it; sends in one colour and
+     *  answers in another; classes of one dictionary on a shaded band of their own. */
+    function renderSequence(c) {
+      var lanes = chart.lanes;
+      var steps = chart.steps;
+      var sendInk = c.colors[0];
+      var answerInk = c.colors[7];
+      var longest = Math.max.apply(
+        null,
+        lanes.map(function (l) {
+          return l.name.length;
+        }),
+      );
+      var laneW = Math.max(170, Math.min(260, longest * 8.5 + 40));
+      var laneX = function (i) {
+        return laneW * i + laneW / 2;
+      };
+      var width = Math.max(c.width, laneW * lanes.length + SEQ_SELF);
+      var svg = el('svg', {
+        xmlns: NS,
+        role: 'img',
+        'aria-label': chart.title,
+        'font-family': c.font,
+        'font-size': 12,
+      });
+      el('rect', { x: 0, y: 0, width: '100%', height: '100%', fill: c.surface }, svg);
+      text(svg, 0, 24, chart.title, {
+        'font-family': 'Georgia, "Times New Roman", serif',
+        'font-size': 19,
+        fill: c.ink,
+      });
+      var classes = lanes.filter(function (l) {
+        return !l.outside;
+      }).length;
+      var counts =
+        fmt(classes) +
+        (classes === 1 ? ' class, ' : ' classes, ') +
+        fmt(steps.length) +
+        (steps.length === 1 ? ' step' : ' steps');
+      text(svg, 0, 46, (chart.subtitle ? chart.subtitle + ' · ' : '') + counts, {
+        fill: c.muted,
+        'font-size': 12.5,
+      });
+      var defs = el('defs', {}, svg);
+      [
+        ['sq-arrow', sendInk],
+        ['sq-arrow-answer', answerInk],
+        ['sq-arrow-unfound', c.colors[1]],
+      ].forEach(function (a) {
+        var m = el(
+          'marker',
+          {
+            id: a[0],
+            viewBox: '0 0 10 10',
+            refX: 8,
+            refY: 5,
+            markerWidth: 5,
+            markerHeight: 5,
+            orient: 'auto',
+          },
+          defs,
+        );
+        el('path', { d: 'M0,0 L10,5 L0,10 z', fill: a[1] }, m);
+      });
+
+      // Bands of classes by dictionary, when the story crosses more than one.
+      var groups = [];
+      lanes.forEach(function (l, i) {
+        if (l.outside || !l.group) return;
+        var last = groups[groups.length - 1];
+        if (last && last.name === l.group && last.to === i - 1) last.to = i;
+        else groups.push({ name: l.group, from: i, to: i });
+      });
+      var zoned =
+        groups
+          .map(function (g) {
+            return g.name;
+          })
+          .filter(function (n, i, all) {
+            return all.indexOf(n) === i;
+          }).length > 1;
+      var headTop = zoned ? 96 : 70;
+      var y = headTop + SEQ_HEAD + 40;
+      // Outermost first, so a frame's header comes above those of the frames inside it.
+      var allFrames = outermostFirst(chart.frames || []).map(function (f) {
+        return {
+          kind: f.kind,
+          sections: f.sections,
+          first: f.sections[0].first,
+          last: f.sections[f.sections.length - 1].last,
+          dividers: [],
+        };
+      });
+      var fans = fanSteps(allFrames, steps);
+      var frames = allFrames.filter(function (f) {
+        return !(fans[f.first] && fans[f.first] === f.sections[0]);
+      });
+      var rows = steps.map(function (s, k) {
+        frames.forEach(function (f) {
+          f.sections.forEach(function (sec, n) {
+            if (sec.first !== k) return;
+            if (n === 0) {
+              f.top = y - 34;
+              y += SEQ_FRAME_HEAD;
+            } else {
+              f.dividers.push({ y: y - 34, section: sec });
+              y += SEQ_FRAME_DIVIDER;
+            }
+          });
+        });
+        var waitAt = null;
+        if (s.waits) {
+          waitAt = y - 26;
+          y += SEQ_WAIT;
+        }
+        var at = { y: y, waitAt: waitAt, fan: fans[k] };
+        y += SEQ_ROW + (s.from === s.to ? 8 : 0) + (fans[k] ? SEQ_FAN : 0);
+        if (s.answers && s.from !== s.to) {
+          at.back = y - 14;
+          y += SEQ_BACK;
+        }
+        frames
+          .slice()
+          .reverse()
+          .forEach(function (f) {
+            if (f.last !== k) return;
+            f.bottom = y - 28;
+            y += SEQ_FRAME_END;
+          });
+        return at;
+      });
+      var bottom = y - 20;
+
+      if (zoned) {
+        var zones = el('g', { class: 'zones' }, svg);
+        groups.forEach(function (g) {
+          var left = laneX(g.from) - laneW / 2 + 4;
+          var right = laneX(g.to) + laneW / 2 - 4;
+          var z = el('g', { class: 'zone', 'data-zone': g.name }, zones);
+          el(
+            'rect',
+            {
+              x: left,
+              y: headTop - 22,
+              width: right - left,
+              height: bottom - headTop + 22,
+              fill: sendInk,
+              opacity: 0.07,
+            },
+            z,
+          );
+          el(
+            'path',
+            {
+              d: 'M' + left + ',' + (headTop - 22) + ' H' + right,
+              stroke: c.muted,
+              'stroke-width': 2,
+            },
+            z,
+          );
+          text(z, (left + right) / 2, headTop - 30, g.name, {
+            'text-anchor': 'middle',
+            fill: c.muted,
+            'font-weight': 'bold',
+            'font-size': 13,
+          });
+        });
+      }
+
+      var lifelines = el('g', { class: 'lifelines' }, svg);
+      lanes.forEach(function (l, i) {
+        var x = laneX(i);
+        el(
+          'path',
+          {
+            d: 'M' + x + ',' + (headTop + SEQ_HEAD) + ' V' + bottom,
+            stroke: c.muted,
+            'stroke-dasharray': '3 4',
+            opacity: 0.6,
+          },
+          lifelines,
+        );
+        // Boxed as the call graph boxes its methods, so the charts read alike.
+        var g = el('g', { class: 'lane', 'data-lane-name': l.name }, lifelines);
+        var boxW = laneW - 24;
+        el(
+          'rect',
+          {
+            x: x - boxW / 2,
+            y: headTop,
+            width: boxW,
+            height: SEQ_HEAD,
+            rx: 4,
+            fill: c.surface,
+            stroke: l.outside ? c.muted : sendInk,
+            'stroke-dasharray': l.outside ? '4 3' : 'none',
+          },
+          g,
+        );
+        text(g, x, headTop + 19, l.name, {
+          'text-anchor': 'middle',
+          fill: l.outside ? c.muted : c.ink,
+          'font-weight': l.outside ? 'normal' : 'bold',
+          'font-style': l.outside ? 'italic' : 'normal',
+          'font-size': 12.5,
+        });
+      });
+
+      drawFrames(c, svg, frames, steps, laneX, laneW);
+      var waits = el('g', { class: 'waits' }, svg);
+      var arrows = el('g', { class: 'steps' }, svg);
+      stepLooks = [];
+      steps.forEach(function (s, k) {
+        var at = rows[k];
+        if (at.waitAt !== null) {
+          var band = el('g', { class: 'wait' }, waits);
+          el(
+            'rect',
+            {
+              x: 0,
+              y: at.waitAt,
+              width: laneW * lanes.length,
+              height: SEQ_WAIT - 12,
+              fill: c.muted,
+              opacity: 0.08,
+            },
+            band,
+          );
+          text(band, 8, at.waitAt + 16, 'Then, ' + s.waits, {
+            fill: c.muted,
+            'font-style': 'italic',
+          });
+        }
+        var g = el('g', { class: 'step opens', 'data-node': k }, arrows);
+        var x1 = laneX(s.from);
+        var x2 = laneX(s.to);
+        var self = s.from === s.to;
+        var path = function (dy) {
+          return self
+            ? 'M' + x1 + ',' + at.y + ' h' + SEQ_SELF + ' v16 h-' + (SEQ_SELF - 4)
+            : 'M' + x1 + ',' + (at.y + dy) + ' H' + (x2 + (x2 > x1 ? -4 : 4));
+        };
+        var d = path(0);
+        var ink = s.found ? sendInk : c.colors[1];
+        if (at.fan) {
+          for (var f = 1; f <= 4; f++) {
+            el(
+              'path',
+              {
+                class: 'fan',
+                d: path(f * 6),
+                fill: 'none',
+                stroke: ink,
+                'stroke-width': 1.1,
+                opacity: 0.8 - f * 0.12,
+                'marker-end': 'url(#' + (s.found ? 'sq-arrow' : 'sq-arrow-unfound') + ')',
+              },
+              g,
+            );
+          }
+        }
+        var line = el('path', { d: d, fill: 'none' }, g);
+        var label;
+        var dress = function (lit) {
+          line.setAttribute('stroke', ink);
+          line.setAttribute('stroke-width', lit ? 2.6 : 1.6);
+          line.setAttribute(
+            'marker-end',
+            'url(#' + (s.found ? 'sq-arrow' : 'sq-arrow-unfound') + ')',
+          );
+          if (s.found) line.removeAttribute('stroke-dasharray');
+          else line.setAttribute('stroke-dasharray', '6 4');
+          if (label) label.setAttribute('font-weight', lit ? 'bold' : 'normal');
+        };
+        el('path', { d: d, fill: 'none', stroke: 'transparent', 'stroke-width': 14 }, g);
+        // The note says what happens; the selector, under the arrow, says which method does it.
+        var span = self ? laneW - SEQ_SELF : Math.abs(x2 - x1);
+        var words = twoLines(s.note || s.selector, Math.max(14, Math.floor(span / 7.4)));
+        var labelX = self ? x1 + SEQ_SELF + 8 : (x1 + x2) / 2;
+        var anchor = self ? 'start' : 'middle';
+        var topY = self ? at.y + 4 : at.y - 8 - (words.length - 1) * 16;
+        label = text(g, labelX, topY, '', {
+          class: 'step-label',
+          'text-anchor': anchor,
+          fill: c.ink,
+          'font-size': 12.5,
+        });
+        var num = el('tspan', { 'font-weight': 'bold', fill: ink }, label);
+        num.textContent = k + 1 + '  ';
+        var first = el('tspan', {}, label);
+        first.textContent = words[0];
+        if (words[1]) {
+          var second = el('tspan', { x: labelX, dy: 16 }, label);
+          second.textContent = words[1];
+        }
+        var under = self ? topY + (words.length - 1) * 16 + 16 : at.y + 16 + (at.fan ? 24 : 0);
+        var sub = s.note ? s.selector : '';
+        if (at.fan) sub = (sub ? sub + ' · ' : '') + 'repeats [' + at.fan.condition + ']';
+        if (sub) {
+          text(g, labelX, under, sub, {
+            class: 'step-selector',
+            'text-anchor': anchor,
+            fill: at.fan && at.fan.codeFound === false ? c.colors[1] : c.muted,
+            'font-size': 11,
+          });
+        }
+        stepLooks.push(dress);
+        dress(k === litStep);
+        if (at.back !== undefined) {
+          var back = el('g', { class: 'answer' }, g);
+          el(
+            'path',
+            {
+              d: 'M' + x2 + ',' + at.back + ' H' + (x1 + (x1 > x2 ? -4 : 4)),
+              fill: 'none',
+              stroke: answerInk,
+              'stroke-width': 1.6,
+              'marker-end': 'url(#sq-arrow-answer)',
+            },
+            back,
+          );
+          text(back, (x1 + x2) / 2, at.back - 7, s.answers, {
+            'text-anchor': 'middle',
+            fill: answerInk,
+            'font-size': 12.5,
+          });
+        }
+        g.addEventListener('mouseenter', function () {
+          if (!dragged) dress(true);
+        });
+        g.addEventListener('mouseleave', function () {
+          dress(k === litStep);
+          hideTip();
+        });
+        g.addEventListener('mousemove', function (ev) {
+          if (dragged) return;
+          var lines = [];
+          if (s.note) lines.push(s.note);
+          lines.push(
+            lanes[s.from].outside
+              ? 'Step ' + (k + 1) + ', started by ' + lanes[s.from].name
+              : 'Step ' + (k + 1) + ', sent by ' + lanes[s.from].name,
+          );
+          if (at.fan) lines.push('Repeats: ' + at.fan.condition);
+          if (s.waits) lines.push('After waiting ' + s.waits);
+          if (s.answers) lines.push('Answers ' + s.answers);
+          if (!s.found) lines.push("Jasper did not find this send in the sender's code.");
+          if (at.fan && at.fan.codeFound === false) {
+            lines.push('Jasper did not find the loop in the code.');
+          }
+          tipLines(s.name, lines, 'Click to go to this step');
+          placeTip(ev);
+        });
+        g.addEventListener('click', function () {
+          if (dragged) return;
+          lightStep(k);
+          vscode.postMessage({ command: 'open', index: k });
+        });
+      });
+      grabToMove(svg);
+
+      var height = bottom + 30;
+      var key = el('g', { class: 'graph-key' }, svg);
+      var keyAt = 0;
+      var keyEntry = function (sample, words) {
+        el(
+          'path',
+          Object.assign({ d: 'M' + keyAt + ',' + height + ' h28', fill: 'none' }, sample),
+          key,
+        );
+        text(key, keyAt + 34, height + 4, words, { fill: c.muted, 'font-size': 11 });
+        keyAt += 34 + 6.2 * words.length + 22;
+      };
+      keyEntry(
+        { stroke: sendInk, 'stroke-width': 1.6, 'marker-end': 'url(#sq-arrow)' },
+        'sends, in the order numbered',
+      );
+      if (
+        steps.some(function (s) {
+          return s.answers && s.from !== s.to;
+        })
+      ) {
+        keyEntry(
+          { stroke: answerInk, 'stroke-width': 1.6, 'marker-end': 'url(#sq-arrow-answer)' },
+          'answers',
+        );
+      }
+      if (
+        steps.some(function (s) {
+          return !s.found;
+        })
+      ) {
+        keyEntry(
+          {
+            stroke: c.colors[1],
+            'stroke-width': 1.6,
+            'stroke-dasharray': '6 4',
+            'marker-end': 'url(#sq-arrow-unfound)',
+          },
+          "not found in the sender's code",
+        );
+      }
+      if (
+        allFrames.some(function (f) {
+          return f.sections.some(function (sec) {
+            return sec.codeFound === false;
+          });
+        })
+      ) {
+        keyEntry(
+          { stroke: c.colors[1], 'stroke-dasharray': '5 4' },
+          'condition not found in the code',
+        );
+      }
+      width = Math.max(width, keyAt);
+      height += 40;
+      var narrow = c.width < NARROW;
+      if (narrow) height += 16;
+      text(svg, 0, height - (narrow ? 26 : 10), source ? 'Source: ' + source : '', {
+        fill: c.muted,
+        'font-size': 11,
+      });
+      text(
+        svg,
+        narrow ? 0 : c.width,
+        height - 10,
+        'Jasper Assistant' + (when ? ' · ' + when : ''),
+        { 'text-anchor': narrow ? 'start' : 'end', fill: c.muted, 'font-size': 11 },
+      );
+      svg.setAttribute('width', width);
+      svg.setAttribute('height', height);
+      svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+      plotEl.appendChild(svg);
+      showGraphZoom();
+    }
+
+    var ZOOM_STEP = 1.25;
+    var ZOOM_LEAST = 0.1;
+    var ZOOM_MOST = 4;
+
+    /** Size the graph on screen by its zoom. The svg keeps its drawn width and height
+     *  attributes, which Save PNG and Save SVG use, so a saved picture is always full size. */
+    function showGraphZoom() {
+      var svg = plotEl.querySelector('svg');
+      if (!svg) return;
+      var w = Number(svg.getAttribute('width'));
+      var h = Number(svg.getAttribute('height'));
+      // A tab not laid out yet has no size to fit to: keep the zoom until it has.
+      if (graphFitting && plotEl.clientWidth && plotEl.clientHeight) {
+        var fits = Math.min(plotEl.clientWidth / w, plotEl.clientHeight / h, 1);
+        graphZoom = Math.max(ZOOM_LEAST, fits);
+      }
+      if (graphZoom === 1) {
+        svg.style.width = '';
+        svg.style.height = '';
+      } else {
+        svg.style.width = Math.floor(w * graphZoom) + 'px';
+        svg.style.height = Math.floor(h * graphZoom) + 'px';
+      }
+      zoomLevelEl.value = Math.round(graphZoom * 100) + '%';
+      zoomFitEl.setAttribute('aria-pressed', String(graphFitting));
+    }
+
+    /** Zoom to `scale`, keeping the point of the plot `atX`, `atY` from its top left corner
+     *  where it is on screen. */
+    function zoomGraphTo(scale, atX, atY) {
+      var before = graphZoom;
+      graphFitting = false;
+      graphZoom = Math.min(ZOOM_MOST, Math.max(ZOOM_LEAST, Math.round(scale * 1000) / 1000));
+      var x = (plotEl.scrollLeft + atX) / before;
+      var y = (plotEl.scrollTop + atY) / before;
+      showGraphZoom();
+      plotEl.scrollLeft = x * graphZoom - atX;
+      plotEl.scrollTop = y * graphZoom - atY;
+    }
+
+    function zoomGraphAtCentre(scale) {
+      zoomGraphTo(scale, plotEl.clientWidth / 2, plotEl.clientHeight / 2);
     }
 
     // Whether the press that just ended moved the graph: then its click opens nothing.
@@ -2791,6 +3451,47 @@
         render();
       });
     });
+    var zoomLevelEl = doc.getElementById('zoomLevel');
+    var zoomFitEl = doc.getElementById('zoomFit');
+    doc.getElementById('zoomIn').addEventListener('click', function () {
+      zoomGraphAtCentre(graphZoom * ZOOM_STEP);
+    });
+    doc.getElementById('zoomOut').addEventListener('click', function () {
+      zoomGraphAtCentre(graphZoom / ZOOM_STEP);
+    });
+    function zoomToTyped() {
+      var percent = parseFloat(zoomLevelEl.value);
+      if (isFinite(percent) && percent > 0) zoomGraphAtCentre(percent / 100);
+      else showGraphZoom();
+    }
+    zoomLevelEl.addEventListener('change', zoomToTyped);
+    zoomLevelEl.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') zoomToTyped();
+      else if (ev.key === 'Escape') showGraphZoom();
+    });
+    zoomLevelEl.addEventListener('focus', function () {
+      zoomLevelEl.select();
+    });
+    zoomFitEl.addEventListener('click', function () {
+      graphFitting = true;
+      showGraphZoom();
+    });
+    // Ctrl and the wheel zoom, as a trackpad's pinch does (it arrives as a wheel with Ctrl held);
+    // the wheel alone still scrolls.
+    plotEl.addEventListener(
+      'wheel',
+      function (ev) {
+        if (!isGraph() || !(ev.ctrlKey || ev.metaKey)) return;
+        ev.preventDefault();
+        var box = plotEl.getBoundingClientRect();
+        zoomGraphTo(
+          graphZoom * Math.exp(-ev.deltaY * 0.002),
+          ev.clientX - box.left,
+          ev.clientY - box.top,
+        );
+      },
+      { passive: false },
+    );
     var usesEl = doc.getElementById('showUses');
     usesEl.addEventListener('click', function () {
       showUses = !showUses;
@@ -2940,8 +3641,12 @@
     function svgText() {
       var svg = plotEl.querySelector('svg');
       if (!svg) return '';
-      if (!prompt) return new XMLSerializer().serializeToString(svg);
       var saved = svg.cloneNode(true);
+      // The zoom on screen is not part of the picture.
+      saved.style.width = '';
+      saved.style.height = '';
+      if (!saved.getAttribute('style')) saved.removeAttribute('style');
+      if (!prompt) return new XMLSerializer().serializeToString(saved);
       var desc = doc.createElementNS(NS, 'desc');
       desc.textContent = 'Prompt: ' + prompt;
       saved.insertBefore(desc, saved.firstChild);
@@ -2981,7 +3686,11 @@
 
     function onMessage(event) {
       var msg = event.data;
+      if (msg && msg.command === 'lightStep' && chart && chart.type === 'sequence') {
+        return lightStep(msg.index);
+      }
       if (!msg || msg.command !== 'chart') return;
+      litStep = null;
       chart = msg.chart;
       source = msg.source || '';
       when = msg.when || '';
@@ -3009,10 +3718,14 @@
       }
       flameView = 'graph';
       showFlameView();
-      doc.getElementById('graphTools').hidden = chart.type !== 'callGraph';
-      doc.documentElement.classList.toggle('fill-tab', chart.type === 'callGraph');
-      if (chart.type === 'timeline' || chart.type === 'callGraph') {
+      doc.getElementById('graphTools').hidden = !isGraph();
+      doc.getElementById('graphDir').hidden = chart.type !== 'callGraph';
+      doc.documentElement.classList.toggle('fill-tab', isGraph());
+      if (chart.type === 'timeline' || isGraph()) {
         graphDir = null;
+        graphZoom = 1;
+        graphFitting = false;
+        graphPlace = null;
         foldedNodes = {};
         unfoldedBoxes = {};
         showUses = true;
@@ -3063,11 +3776,16 @@
 
     doc.defaultView.addEventListener('message', onMessage);
     var redraw = null;
+    plotEl.addEventListener('scroll', function () {
+      if (plotEl.clientWidth) graphPlace = { left: plotEl.scrollLeft, top: plotEl.scrollTop };
+    });
     doc.defaultView.addEventListener('resize', function () {
+      // VS Code shrinks a tab it hides to nothing: drawing it then would only lose its place.
+      if (!plotEl.clientWidth) return;
       if (redraw) return;
       redraw = setTimeout(function () {
         redraw = null;
-        render();
+        if (plotEl.clientWidth) render();
       }, 50);
     });
     // VS Code marks the theme on <body>: a theme change redraws in its colours.

@@ -17,6 +17,7 @@
     'show_timeline_in_jasper',
     'profile_in_jasper',
     'show_call_graph_in_jasper',
+    'show_sequence_diagram_in_jasper',
     'show_class_diagram_in_jasper',
     'propose_changes_in_jasper',
     'highlight_code_in_jasper',
@@ -57,6 +58,7 @@
     show_timeline_in_jasper: () => 'timeline',
     profile_in_jasper: () => 'profile',
     show_call_graph_in_jasper: () => 'callGraph',
+    show_sequence_diagram_in_jasper: () => 'sequence',
     show_class_diagram_in_jasper: () => 'classDiagram',
     propose_changes_in_jasper: () => 'changes',
     highlight_code_in_jasper: () => 'highlights',
@@ -89,7 +91,7 @@
     '- `/clear` or `/new` starts a fresh conversation, the same as **Clear**.',
     '### Keys',
     '- **Enter** sends; **Shift+Enter** starts a new line.',
-    '- **Up** and **Down** bring back earlier messages (on the first or last line of the box). They last until VS Code closes; tick **Save my prompts between sessions** to keep the last 200 on disk, in plain text, for this workspace. **Clear history** forgets them all.',
+    '- **Up** and **Down** bring back earlier messages (on the first or last line of the box). They last until VS Code closes, and the messages of a conversation shown again after a restart come back too; tick **Save my prompts between sessions** to keep the last 200 on disk, in plain text, for this workspace. **Clear history** forgets them all.',
     '### Buttons',
     '- **Clear** starts a fresh conversation; the assistant forgets the earlier questions. Until then, the conversation is kept, even when you close this panel or restart VS Code; the `jasper.assistant.restoreAfterRestart` setting turns off keeping it across a restart.',
     '- **Stop** cancels the answer in progress; your next message continues the same conversation.',
@@ -110,7 +112,8 @@
     '- Ask for data with several things to compare ("instances per class", "who is logged in") and it opens as a table in Assistant Results. Click a heading to sort by it; a second click sorts the other way. Ask to compare sizes ("chart the instances per class") and it opens as a bar chart in an editor tab of its own: hover a bar for its numbers, click it to open its class, click a legend entry to hide that part, and switch between columns and bars, stacked, side by side and 100% above it. Ask how something changes ("time Set>>add: at sizes from 1,000 to 100,000", "sample the sessions every second for 20 seconds") and it opens as a line chart: hover for the values at a point, and switch on Log scale for numbers that grow fast. Ask how long something takes, how fast it is or why it is slow ("how long does adding 100,000 strings to a Set take?") and the assistant profiles it, opening a flame graph: each method as wide as its share of the time, under what called it. Click a method to zoom into it, double-click to open it. Ask what happened when ("watch the locks for 20 seconds", "time each step of this and show it as a timeline") and it opens as a timeline: a lane for each session or step, each event a bar from its start to its end showing how long it took, or a diamond for a moment. Hover an event for its times and details; click one that names a class or method to open it. Drag across the timeline to zoom into a stretch of time, and double-click or press **Show all** to zoom back out; drag the edge of the names column to widen it.',
     '- On any chart, right-click a bar, frame, event or method box for **Copy name** or **Ask about this**, and save the chart with **Save PNG** or **Save SVG**.',
     '- Ask how something works, and the assistant lists the methods to read, in order, in Assistant Results, each with a note on its part. A card under the first step explains it; **Next** and **Back** walk the steps, **Open** opens one in an editor, and **Ask about this** brings you back here to ask about that step; asking how it works as a whole also brings a new trail into it.',
-    '- Ask about call chains ("what calls OrderLine>>price?", "how does commit reach the transaction log?") and they open as a call graph in an editor tab: a box for each method, an arrow from each caller to what it calls. Hover a box or an arrow for its note; click a box to open the method. Drag the graph to move it around when it is bigger than the tab, and switch between **Left to right** and **Top down** above it. A dashed arrow is a call Jasper could not find in the caller\'s code.',
+    '- Ask about call chains ("what calls OrderLine>>price?", "how does commit reach the transaction log?") and they open as a call graph in an editor tab: a box for each method, an arrow from each caller to what it calls. Hover a box or an arrow for its note; click a box to open the method. Drag the graph to move it around when it is bigger than the tab, zoom with **-**, **Fit** and **+** above it (or Ctrl and the mouse wheel, or type a zoom level), and switch between **Left to right** and **Top down**. A dashed arrow is a call Jasper could not find in the caller\'s code.',
+    '- Ask to be walked through what happens ("walk me through an order, from receiving it to its payment") and the steps open as a sequence diagram in an editor tab: a column for each class, and a numbered arrow for each step, in order, from the class that sends the message to the class whose method runs, labelled with what happens and, under it, the method. Classes of one dictionary share a shaded band when the story crosses dictionaries. The same steps are listed in Assistant Results: click an arrow to go to its step there, whose source shows beside it, and picking a step lights its arrow; open the method from the step. Hover an arrow for its note. Boxes mark steps that repeat (**loop**), branch (**alt**, a dashed line between branches), happen only sometimes (**opt**) or end the story early (**break**), each with its condition; a red arrow back shows what a step answers, where that matters, and a step that repeats on its own is drawn as a fan of arrows. A band marks where the story waits, and a dashed arrow is a send Jasper could not find in the caller\'s code.',
     '- Ask for a class diagram ("draw the warehouse classes", "how do these new classes fit together?") and it opens in an editor tab: a box for each class, with lines for what it inherits from, holds and uses. It draws classes the assistant has proposed before you apply them, marked **new** or **changed**; click one to see its changes. The **Class Diagram** button on a tab of proposed changes draws them too.',
     '- Ask for new classes, a fix, a change to your code or a deletion ("create a class for order lines", "fix the rounding in Order>>total", "delete OrderLine") and the assistant proposes it rather than compiling it, even when you ask it to make the change: an editor tab lists each new, changed or deleted method, class definition and class comment, and each deleted class, with its diff. Click a change to see its diff or its name to open it, untick what you do not want and press **Apply**, or press **Open diff in new tab** on one to edit it in the diff editor and apply it from the ' +
       JasperSymbols.done +
@@ -296,15 +299,24 @@
     // The panel's own state outlives a hidden panel, and VS Code keeps it for a tab it restores;
     // the first promptHistory drops that unless Save my prompts is ticked, so the box decides
     // what survives a restart. Ticked, the extension keeps them on disk and sends them back.
+    // Unticked, Up still has the prompts of the conversation the panel shows again, which is
+    // kept anyway; but not after Clear history, which would otherwise bring them straight back.
     const HISTORY_LIMIT = 200;
-    const history = ((vscode.getState() || {}).history || []).slice();
+    const state = vscode.getState() || {};
+    const history = (state.history || []).slice();
+    let historyCleared = !!state.cleared;
     let historyChecked = false;
     let historyIndex = history.length;
     const setHistory = (prompts) => {
       history.splice(0, history.length, ...prompts.slice(-HISTORY_LIMIT));
       historyIndex = history.length;
-      vscode.setState({ history: history.slice() });
+      vscode.setState({ history: history.slice(), cleared: historyCleared });
     };
+    const promptsIn = (log) =>
+      log
+        .filter((m) => m.command === 'user')
+        .map((m) => m.text)
+        .filter((text, i, all) => text !== all[i - 1]);
     let draft = '';
     let live = null;
     let busy = false;
@@ -855,6 +867,7 @@
     }
     if (clearHistory) {
       clearHistory.addEventListener('click', () => {
+        historyCleared = true;
         setHistory([]);
         vscode.postMessage({ command: 'clearPromptHistory' });
         input.focus();
@@ -872,6 +885,7 @@
           toolCards.clear();
           answerCards = [];
           (msg.log || []).forEach(onMessage);
+          if (history.length === 0 && !historyCleared) setHistory(promptsIn(msg.log || []));
           dropLive();
           setBusy(false);
           return;

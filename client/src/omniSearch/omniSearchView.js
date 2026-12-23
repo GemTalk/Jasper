@@ -337,6 +337,8 @@
       if (!keepPicked) setPicked([activeIndex]);
       showCoach();
       if (scroll !== false && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
+      // Assistant Results tells a chart drawn from the same steps which one is picked.
+      if (doc.body.classList.contains('results-only')) post('rowPicked', { id: activeRowId() });
       // A new left-row selection dismisses a sticky references list — the pane goes back to source.
       previewMode = 'source';
       requestPreview();
@@ -1311,6 +1313,9 @@
           break;
         case 'resultTabs':
           renderResultTabs(msg.tabs || [], msg.active);
+          break;
+        case 'selectRow':
+          setActive(msg.index, true);
           break;
         case 'busy':
           setBusy(!!msg.on);

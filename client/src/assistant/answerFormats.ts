@@ -5,6 +5,7 @@ import type { FoundStep } from './queries/trail';
 import { ClassChain, hierarchyTree } from './queries/hierarchy';
 import { Profile, ProfileNode, profileNodeName } from './queries/profileFromCode';
 import { CallGraph, callTree } from './queries/callGraph';
+import type { Sequence, SequenceFrame } from './queries/sequence';
 import type { ClassDiagram, DiagramClass, DiagramLink } from './queries/classDiagram';
 import { LocatedHighlight, linesLabel } from './highlightPlaces';
 import type { MarkedFrame } from '../debugger/frameMarks';
@@ -67,6 +68,7 @@ export type AnswerData =
   | ({ kind: 'references'; title: string } & FoundReferences)
   | ({ kind: 'rootPath'; title: string } & FoundRootPath)
   | ({ kind: 'callGraph'; title: string; subtitle?: string } & CallGraph)
+  | ({ kind: 'sequence'; title: string; subtitle?: string } & Sequence)
   | ({ kind: 'classDiagram'; title: string; subtitle?: string } & ClassDiagram)
   // The session the proposal was read from, which Show Answer As applies it to.
   | ({ kind: 'changes'; sessionId: number } & Proposal)
@@ -147,6 +149,7 @@ export type AnswerFormat =
   | 'flameGraph'
   | 'timeline'
   | 'callGraph'
+  | 'sequenceDiagram'
   | 'classDiagram'
   | 'referenceGraph'
   | 'rootPath'
@@ -169,6 +172,7 @@ export const FORMAT_LABELS: Record<AnswerFormat, string> = {
   flameGraph: 'Flame Graph',
   timeline: 'Timeline',
   callGraph: 'Call Graph',
+  sequenceDiagram: 'Sequence Diagram',
   classDiagram: 'Class Diagram',
   referenceGraph: 'Reference Graph',
   rootPath: 'Path to Root',
@@ -194,6 +198,8 @@ export const FORMAT_USES: Record<AnswerFormat, string> = {
     'Where a run spends its time: the wider a box, the longer it took; each sits next to its caller.',
   timeline: 'What happened when: events and how long each took, side by side.',
   callGraph: 'Which methods call which: follow a chain of sends.',
+  sequenceDiagram:
+    'Steps in order between classes: an arrow for each message, from the sender to the receiver.',
   classDiagram: 'How classes relate: what each inherits from, holds and uses.',
   referenceGraph: 'What points at an object: each class of referrer, with how many.',
   rootPath: 'Why an object is alive: the chain of objects from a root that holds it.',
@@ -230,6 +236,7 @@ export const CHART_FORMATS: readonly AnswerFormat[] = [
   'flameGraph',
   'timeline',
   'callGraph',
+  'sequenceDiagram',
   'classDiagram',
   'referenceGraph',
   'rootPath',
@@ -255,6 +262,7 @@ export type AnswerKind =
   | 'timeline'
   | 'profile'
   | 'callGraph'
+  | 'sequence'
   | 'classDiagram'
   | 'references'
   | 'rootPath'
@@ -284,13 +292,14 @@ export const SUGGESTED_FORMATS: Record<AnswerKind, AnswerFormat[]> = {
   classes: ['list', 'hierarchy', 'text'],
   classesWithMethods: ['byClass', 'hierarchy', 'list', 'text'],
   hierarchy: ['hierarchy', 'list', 'text'],
-  trail: ['trail', 'list', 'byClass', 'text'],
+  trail: ['trail', 'sequenceDiagram', 'list', 'byClass', 'text'],
   table: ['table', 'barChart', 'text'],
   barChart: ['barChart', 'table', 'text'],
   lineChart: ['lineChart', 'table', 'barChart', 'text'],
   timeline: ['timeline', 'table', 'text'],
   profile: ['flameGraph', 'table', 'barChart', 'text'],
   callGraph: ['callGraph', 'trail', 'table', 'text'],
+  sequence: ['sequenceDiagram', 'trail', 'table', 'text'],
   classDiagram: ['classDiagram', 'table', 'text'],
   references: ['referenceGraph', 'table', 'barChart', 'text'],
   rootPath: ['rootPath', 'table', 'text'],
@@ -343,6 +352,7 @@ export function needsAssistant(data: AnswerData, format: AnswerFormat): boolean 
   if (format === 'timeline') return answerTimeline(data) === undefined;
   if (format === 'flameGraph') return data.kind !== 'profile';
   if (format === 'callGraph') return data.kind !== 'callGraph';
+  if (format === 'sequenceDiagram') return data.kind !== 'sequence';
   // A proposal's classes and their code are in it, so Jasper draws them without asking.
   if (format === 'classDiagram') return data.kind !== 'classDiagram' && data.kind !== 'changes';
   if (format === 'referenceGraph') return data.kind !== 'references';
@@ -401,6 +411,9 @@ const HOW_TO_SHOW: Partial<Record<AnswerFormat, string>> = {
   classDiagram:
     'as a class diagram with show_class_diagram_in_jasper: how these classes, or the classes of ' +
     'these methods, relate, with what their instance variables hold',
+  sequenceDiagram:
+    'as a sequence diagram with show_sequence_diagram_in_jasper: the messages these methods send ' +
+    'each other, in the order they run, that help answer the question it came from',
   callGraph:
     'as a call graph with show_call_graph_in_jasper: the calls between these methods, or the ' +
     'methods that call them or that they call, that help answer the question it came from',
@@ -473,6 +486,18 @@ export function answerMethods(data: AnswerData): {
         notes.set(methodNoteKey(m.className, m.isMeta, m.selector), { text: note, tip: note });
     }
     return { methods: data.methods.map((g) => g.method), notes };
+  }
+  if (data.kind === 'sequence') {
+    const notes = new Map<string, MethodNote>();
+    const methods: MethodSearchResult[] = [];
+    for (const step of data.steps) {
+      const m = data.methods[step.to].method;
+      const key = methodNoteKey(m.className, m.isMeta, m.selector);
+      if (notes.has(key)) continue;
+      notes.set(key, { text: step.note ?? '', tip: step.note ?? '' });
+      methods.push(m);
+    }
+    return { methods, notes };
   }
   if (data.kind === 'highlights') return { methods: [data.method] };
   if (
@@ -600,6 +625,32 @@ export function answerTable(data: AnswerData): { columns: string[]; rows: TableR
       })),
     };
   }
+  if (data.kind === 'sequence') {
+    return {
+      columns: ['Step', 'From', 'Runs', 'Note', 'Inside', 'In its code'],
+      rows: data.steps.map((st, i) => ({
+        cells: [
+          String(i + 1),
+          st.from === undefined
+            ? (data.startedBy ?? 'Outside')
+            : plainMethodName(data.methods[st.from].method),
+          plainMethodName(data.methods[st.to].method),
+          [
+            st.waits ? `after waiting ${st.waits}` : '',
+            st.note ?? '',
+            st.answers ? `answers ${st.answers}` : '',
+          ]
+            .filter(Boolean)
+            .join('; '),
+          framesAround(data.frames ?? [], i)
+            .map((f) => `${f.kind} [${f.condition}]`)
+            .join(', '),
+          st.from === undefined ? '' : st.found ? 'Yes' : 'Not found',
+        ],
+        opens: { kind: 'method', method: data.methods[st.to].method },
+      })),
+    };
+  }
   if (data.kind === 'classDiagram') {
     return {
       columns: ['Class', 'Relationship', 'To', 'Where'],
@@ -714,6 +765,13 @@ export function answerSteps(data: AnswerData): FoundStep[] {
         note: data.methods[t.at].note ?? '',
         depth: Math.min(t.depth, 4),
       }));
+  }
+  if (data.kind === 'sequence') {
+    return data.steps.map((st) => ({
+      method: data.methods[st.to].method,
+      note: st.note ?? '',
+      ...(st.focus ? { focus: st.focus } : {}),
+    }));
   }
   const { methods, notes } = answerMethods(data);
   return methods.map((m) => ({
@@ -857,7 +915,34 @@ export interface CallGraphChart {
   foldable?: { folded: number[] };
 }
 
-export type Chart = BarChart | LineChart | FlameChart | TimelineChart | CallGraphChart;
+/** A sequence diagram: a column for each class, and an arrow for each step, in order, from the
+ *  class that sends the message to the class whose method runs. */
+export interface SequenceChart {
+  type: 'sequence';
+  title: string;
+  subtitle?: string;
+  /** The columns: lane 0 is `outside` when a step comes from outside the code. `group` is the
+   *  dictionary a class is in; a class's column sits beside the others of its dictionary. */
+  lanes: { name: string; outside?: boolean; group?: string }[];
+  steps: {
+    from: number;
+    to: number;
+    /** The method that runs, as `Class>>selector`. */
+    name: string;
+    selector: string;
+    note?: string;
+    waits?: string;
+    /** What the method answers, drawn as an arrow back to the sender. */
+    answers?: string;
+    found: boolean;
+    method: MethodSearchResult;
+  }[];
+  /** Boxes around steps that loop, branch, happen only sometimes or exit early. */
+  frames?: SequenceFrame[];
+}
+
+export type Chart =
+  BarChart | LineChart | FlameChart | TimelineChart | CallGraphChart | SequenceChart;
 
 /** A profile's methods, the busiest first, its blocks apart from their methods. `self` adds up a
  *  method's own samples on every path; `total` counts a sample once however deep it recursed. */
@@ -1176,6 +1261,7 @@ export function answerChart(data: AnswerData, format: AnswerFormat): Chart | und
       calls: data.calls.map((c) => ({ ...c })),
     };
   }
+  if (format === 'sequenceDiagram' && data.kind === 'sequence') return sequenceChart(data);
   if (format === 'classDiagram' && data.kind === 'classDiagram') return classDiagramChart(data);
   if (format === 'referenceGraph' && data.kind === 'references') {
     return referenceGraph(data);
@@ -1201,6 +1287,71 @@ export function answerChart(data: AnswerData, format: AnswerFormat): Chart | und
     };
   }
   return undefined;
+}
+
+/** A column for each class, in the order the story first meets it, but beside the other classes
+ *  of its dictionary, a class's two sides in one; a first column for whatever starts the steps
+ *  from outside, when one does. */
+function sequenceChart(data: Extract<AnswerData, { kind: 'sequence' }>): SequenceChart {
+  const met: { name: string; group: string }[] = [];
+  const meet = (i: number) => {
+    const m = data.methods[i].method;
+    if (!met.some((l) => l.name === m.className))
+      met.push({ name: m.className, group: m.dictName });
+  };
+  data.steps.forEach((st) => {
+    if (st.from !== undefined) meet(st.from);
+    meet(st.to);
+  });
+  const groups = [...new Set(met.map((l) => l.group))];
+  const ordered = groups.flatMap((g) => met.filter((l) => l.group === g));
+  const lanes: SequenceChart['lanes'] = [];
+  if (data.steps.some((st) => st.from === undefined)) {
+    lanes.push({ name: data.startedBy ?? 'Start', outside: true });
+  }
+  lanes.push(...ordered);
+  const lane = (i: number) =>
+    lanes.findIndex((l) => !l.outside && l.name === data.methods[i].method.className);
+  const steps = data.steps.map((st) => {
+    const m = data.methods[st.to].method;
+    return {
+      from: st.from === undefined ? 0 : lane(st.from),
+      to: lane(st.to),
+      name: plainMethodName(m),
+      selector: (m.isMeta ? 'class ' : '') + m.selector,
+      ...(st.note ? { note: st.note } : {}),
+      ...(st.waits ? { waits: st.waits } : {}),
+      ...(st.answers ? { answers: st.answers } : {}),
+      found: st.found,
+      method: m,
+    };
+  });
+  return {
+    type: 'sequence',
+    title: data.title,
+    subtitle: data.subtitle,
+    lanes,
+    steps,
+    ...(data.frames?.length ? { frames: data.frames } : {}),
+  };
+}
+
+/** The frames, a frame before every frame it holds. */
+export function outermostFirst(frames: readonly SequenceFrame[]): SequenceFrame[] {
+  const span = (f: SequenceFrame) => f.sections[f.sections.length - 1].last - f.sections[0].first;
+  return [...frames].sort((a, b) => span(b) - span(a) || a.sections[0].first - b.sections[0].first);
+}
+
+/** The frame sections step `i` is inside, outermost first. */
+function framesAround(
+  frames: readonly SequenceFrame[],
+  i: number,
+): { kind: SequenceFrame['kind']; condition: string }[] {
+  return outermostFirst(frames).flatMap((f) =>
+    f.sections
+      .filter((sec) => sec.first <= i && i <= sec.last)
+      .map((sec) => ({ kind: f.kind, condition: sec.condition })),
+  );
 }
 
 const LINK_WORDS: Record<DiagramLink['kind'], string> = {
@@ -1404,6 +1555,29 @@ export function answerText(data: AnswerData): string {
         : withNote(methodName(g.method), g.note) + unfound;
       lines.push(`${'   '.repeat(t.depth)}- ${text}`);
     }
+  } else if (data.kind === 'sequence') {
+    const frames = outermostFirst(data.frames ?? []);
+    data.steps.forEach((st, i) => {
+      for (const f of frames) {
+        f.sections.forEach((sec, n) => {
+          if (sec.first !== i) return;
+          if (n > 0 && /^else$/i.test(sec.condition.trim())) lines.push('   _else:_');
+          else lines.push(`   _${n === 0 ? f.kind : 'else'} [${sec.condition}]:_`);
+        });
+      }
+      if (st.waits) lines.push(`   _Then, ${st.waits}:_`);
+      const from =
+        st.from === undefined
+          ? (data.startedBy ?? 'From outside')
+          : methodName(data.methods[st.from].method);
+      const unfound = st.found ? '' : " (not found in its caller's code)";
+      const to = withNote(methodName(data.methods[st.to].method), st.note);
+      const answers = st.answers ? `, answering ${st.answers}` : '';
+      lines.push(`${i + 1}. ${from} -> ${to}${answers}${unfound}`);
+      for (const f of [...frames].reverse()) {
+        if (f.sections[f.sections.length - 1].last === i) lines.push(`   _end of ${f.kind}_`);
+      }
+    });
   } else if (data.kind === 'classDiagram') {
     data.classes.forEach((c, i) => {
       const state = { existing: '', new: 'new', changed: 'changed', deleted: 'to be deleted' };

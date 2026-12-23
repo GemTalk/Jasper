@@ -3819,6 +3819,7 @@ export function activate(context: vscode.ExtensionContext) {
       ),
     editPrompt: (prompt) => draftAssistantPrompt?.(prompt),
     canAsk: () => draftAssistantPrompt !== undefined,
+    showStep: (title, index) => omniSearch.showAnswerRow(title, index),
     openProposal: async (title, className) => {
       if (!(await proposalPanels?.showClass(title, className))) {
         throw new Error(`"${title}" is no longer held. Ask the assistant to propose it again.`);
@@ -3840,6 +3841,7 @@ export function activate(context: vscode.ExtensionContext) {
       );
     },
   });
+  omniSearch.onAnswerRowPicked((title, index) => charts.lightStep(title, index));
   setReferenceScanRunner((session, scan, oop, label) =>
     showReferenceScan(
       {
@@ -4343,6 +4345,23 @@ export function activate(context: vscode.ExtensionContext) {
         return await heldDisplay.show(async () => {
           const chart = answerChart(data, 'callGraph');
           if (chart) charts.show(chart, chartSource(), heldDisplay.question);
+          return `Showing ${what} ${inTab}.`;
+        }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
+      },
+      showSequence: async (title, subtitle, sequence) => {
+        const data: AnswerData = { kind: 'sequence', title, subtitle, ...sequence };
+        answers.remember(data, heldDisplay.question);
+        const inTab = `in an editor tab titled "${title}", its steps listed in Assistant Results`;
+        const n = sequence.steps.length;
+        const what = `a sequence diagram of ${n} ${n === 1 ? 'step' : 'steps'}`;
+        return await heldDisplay.show(async () => {
+          // The list first: a click on an arrow selects its step there.
+          const listed = await omniSearch.showAnswer(data, 'trail');
+          const chart = answerChart(data, 'sequenceDiagram');
+          if (chart) charts.show(chart, chartSource(), heldDisplay.question);
+          if ('error' in listed) {
+            return `Showing ${what} in an editor tab titled "${title}"; its steps could not be listed: ${listed.error}`;
+          }
           return `Showing ${what} ${inTab}.`;
         }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
       },
