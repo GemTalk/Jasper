@@ -1580,6 +1580,17 @@ describe('a sequence diagram in its own tab', () => {
     expect(posted).toContainEqual({ command: 'open', index: 2 });
   });
 
+  it('opens the class a column stands for on a click on its head, but not for what starts the story', () => {
+    const heads = [...document.querySelectorAll('#plot .lane')];
+
+    heads[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    heads[2].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+    expect(posted.filter((m) => m.command === 'openLane')).toEqual([
+      { command: 'openLane', index: 2 },
+    ]);
+  });
+
   it("gives a step's method, note and sender on hover", () => {
     arrows()[0].dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
 
@@ -1650,6 +1661,33 @@ describe('a sequence diagram in its own tab', () => {
         '[truck free]',
         '[else]',
       ]);
+    });
+
+    it('sets a break apart from every other frame, and says in the key what a break skips', () => {
+      mount({
+        ...framed,
+        frames: [
+          { kind: 'opt', sections: [{ condition: 'chilled', first: 1, last: 1 }] },
+          { kind: 'break', sections: [{ condition: 'over the credit limit', first: 2, last: 2 }] },
+        ],
+      } as Chart);
+      const outline = (kind: string) => {
+        const r = frame(kind).querySelector('rect')!;
+        return [r.getAttribute('stroke'), r.getAttribute('stroke-width'), r.getAttribute('fill')];
+      };
+      const key = [...document.querySelectorAll('#plot .graph-key text')].map((t) => t.textContent);
+
+      expect(outline('break')).not.toEqual(outline('opt'));
+      expect(frame('break').querySelector('path')!.getAttribute('fill')).not.toBe(
+        frame('opt').querySelector('path')!.getAttribute('fill'),
+      );
+      expect(key).toContain('break: the rest of the enclosing fragment is skipped');
+    });
+
+    it('leaves the key without a break line when the diagram has no break', () => {
+      const key = [...document.querySelectorAll('#plot .graph-key text')].map((t) => t.textContent);
+
+      expect(key.some((k) => k.startsWith('break'))).toBe(false);
     });
 
     it('draws a frame inside the frame that holds it, starting above its first step', () => {

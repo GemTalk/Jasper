@@ -271,6 +271,33 @@ describe('rename panel interactions', () => {
     expect(apply.disabled).toBe(true);
   });
 
+  it('says Apply is running on the button from the click until the page is drawn again', () => {
+    mount([method({ id: '1' }), classDef]);
+    const apply = document.getElementById('apply') as HTMLButtonElement;
+    const before = apply.textContent;
+
+    apply.click();
+
+    expect(before).toBe('Apply 2');
+    expect(apply.textContent).toBe('Applying 2\u2026');
+    expect(apply.getAttribute('aria-busy')).toBe('true');
+  });
+
+  it('names the change Apply is on, and counts them, while it runs', () => {
+    mount([method({ id: '1' }), classDef]);
+    const apply = document.getElementById('apply') as HTMLButtonElement;
+    apply.click();
+
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        data: { command: 'applying', step: 2, total: 2, name: 'Order>>total' },
+      }),
+    );
+
+    expect(apply.textContent).toBe('Applying 2 of 2\u2026');
+    expect(document.getElementById('applyingNow')!.textContent).toBe('Applying Order>>total');
+  });
+
   it('a checkbox change while applying cannot re-enable Apply', () => {
     mount([method({ id: '1' }), method({ id: '2', selector: 'baz' })]);
     const apply = document.getElementById('apply') as HTMLButtonElement;

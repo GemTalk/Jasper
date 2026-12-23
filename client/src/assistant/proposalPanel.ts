@@ -94,7 +94,11 @@ interface OpenProposal {
   applied: Map<number, AppliedChange>;
   /** The changes the user unticked, by index, kept through every redraw of the tab. */
   unticked: Set<number>;
+  /** How the last Apply went, said on the tab as well as in its notice. */
+  outcome?: ApplyNote;
 }
+
+type ApplyNote = { text: string; failed: boolean };
 
 /**
  * The Jasper Assistant's proposed changes, each proposal in a tab drawn like a refactoring's
@@ -143,6 +147,7 @@ export class ProposalPanels implements vscode.FileSystemProvider {
     entry.unticked = new Set([...entry.unticked].flatMap((i) => kept.get(i) ?? []));
     entry.proposal = proposal;
     entry.sessionId = sessionId;
+    entry.outcome = undefined;
     this.redrawDiffs(proposal, new Set([...kept].flatMap(([i, at]) => (i === at ? [i] : []))));
     entry.applied = stillApplied(proposal, entry.applied);
     this.open.set(proposal.title, entry);
@@ -185,7 +190,7 @@ export class ProposalPanels implements vscode.FileSystemProvider {
         entry.applied,
         entry.unticked,
         this.deps.sessionName(entry.sessionId),
-        { order: this.deps.listOrder(!!entry.proposal.parts), goTo },
+        { order: this.deps.listOrder(!!entry.proposal.parts), goTo, outcome: entry.outcome },
       );
   }
 
@@ -197,6 +202,7 @@ export class ProposalPanels implements vscode.FileSystemProvider {
       if (!entry.panel) continue;
       if (sessionId !== undefined && entry.sessionId !== sessionId) continue;
       if (this.deps.sessionName(entry.sessionId) === undefined) continue;
+      entry.outcome = undefined;
       if (await this.reread(entry)) this.draw(entry);
     }
   }
@@ -307,7 +313,14 @@ export class ProposalPanels implements vscode.FileSystemProvider {
     let run;
     try {
       run = await this.deps.applyAsOne(sessionId, proposal, `Apply "${proposal.title}"`, (deps) =>
-        applyChanges(proposal, ids, deps, texts),
+        applyChanges(proposal, ids, deps, texts, (step, total, c) => {
+          void entry.panel?.webview.postMessage({
+            command: 'applying',
+            step,
+            total,
+            name: changeName(c),
+          });
+        }),
       );
     } catch (e: unknown) {
       // The page disabled Apply on the click; drawn again, it can be pressed once the cause
@@ -347,6 +360,7 @@ export class ProposalPanels implements vscode.FileSystemProvider {
     const text = outcomeText(outcome);
     if (outcome.failed) notifyUndoableFailure(text, undo);
     else notifyUndoable(text, undo);
+    entry.outcome = { text, failed: !!outcome.failed };
     // `applied` is by index into the proposal Apply started with: one revised under the same
     // title while it ran, or joined by another part, has other changes at those indexes.
     const kept =
@@ -359,8 +373,9 @@ export class ProposalPanels implements vscode.FileSystemProvider {
       if (at === undefined) continue;
       entry.applied.set(at, { before: c.oldSource, after: texts.get(i) ?? changeNewSource(c) });
     }
-    // Redrawn even when the reread fails, from what it knew: a page left waiting on Apply has
-    // nothing to press.
+    // Drawn from what Apply knows before the reread, which waits for the session to be free,
+    // and again after it, even when it fails: a page left waiting on Apply has nothing to press.
+    this.draw(entry);
     await this.reread(entry);
     this.draw(entry);
     // Done with, as a refactoring's preview is once applied. Shown again from its answer's card,
@@ -499,7 +514,7 @@ export function proposalHtml(
   applied: ReadonlyMap<number, AppliedChange> = new Map(),
   unticked: ReadonlySet<number> = new Set(),
   sessionName?: string,
-  listed: { order: ListOrder; goTo?: string } = { order: 'classes' },
+  listed: { order: ListOrder; goTo?: string; outcome?: ApplyNote } = { order: 'classes' },
 ): string {
   const cards = proposalCards(p, applied).map((c) =>
     unticked.has(Number(c.id)) ? { ...c, unticked: true } : c,
@@ -510,7 +525,10 @@ export function proposalHtml(
       escapeHtml(p.title) +
       (p.reason ? `<div class="reason">${escapeHtml(p.reason)}</div>` : '') +
       partsHtml(p) +
-      `<div class="reason">${sessionName ? `From ${escapeHtml(sessionName)}` : 'Its session has logged out'}</div>`,
+      `<div class="reason">${sessionName ? `From ${escapeHtml(sessionName)}` : 'Its session has logged out'}</div>` +
+      (listed.outcome
+        ? `<div class="reason outcome${listed.outcome.failed ? ' failed' : ''}" role="status">${escapeHtml(listed.outcome.text)}</div>`
+        : ''),
     cardsHtml: cards.map(renderPreviewCard).join('\n'),
     count: cards.filter((c) => !c.done).length,
     tickAll: cards.filter((c) => !c.done && !c.required).length > 1,

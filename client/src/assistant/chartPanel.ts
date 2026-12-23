@@ -26,6 +26,7 @@ export interface ChartPanelDeps {
 type Inbound =
   | { command: 'ready' }
   | { command: 'open'; index: number }
+  | { command: 'openLane'; index: number }
   | { command: 'save'; format: 'svg' | 'png'; data: string }
   | { command: 'saveFailed' }
   | { command: 'openCode' }
@@ -148,6 +149,14 @@ export class ChartPanels {
           }
           const opens = whatOpens(entry.chart, m.index);
           if (opens) await this.deps.openRow({ cells: [], opens });
+          return;
+        }
+        case 'openLane': {
+          const lane = entry.chart.type === 'sequence' ? entry.chart.lanes[m.index] : undefined;
+          if (lane && !lane.outside && lane.group !== undefined) {
+            const classEntry = { dictIndex: 0, dictName: lane.group, className: lane.name };
+            await this.deps.openRow({ cells: [], opens: { kind: 'class', entry: classEntry } });
+          }
           return;
         }
         case 'save':

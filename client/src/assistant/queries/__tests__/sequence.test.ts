@@ -2,9 +2,10 @@ import { describe, it, expect, vi } from 'vitest';
 import { SEQUENCE_LIMIT, sequenceFromSteps } from '../sequence';
 
 /** A stone that knows `known` methods (as `Class>>selector`) and answers `sends` for the check,
- *  and `source` for any method's source. */
-function stone(known: string[], sends: string, source = '') {
+ *  `source` for any method's source, and `exceptions` for which classes are exceptions. */
+function stone(known: string[], sends: string, source = '', exceptions = '') {
   return vi.fn((code: string) => {
+    if (code.includes('AbstractException')) return exceptions;
     if (code.includes('_selectorPool')) return sends;
     if (code.includes('sourceString')) return source;
     const steps = [
@@ -24,6 +25,32 @@ function stone(known: string[], sends: string, source = '') {
 }
 
 describe('the steps of a sequence diagram, checked on the stone', () => {
+  it('still draws the story when the stone cannot say which classes are exceptions', () => {
+    const known = stone(['Order>>receive'], '');
+    const execute = vi.fn((code: string) => {
+      if (code.includes('AbstractException')) throw new Error('a doesNotUnderstand');
+      return known(code);
+    });
+
+    const { sequence } = sequenceFromSteps(execute, [{ callee: 'Order>>receive' }]);
+
+    expect(sequence.steps).toHaveLength(1);
+    expect(sequence.exceptions).toBeUndefined();
+  });
+
+  it('names the classes in the story that are exceptions, each once', () => {
+    const execute = stone(['Order>>receive', 'Refused>>signal', 'Order>>check'], '11', '', '01');
+
+    const { sequence } = sequenceFromSteps(execute, [
+      { callee: 'Order>>receive' },
+      { caller: 'Order>>receive', callee: 'Refused>>signal' },
+      { caller: 'Order>>receive', callee: 'Order>>check' },
+    ]);
+
+    expect(sequence.exceptions).toEqual(['Refused']);
+    expect(execute.mock.calls.filter(([c]) => c.includes('AbstractException'))).toHaveLength(1);
+  });
+
   it('keeps every step in the order given, a method that runs twice included', () => {
     const execute = stone(['Order>>receive', 'Order>>check', 'Truck>>load:'], '111');
 

@@ -845,6 +845,42 @@ describe('a sequence of steps', () => {
     ]);
   });
 
+  it('puts the exception classes of a dictionary to the right of its other classes', () => {
+    const inDict = (className: string, selector: string, dictName: string) => ({
+      method: { ...method(className, selector), dictName },
+    });
+    const refusing: AnswerData = {
+      kind: 'sequence',
+      title: 'A refused booking',
+      methods: [
+        inDict('FreightRoot', 'book:', 'Freight'),
+        inDict('CreditLimitExceeded', 'signal', 'Freight'),
+        inDict('Customer', 'canBook:', 'Freight'),
+        inDict('Error', 'signal:', 'Globals'),
+        inDict('Dictionary', 'at:', 'Globals'),
+      ],
+      steps: [
+        { to: 0, found: true },
+        { from: 0, to: 1, found: true },
+        { from: 0, to: 2, found: true },
+        { from: 0, to: 3, found: true },
+        { from: 0, to: 4, found: true },
+      ],
+      exceptions: ['CreditLimitExceeded', 'Error'],
+    };
+
+    const chart = answerChart(refusing, 'sequenceDiagram');
+
+    expect(chart?.type === 'sequence' && chart.lanes.map((l) => l.name)).toEqual([
+      'Start',
+      'FreightRoot',
+      'Customer',
+      'CreditLimitExceeded',
+      'Dictionary',
+      'Error',
+    ]);
+  });
+
   it('lists a row per step, in order, each opening the method that runs', () => {
     const { columns, rows } = answerTable(story);
 

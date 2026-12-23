@@ -1304,7 +1304,14 @@ function sequenceChart(data: Extract<AnswerData, { kind: 'sequence' }>): Sequenc
     meet(st.to);
   });
   const groups = [...new Set(met.map((l) => l.group))];
-  const ordered = groups.flatMap((g) => met.filter((l) => l.group === g));
+  const raised = new Set(data.exceptions ?? []);
+  const ordered = groups.flatMap((g) => {
+    const inGroup = met.filter((l) => l.group === g);
+    return [
+      ...inGroup.filter((l) => !raised.has(l.name)),
+      ...inGroup.filter((l) => raised.has(l.name)),
+    ];
+  });
   const lanes: SequenceChart['lanes'] = [];
   if (data.steps.some((st) => st.from === undefined)) {
     lanes.push({ name: data.startedBy ?? 'Start', outside: true });

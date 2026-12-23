@@ -1628,6 +1628,10 @@
         var unchecked = f.sections.some(function (sec) {
           return sec.codeFound === false;
         });
+        // A break ends the enclosing fragment, so it is drawn to be seen at a glance: in the
+        // answers' red, heavier, tinted, its tag filled. A dash still marks an unchecked one.
+        var isBreak = f.kind === 'break';
+        var edge = isBreak ? c.colors[7] : unchecked ? c.colors[1] : c.muted;
         var g = el('g', { class: 'frame', 'data-frame': f.kind }, layer);
         el(
           'rect',
@@ -1636,8 +1640,10 @@
             y: f.top,
             width: right - left,
             height: f.bottom - f.top,
-            fill: 'none',
-            stroke: unchecked ? c.colors[1] : c.muted,
+            fill: isBreak ? edge : 'none',
+            'fill-opacity': isBreak ? 0.06 : 1,
+            stroke: edge,
+            'stroke-width': isBreak ? 2 : 1,
             'stroke-dasharray': unchecked ? '5 4' : 'none',
             rx: 2,
           },
@@ -1648,13 +1654,13 @@
           'path',
           {
             d: 'M' + left + ',' + f.top + ' h' + tagW + ' v12 l-6,6 h-' + (tagW - 6) + ' z',
-            fill: c.surface,
-            stroke: unchecked ? c.colors[1] : c.muted,
+            fill: isBreak ? edge : c.surface,
+            stroke: edge,
           },
           g,
         );
         text(g, left + 4, f.top + 13, f.kind, {
-          fill: c.ink,
+          fill: isBreak ? c.surface : c.ink,
           'font-weight': 'bold',
           'font-size': 11,
         });
@@ -1923,6 +1929,17 @@
           'font-style': l.outside ? 'italic' : 'normal',
           'font-size': 12.5,
         });
+        if (l.outside) return;
+        g.style.cursor = 'pointer';
+        g.addEventListener('mousemove', function (ev) {
+          tipLines(l.name, l.group ? ['In ' + l.group] : [], 'Click to open this class');
+          placeTip(ev);
+        });
+        g.addEventListener('mouseleave', hideTip);
+        g.addEventListener('click', function () {
+          if (dragged) return;
+          vscode.postMessage({ command: 'openLane', index: i });
+        });
       });
 
       drawFrames(c, svg, frames, steps, laneX, laneW);
@@ -2129,6 +2146,16 @@
         keyEntry(
           { stroke: c.colors[1], 'stroke-dasharray': '5 4' },
           'condition not found in the code',
+        );
+      }
+      if (
+        frames.some(function (f) {
+          return f.kind === 'break';
+        })
+      ) {
+        keyEntry(
+          { stroke: c.colors[7], 'stroke-width': 4, opacity: 0.8 },
+          'break: the rest of the enclosing fragment is skipped',
         );
       }
       width = Math.max(width, keyAt);

@@ -1,5 +1,6 @@
 import { getMethodSource } from '../../queries/getMethodSource';
 import type { QueryExecutor } from '../../queries/types';
+import { classLookupExpr } from '../../queries/util';
 import { GraphMethod, MethodRef, parseMethodRef, sendsCode } from './callGraph';
 import { methodNoteKey } from './startingPoints';
 import { trailMethods } from './trail';
@@ -57,6 +58,9 @@ export interface Sequence {
   /** Who or what starts the steps that come from outside the code, as the diagram names it. */
   startedBy?: string;
   frames?: SequenceFrame[];
+  /** The classes in the story that are exceptions, which the diagram puts last in their
+   *  dictionary, so the arrow that signals one runs to the right. */
+  exceptions?: string[];
 }
 
 function methodKey(m: GraphMethod['method']): string {
@@ -141,12 +145,42 @@ export function sequenceFromSteps(
   }
   const { frames, badFrames } = placeFrames(namedFrames, keptAt);
   checkConditions(execute, frames, namedFrames, steps, methods);
+  const exceptions = exceptionClasses(execute, methods);
   return {
-    sequence: { methods, steps, ...(frames.length ? { frames: frames.map((f) => f.frame) } : {}) },
+    sequence: {
+      methods,
+      steps,
+      ...(frames.length ? { frames: frames.map((f) => f.frame) } : {}),
+      ...(exceptions.length ? { exceptions } : {}),
+    },
     unknown,
     overLimit,
     badFrames,
   };
+}
+
+/** The classes of `methods` that are exceptions, asked of the stone in one call. */
+function exceptionClasses(execute: QueryExecutor, methods: readonly GraphMethod[]): string[] {
+  const classes: { className: string; dictName: string }[] = [];
+  for (const { method: m } of methods) {
+    if (!classes.some((c) => c.className === m.className)) classes.push(m);
+  }
+  if (classes.length === 0) return [];
+  const checks = classes.map(
+    (c) =>
+      `((${classLookupExpr(c.className, c.dictName)}) ifNil: [false] ifNotNil: [:c | ` +
+      `c == AbstractException or: [c inheritsFrom: AbstractException]])`,
+  );
+  // Only the order of the columns hangs on this, so a stone that cannot answer leaves it as met.
+  let answer = '';
+  try {
+    answer = execute(`| out | out := WriteStream on: String new.
+{ ${checks.join('. ')} } do: [:b | out nextPut: (b == true ifTrue: [$1] ifFalse: [$0])].
+out contents`).trim();
+  } catch {
+    return [];
+  }
+  return classes.filter((_, i) => answer[i] === '1').map((c) => c.className);
 }
 
 function frameName(f: NamedFrame): string {

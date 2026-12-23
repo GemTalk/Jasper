@@ -440,6 +440,62 @@ describe('the proposed changes tab', () => {
     ]);
   });
 
+  it('marks what was applied, and says how it went, before the stone is read again', async () => {
+    panels.show(proposal, 1);
+    const { panel, send } = lastPanel();
+    reread.mockImplementationOnce(() => new Promise<Proposal>(() => {}));
+
+    void send({ command: 'apply', ids: ['0'] });
+
+    await vi.waitFor(() => expect(panel.webview.html).toContain('changed: applied'));
+    expect(panel.webview.html).toContain('Applied the change.');
+  });
+
+  it('tells the tab which change Apply is on while it runs', async () => {
+    panels.show(proposal, 1);
+    const { panel, send } = lastPanel();
+
+    await send({ command: 'apply', ids: ['0', '1'] });
+
+    expect(vi.mocked(panel.webview.postMessage).mock.calls.map(([m]: unknown[]) => m)).toEqual([
+      { command: 'applying', step: 1, total: 2, name: 'Order>>total' },
+      { command: 'applying', step: 2, total: 2, name: 'Order>>tax' },
+    ]);
+  });
+
+  it('keeps saying how the last Apply went on a tab left open', async () => {
+    panels.show(proposal, 1);
+    const { panel, send } = lastPanel();
+    reread.mockImplementationOnce(firstApplied);
+
+    await send({ command: 'apply', ids: ['0'] });
+
+    expect(panel.webview.html).toContain('Applied the change.');
+  });
+
+  it('stops saying how Apply went once an undo or abort reads the tab again', async () => {
+    panels.show(proposal, 1);
+    const { panel, send } = lastPanel();
+    reread.mockImplementationOnce(firstApplied);
+    await send({ command: 'apply', ids: ['0'] });
+    reread.mockImplementationOnce(async (_sessionId: number, p: Proposal) => p);
+
+    await panels.refresh();
+
+    expect(panel.webview.html).not.toContain('Applied the change.');
+  });
+
+  it('stops saying how Apply went when the proposal is shown again', async () => {
+    panels.show(proposal, 1);
+    const { panel, send } = lastPanel();
+    reread.mockImplementationOnce(firstApplied);
+    await send({ command: 'apply', ids: ['0'] });
+
+    panels.show(proposal, 1);
+
+    expect(panel.webview.html).not.toContain('Applied the change.');
+  });
+
   it('redraws the tab after Apply even when the stone cannot be read again, and says so', async () => {
     panels.show(proposal, 1);
     const { panel, send } = lastPanel();

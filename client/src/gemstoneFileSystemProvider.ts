@@ -395,6 +395,40 @@ export function buildNewClassUri(
   );
 }
 
+/**
+ * `fs` with every save answered as a promise, a failed one as a rejection, for registering with
+ * VS Code. `workspace.fs.writeFile` queues an extension's saves per file and counts a save as
+ * running before calling the provider; a provider that throws then never counts it finished, so
+ * every later save of that file waits forever. A busy session or a compile error throws, and
+ * each new method of a class and category is saved to one `new-method` document.
+ */
+export function savesAsPromises(fs: vscode.FileSystemProvider): vscode.FileSystemProvider {
+  return {
+    onDidChangeFile: fs.onDidChangeFile,
+    watch: (uri, options) => fs.watch(uri, options),
+    stat: (uri) => fs.stat(uri),
+    readDirectory: (uri) => fs.readDirectory(uri),
+    createDirectory: (uri) => fs.createDirectory(uri),
+    readFile: (uri) => fs.readFile(uri),
+    writeFile: (uri, content, options) => {
+      try {
+        return Promise.resolve(fs.writeFile(uri, content, options));
+      } catch (e: unknown) {
+        return Promise.reject(e instanceof Error ? e : new Error(String(e)));
+      }
+    },
+    delete: (uri, options) => fs.delete(uri, options),
+    rename: (from, to, options) => fs.rename(from, to, options),
+  };
+}
+
+/** Register `provider` as the `gemstone:` file system, its saves answered as promises. */
+export function registerGemStoneFileSystem(provider: vscode.FileSystemProvider): vscode.Disposable {
+  return vscode.workspace.registerFileSystemProvider('gemstone', savesAsPromises(provider), {
+    isCaseSensitive: true,
+  });
+}
+
 export function buildNewMethodUri(
   sessionId: number,
   dictName: string,

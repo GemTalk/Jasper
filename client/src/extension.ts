@@ -187,6 +187,7 @@ import {
   classCompiledTarget,
   isMethodEditorUri,
   isClassCommentUri,
+  registerGemStoneFileSystem,
 } from './gemstoneFileSystemProvider';
 import {
   GCI_PROVIDER_SELECTORS,
@@ -1406,12 +1407,7 @@ export function activate(context: vscode.ExtensionContext) {
 
   // ── GemStone FileSystem Provider ─────────────────────────
   const gemstoneFs = new GemStoneFileSystemProvider(sessionManager, exportManager);
-  context.subscriptions.push(
-    gemstoneFs,
-    vscode.workspace.registerFileSystemProvider('gemstone', gemstoneFs, {
-      isCaseSensitive: true,
-    }),
-  );
+  context.subscriptions.push(gemstoneFs, registerGemStoneFileSystem(gemstoneFs));
 
   // ── Method-history side-by-side diff provider ───────────
   // Serves the read-only virtual documents behind "Diff ⇄ current" in the method

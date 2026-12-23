@@ -292,6 +292,8 @@ export function renderPreviewPage(opts: {
     .note { padding: 0 12px 8px 36px; opacity: 0.85; }
     .reason.missing-parts { color: var(--vscode-editorWarning-foreground, inherit); opacity: 1; }
     .reason { font-size: 0.85em; opacity: 0.85; margin-top: 4px; }
+    .reason.outcome { opacity: 1; font-weight: 600; }
+    .reason.outcome.failed { color: var(--vscode-errorForeground, inherit); }
     pre.diff {
       margin: 0;
       padding: 6px 0;

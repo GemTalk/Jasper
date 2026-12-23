@@ -257,6 +257,35 @@ describe('the chart tabs', () => {
       });
     });
 
+    it('opens the class a column stands for, in its dictionary, but nothing for what starts the story', async () => {
+      charts = new ChartPanels({ openRow, openWorkspace, editPrompt });
+      charts.show(
+        {
+          ...story,
+          lanes: [
+            { name: 'Seeding', outside: true },
+            { name: 'Order', group: 'Freight' },
+          ],
+        },
+        'DataCurator on gs64stone',
+      );
+
+      await lastPanel().send({ command: 'openLane', index: 0 });
+      await lastPanel().send({ command: 'openLane', index: 1 });
+
+      expect(openRow.mock.calls).toEqual([
+        [
+          {
+            cells: [],
+            opens: {
+              kind: 'class',
+              entry: { dictIndex: 0, dictName: 'Freight', className: 'Order' },
+            },
+          },
+        ],
+      ]);
+    });
+
     it('lights the arrow of the step picked in its list, and leaves other charts alone', () => {
       charts.show(chart, 'DataCurator on gs64stone');
       const bars = lastPanel().panel;
