@@ -2,7 +2,8 @@
 // size, with the small case costing a single round trip.
 //
 // The executor runs a Smalltalk string and returns the (UTF-8 decoded) result,
-// with a caller-chosen result-buffer size. Offsets are GemStone code points; the
+// with a caller-chosen result-buffer size, either at once or, without blocking
+// the extension host, as a promise. Offsets are GemStone code points; the
 // server slices on code-point boundaries and encodes each chunk as UTF-8 (see
 // syncProtocol), so the decode is lossless even for wide (Unicode16/32) source
 // and plain string concatenation reproduces the payload exactly.
@@ -19,7 +20,11 @@ import {
   maxResultBytesFor,
 } from './syncProtocol';
 
-export type LimitExecutor = (label: string, code: string, maxBytes: number) => string;
+export type LimitExecutor = (
+  label: string,
+  code: string,
+  maxBytes: number,
+) => string | Promise<string>;
 
 export interface TransportStats {
   roundTrips: number;
@@ -44,19 +49,23 @@ export function newStats(): TransportStats {
 }
 
 // Build `buildExpr` server-side and return the full payload string.
-export function fetchBlob(
+export async function fetchBlob(
   exec: LimitExecutor,
   label: string,
   buildExpr: string,
   chunkChars: number = SYNC_CHUNK_CHARS,
   stats?: TransportStats,
   onRequest?: RequestLogger,
-): string {
+): Promise<string> {
   const maxBytes = maxResultBytesFor(chunkChars);
 
-  const timedExec = (lbl: string, code: string, max: number): { resp: string; wallMs: number } => {
+  const timedExec = async (
+    lbl: string,
+    code: string,
+    max: number,
+  ): Promise<{ resp: string; wallMs: number }> => {
     const t0 = Date.now();
-    const resp = exec(lbl, code, max);
+    const resp = await exec(lbl, code, max);
     return { resp, wallMs: Date.now() - t0 };
   };
 
@@ -72,7 +81,7 @@ export function fetchBlob(
 
   // prepare → `serverMs \t total \n <firstChunk>`
   const prepLabel = `${label}:prepare`;
-  const { resp: prep, wallMs: prepWall } = timedExec(
+  const { resp: prep, wallMs: prepWall } = await timedExec(
     prepLabel,
     prepareCode(buildExpr, chunkChars),
     maxBytes,
@@ -100,7 +109,7 @@ export function fetchBlob(
     const start = offset + 1; // GemStone copyFrom: is 1-based
     const end = Math.min(offset + chunkChars, total);
     const fetchLabel = `${label}:fetch`;
-    const { resp, wallMs } = timedExec(fetchLabel, fetchCode(start, end), maxBytes);
+    const { resp, wallMs } = await timedExec(fetchLabel, fetchCode(start, end), maxBytes);
     let fetchMs = 0;
     const fnl = resp.indexOf('\n');
     if (fnl >= 0) {
@@ -112,7 +121,7 @@ export function fetchBlob(
   }
 
   const relLabel = `${label}:release`;
-  const { resp: rel, wallMs: relWall } = timedExec(relLabel, releaseCode(), 1024);
+  const { resp: rel, wallMs: relWall } = await timedExec(relLabel, releaseCode(), 1024);
   record(relLabel, 0, relWall, rel);
 
   if (stats) stats.chars += total;

@@ -567,7 +567,10 @@ export const window = {
   withProgress: vi.fn(
     async (_opts: unknown, task: (progress: unknown, token: unknown) => Promise<unknown>) => {
       const progress = { report: vi.fn() };
-      const token = { isCancellationRequested: false };
+      const token = {
+        isCancellationRequested: false,
+        onCancellationRequested: () => ({ dispose: () => {} }),
+      };
       return await task(progress, token);
     },
   ),

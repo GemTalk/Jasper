@@ -516,6 +516,7 @@ async function fetchStringNonBlocking(
     | 'stopWhileWaitingForSession'
     | 'queuedRead'
   >,
+  maxBytes?: number,
 ): Promise<string> {
   const refused = (): Error => {
     const error = refusedAsBusy(session);
@@ -559,7 +560,9 @@ async function fetchStringNonBlocking(
           throw queryFailed(session, msg, err.number);
         }
         try {
-          return session.fetchStringAndRelease(result);
+          return maxBytes === undefined
+            ? session.fetchStringAndRelease(result)
+            : session.fetchStringAndRelease(result, maxBytes);
         } catch (e) {
           throw queryFailed(
             session,
@@ -768,10 +771,9 @@ export function executeFetchStringNb(
 }
 
 // Like executeFetchString but with a caller-chosen result-buffer size instead
-// of executeAndFetchString's own paging. The class-sync transport (see
-// client/src/sync/) moves multi-MB chunks in one call, slicing on code-point boundaries so the UTF-8
-// decode here is always lossless. Result data is not logged — chunks can be
-// megabytes.
+// of executeAndFetchString's own paging, so a multi-MB result comes back in one
+// call. Result data is not logged: it can be megabytes. The class-sync transport
+// uses the non-blocking form below.
 export function executeFetchStringWithLimit(
   session: ActiveSession,
   label: string,
@@ -800,10 +802,50 @@ export function executeFetchStringWithLimit(
   return data;
 }
 
-// A LimitExecutor bound to a session, for the sync transport.
-export function boundLimitExecutor(session: ActiveSession) {
+/**
+ * The same query as {@link executeFetchStringWithLimit}, without blocking the
+ * extension host while the stone builds the result. Other calls on the session
+ * wait for it as they would for a document read (see `queuedRead`), and only
+ * reading the result back blocks. No notification of its own: the caller shows
+ * progress and stops it through `onStart`'s cancel, or before it starts through
+ * `stopWhileWaitingForSession`.
+ *
+ * @throws {@link BrowserQueryError} (as a rejection) if the session is busy, the
+ * code fails, or the result is longer than `maxBytes`.
+ * @throws {@link NbCancelledError} (as a rejection) if the call is stopped.
+ */
+export function executeFetchStringWithLimitAsync(
+  session: ActiveSession,
+  label: string,
+  code: string,
+  maxBytes: number,
+  onStart?: NbRunOptions['onStart'],
+  stopWhileWaitingForSession?: AbortSignal,
+): Promise<string> {
+  return fetchStringNonBlocking(
+    session,
+    code,
+    { stopped: () => new NbCancelledError(), busyAsNbSessionBusyError: false },
+    { label, suppressNotification: true, onStart, stopWhileWaitingForSession, queuedRead: true },
+    maxBytes,
+  );
+}
+
+/** A `LimitExecutor` bound to a session, for the sync transport; see {@link executeFetchStringWithLimitAsync}. */
+export function boundLimitExecutorAsync(
+  session: ActiveSession,
+  onStart?: NbRunOptions['onStart'],
+  stopWhileWaitingForSession?: AbortSignal,
+) {
   return (label: string, code: string, maxBytes: number) =>
-    executeFetchStringWithLimit(session, label, code, maxBytes);
+    executeFetchStringWithLimitAsync(
+      session,
+      label,
+      code,
+      maxBytes,
+      onStart,
+      stopWhileWaitingForSession,
+    );
 }
 
 export function checkEnhancedInspectorAvailable(session: ActiveSession): boolean {

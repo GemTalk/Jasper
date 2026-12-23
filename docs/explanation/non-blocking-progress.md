@@ -47,8 +47,9 @@ work on `main`.
 | Loading the class list for a class picker (see below)                                      | E        | #1125 |
 | Finding one class by name in the Explorer (see below)                                      | E        | #1125 |
 | The **Breakpoints** view's read of the gem (see below)                                     | E        | #1139 |
+| Class sync after a commit, an abort or a save: its check for changes and its class fetches | G        | #1155 |
 
-The last row covers both Inspectors' menus and the Jasper Assistant: the repository scans, a
+The **Show References** row covers both Inspectors' menus and the Jasper Assistant: the repository scans, a
 reference graph's class click, and the Assistant's own code that finds the object. They are
 queued like E, though each scan aborts the session itself.
 

@@ -17,15 +17,19 @@ function bodyOf(name: string): string {
 }
 
 describe('the class-name list after a Commit or Abort', () => {
-  it.each(['refreshAfterCommit', 'refreshAfterViewReplaced'])(
-    'is cleared before the export folder resync, which can take seconds (%s)',
-    (name) => {
-      const body = bodyOf(name);
-      const cleared = body.indexOf('completionProvider.invalidateNames()');
-      expect(cleared).toBeGreaterThan(-1);
-      expect(cleared).toBeLessThan(body.indexOf('await resyncExportFolder('));
-    },
-  );
+  // The commit resyncs inline; the abort's resync sits inside refreshAroundExport, between the
+  // step that reads the stone and the one that reads the export folder, which begins with
+  // SystemBrowser.refresh.
+  it.each([
+    ['refreshAfterCommit', 'await resyncExportFolder('],
+    ['refreshAfterViewReplaced', 'SystemBrowser.refresh('],
+  ])('is cleared before the export folder resync, which can take seconds (%s)', (name, resync) => {
+    const body = bodyOf(name);
+    const cleared = body.indexOf('completionProvider.invalidateNames()');
+    expect(cleared).toBeGreaterThan(-1);
+    expect(body.indexOf(resync)).toBeGreaterThan(-1);
+    expect(cleared).toBeLessThan(body.indexOf(resync));
+  });
 });
 
 describe('the class-name list after an Explorer change to classes or dictionaries', () => {

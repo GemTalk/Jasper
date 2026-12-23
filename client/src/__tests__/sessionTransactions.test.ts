@@ -5,7 +5,11 @@ vi.mock('../gciLog', () => ({ logError: vi.fn(), logInfo: vi.fn() }));
 
 import { logError } from '../gciLog';
 import { onDidChangeMethods } from '../methodsChanged';
-import { createSessionTransactions, resyncExportFolder } from '../sessionTransactions';
+import {
+  createSessionTransactions,
+  refreshAroundExport,
+  resyncExportFolder,
+} from '../sessionTransactions';
 import {
   _resetAutoCommitStateForTests,
   getAutoCommitStatus,
@@ -264,5 +268,96 @@ describe('rewriting the export folder after the view moves', () => {
     await new Promise((r) => setTimeout(r, 0));
 
     expect(logError).toHaveBeenCalledWith(3, 'Could not refresh the export folder: disk full');
+  });
+});
+
+describe('refreshing the views after the view moves', () => {
+  beforeEach(() => vi.mocked(logError).mockClear());
+
+  function exportManagerThatRecords(steps: string[]) {
+    let finish!: () => void;
+    const exportManager = {
+      refreshSession: vi.fn(() => {
+        steps.push('export folder');
+        return new Promise<void>((resolve) => (finish = resolve));
+      }),
+    };
+    return { exportManager, finish: () => finish() };
+  }
+
+  it.each([
+    ['a caller that waits for the folder', true],
+    ["an agent's abort, which doesn't", false],
+  ])(
+    'refreshes the views that read the stone before the folder is rewritten (%s)',
+    async (_who, wait) => {
+      const steps: string[] = [];
+      const { exportManager, finish } = exportManagerThatRecords(steps);
+      let editorsResynced!: () => void;
+
+      const refreshed = refreshAroundExport(
+        exportManager,
+        session,
+        wait,
+        async () => {
+          steps.push('stone views started');
+          await new Promise<void>((resolve) => (editorsResynced = resolve));
+          steps.push('stone views done');
+        },
+        () => steps.push('mirror views'),
+      );
+      await vi.waitFor(() => expect(steps).toContain('stone views started'));
+      expect(exportManager.refreshSession).not.toHaveBeenCalled();
+      editorsResynced();
+      await vi.waitFor(() => expect(steps).toContain('export folder'));
+      finish();
+      await refreshed;
+
+      expect(steps.slice(0, 3)).toEqual([
+        'stone views started',
+        'stone views done',
+        'export folder',
+      ]);
+    },
+  );
+
+  it('refreshes the views built from the folder only once it is rewritten, when the caller waits', async () => {
+    const steps: string[] = [];
+    const { exportManager, finish } = exportManagerThatRecords(steps);
+
+    const refreshed = refreshAroundExport(
+      exportManager,
+      session,
+      true,
+      async () => {},
+      () => steps.push('mirror views'),
+    );
+    await vi.waitFor(() => expect(steps).toContain('export folder'));
+    expect(steps).not.toContain('mirror views');
+    finish();
+    await refreshed;
+
+    expect(steps).toEqual(['export folder', 'mirror views']);
+  });
+
+  it('logs a failure refreshing the views built from the folder, rather than throwing it', async () => {
+    const exportManager = { refreshSession: vi.fn(() => Promise.resolve()) };
+
+    await expect(
+      refreshAroundExport(
+        exportManager,
+        session,
+        true,
+        async () => {},
+        () => {
+          throw new Error('view gone');
+        },
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(logError).toHaveBeenCalledWith(
+      3,
+      'Could not refresh the views built from the export folder: view gone',
+    );
   });
 });
