@@ -700,6 +700,17 @@ describe('proposed changes listed under their classes', () => {
     expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'diagram' });
   });
 
+  it('offers the example only when asked to, and asks the host to open it', () => {
+    const withExample = mountChanges(changes, { example: true });
+    document.getElementById('example')!.click();
+    const offered = withExample.postMessage;
+
+    mountChanges(changes);
+
+    expect(offered).toHaveBeenCalledWith({ command: 'example' });
+    expect(document.getElementById('example')).toBeNull();
+  });
+
   it('offers neither on a refactoring preview', () => {
     mount([method()]);
 

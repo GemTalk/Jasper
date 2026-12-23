@@ -212,7 +212,7 @@ import {
 } from './walkthroughPage';
 import { HeldDisplay } from './assistant/heldDisplay';
 import { assistantActions } from './assistant/assistantActions';
-import { showWhatApplyCreated } from './assistant/afterApply';
+import { showProposalExample, showWhatApplyCreated } from './assistant/afterApply';
 import {
   AnswerData,
   AnswerStore,
@@ -4003,6 +4003,17 @@ export function activate(context: vscode.ExtensionContext) {
           },
           p,
           applied,
+        );
+      },
+      openExample: async (sessionId, p) => {
+        const session = proposalSession(sessionId);
+        await showProposalExample(
+          (code) => queries.executeFetchString(session, code),
+          {
+            showExample: (className, code) => mcpUi.showExample(className, code),
+            whenFree: (read) => whileFree(session, read),
+          },
+          p,
         );
       },
     });

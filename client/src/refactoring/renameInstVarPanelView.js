@@ -206,6 +206,13 @@
       if (event.data.command === 'applying') showApplying(event.data);
     });
 
+    const exampleBtn = doc.getElementById('example');
+    if (exampleBtn) {
+      exampleBtn.addEventListener('click', function () {
+        vscode.postMessage({ command: 'example' });
+      });
+    }
+
     const diagramBtn = doc.getElementById('diagram');
     if (diagramBtn) {
       diagramBtn.addEventListener('click', function () {

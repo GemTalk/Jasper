@@ -2212,7 +2212,7 @@ export function registerMcpTools(
         'change. Deleting a class takes its subclasses too only when they are ' +
         'proposed for deletion as well. When the changes create classes, give each a class ' +
         'comment and pass an example: once the user applies them, Jasper shows the new classes ' +
-        'and opens the example in a Workspace, so do not show them yourself. Jasper applies ' +
+        'and offers to open the example in a Workspace, so do not show them yourself. Jasper applies ' +
         'class definitions first, then comments and methods, then moves and deletions, and copies methods ' +
         'forward when a definition makes a new version of a class. Applying them is one Undo ' +
         `for the user. At most ${PROPOSAL_LIMIT} changes a call. When the request needs more, ` +

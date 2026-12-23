@@ -72,6 +72,8 @@ export interface ProposalPanelDeps {
   /** Shows what Apply created or changed in session `sessionId` (see afterApply.ts). Told every
    *  Apply that applied anything. */
   afterApply(sessionId: number, p: Proposal, applied: ProposedChange[]): Promise<void>;
+  /** Opens `p`'s example in a Workspace on session `sessionId`, checked against the stone. */
+  openExample(sessionId: number, p: Proposal): Promise<void>;
 }
 
 /** What the proposal's page posts. */
@@ -237,6 +239,8 @@ export class ProposalPanels implements vscode.FileSystemProvider {
       else if (m.command === 'order' && m.order)
         this.deps.setListOrder(!!entry.proposal.parts, m.order);
       else if (m.command === 'diagram') await this.drawDiagram(entry.proposal, entry.sessionId);
+      else if (m.command === 'example')
+        await this.deps.openExample(entry.sessionId, entry.proposal);
       else if (m.command === 'apply') await this.apply(entry, (m.ids ?? []).map(Number));
     } catch (e: unknown) {
       void vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
@@ -380,16 +384,14 @@ export class ProposalPanels implements vscode.FileSystemProvider {
     this.draw(entry);
     // Done with, as a refactoring's preview is once applied. Shown again from its answer's card,
     // it still marks what was applied, and offers it again after an undo or an abort.
-    // One still missing parts stays, to say so.
-    if (
-      missingParts(entry.proposal).length === 0 &&
-      proposalCards(entry.proposal, entry.applied).every((c) => c.done)
-    ) {
-      entry.panel?.dispose();
-    }
+    // One still missing parts stays, to say so, and one with an example stays, to offer it.
+    const stays = !allIn(entry.proposal, entry.applied) || !!entry.proposal.example;
+    if (!stays) entry.panel?.dispose();
     if (outcome.applied.length === 0) return;
     try {
       await this.deps.afterApply(sessionId, proposal, outcome.applied);
+      // What Apply created opens in front of the tab; one still to use comes back on top.
+      if (stays) entry.panel?.reveal();
     } catch (e: unknown) {
       void vscode.window.showWarningMessage(
         `The changes were applied, but Jasper could not show what they created: ${
@@ -508,6 +510,11 @@ function partsHtml(p: Proposal): string {
   );
 }
 
+/** Whether every change of `p` is in the stone, and none of its parts is still to come. */
+function allIn(p: Proposal, applied: ReadonlyMap<number, AppliedChange>): boolean {
+  return missingParts(p).length === 0 && proposalCards(p, applied).every((c) => c.done);
+}
+
 /** The proposal's tab: the refactorings' preview page with its title, reason and cards. */
 export function proposalHtml(
   p: Proposal,
@@ -537,6 +544,7 @@ export function proposalHtml(
       ? { groupable: { order: listed.order, byPart: !!p.parts } }
       : {}),
     diagram: proposalClasses(p).length > 0,
+    example: !!p.example && allIn(p, applied),
     goTo: listed.goTo,
     nonce: crypto.randomBytes(16).toString('hex'),
     script: panelJs,
