@@ -56,14 +56,81 @@ function blockExpr(body: string): string {
   return `[${body}] value`;
 }
 
+// The temporaries FINGERPRINT_SETUP assigns; a block running it declares them,
+// along with `sl`, the session's symbol list, which the setup reads.
+const FINGERPRINT_TEMPS = 'home hooks overrides overridesFileOut fingerprint';
+
+// Smalltalk statements that leave `fingerprint`, a one-argument block answering
+// a class's hash: a String that changes whenever its file-out would, without
+// building the file-out. It is the md5 of every input of a file-out: the class,
+// each method's source and category, the class definition's parts, and its traits.
+// A method is summarised by its source, not its object id: a stone rebuilt or
+// restored from the same extent can give the edited method the same id. `definition` itself is not called, because its
+// `inDictionary:` and pool names each search the whole symbol list per class;
+// `home` finds them once for every class, mapping each global to the first
+// dictionary and key it appears under, as `dictionariesAndSymbolsOf:` would, and
+// how many times it appears (a pool under two names prints as "multiple names").
+// A class that overrides a file-out hook, or has a non-zero environment, hashes
+// its real file-out, prefixed with F.
+const FINGERPRINT_SETUP = `
+  home := IdentityDictionary new.
+  sl do: [:d | d keysAndValuesDo: [:k :v | v notNil ifTrue: [ | e |
+    e := home at: v ifAbsent: [nil].
+    e isNil ifTrue: [home at: v put: (Array with: d with: k with: 1)]
+      ifFalse: [e at: 3 put: (e at: 3) + 1]]]].
+  hooks := #(#fileOutClass #fileOutClassOn:environmentId: #fileOutClassDefinitionOn:environmentId:
+    #fileOutPreClassOn: #definition #_definitionInContext: #_definitionInContext:withConstraints:
+    #fileOutCommentOn: #commentForFileout #fileOutClassCategoryOn: #fileOutMethodsOn:environmentId:
+    #fileOutMethodRemovalOn:name:environmentId: #fileOutPreMethodsOn:environmentId:
+    #fileOutPostMethodsOn: #fileOutMethod:environmentId:on: #fileOutTraitsOn:).
+  overrides := IdentityDictionary new.
+  overridesFileOut := nil.
+  overridesFileOut := [:mc | (mc isNil or: [mc isMeta not])
+    ifTrue: [false]
+    ifFalse: [overrides at: mc ifAbsent: [ | r |
+      r := (hooks anySatisfy: [:s | mc includesSelector: s]) or: [overridesFileOut value: mc superClass].
+      overrides at: mc put: r.
+      r]]].
+  fingerprint := [:v |
+    ((v isKindOf: Class) not or: [(overridesFileOut value: v class) or: [v _maxSuperclassEnv > 0]])
+      ifTrue: ['F', v fileOutClass md5sum printString]
+      ifFalse: [ | ws place nameOf |
+        nameOf := [:obj | (home at: obj ifAbsent: [nil])
+          ifNil: ['']
+          ifNotNil: [:e | (e at: 2), ' ', ((e at: 3) min: 2) printString]].
+        ws := WriteStream on: String new.
+        ws print: v asOop; tab; nextPutAll: v name; tab;
+          nextPutAll: (v superClass ifNil: ['nil'] ifNotNil: [:s | s name]); tab; print: v format; lf.
+        v instVarNames do: [:n | ws nextPutAll: n; space]. ws lf.
+        v _sortedClassVarNames do: [:n | ws nextPutAll: n; space]. ws lf.
+        v class allInstVarNames do: [:n | ws nextPutAll: n; space]. ws lf.
+        v sharedPools do: [:p | ws nextPutAll: (nameOf value: p); space]. ws lf.
+        place := home at: v ifAbsent: [nil].
+        ws nextPutAll: (place ifNil: [''] ifNotNil: [nameOf value: (place at: 1)]); lf;
+          nextPutAll: v _optionsStringForDefinition; lf;
+          nextPutAll: (v commentForFileout ifNil: ['']); lf;
+          nextPutAll: (v _classCategory ifNil: ['']); lf.
+        (v respondsTo: #traits) ifTrue: [
+          (v traits ifNil: [#()]) do: [:t | ws nextPutAll: t name; space]. ws lf.
+          (v classTraits ifNil: [#()]) do: [:t | ws nextPutAll: t name; space]. ws lf].
+        (Array with: v class with: v) do: [:b |
+          ws nextPut: $!; lf.
+          b categoryNames do: [:cat |
+            ws nextPutAll: cat; lf.
+            (b selectorsIn: cat) do: [:s | | src |
+              src := (b compiledMethodAt: s) sourceString.
+              ws nextPutAll: s; tab; print: src size; space; print: src hash; lf]]].
+        ws contents md5sum printString]].`;
+
 // Expression evaluating to the manifest String: one D line per dictionary (even
 // empty ones, so stale dirs can be pruned) and one C line per (dict, class) with
-// the md5 of its file-out. Enumeration mirrors the export's per-(dict, class)
-// layout, so manifest entries line up one-to-one with files on disk.
+// its fingerprint (see FINGERPRINT_SETUP). Enumeration mirrors the export's
+// per-(dict, class) layout, so manifest entries line up one-to-one with files on disk.
 export const MANIFEST_BUILD_EXPR = blockExpr(`
-  | ws sl classCount methodCount |
+  | ws sl classCount methodCount ${FINGERPRINT_TEMPS} |
   ws := WriteStream on: String new.
   sl := System myUserProfile symbolList.
+  ${FINGERPRINT_SETUP}
   classCount := 0. methodCount := 0.
   1 to: sl size do: [:idx | | dict |
     dict := sl at: idx.
@@ -73,7 +140,7 @@ export const MANIFEST_BUILD_EXPR = blockExpr(`
         classCount := classCount + 1.
         methodCount := methodCount + v selectors size + v class selectors size.
         ws nextPutAll: 'C'; tab; nextPutAll: idx printString; tab;
-           nextPutAll: k; tab; nextPutAll: v fileOutClass md5sum printString; lf]]].
+           nextPutAll: k; tab; nextPutAll: (fingerprint value: v); lf]]].
   'S', (String with: Character tab), classCount printString, (String with: Character tab),
     methodCount printString, (String with: Character lf), ws contents`);
 
@@ -105,8 +172,9 @@ export function contentBuildExpr(refs: ClassRef[]): string {
 
 // Expression for a targeted single-class update (used when one class changes,
 // e.g. a method save). Resolves the dictionary index by name (matching the
-// manifest's per-index keying), then returns `dictIndex \t md5 \n file-out`,
-// or '' if the dictionary or class is not found.
+// manifest's per-index keying), then returns `dictIndex \t fingerprint \n file-out`,
+// or '' if the dictionary or class is not found. The fingerprint is the manifest's,
+// so the next sync sees the class as unchanged.
 export function syncClassBuildExpr(dictName: string, className: string): string {
   // Unicode7 idiom (see escapeString in queries/util.ts): a string literal inside a GCI doit is
   // Unicode7 on 3.6.x, so compare an image-derived name as an interned Symbol, never a String.
@@ -114,8 +182,9 @@ export function syncClassBuildExpr(dictName: string, className: string): string 
   // `SymbolDictionary new` produces, and one sitting ahead of the target in the scan is enough —
   // answers #nil and moves on, rather than a `nil asSymbol` doesNotUnderstand that kills the scan.
   return blockExpr(`
-  | sl idx |
+  | sl idx ${FINGERPRINT_TEMPS} |
   sl := System myUserProfile symbolList.
+  ${FINGERPRINT_SETUP}
   idx := 0.
   1 to: sl size do: [:i | (idx = 0 and: [(sl at: i) name asString asSymbol == #'${escapeString(dictName)}']) ifTrue: [idx := i]].
   idx = 0
@@ -125,10 +194,9 @@ export function syncClassBuildExpr(dictName: string, className: string): string 
       cls := (sl at: idx) at: #'${escapeString(className)}' ifAbsent: [nil].
       cls isNil
         ifTrue: ['']
-        ifFalse: [ | src |
-          src := cls fileOutClass.
-          idx printString, (String with: Character tab), src md5sum printString,
-            (String with: Character lf), src]]`);
+        ifFalse: [
+          idx printString, (String with: Character tab), (fingerprint value: cls),
+            (String with: Character lf), cls fileOutClass]]`);
 }
 
 // Prepare returns `serverMs \t total \n <firstChunk>`, the whole thing encoded as
@@ -139,7 +207,9 @@ export function syncClassBuildExpr(dictName: string, className: string): string 
 // boundaries first, so encoding never splits a character. `serverMs` is the build
 // time (Time millisecondsElapsedTime:) so the client can separate server vs network.
 export function prepareCode(buildExpr: string, chunkChars: number): string {
+  // A transfer stopped before its release leaves its payload stored; drop it first.
   return `| payload firstEnd serverMs |
+SessionTemps current removeKey: #'${SYNC_BLOB_KEY}' ifAbsent: [nil].
 serverMs := Time millisecondsElapsedTime: [payload := (${buildExpr})].
 firstEnd := payload size min: ${chunkChars}.
 payload size > ${chunkChars} ifTrue: [SessionTemps current at: #'${SYNC_BLOB_KEY}' put: payload].

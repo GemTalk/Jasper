@@ -35,21 +35,21 @@ function makeFakeGem(
 }
 
 describe('fetchBlob', () => {
-  it('returns a payload that fits in one chunk with a single round trip', () => {
+  it('returns a payload that fits in one chunk with a single round trip', async () => {
     const { exec } = makeFakeGem('small payload');
     const stats = newStats();
-    const out = fetchBlob(exec, 'manifest', 'BUILD', 1000, stats);
+    const out = await fetchBlob(exec, 'manifest', 'BUILD', 1000, stats);
     expect(out).toBe('small payload');
     expect(stats.roundTrips).toBe(1); // prepare only, nothing stored/released
     expect(stats.chars).toBe('small payload'.length);
     expect(stats.serverMs).toBe(7); // build time from prepare
   });
 
-  it('streams a large payload across chunks and releases', () => {
+  it('streams a large payload across chunks and releases', async () => {
     const payload = 'x'.repeat(25);
     const { exec } = makeFakeGem(payload);
     const stats = newStats();
-    const out = fetchBlob(exec, 'content', 'BUILD', 10, stats);
+    const out = await fetchBlob(exec, 'content', 'BUILD', 10, stats);
     expect(out).toBe(payload);
     // prepare + 2 fetches + release
     expect(stats.roundTrips).toBe(4);
@@ -58,18 +58,18 @@ describe('fetchBlob', () => {
     expect(stats.serverMs).toBe(13);
   });
 
-  it('reassembles astral characters split across chunk boundaries by code point', () => {
+  it('reassembles astral characters split across chunk boundaries by code point', async () => {
     const payload = '😀😀😀😀😀'; // 5 code points, 10 UTF-16 units
     const { exec } = makeFakeGem(payload);
-    const out = fetchBlob(exec, 'content', 'BUILD', 2);
+    const out = await fetchBlob(exec, 'content', 'BUILD', 2);
     expect(out).toBe(payload);
     expect([...out].length).toBe(5);
   });
 
-  it('reports each request through the onRequest callback', () => {
+  it('reports each request through the onRequest callback', async () => {
     const { exec } = makeFakeGem('x'.repeat(25));
     const labels: string[] = [];
-    fetchBlob(exec, 'content', 'BUILD', 10, undefined, (t) => labels.push(t.label));
+    await fetchBlob(exec, 'content', 'BUILD', 10, undefined, (t) => labels.push(t.label));
     expect(labels).toEqual([
       'content:prepare',
       'content:fetch',
@@ -78,15 +78,26 @@ describe('fetchBlob', () => {
     ]);
   });
 
-  it('handles an empty payload', () => {
+  it('handles an empty payload', async () => {
     const { exec } = makeFakeGem('');
     const stats = newStats();
-    const out = fetchBlob(exec, 'manifest', 'BUILD', 10, stats);
+    const out = await fetchBlob(exec, 'manifest', 'BUILD', 10, stats);
     expect(out).toBe('');
     expect(stats.roundTrips).toBe(1);
   });
 
-  it('uses the configured blob key in generated code', () => {
+  it('streams the same payload through an executor that answers later', async () => {
+    const payload = 'y'.repeat(25);
+    const { exec } = makeFakeGem(payload);
+    const later: LimitExecutor = (label, code, maxBytes) =>
+      new Promise((resolve) => setTimeout(() => resolve(exec(label, code, maxBytes)), 0));
+    const stats = newStats();
+    const out = await fetchBlob(later, 'manifest', 'BUILD', 10, stats);
+    expect(out).toBe(payload);
+    expect(stats.roundTrips).toBe(4);
+  });
+
+  it('uses the configured blob key in generated code', async () => {
     let prepareCodeSeen = '';
     const exec: LimitExecutor = (label, code) => {
       if (label.endsWith(':prepare')) {
@@ -95,7 +106,7 @@ describe('fetchBlob', () => {
       }
       return '';
     };
-    fetchBlob(exec, 'manifest', 'BUILD');
+    await fetchBlob(exec, 'manifest', 'BUILD');
     expect(prepareCodeSeen).toContain(SYNC_BLOB_KEY);
   });
 });

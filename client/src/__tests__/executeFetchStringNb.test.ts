@@ -9,6 +9,7 @@ vi.mock('../gciLog', async (orig) => ({
 
 import {
   executeFetchStringNb,
+  executeFetchStringWithLimitAsync,
   loadRowanProjectNb,
   BrowserQueryError,
   StoppedByBreakError,
@@ -64,7 +65,8 @@ describe('executeFetchStringNb', () => {
 
     await executeFetchStringNb(session, 'test', 'code');
 
-    expect(fetchStringAndRelease).toHaveBeenCalledWith(expect.anything(), 42n);
+    // No byte limit: the whole result is read back, however long.
+    expect(fetchStringAndRelease).toHaveBeenCalledWith(expect.anything(), 42n, undefined);
   });
 
   it('refuses to start while the session is busy with another call', async () => {
@@ -181,5 +183,27 @@ describe('loadRowanProjectNb', () => {
     const result = await loadRowanProjectNb(session, '/r/spec.ston', '/r', 'Loading…');
 
     expect(result).toEqual({ success: false, detail: 'nope' });
+  });
+});
+
+describe('executeFetchStringWithLimitAsync', () => {
+  it('reads the result back within the byte limit it was given', async () => {
+    const fetchStringAndRelease = vi.fn(() => 'chunk');
+    const session = fakeSession({ fetchStringAndRelease });
+
+    await expect(
+      executeFetchStringWithLimitAsync(session, 'manifest:prepare', 'code', 1024),
+    ).resolves.toBe('chunk');
+
+    expect(fetchStringAndRelease).toHaveBeenCalledWith(expect.anything(), 42n, 1024);
+  });
+
+  it('hands the caller a way to stop it once it starts', async () => {
+    const session = fakeSession();
+    const onStart = vi.fn();
+
+    await executeFetchStringWithLimitAsync(session, 'manifest:prepare', 'code', 1024, onStart);
+
+    expect(onStart).toHaveBeenCalledWith(expect.any(Function), expect.any(Function));
   });
 });

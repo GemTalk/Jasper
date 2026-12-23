@@ -9,7 +9,7 @@ import { ClassRef } from './syncProtocol';
 // dictionary rename or reorder produces fresh keys (old files pruned, new ones
 // fetched) — matching the one-file-per-(dict, class) layout on disk.
 export interface MirrorState {
-  classes: Record<string, string>; // key -> md5 hash
+  classes: Record<string, string>; // key -> fingerprint (FINGERPRINT_SETUP in syncProtocol)
 }
 
 export interface DiffResult {

@@ -8,7 +8,8 @@ import * as vscode from 'vscode';
 import { ActiveSession } from './sessionManager';
 import { shouldSyncClasses } from './loginTypes';
 import { isPidAlive } from './mcpOwnerSidecar';
-import { boundLimitExecutor } from './browserQueries';
+import { NbCancelledError, isRunning, queuedReadHolds, stoppedRunLetGo } from './nbRunner';
+import { boundLimitExecutorAsync, isBusyRefusal } from './browserQueries';
 import { fetchBlob, newStats, RequestTiming } from './sync/syncTransport';
 import {
   MANIFEST_BUILD_EXPR,
@@ -64,7 +65,8 @@ export interface ExportManagerOptions {
 type Waiter = Pick<PromiseWithResolvers<void>, 'resolve' | 'reject'>;
 
 // Mirror work for one session, waiting for the job that is running to end.
-type SyncOutcome = 'done' | 'cancelled' | 'failed';
+// gaveWay: a call of the user's held the session, so the sync stopped to run again once it is free.
+type SyncOutcome = 'done' | 'cancelled' | 'failed' | 'gaveWay';
 
 interface SessionWork {
   // A full sync, run once for everyone who asked. Silent only if every request was.
@@ -103,7 +105,7 @@ export function isInsideRoot(root: string, fsPath: string): boolean {
  * (`.gs`) files, which the System Browser opens for class-level navigation.
  *
  * The mirror is kept current with an incremental sync (see client/src/sync/):
- * one server-built manifest of per-class md5 hashes is diffed against a persisted
+ * one server-built manifest of per-class fingerprints is diffed against a persisted
  * state, and only changed/new classes are re-fetched (in batches, through a
  * chunked transport). This collapses the old per-class round trips — the cost
  * that made large, remote images take minutes — into a handful of round trips.
@@ -137,12 +139,24 @@ export class ExportManager {
   private unwritableReported = new Set<number>();
   // Logged-out sessions, so a refresh queued just before logout can't claim a folder again.
   private releasedSessions = new Set<number>();
+  // Syncs waiting for a call of the user's to end; a logout ends the wait too.
+  private freeWaits = new Map<number, Set<() => void>>();
   private claimedUnder: string | undefined;
 
   constructor(private readonly options: ExportManagerOptions = {}) {}
 
   get isWriting(): boolean {
     return this.writesInProgress > 0;
+  }
+
+  /** Runs `write`, during which {@link isWriting} is true, so the file events it causes are ignored. */
+  private async writingMirror<T>(write: () => T | Promise<T>): Promise<T> {
+    this.writesInProgress++;
+    try {
+      return await write();
+    } finally {
+      this.writesInProgress--;
+    }
   }
 
   /**
@@ -224,6 +238,31 @@ export class ExportManager {
     this.refreshTimers.delete(sessionId);
     this.unwritableReported.delete(sessionId);
     this.dropClaim(sessionId);
+    for (const endWait of [...(this.freeWaits.get(sessionId) ?? [])]) endWait();
+  }
+
+  private async giveWay(session: ActiveSession): Promise<void> {
+    this.log('Sync gave way to a call of yours; it runs again once the session is free.');
+    await this.untilSessionFree(session);
+  }
+
+  /** Settles once nothing holds the session, or it logs out. */
+  private untilSessionFree(session: ActiveSession): Promise<void> {
+    return new Promise((resolve) => {
+      if (this.releasedSessions.has(session.id) || session.isLoggedOut() || !sessionHeld(session)) {
+        resolve();
+        return;
+      }
+      const waits = this.freeWaits.get(session.id) ?? new Set();
+      this.freeWaits.set(session.id, waits);
+      const endWait = () => {
+        stopListening();
+        waits.delete(endWait);
+        resolve();
+      };
+      const stopListening = session.onFreedLater(endWait);
+      waits.add(endWait);
+    });
   }
 
   /**
@@ -372,23 +411,30 @@ export class ExportManager {
           work.classes.clear();
           let outcome: SyncOutcome;
           try {
-            // A failure syncOnce reports itself still resolves its callers.
             outcome = await this.syncOnce(session, full.silent);
-            for (const w of full.waiters) w.resolve();
           } catch (e) {
             outcome = 'failed';
             for (const w of full.waiters) w.reject(e);
+            full.waiters = [];
           }
+          if (outcome === 'gaveWay') {
+            // Run it again once the user's call ends; its callers wait for that run.
+            const later = work.full as SessionWork['full'];
+            work.full = {
+              silent: full.silent && (later?.silent ?? true),
+              keepOnCancel: full.keepOnCancel || (later?.keepOnCancel ?? false),
+              waiters: [...full.waiters, ...(later?.waiters ?? [])],
+            };
+            this.putBack(work, covered);
+            await this.giveWay(session);
+            continue;
+          }
+          // A failure syncOnce reports itself still resolves its callers.
+          for (const w of full.waiters) w.resolve();
           if (outcome === 'done') {
             for (const job of covered.values()) for (const w of job.waiters) w.resolve();
           } else {
-            for (const [key, job] of covered) {
-              const later = work.classes.get(key);
-              work.classes.set(
-                key,
-                later ? { run: later.run, waiters: [...job.waiters, ...later.waiters] } : job,
-              );
-            }
+            this.putBack(work, covered);
           }
           // Requests made while the sync ran set this; TypeScript can't see that.
           const askedDuringRun = work.full as SessionWork['full'];
@@ -406,11 +452,27 @@ export class ExportManager {
           await job.run();
           for (const w of job.waiters) w.resolve();
         } catch (e) {
+          if (e instanceof GaveWayToUser) {
+            this.putBack(work, new Map([[key, job]]));
+            await this.giveWay(session);
+            continue;
+          }
           for (const w of job.waiters) w.reject(e);
         }
       }
     } finally {
       this.workBySession.delete(session.id);
+    }
+  }
+
+  /** Queues `jobs` again, behind any later request for the same class, whose code wins. */
+  private putBack(work: SessionWork, jobs: SessionWork['classes']): void {
+    for (const [key, job] of jobs) {
+      const later = work.classes.get(key);
+      work.classes.set(
+        key,
+        later ? { run: later.run, waiters: [...job.waiters, ...later.waiters] } : job,
+      );
     }
   }
 
@@ -432,6 +494,9 @@ export class ExportManager {
 
     let cancellation: vscode.CancellationToken | undefined;
     let failed = false;
+    // Stopped by someone other than this sync's Cancel: a logout, say.
+    let stopped = false;
+    let gaveWay = false;
     await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
@@ -441,7 +506,20 @@ export class ExportManager {
       async (progress, token) => {
         cancellation = token;
         const startMs = Date.now();
-        const exec = boundLimitExecutor(session);
+        const { exec, wasStopped } = stoppableSyncExecutor(session, token);
+        // Logged out, or released by a logout still under way: write nothing more.
+        const gone = () => session.isLoggedOut() || this.releasedSessions.has(session.id);
+        // Whether `e` ends the sync without a failure to report.
+        const endsQuietly = async (e: unknown): Promise<boolean> => {
+          if (e instanceof GaveWayToUser) {
+            gaveWay = true;
+          } else if (gone() || (await wasStopped(e))) {
+            stopped = true;
+          } else {
+            return false;
+          }
+          return true;
+        };
         const readOnly = vscode.workspace
           .getConfiguration('gemstone')
           .get<boolean>('classSync.readOnlyMirror', true);
@@ -455,12 +533,12 @@ export class ExportManager {
           );
         };
 
-        // 1. Fetch the manifest (md5 of every class) and diff against local state.
+        // 1. Fetch the manifest (a fingerprint of every class) and diff against local state.
         progress.report({ message: 'checking for changes…' });
         const manifestStats = newStats();
         let manifestText: string;
         try {
-          manifestText = fetchBlob(
+          manifestText = await fetchBlob(
             exec,
             'manifest',
             MANIFEST_BUILD_EXPR,
@@ -469,11 +547,12 @@ export class ExportManager {
             reqLog,
           );
         } catch (e) {
+          if (await endsQuietly(e)) return;
           this.reportError(e, silent);
           failed = true;
           return;
         }
-        if (token.isCancellationRequested) return;
+        if (token.isCancellationRequested || gone()) return;
 
         const manifest = parseManifest(manifestText);
         if (manifest.classCount !== null && manifest.classCount !== manifest.classes.length) {
@@ -506,15 +585,16 @@ export class ExportManager {
         let writeMs = 0;
         let deleteMs = 0;
 
-        this.writesInProgress++;
         try {
           // 2. Create all dictionary directories (including empty ones).
           const currentDictDirs = new Set<string>();
-          for (const d of manifest.dictionaries) {
-            const dir = this.getDictPath(session, d.dictIndex, d.dictName)!;
-            fs.mkdirSync(dir, { recursive: true });
-            currentDictDirs.add(dir);
-          }
+          await this.writingMirror(() => {
+            for (const d of manifest.dictionaries) {
+              const dir = this.getDictPath(session, d.dictIndex, d.dictName)!;
+              fs.mkdirSync(dir, { recursive: true });
+              currentDictDirs.add(dir);
+            }
+          });
 
           // 3. Delete classes that no longer exist (in parallel).
           const deletePaths: string[] = [];
@@ -526,16 +606,18 @@ export class ExportManager {
             deleted++;
           }
           const delT0 = Date.now();
-          await runPool(deletePaths, SYNC_WRITE_CONCURRENCY, (fp) => this.deleteClassFileAsync(fp));
+          await this.writingMirror(() =>
+            runPool(deletePaths, SYNC_WRITE_CONCURRENCY, (fp) => this.deleteClassFileAsync(fp)),
+          );
           deleteMs += Date.now() - delT0;
 
           // 4. Fetch & write changed/new classes in batches.
           const batches = chunkRefs(toFetch, SYNC_REFS_PER_BATCH);
           for (const batch of batches) {
-            if (token.isCancellationRequested) break;
+            if (token.isCancellationRequested || gone()) break;
             let payload: string;
             try {
-              payload = fetchBlob(
+              payload = await fetchBlob(
                 exec,
                 'content',
                 contentBuildExpr(batch),
@@ -544,10 +626,12 @@ export class ExportManager {
                 reqLog,
               );
             } catch (e) {
+              if (await endsQuietly(e)) break;
               this.reportError(e, silent);
               failed = true;
               break;
             }
+            if (gone()) break;
             const parsed = parseContent(payload);
             if (parsed.error) parseErrors.push(parsed.error);
 
@@ -561,15 +645,17 @@ export class ExportManager {
             }
             const got = new Set<string>();
             const wt0 = Date.now();
-            await runPool(writes, SYNC_WRITE_CONCURRENCY, async (w) => {
-              const ok = await this.writeClassFileAsync(w.filePath, w.rec.source, readOnly);
-              if (!ok) return;
-              const key = entryKey(w.rec.dictIndex, w.dictName, w.rec.className);
-              const h = hashByKey.get(key);
-              if (h !== undefined) newState.classes[key] = h;
-              got.add(`${w.rec.dictIndex}\t${w.rec.className}`);
-              fetched++;
-            });
+            await this.writingMirror(() =>
+              runPool(writes, SYNC_WRITE_CONCURRENCY, async (w) => {
+                const ok = await this.writeClassFileAsync(w.filePath, w.rec.source, readOnly);
+                if (!ok) return;
+                const key = entryKey(w.rec.dictIndex, w.dictName, w.rec.className);
+                const h = hashByKey.get(key);
+                if (h !== undefined) newState.classes[key] = h;
+                got.add(`${w.rec.dictIndex}\t${w.rec.className}`);
+                fetched++;
+              }),
+            );
             writeMs += Date.now() - wt0;
 
             for (const ref of batch) {
@@ -582,12 +668,16 @@ export class ExportManager {
           }
 
           // 5. Prune dictionary directories that no longer exist.
-          this.removeStaleDictDirs(sessionRoot, currentDictDirs);
+          if (!gone()) {
+            await this.writingMirror(() => this.removeStaleDictDirs(sessionRoot, currentDictDirs));
+          }
         } finally {
-          this.writesInProgress--;
-          // 6. Persist state reflecting exactly what's on disk (resumable).
-          this.saveState(sessionRoot, newState);
+          // 6. Persist state reflecting exactly what's on disk (resumable). Not once the session
+          // is gone: another session may hold the folder now, and a state that lags the disk
+          // only makes the next sync fetch those classes again.
+          if (!gone()) this.saveState(sessionRoot, newState);
         }
+        if (gone()) return;
 
         const elapsed = Date.now() - startMs;
         const cancelled = token.isCancellationRequested;
@@ -624,7 +714,8 @@ export class ExportManager {
           }
         }
 
-        if (!silent && !cancelled && !auditFailed) {
+        // A sync that gave way or was stopped is unfinished: it has nothing to report.
+        if (!silent && !cancelled && !gaveWay && !stopped && !auditFailed) {
           vscode.window.showInformationMessage(
             fetched + deleted === 0
               ? 'GemStone classes already up to date.'
@@ -634,7 +725,8 @@ export class ExportManager {
       },
     );
     if (failed) return 'failed';
-    return cancellation?.isCancellationRequested ? 'cancelled' : 'done';
+    if (gaveWay) return 'gaveWay';
+    return cancellation?.isCancellationRequested || stopped ? 'cancelled' : 'done';
   }
 
   /** Re-sync after a commit or abort (another session's changes may be visible). */
@@ -665,8 +757,11 @@ export class ExportManager {
     const sessionRoot = this.claimSessionRoot(session);
     if (!sessionRoot) return;
     try {
-      const exec = boundLimitExecutor(session);
-      const payload = fetchBlob(exec, 'class', syncClassBuildExpr(dictName, className));
+      const payload = await fetchBlob(
+        yieldingExecutor(session),
+        'class',
+        syncClassBuildExpr(dictName, className),
+      );
       const nl = payload.indexOf('\n');
       if (nl < 0) return; // dictionary/class not found — nothing to write
       const header = payload.slice(0, nl);
@@ -681,18 +776,16 @@ export class ExportManager {
         .getConfiguration('gemstone')
         .get<boolean>('classSync.readOnlyMirror', true);
 
-      this.writesInProgress++;
-      try {
+      await this.writingMirror(async () => {
         fs.mkdirSync(dir, { recursive: true });
         await this.writeClassFileAsync(path.join(dir, `${className}.gs`), source, readOnly);
-      } finally {
-        this.writesInProgress--;
-      }
+      });
 
       const state = this.loadState(sessionRoot);
       state.classes[entryKey(dictIndex, dictName, className)] = hash;
       this.saveState(sessionRoot, state);
     } catch (e) {
+      if (e instanceof GaveWayToUser) throw e;
       this.log(
         `syncClass failed for ${dictName}/${className}: ${e instanceof Error ? e.message : String(e)}`,
       );
@@ -939,6 +1032,73 @@ export class ExportManager {
     for (const id of [...this.assignedRoots.keys()]) this.releaseSession(id);
     this.logChannel?.dispose();
   }
+}
+
+/** A sync request not sent, or refused, because another call holds the session. */
+class GaveWayToUser extends Error {}
+
+/** Whether any call holds the session: the user's, or one of Jasper's own reads. */
+function sessionHeld(session: ActiveSession): boolean {
+  return isRunning(session) || session.isBusy();
+}
+
+/**
+ * A non-blocking executor for the sync that gives way to the user's calls. It sends nothing
+ * while one holds the session, since the runner would refuse it and tell the user a run is in
+ * progress, and it turns a busy refusal into {@link GaveWayToUser}, so the sync runs again later
+ * rather than failing.
+ */
+function yieldingExecutor(
+  session: ActiveSession,
+  onStart?: (cancel: () => void) => void,
+  stopWhileWaitingForSession?: AbortSignal,
+): (label: string, code: string, maxBytes: number) => Promise<string> {
+  const run = boundLimitExecutorAsync(session, onStart, stopWhileWaitingForSession);
+  return async (label: string, code: string, maxBytes: number) => {
+    if (!queuedReadHolds(session) && sessionHeld(session)) throw new GaveWayToUser();
+    try {
+      return await run(label, code, maxBytes);
+    } catch (e) {
+      throw isBusyRefusal(e) ? new GaveWayToUser() : e;
+    }
+  };
+}
+
+/**
+ * A non-blocking executor for one sync. The notification's Cancel stops the call running on the
+ * stone, or one still waiting for the session, and no request starts after it. Once the sync is
+ * over, cancelling does nothing, so the listener needn't be removed; VS Code drops it with the
+ * token when the notification closes.
+ *
+ * `wasStopped` answers whether a request failed because the sync was stopped, by its Cancel or
+ * by anything else that stops calls (a logout), after waiting for the stopped call to let go of
+ * the session: a save queued behind the sync would otherwise be refused as busy.
+ */
+export function stoppableSyncExecutor(session: ActiveSession, token: vscode.CancellationToken) {
+  let cancelRunning: (() => void) | undefined;
+  const beforeStart = new AbortController();
+  token.onCancellationRequested(() => {
+    beforeStart.abort();
+    cancelRunning?.();
+  });
+  const run = yieldingExecutor(
+    session,
+    (cancel) => {
+      cancelRunning = cancel;
+    },
+    beforeStart.signal,
+  );
+  return {
+    exec: (label: string, code: string, maxBytes: number): Promise<string> =>
+      token.isCancellationRequested
+        ? Promise.reject(new NbCancelledError())
+        : run(label, code, maxBytes),
+    wasStopped: async (e: unknown): Promise<boolean> => {
+      if (!token.isCancellationRequested && !(e instanceof NbCancelledError)) return false;
+      await stoppedRunLetGo(session);
+      return true;
+    },
+  };
 }
 
 function openMirrorFolderSetting(): void {
