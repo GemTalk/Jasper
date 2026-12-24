@@ -32,6 +32,7 @@ vi.mock('vscode', () => ({
 vi.mock('../../browserQueries', () => ({
   executeFetchString: vi.fn(() => ''),
   queuedNbQueryExecutorUsing: vi.fn(() => vi.fn()),
+  orderedEditNbQueryExecutorUsing: vi.fn(() => vi.fn()),
 }));
 vi.mock('../../gciLog', () => ({ logError: vi.fn() }));
 vi.mock('../../assistant/referenceScans', () => ({
@@ -40,6 +41,7 @@ vi.mock('../../assistant/referenceScans', () => ({
 vi.mock('../../autoCommit/autoCommitRunner', () => ({
   announceWriteLanded: vi.fn(),
   autoCommitAfterWrite: vi.fn(),
+  autoCommitAfterWriteNb: vi.fn(),
 }));
 
 /** The session's auto-commit switch, as the remove confirmation reads it. */
@@ -94,7 +96,7 @@ import { SessionPanelRegistry } from '../../sessionPanelRegistry';
 import * as queries from '../queries/basicInspectorQueries';
 import * as debug from '../../debugger/debugQueries';
 import * as edits from '../queries/inspectorEditQueries';
-import { autoCommitAfterWrite } from '../../autoCommit/autoCommitRunner';
+import { autoCommitAfterWrite, autoCommitAfterWriteNb } from '../../autoCommit/autoCommitRunner';
 import * as pins from '../../exportSetPins';
 import * as browser from '../../browserQueries';
 import { runReferenceScan } from '../../assistant/referenceScans';
@@ -719,14 +721,70 @@ describe('editing a slot', () => {
     expect(postsOf('setSlotResult').at(-1)).toMatchObject({ ok: true });
   });
 
-  it('waits its turn behind queued queries rather than being refused while one runs', async () => {
-    const queued = vi.fn();
-    vi.mocked(browser.queuedNbQueryExecutorUsing).mockReturnValueOnce(queued);
+  it('waits, showing it is waiting, for a run holding the session, rather than being refused', async () => {
+    const waiting = vi.fn();
+    vi.mocked(browser.orderedEditNbQueryExecutorUsing).mockReturnValueOnce(waiting);
 
     send(EDIT);
     await settle();
 
-    expect(vi.mocked(edits.writeSlot).mock.calls[0][0]).toBe(queued);
+    expect(vi.mocked(edits.writeSlot).mock.calls[0][0]).toBe(waiting);
+    expect(browser.orderedEditNbQueryExecutorUsing).toHaveBeenLastCalledWith(
+      session,
+      'GemStone: Changing the object…',
+    );
+  });
+
+  it('refuses an edit of a position that no longer holds the element the user saw', async () => {
+    send({ ...EDIT, kind: 'indexed', index: 3, valueOop: '901' });
+    await settle();
+
+    expect(vi.mocked(edits.writeSlot).mock.calls[0][2]).toEqual({
+      kind: 'indexed',
+      index: 3,
+      keyOop: undefined,
+      expectOop: 901n,
+    });
+  });
+
+  it('expects no particular element when an earlier edit of the same position is still going, since that edit replaces it', async () => {
+    let answer!: (v: { ok: true; previousOop: bigint }) => void;
+    vi.mocked(edits.writeSlot).mockReturnValueOnce(new Promise((r) => (answer = r)));
+    send({ ...EDIT, kind: 'indexed', index: 3, valueOop: '901' });
+    send({ ...EDIT, kind: 'indexed', index: 3, valueOop: '901', expression: '2' });
+    send({ ...EDIT, kind: 'indexed', index: 4, valueOop: '902', expression: '3' });
+    answer({ ok: true, previousOop: 500n });
+    await settle();
+
+    const slots = vi.mocked(edits.writeSlot).mock.calls.map((c) => c[2]);
+    expect(slots[0].expectOop).toBe(901n);
+    expect(slots[1].expectOop).toBeUndefined();
+    expect(slots[2].expectOop).toBe(902n);
+  });
+
+  it('expects the element again once the earlier edit of the position has finished', async () => {
+    send({ ...EDIT, kind: 'indexed', index: 3, valueOop: '901' });
+    await settle();
+    send({ ...EDIT, kind: 'indexed', index: 3, valueOop: '903' });
+    await settle();
+
+    expect(vi.mocked(edits.writeSlot).mock.calls[1][2].expectOop).toBe(903n);
+  });
+
+  it('expects no element for a slot that is not a position', async () => {
+    send({ ...EDIT, valueOop: '901' });
+    await settle();
+
+    expect(vi.mocked(edits.writeSlot).mock.calls[0][2].expectOop).toBeUndefined();
+  });
+
+  it('refuses a revert of a position that no longer holds the element the user saw', async () => {
+    send({ ...EDIT, kind: 'indexed', index: 3, valueOop: '901' });
+    await settle();
+    send({ ...REVERT, kind: 'indexed', index: 3, valueOop: '777' });
+    await settle();
+
+    expect(vi.mocked(edits.restoreSlot).mock.calls[0][2]).toMatchObject({ expectOop: 777n });
   });
 
   it('writes a dictionary entry at its key, not at a slot number', async () => {
@@ -792,7 +850,24 @@ describe('editing a slot', () => {
     send(EDIT);
     await settle();
 
-    expect(autoCommitAfterWrite).toHaveBeenCalledTimes(2);
+    expect(autoCommitAfterWriteNb).toHaveBeenCalledTimes(2);
+  });
+
+  it('commits an edit and a revert without blocking, through a commit that a run refuses rather than waits for', async () => {
+    const committing = vi.fn();
+    vi.mocked(browser.queuedNbQueryExecutorUsing).mockImplementation((_s, title) =>
+      title === 'GemStone: Committing…' ? committing : vi.fn(),
+    );
+    send(EDIT);
+    await settle();
+    send(REVERT);
+    await settle();
+
+    expect(vi.mocked(autoCommitAfterWriteNb).mock.calls).toEqual([
+      [session, 'Inspector value edit', committing],
+      [session, 'Inspector value revert', committing],
+    ]);
+    expect(autoCommitAfterWrite).not.toHaveBeenCalled();
   });
 
   it('says so rather than guessing when a slot has no recorded original', async () => {
@@ -843,6 +918,20 @@ describe('editing a slot', () => {
     expect(vi.mocked(edits.releaseHeld).mock.calls[0][1]).toBe(
       vi.mocked(edits.writeSlot).mock.calls[0][4],
     );
+  });
+
+  it('lets go through a quiet edit, so a run started just before it is waited out, not refused', async () => {
+    send(EDIT);
+    await settle();
+    const quiet = vi.fn();
+    vi.mocked(browser.orderedEditNbQueryExecutorUsing).mockImplementation((_s, _t, opts) =>
+      opts?.quiet ? quiet : vi.fn(),
+    );
+
+    panel.dispose();
+    await settle();
+
+    expect(vi.mocked(edits.releaseHeld).mock.calls[0][0]).toBe(quiet);
   });
 
   it('waits for a print still holding the session before letting go', async () => {
@@ -978,14 +1067,14 @@ describe('adding to a collection', () => {
     await settle();
 
     expect(postsOf('structureResult').at(-1)).toMatchObject({ ok: false, error: 'CompileError' });
-    expect(autoCommitAfterWrite).not.toHaveBeenCalled();
+    expect(autoCommitAfterWriteNb).not.toHaveBeenCalled();
   });
 
   it('auto-commits an add', async () => {
     send(ADD);
     await settle();
 
-    expect(autoCommitAfterWrite).toHaveBeenCalledTimes(1);
+    expect(autoCommitAfterWriteNb).toHaveBeenCalledTimes(1);
   });
 
   it('offers a revert on the row it added, and nowhere else', async () => {
@@ -1324,13 +1413,13 @@ describe('removing from a collection', () => {
     expect(options.detail).toMatch(/never been committed/);
   });
 
-  it('removes from an ordered collection by position', async () => {
+  it('removes from an ordered collection by position, only if it still holds the element the user saw', async () => {
     send(REMOVE);
     await settle();
 
     expect(vi.mocked(edits.removeRows).mock.calls[0].slice(1)).toEqual([
       100n,
-      { by: 'index', indexes: [2] },
+      { by: 'index', indexes: [2], expectOops: [902n] },
     ]);
     expect(postsOf('structureResult').at(-1)).toMatchObject({ ok: true });
   });
@@ -1359,7 +1448,7 @@ describe('removing from a collection', () => {
     send(REMOVE);
     await settle();
 
-    expect(autoCommitAfterWrite).toHaveBeenCalledTimes(1);
+    expect(autoCommitAfterWriteNb).toHaveBeenCalledTimes(1);
   });
 
   it('drops the reverts on the removed row and every row after it, and keeps the ones before', async () => {
@@ -1595,14 +1684,14 @@ describe('removing several rows at once', () => {
     expect(edits.removeRows).not.toHaveBeenCalled();
   });
 
-  it('removes them all in one call to the stone', async () => {
+  it('removes them all in one call to the stone, each only if it still holds the element the user saw', async () => {
     send(REMOVE);
     await settle();
 
     expect(edits.removeRows).toHaveBeenCalledTimes(1);
     expect(vi.mocked(edits.removeRows).mock.calls[0].slice(1)).toEqual([
       100n,
-      { by: 'index', indexes: [2, 5, 7] },
+      { by: 'index', indexes: [2, 5, 7], expectOops: [902n, 905n, 907n] },
     ]);
   });
 
@@ -1646,7 +1735,7 @@ describe('removing several rows at once', () => {
       header: { className: 'OrderedCollection' },
       note: '1 of the 3 were removed before GemStone refused the rest: no.',
     });
-    expect(autoCommitAfterWrite).toHaveBeenCalledTimes(1);
+    expect(autoCommitAfterWriteNb).toHaveBeenCalledTimes(1);
   });
 
   it('drops every revert on a collection the stone stopped partway through', async () => {
@@ -1899,12 +1988,34 @@ describe('keeping inspected objects alive, and letting them go', () => {
     panel.dispose();
     await settle();
     expect(edits.releaseHeld).not.toHaveBeenCalled();
+    // Still held while it waits, so the run can't free it.
+    expect(pins.pinCount(session.id, 100n)).toBe(1);
     session.forgetUncollectedCall();
     // Not inside the call that freed the session, where no GCI call may be made.
     expect(debug.releaseObjs).not.toHaveBeenCalled();
     await settle();
 
     expect(debug.releaseObjs).toHaveBeenCalledTimes(1);
+    expect(debug.releaseObjs).toHaveBeenCalledWith(session, [100n]);
+    expect(edits.releaseHeld).toHaveBeenCalledTimes(1);
+  });
+
+  it("still lets go of what it kept alive when another run starts before the first one's end is acted on", async () => {
+    open(100n);
+    send({ command: 'ready' });
+    await settle();
+    startNonBlockingCall(session);
+    panel.dispose();
+    await settle();
+
+    session.forgetUncollectedCall();
+    startNonBlockingCall(session);
+    await settle();
+    expect(debug.releaseObjs).not.toHaveBeenCalled();
+    expect(edits.releaseHeld).not.toHaveBeenCalled();
+
+    session.forgetUncollectedCall();
+    await settle();
     expect(debug.releaseObjs).toHaveBeenCalledWith(session, [100n]);
     expect(edits.releaseHeld).toHaveBeenCalledTimes(1);
   });
@@ -2671,7 +2782,7 @@ describe('telling the page whether a change was committed', () => {
   it.each(['committed', 'skipped', 'deferred', 'failed'])(
     'sends what auto-commit did with an edit (%s)',
     async (outcome) => {
-      vi.mocked(autoCommitAfterWrite).mockReturnValueOnce(outcome as never);
+      vi.mocked(autoCommitAfterWriteNb).mockResolvedValueOnce(outcome as never);
 
       send(EDIT);
       await settle();
@@ -2683,7 +2794,7 @@ describe('telling the page whether a change was committed', () => {
   it('sends what auto-commit did with a revert', async () => {
     send(EDIT);
     await settle();
-    vi.mocked(autoCommitAfterWrite).mockReturnValueOnce('deferred');
+    vi.mocked(autoCommitAfterWriteNb).mockResolvedValueOnce('deferred');
 
     send({ command: 'revertSlot', columnId: 0, oop: '100', kind: 'instvar', index: 2 });
     await settle();
@@ -2693,7 +2804,9 @@ describe('telling the page whether a change was committed', () => {
 
   it('sends what auto-commit did with an add and a removal', async () => {
     vi.mocked(queries.fetchObjectHeader).mockReturnValue(COLLECTION);
-    vi.mocked(autoCommitAfterWrite).mockReturnValueOnce('committed').mockReturnValueOnce('skipped');
+    vi.mocked(autoCommitAfterWriteNb)
+      .mockResolvedValueOnce('committed')
+      .mockResolvedValueOnce('skipped');
 
     send({ command: 'addElement', columnId: 0, oop: '100', expression: '4' });
     await settle();

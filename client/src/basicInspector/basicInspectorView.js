@@ -880,6 +880,7 @@
       index: row.index,
       keyOop: row.keyOop,
       name: dynamicName(row),
+      valueOop: row.oop,
     };
     cell.innerHTML = '<input class="row-editor" type="text">';
     var input = cell.querySelector('.row-editor');
@@ -921,6 +922,7 @@
       index: edit.index,
       keyOop: edit.keyOop,
       name: edit.name,
+      valueOop: edit.valueOop,
       expression: expression,
     });
   }
@@ -1866,6 +1868,7 @@
             index: row.index,
             keyOop: row.keyOop,
             name: dynamicName(row),
+            valueOop: row.oop,
           });
         } else if (row.revertsAdd) {
           postWrite(

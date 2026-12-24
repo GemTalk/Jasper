@@ -24,10 +24,15 @@ import * as pins from '../exportSetPins';
 import {
   announceWriteLanded,
   autoCommitAfterWrite,
+  autoCommitAfterWriteNb,
   type AutoCommitOutcome,
 } from '../autoCommit/autoCommitRunner';
 import { getAutoCommitStatus } from '../autoCommit/autoCommitState';
-import { executeFetchString, queuedNbQueryExecutorUsing } from '../browserQueries';
+import {
+  executeFetchString,
+  orderedEditNbQueryExecutorUsing,
+  queuedNbQueryExecutorUsing,
+} from '../browserQueries';
 import { logError } from '../gciLog';
 import { GciLibraryError, SESSION_BUSY_MESSAGE } from '../gciLibraryError';
 import { GCI_ERR_OP_IN_PROGRESS } from '../gciConstants';
@@ -306,6 +311,8 @@ export class BasicInspector {
 
   /** Writes still holding the session; see {@link dispose}. */
   private writesInFlight = 0;
+  /** Writes and reverts still going, by slot key. */
+  private readonly slotWritesGoing = new Map<string, number>();
 
   /** The filter in force on each tab, keyed `${columnId}:${tab}`; the webview applies it. */
   private readonly filters = new Map<string, string>();
@@ -459,11 +466,23 @@ export class BasicInspector {
 
   /**
    * Runs a change to an object without blocking, showing progress past a couple of seconds. It
-   * waits its turn behind other queued queries, the Inspector's reads among them, but is still
-   * refused while something else, such as an Execute It, holds the session.
+   * waits for earlier edits and for whatever holds the session, an Execute It included, showing
+   * that it waits, with a Cancel; it is never refused for a busy session.
    */
   private editExecutor() {
-    return queuedNbQueryExecutorUsing(this.session, 'GemStone: Changing the object…');
+    return orderedEditNbQueryExecutorUsing(this.session, 'GemStone: Changing the object…');
+  }
+
+  /**
+   * Auto-commit a change that has landed, without blocking. A run holding the session refuses
+   * the commit rather than having it wait, since waiting would commit the run's changes too.
+   */
+  private autoCommit(what: string): Promise<AutoCommitOutcome> {
+    return autoCommitAfterWriteNb(
+      this.session,
+      what,
+      queuedNbQueryExecutorUsing(this.session, 'GemStone: Committing…'),
+    );
   }
 
   // ── Message dispatch ─────────────────────────────────
@@ -852,13 +871,42 @@ export class BasicInspector {
     }
   }
 
-  private slotRef(kind: SlotKind, index: number, keyOop?: string, name?: string): SlotRef {
+  /**
+   * The slot a write names. A position also names the element the user saw there, unless a
+   * write of the same slot from this panel is still going: that write replaces the element, so
+   * the one seen can't be expected any more.
+   */
+  private slotRef(
+    kind: SlotKind,
+    index: number,
+    keyOop?: string,
+    name?: string,
+    valueOop?: string,
+    key?: string,
+  ): SlotRef {
+    const expectOop =
+      kind === 'indexed' && valueOop !== undefined && !this.slotWritesGoing.has(key!)
+        ? BigInt(valueOop)
+        : undefined;
     return {
       kind,
       index,
       keyOop: keyOop === undefined ? undefined : BigInt(keyOop),
       ...(kind === 'dynamic' ? { name } : {}),
+      ...(expectOop === undefined ? {} : { expectOop }),
     };
+  }
+
+  /** Run `write` of the slot `key`, counted in {@link slotWritesGoing} until it settles. */
+  private async writingSlot<T>(key: string, write: () => Promise<T>): Promise<T> {
+    this.slotWritesGoing.set(key, (this.slotWritesGoing.get(key) ?? 0) + 1);
+    try {
+      return await write();
+    } finally {
+      const left = this.slotWritesGoing.get(key)! - 1;
+      if (left === 0) this.slotWritesGoing.delete(key);
+      else this.slotWritesGoing.set(key, left);
+    }
   }
 
   /**
@@ -874,6 +922,7 @@ export class BasicInspector {
     index: number;
     keyOop?: string;
     name?: string;
+    valueOop?: string;
     expression: string;
   }): Promise<void> {
     const oop = BigInt(msg.oop);
@@ -884,12 +933,9 @@ export class BasicInspector {
     const key = this.slotKey(oop, msg.kind, msg.index, msg.keyOop, msg.name);
     const first = !this.undoOriginals.has(key);
     let commit: AutoCommitOutcome | undefined;
-    const result = await edits.writeSlot(
-      this.editExecutor(),
-      oop,
-      this.slotRef(msg.kind, msg.index, msg.keyOop, msg.name),
-      msg.expression,
-      first ? this.holdIn : null,
+    const slot = this.slotRef(msg.kind, msg.index, msg.keyOop, msg.name, msg.valueOop, key);
+    const result = await this.writingSlot(key, () =>
+      edits.writeSlot(this.editExecutor(), oop, slot, msg.expression, first ? this.holdIn : null),
     );
     if (result.ok) {
       this.holding = true;
@@ -897,7 +943,7 @@ export class BasicInspector {
       // and the original is what the earlier of the two found there.
       if (!this.undoOriginals.has(key)) this.undoOriginals.set(key, result.previousOop);
       this.undoDirty.add(key);
-      commit = autoCommitAfterWrite(this.session, 'Inspector value edit');
+      commit = await this.autoCommit('Inspector value edit');
     }
     await this.postSlotResult(msg, oop, result, commit);
   }
@@ -910,6 +956,7 @@ export class BasicInspector {
     index: number;
     keyOop?: string;
     name?: string;
+    valueOop?: string;
   }): Promise<void> {
     const oop = BigInt(msg.oop);
     if (msg.kind === 'dynamic' && !msg.name) {
@@ -928,15 +975,13 @@ export class BasicInspector {
     // The original object itself goes back — nothing is re-evaluated. It stays
     // held: the user can edit and revert the same slot again.
     let commit: AutoCommitOutcome | undefined;
-    const result = await edits.restoreSlot(
-      this.editExecutor(),
-      oop,
-      this.slotRef(msg.kind, msg.index, msg.keyOop, msg.name),
-      original,
+    const slot = this.slotRef(msg.kind, msg.index, msg.keyOop, msg.name, msg.valueOop, key);
+    const result = await this.writingSlot(key, () =>
+      edits.restoreSlot(this.editExecutor(), oop, slot, original),
     );
     if (result.ok) {
       this.undoDirty.delete(key);
-      commit = autoCommitAfterWrite(this.session, 'Inspector value revert');
+      commit = await this.autoCommit('Inspector value revert');
     }
     await this.postSlotResult(msg, oop, result, commit);
   }
@@ -1124,7 +1169,13 @@ export class BasicInspector {
       msg.by === 'key'
         ? { by: 'key', keyOops: msg.rows.map((r) => BigInt(r.keyOop!)) }
         : msg.by === 'index'
-          ? { by: 'index', indexes: msg.rows.map((r) => r.index) }
+          ? {
+              by: 'index',
+              indexes: msg.rows.map((r) => r.index),
+              expectOops: msg.rows.map((r) =>
+                r.rowOop === undefined ? undefined : BigInt(r.rowOop),
+              ),
+            }
           : msg.by === 'dynamic'
             ? { by: 'dynamic', names: msg.rows.map((r) => r.name!) }
             : { by: 'element', elementOops: msg.rows.map((r) => BigInt(r.rowOop!)) };
@@ -1216,7 +1267,7 @@ export class BasicInspector {
       }
       return;
     }
-    const commit = autoCommitAfterWrite(this.session, what);
+    const commit = await this.autoCommit(what);
     const header = await fetchObjectHeaderAsync(this.editExecutor(), oop);
     if (this.disposed) return;
     this.panel.webview.postMessage({
@@ -1266,7 +1317,11 @@ export class BasicInspector {
     this.undoOriginals.clear();
     this.undoDirty.clear();
     this.added.clear();
-    edits.releaseHeld(this.editExecutor(), this.holdIn).catch(() => {});
+    // Quiet: a run started since the check above is waited out without a notice, not refused.
+    const release = orderedEditNbQueryExecutorUsing(this.session, 'GemStone: Releasing…', {
+      quiet: true,
+    });
+    edits.releaseHeld(release, this.holdIn).catch(() => {});
   }
 
   /**

@@ -2660,7 +2660,7 @@ describe('stopping while the result is being read', () => {
       const { run, finishOnReady, callsWhenReadBegan, gci, handle } = await stopDuringOnReady();
 
       await expect(run).rejects.toBeInstanceOf(NbCancelledError);
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(3_000);
 
       expect(MAIN_THREAD_ONLY_CALLS.map((name) => gciCallCount(gci, name))).toEqual(
         callsWhenReadBegan,
@@ -2746,7 +2746,7 @@ describe('stopping while the result is being read', () => {
       const start = vi.fn(() => ({ success: true, err: noErr as never }));
 
       const next = runNbCall(session, start, () => 'next', { suppressNotification: true });
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(3_000);
       const startedWhileReading = start.mock.calls.length;
       finishOnReady();
 
@@ -3784,5 +3784,186 @@ describe('a call that finds a short read holding the session', () => {
       vi.clearAllTimers();
       vi.useRealTimers();
     }
+  });
+});
+
+describe('an edit that finds a run holding the session', () => {
+  function startRun(session: ActiveSession, gci: { GciTsNbPoll: ReturnType<typeof vi.fn> }) {
+    gci.GciTsNbPoll.mockReturnValue({ result: 0, err: noErr });
+    let cancel: (() => void) | undefined;
+    const run = runNbCall(
+      session,
+      () => session.GciTsNbExecute('run', OOP_ILLEGAL, OOP_ILLEGAL, OOP_NIL, 0, 0),
+      () => {
+        session.GciTsNbResult();
+        return 'run';
+      },
+      { suppressNotification: true, onStart: (c) => (cancel = c) },
+    );
+    run.catch(() => {});
+    return { run, cancel: () => cancel!() };
+  }
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => {
+    setRunInProgressHandler(undefined);
+    setStillRunningHandler(undefined);
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  it('waits for the run to end however long it takes, then starts, without saying a run is going', async () => {
+    const notice = vi.fn();
+    setRunInProgressHandler(notice);
+    const { session, gci } = makeSession([{ result: 0 }]);
+    const { run } = startRun(session, gci);
+    const start = vi.fn(() => 'edited');
+
+    const edit = Promise.resolve(whenSessionFree(session, start, undefined, { waitForRun: true }));
+    // Far past READ_WAIT_MS and the stop-waiting budgets, the bounded waits.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(start).not.toHaveBeenCalled();
+
+    gci.GciTsNbPoll.mockReturnValue({ result: 1, err: noErr });
+    // A long run is polled less often.
+    await vi.advanceTimersByTimeAsync(1000);
+
+    await expect(run).resolves.toBe('run');
+    await expect(edit).resolves.toBe('edited');
+    expect(notice).not.toHaveBeenCalled();
+  });
+
+  it('says once that it is waiting, so the user can see it and cancel it', async () => {
+    const { session, gci } = makeSession([{ result: 0 }]);
+    startRun(session, gci);
+    const onWaitForRun = vi.fn();
+
+    void Promise.resolve(
+      whenSessionFree(session, () => 'edited', undefined, { waitForRun: true, onWaitForRun }),
+    ).catch(() => {});
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(onWaitForRun).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts at once, in the same tick, and says nothing about waiting, when nothing holds the session', () => {
+    const { session } = makeSession([{ result: 1 }]);
+    const onWaitForRun = vi.fn();
+
+    expect(
+      whenSessionFree(session, () => 'edited', undefined, { waitForRun: true, onWaitForRun }),
+    ).toBe('edited');
+    expect(onWaitForRun).not.toHaveBeenCalled();
+  });
+
+  it('is never sent when its stop came before it, even on a free session', () => {
+    const { session } = makeSession([{ result: 1 }]);
+    const start = vi.fn(() => 'edited');
+    const stop = new AbortController();
+    stop.abort();
+
+    expect(() => whenSessionFree(session, start, stop.signal, { waitForRun: true })).toThrow(
+      NbCancelledError,
+    );
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('is taken out of the queue at once by its stop, and never sent', async () => {
+    const { session, gci } = makeSession([{ result: 0 }]);
+    startRun(session, gci);
+    const start = vi.fn(() => 'edited');
+    const stop = new AbortController();
+
+    const edit = Promise.resolve(
+      whenSessionFree(session, start, stop.signal, { waitForRun: true }),
+    );
+    edit.catch(() => {});
+    await vi.advanceTimersByTimeAsync(100);
+    stop.abort();
+    await vi.advanceTimersByTimeAsync(0);
+
+    await expect(edit).rejects.toBeInstanceOf(NbCancelledError);
+    expect(start).not.toHaveBeenCalled();
+    expect(isRunning(session)).toBe(true);
+  });
+
+  it('waits for a run the user stopped to finish, without the "still finishing" notice', async () => {
+    const stillRunning = vi.fn();
+    setStillRunningHandler(stillRunning);
+    const { session, gci } = makeSession([{ result: 0 }]);
+    const { cancel } = startRun(session, gci);
+    cancel();
+    const start = vi.fn(() => 'edited');
+
+    const edit = Promise.resolve(whenSessionFree(session, start, undefined, { waitForRun: true }));
+    edit.catch(() => {});
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
+    expect(start).not.toHaveBeenCalled();
+
+    gci.GciTsNbPoll.mockReturnValue({ result: 1, err: noErr });
+    await vi.advanceTimersByTimeAsync(STOP_WAITING_AFTER_MS + EARLIEST_STOP_WAITING_MS);
+
+    await expect(edit).resolves.toBe('edited');
+    expect(stillRunning).not.toHaveBeenCalled();
+  });
+
+  it('waits for a call the runner is not polling, until the session frees up', async () => {
+    const { session } = makeSession([{ result: 1 }]);
+    session.GciTsNbExecute('elsewhere', OOP_ILLEGAL, OOP_ILLEGAL, OOP_NIL, 0, 0);
+    const start = vi.fn(() => 'edited');
+
+    const edit = Promise.resolve(whenSessionFree(session, start, undefined, { waitForRun: true }));
+    edit.catch(() => {});
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(start).not.toHaveBeenCalled();
+
+    session.GciTsNbResult();
+    // At once: the session freeing wakes it, without waiting for the next look.
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(start).toHaveBeenCalledTimes(1);
+    await expect(edit).resolves.toBe('edited');
+  });
+
+  it('is still taken out of the queue by a stop that lands as the session frees up', async () => {
+    const { session } = makeSession([{ result: 1 }]);
+    session.GciTsNbExecute('elsewhere', OOP_ILLEGAL, OOP_ILLEGAL, OOP_NIL, 0, 0);
+    const start = vi.fn(() => 'edited');
+    const stop = new AbortController();
+
+    const edit = Promise.resolve(
+      whenSessionFree(session, start, stop.signal, { waitForRun: true }),
+    );
+    edit.catch(() => {});
+    await vi.advanceTimersByTimeAsync(50);
+    session.GciTsNbResult();
+    stop.abort();
+    await vi.advanceTimersByTimeAsync(0);
+
+    await expect(edit).rejects.toBeInstanceOf(NbCancelledError);
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('reaches runNbCall through its options', async () => {
+    const { session, gci } = makeSession([{ result: 0 }]);
+    startRun(session, gci);
+    const onWaitForRun = vi.fn();
+
+    const edit = runNbCall(
+      session,
+      () => session.GciTsNbExecute('edit', OOP_ILLEGAL, OOP_ILLEGAL, OOP_NIL, 0, 0),
+      () => {
+        session.GciTsNbResult();
+        return 'edited';
+      },
+      { suppressNotification: true, waitForRun: true, onWaitForRun },
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    expect(onWaitForRun).toHaveBeenCalledTimes(1);
+
+    gci.GciTsNbPoll.mockReturnValue({ result: 1, err: noErr });
+    await vi.advanceTimersByTimeAsync(500);
+
+    await expect(edit).resolves.toBe('edited');
   });
 });

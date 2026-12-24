@@ -23,6 +23,7 @@ import {
 } from '../autoCommitState';
 import {
   autoCommitAfterWrite,
+  autoCommitAfterWriteNb,
   holdAutoCommit,
   onWriteLanded,
   runRawWritesWithAutoCommit,
@@ -337,6 +338,130 @@ describe('runWithAutoCommitDeferredSync', () => {
       expect(commit).not.toHaveBeenCalled();
     });
     expect(commit).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('committing without blocking, after a write made without blocking', () => {
+  /** A session whose blocking commit must never be reached. */
+  const sessionThatMustNotBlock = () =>
+    makeSession(
+      1,
+      vi.fn(() => {
+        throw new Error('the blocking commit was called');
+      }),
+    );
+  const answering = (answer: string) => vi.fn((_code: string) => Promise.resolve(answer));
+
+  it('does nothing on a session that never armed it, but still says the write landed', async () => {
+    const execute = answering('committed');
+    const landed = vi.fn();
+    const stop = onWriteLanded(landed);
+    try {
+      expect(await autoCommitAfterWriteNb(sessionThatMustNotBlock(), 'edit', execute)).toBe(
+        'skipped',
+      );
+    } finally {
+      stop();
+    }
+    expect(execute).not.toHaveBeenCalled();
+    expect(landed).toHaveBeenCalledTimes(1);
+  });
+
+  it('commits through the executor it is given, never with the blocking commit', async () => {
+    registerSessionAutoCommit(1, true);
+    const execute = answering('committed');
+    const committed = vi.fn();
+    setAutoCommitCommittedHandler(committed);
+    vi.mocked(announceMethodsChanged).mockClear();
+    const session = sessionThatMustNotBlock();
+
+    expect(await autoCommitAfterWriteNb(session, 'Inspector value edit', execute)).toBe(
+      'committed',
+    );
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(execute.mock.calls[0][0]).toMatch(/System commitTransaction/);
+    expect(committed).toHaveBeenCalledWith(session);
+    expect(announceMethodsChanged).toHaveBeenCalledTimes(1);
+    expect(logInfo).toHaveBeenLastCalledWith(
+      '[autoCommit] session 1: committed (Inspector value edit)',
+    );
+  });
+
+  it('owes the commit to an open deferred region instead of committing now', async () => {
+    registerSessionAutoCommit(1, true);
+    const execute = answering('committed');
+    const session = makeSession();
+    let outcome: string | undefined;
+
+    await runWithAutoCommitDeferred(session, 'region', async () => {
+      outcome = await autoCommitAfterWriteNb(session, 'edit', execute);
+    });
+
+    expect(outcome).toBe('deferred');
+    expect(execute).not.toHaveBeenCalled();
+    expect(logInfo).toHaveBeenLastCalledWith('[autoCommit] session 1: committed (region)');
+  });
+
+  it('reports a refused commit as a refusal, and stops committing until the user deals with it', async () => {
+    registerSessionAutoCommit(1, true);
+    const handler = vi.fn();
+    setAutoCommitFailureHandler(handler);
+    const committed = vi.fn();
+    setAutoCommitCommittedHandler(committed);
+    const execute = answering('refused');
+
+    expect(await autoCommitAfterWriteNb(sessionThatMustNotBlock(), 'edit', execute)).toBe('failed');
+    expect(getAutoCommitStatus(1)).toBe('failed');
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler.mock.calls[0][2]).toBe('refused');
+    expect(committed).not.toHaveBeenCalled();
+
+    expect(await autoCommitAfterWriteNb(sessionThatMustNotBlock(), 'edit', execute)).toBe(
+      'skipped',
+    );
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('turns auto-commit off, not failed, when the session is not in a transaction', async () => {
+    registerSessionAutoCommit(1, true);
+    const handler = vi.fn();
+    setAutoCommitFailureHandler(handler);
+
+    await autoCommitAfterWriteNb(
+      sessionThatMustNotBlock(),
+      'edit',
+      answering('error\t2030\tnot in txn'),
+    );
+
+    expect(getAutoCommitStatus(1)).toBe('off');
+    expect(handler.mock.calls[0][1]).toBe('not in txn');
+    expect(handler.mock.calls[0][2]).toBe('notInTransaction');
+  });
+
+  it('reports any other error the commit raised as a refusal, with its message', async () => {
+    registerSessionAutoCommit(1, true);
+    const handler = vi.fn();
+    setAutoCommitFailureHandler(handler);
+
+    await autoCommitAfterWriteNb(
+      sessionThatMustNotBlock(),
+      'edit',
+      answering('error\t2261\tconflicts'),
+    );
+
+    expect(getAutoCommitStatus(1)).toBe('failed');
+    expect(handler.mock.calls[0].slice(1)).toEqual(['conflicts', 'refused']);
+  });
+
+  it('reports a commit that got no answer (busy, stopped, logged out) as one that threw, without letting it escape', async () => {
+    registerSessionAutoCommit(1, true);
+    const handler = vi.fn();
+    setAutoCommitFailureHandler(handler);
+    const execute = vi.fn(() => Promise.reject(new Error('Session is busy')));
+
+    expect(await autoCommitAfterWriteNb(sessionThatMustNotBlock(), 'edit', execute)).toBe('failed');
+    expect(getAutoCommitStatus(1)).toBe('failed');
+    expect(handler.mock.calls[0].slice(1)).toEqual(['Session is busy', 'threw']);
   });
 });
 
