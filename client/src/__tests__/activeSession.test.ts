@@ -3,6 +3,7 @@ import type { GemStoneLogin } from '../loginTypes';
 import { ActiveSession } from '../activeSession';
 import type { GciLibrary } from '../gciLibrary';
 import { GCI_ERR_OP_IN_PROGRESS } from '../gciConstants';
+import { SETTLE_DELAY_TIMER } from '../delayTimerAfterBreak';
 import { GciLibraryError, SESSION_BUSY_MESSAGE } from '../gciLibraryError';
 import { fakeActiveSession, sessionOn, startNonBlockingCall } from './fakeActiveSession';
 
@@ -168,8 +169,13 @@ const libraryLevelMembers = [
 // Private helpers that only read or change the busy counts, for callers that
 // have already checked the session.
 const busyBookkeeping = ['hasCallOutstanding', 'noticeIfFreed'];
+// A private helper run first by calls that then check the session themselves.
+const beforeTheCall = ['settleDelayTimer'];
 const membersThatNeedTheSession = Object.getOwnPropertyNames(ActiveSession.prototype).filter(
-  (name) => !libraryLevelMembers.includes(name) && !busyBookkeeping.includes(name),
+  (name) =>
+    !libraryLevelMembers.includes(name) &&
+    !busyBookkeeping.includes(name) &&
+    !beforeTheCall.includes(name),
 );
 
 describe('logging a session out', () => {
@@ -489,5 +495,126 @@ describe('a call that would overlap another one on the session', () => {
     expect(success).toBe(false);
     expect(err).toMatchObject({ number: GCI_ERR_OP_IN_PROGRESS, message: SESSION_BUSY_MESSAGE });
     expect(start).not.toHaveBeenCalled();
+  });
+});
+
+describe("putting the gem's timer right after a break, before GemStone 3.7.5", () => {
+  const noError = { number: 0, message: '' };
+
+  function library() {
+    return {
+      GciTsBreak: vi.fn(() => ({ success: true, err: noError })),
+      execute: vi.fn((_session: unknown, _code: string) => 0x14n),
+      executeAndFetchString: vi.fn((_session: unknown, _code: string) => 'ok'),
+      GciTsFetchSize: vi.fn(() => ({ result: 0n, err: noError })),
+      GciTsNbExecute: vi.fn(() => ({ success: true, err: noError })),
+      GciTsNbResult: vi.fn(() => ({ result: 0x14n, err: noError })),
+    };
+  }
+
+  it('puts it right before the first code run after the break, and only then', () => {
+    const gci = library();
+    const session = sessionOn(gci, { stoneVersion: '3.6.2' });
+
+    session.GciTsBreak(false);
+    session.executeAndFetchString('1');
+    session.executeAndFetchString('2');
+
+    expect(gci.execute).toHaveBeenCalledExactlyOnceWith(expect.anything(), SETTLE_DELAY_TIMER);
+    expect(gci.execute.mock.invocationCallOrder[0]).toBeLessThan(
+      gci.executeAndFetchString.mock.invocationCallOrder[0],
+    );
+  });
+
+  it.each(['3.6.8', '3.7.2', '3.7.4.3'])('puts it right on GemStone %s too', (stoneVersion) => {
+    const gci = library();
+    const session = sessionOn(gci, { stoneVersion });
+
+    session.GciTsBreak(false);
+    session.executeAndFetchString('1');
+
+    expect(gci.execute).toHaveBeenCalledOnce();
+  });
+
+  it.each(['3.7.5', '3.7.6'])(
+    'adds no call on GemStone %s, whose timer a break leaves alone',
+    (stoneVersion) => {
+      const gci = library();
+      const session = sessionOn(gci, { stoneVersion });
+
+      session.GciTsBreak(false);
+      session.executeAndFetchString('1');
+
+      expect(gci.execute).not.toHaveBeenCalled();
+    },
+  );
+
+  it('leaves it to the next code run while calls only read objects', () => {
+    const gci = library();
+    const session = sessionOn(gci, { stoneVersion: '3.6.2' });
+
+    session.GciTsBreak(false);
+    session.GciTsFetchSize(1n);
+    expect(gci.execute).not.toHaveBeenCalled();
+    session.executeAndFetchString('1');
+
+    expect(gci.execute).toHaveBeenCalledOnce();
+  });
+
+  it('waits until the stopped call is collected, since its stop may send the break again', () => {
+    const gci = library();
+    const session = sessionOn(gci, { stoneVersion: '3.6.2' });
+    startNonBlockingCall(session);
+
+    session.GciTsBreak(false);
+    session.executeAndFetchString('refused by GemStone while the call is out');
+    expect(gci.execute).not.toHaveBeenCalled();
+    session.GciTsNbResult();
+    session.executeAndFetchString('1');
+
+    expect(gci.execute).toHaveBeenCalledOnce();
+  });
+
+  it('is put right by whichever wrap of the login runs code next', () => {
+    const gci = library();
+    const handle = {};
+    const stopping = sessionOn(gci, { handle, stoneVersion: '3.6.2' });
+    const running = sessionOn(gci, { handle, stoneVersion: '3.6.2' });
+
+    stopping.GciTsBreak(false);
+    running.executeAndFetchString('1');
+
+    expect(gci.execute).toHaveBeenCalledOnce();
+  });
+
+  it('tries again at the next code run when GemStone refuses it as busy', () => {
+    const gci = library();
+    gci.execute.mockImplementationOnce(() => {
+      throw GciLibraryError.fromGciError({ number: GCI_ERR_OP_IN_PROGRESS, message: 'busy' });
+    });
+    const session = sessionOn(gci, { stoneVersion: '3.6.2' });
+
+    session.GciTsBreak(false);
+    session.executeAndFetchString('1');
+    session.executeAndFetchString('2');
+    session.executeAndFetchString('3');
+
+    expect(gci.execute).toHaveBeenCalledTimes(2);
+  });
+
+  it('logs a failure to put it right, and still makes the call', () => {
+    const gci = library();
+    gci.execute.mockImplementation(() => {
+      throw GciLibraryError.withMessage('no such method');
+    });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const session = sessionOn(gci, { stoneVersion: '3.6.2' });
+
+    session.GciTsBreak(false);
+    const answer = session.executeAndFetchString('1');
+
+    expect(answer).toBe('ok');
+    expect(logged).toHaveBeenCalledOnce();
+    logged.mockRestore();
   });
 });

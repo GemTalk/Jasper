@@ -4,6 +4,10 @@ All notable changes to the **GemStone Smalltalk** extension will be documented i
 
 ## [Unreleased]
 
+### Fixed
+
+- **A timed wait after you stop a run waits its full time.** On GemStone before 3.7.5, stopping a run while it waited (in a `Delay`, or a `Semaphore` or socket wait), with a timed wait pending, put the gem's clock wrong once the session sat idle for half a second. The next timed wait in the session then ended at once: a `(Delay forSeconds: 2) wait` returned after 0 ms and the code after it ran early, a `Semaphore` or socket wait with a timeout failed without waiting, and a process forked earlier that was waiting in a `Delay` woke seconds early. This is a bug in the gem's timer, fixed in GemStone 3.7.5. Jasper now puts the clock right after a stop, before the session next runs code. ([#1102](https://github.com/GemTalk/Jasper/issues/1102))
+
 ## [1.23.0] - 2026-12-23
 
 ### Changed

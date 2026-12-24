@@ -200,6 +200,10 @@ needed, log out, then end a leftover gem with `System stopSession:` (which needs
 SessionAccess privilege; without it, Jasper shows the command to run). A gem whose run resumes from a soft break keeps running
 after its logout, so logging out alone doesn't end a run.
 
+Before GemStone 3.7.5, a break can also put the gem's clock wrong, so that the next timed wait
+in the session ends at once (N21). `ActiveSession` puts it right before the next call that runs
+code (`settleDelayTimer`, #1102).
+
 ## Design principles
 
 These hold for any GCI work, not only async conversions. Each one rests on a measurement or a
@@ -608,6 +612,7 @@ team. The IDs are the ones used above.
 | N18 | With no Nb call outstanding, `GciTsNbResult` and `GciTsNbPoll(0)` answer #2203 at once; the session stays usable                                                                                                                 | [M] 2026-10-28, 3.6.2, 3.7.5                                                                     |
 | N19 | During an Nb call, `GciTsFetchSize(OOP_NIL)` succeeds while Commit, Abort and a second Nb execute get #2203; a soft break succeeds and the call answers 6003                                                                     | [M] 2026-10-30, 3.6.2                                                                            |
 | N20 | `GciTsNbResult` adds its result to the PureExportSet; `GciTsReleaseObjs` removes it                                                                                                                                              | [M] 2026-10-30, 3.6.1-3.6.6, 3.6.8, 3.7.2, 3.7.4.3, 3.7.5; [D] GemBuilder for C 3.7, pp. 19, 347 |
+| N21 | A soft break landing while a run waits, with a timed wait pending, makes the gem take its next wake-up time as now 500 ms later; if idle then, the next timed wait ends at once. Once per break                                  | [M] 2026-12-23, 3.6.2-3.7.4.3; not 3.7.5+                                                        |
 | R1  | All extensions share one extension host, which doesn't isolate them                                                                                                                                                              | [D] VS Code wiki (linked in "Why")                                                               |
 | R2  | libuv's thread pool defaults to 4 threads and backs async `fs`, `dns.lookup`, `zlib` and crypto                                                                                                                                  | [D] [Node CLI docs](https://nodejs.org/api/cli.html), `UV_THREADPOOL_SIZE`                       |
 | R3  | koffi `.async` runs on that pool (`Napi::AsyncWorker`)                                                                                                                                                                           | koffi source `ffi.cc`; [D] [Node-API docs](https://nodejs.org/api/n-api.html)                    |
