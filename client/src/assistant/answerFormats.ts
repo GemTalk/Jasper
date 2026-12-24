@@ -7,6 +7,16 @@ import { Profile, ProfileNode, profileNodeName } from './queries/profileFromCode
 import { CallGraph, callTree } from './queries/callGraph';
 import type { Sequence, SequenceFrame } from './queries/sequence';
 import type { ClassDiagram, DiagramClass, DiagramLink } from './queries/classDiagram';
+import {
+  ChartTourStep,
+  TourPlace,
+  TourStep,
+  Toured,
+  callGraphPlaces,
+  classDiagramPlaces,
+  lightTour,
+  sequencePlaces,
+} from './tour';
 import { LocatedHighlight, linesLabel } from './highlightPlaces';
 import type { MarkedFrame } from '../debugger/frameMarks';
 import { aClass, type InspectedObject } from './queries/objectFromCode';
@@ -67,9 +77,9 @@ export type AnswerData =
   | ({ kind: 'object'; title: string; sessionId: number } & InspectedObject)
   | ({ kind: 'references'; title: string } & FoundReferences)
   | ({ kind: 'rootPath'; title: string } & FoundRootPath)
-  | ({ kind: 'callGraph'; title: string; subtitle?: string } & CallGraph)
-  | ({ kind: 'sequence'; title: string; subtitle?: string } & Sequence)
-  | ({ kind: 'classDiagram'; title: string; subtitle?: string } & ClassDiagram)
+  | ({ kind: 'callGraph'; title: string; subtitle?: string } & CallGraph & Toured)
+  | ({ kind: 'sequence'; title: string; subtitle?: string } & Sequence & Toured)
+  | ({ kind: 'classDiagram'; title: string; subtitle?: string } & ClassDiagram & Toured)
   // The session the proposal was read from, which Show Answer As applies it to.
   | ({ kind: 'changes'; sessionId: number } & Proposal)
   | ({ kind: 'profile'; title: string; subtitle?: string; code?: string } & Profile)
@@ -913,6 +923,8 @@ export interface CallGraphChart {
   /** A chain whose boxes, all but its first and last, fold on a right-click; folded boxes next
    *  to each other draw as one box, which a click unfolds. `folded` are those folded at first. */
   foldable?: { folded: number[] };
+  /** Stops lighting boxes, by their places in `nodes`, for the user to step through. */
+  tour?: ChartTourStep[];
 }
 
 /** A sequence diagram: a column for each class, and an arrow for each step, in order, from the
@@ -939,6 +951,8 @@ export interface SequenceChart {
   }[];
   /** Boxes around steps that loop, branch, happen only sometimes or exit early. */
   frames?: SequenceFrame[];
+  /** Stops lighting arrows, by their places in `steps`, for the user to step through. */
+  tour?: ChartTourStep[];
 }
 
 export type Chart =
@@ -1259,6 +1273,7 @@ export function answerChart(data: AnswerData, format: AnswerFormat): Chart | und
         method: g.method,
       })),
       calls: data.calls.map((c) => ({ ...c })),
+      ...chartTour(data.tour, callGraphPlaces(data)),
     };
   }
   if (format === 'sequenceDiagram' && data.kind === 'sequence') return sequenceChart(data);
@@ -1340,7 +1355,16 @@ function sequenceChart(data: Extract<AnswerData, { kind: 'sequence' }>): Sequenc
     lanes,
     steps,
     ...(data.frames?.length ? { frames: data.frames } : {}),
+    ...chartTour(data.tour, sequencePlaces(data)),
   };
+}
+
+function chartTour(
+  tour: readonly TourStep[] | undefined,
+  places: readonly TourPlace[],
+): { tour?: ChartTourStep[] } {
+  const steps = tour?.length ? lightTour(tour, places).steps : [];
+  return steps.length ? { tour: steps } : {};
 }
 
 /** The frames, a frame before every frame it holds. */
@@ -1418,6 +1442,7 @@ function classDiagramChart(data: Extract<AnswerData, { kind: 'classDiagram' }>):
       };
     }),
     calls: [...lines.values()],
+    ...chartTour(data.tour, classDiagramPlaces(data)),
   };
 }
 
@@ -1526,6 +1551,19 @@ function withNote(text: string, note: string | undefined): string {
 /** The answer as Markdown for the chat, with each method written so the chat makes it a link. */
 export function answerText(data: AnswerData): string {
   const lines = [`**${data.title}**`, ''];
+  const tour =
+    data.kind === 'callGraph'
+      ? chartTour(data.tour, callGraphPlaces(data)).tour
+      : data.kind === 'sequence'
+        ? chartTour(data.tour, sequencePlaces(data)).tour
+        : data.kind === 'classDiagram'
+          ? chartTour(data.tour, classDiagramPlaces(data)).tour
+          : undefined;
+  if (tour) {
+    lines.push('Where it happens, stop by stop:', '');
+    tour.forEach((t, i) => lines.push(`${i + 1}. ${withNote(`\`${t.at}\``, t.note)}`));
+    lines.push('', 'The whole diagram:', '');
+  }
   if (data.kind === 'profile') {
     const hot = hotMethods(data);
     lines.push(`${data.samples} samples in ${data.ms} ms. Where the time goes, busiest first:`, '');

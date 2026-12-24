@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import { tourPhrase } from './assistant/tour';
 import { SYMBOLS } from './symbolGuide/symbolGuide';
 import * as path from 'path';
 import { execFile } from 'child_process';
@@ -4371,7 +4372,7 @@ export function activate(context: vscode.ExtensionContext) {
         const data: AnswerData = { kind: 'callGraph', title, subtitle, ...graph };
         answers.remember(data, heldDisplay.question);
         const inTab = `in an editor tab titled "${title}"`;
-        const what = `a call graph of ${graph.methods.length} methods and ${graph.calls.length} calls`;
+        const what = `a call graph of ${graph.methods.length} methods and ${graph.calls.length} calls${tourPhrase(graph.tour)}`;
         return await heldDisplay.show(async () => {
           const chart = answerChart(data, 'callGraph');
           if (chart) charts.show(chart, chartSource(), heldDisplay.question);
@@ -4383,7 +4384,7 @@ export function activate(context: vscode.ExtensionContext) {
         answers.remember(data, heldDisplay.question);
         const inTab = `in an editor tab titled "${title}", its steps listed in Assistant Results`;
         const n = sequence.steps.length;
-        const what = `a sequence diagram of ${n} ${n === 1 ? 'step' : 'steps'}`;
+        const what = `a sequence diagram of ${n} ${n === 1 ? 'step' : 'steps'}${tourPhrase(sequence.tour)}`;
         return await heldDisplay.show(async () => {
           // The list first: a click on an arrow selects its step there.
           const listed = await omniSearch.showAnswer(data, 'trail');
@@ -4400,7 +4401,7 @@ export function activate(context: vscode.ExtensionContext) {
         answers.remember(data, heldDisplay.question);
         const inTab = `in an editor tab titled "${title}"`;
         const n = diagram.classes.length;
-        const what = `a class diagram of ${n} ${n === 1 ? 'class' : 'classes'}`;
+        const what = `a class diagram of ${n} ${n === 1 ? 'class' : 'classes'}${tourPhrase(diagram.tour)}`;
         return await heldDisplay.show(async () => {
           const chart = answerChart(data, 'classDiagram');
           if (chart) charts.show(chart, chartSource(), heldDisplay.question);

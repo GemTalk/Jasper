@@ -93,6 +93,15 @@ import {
 } from './assistant/queries/callGraph';
 import { SEQUENCE_LIMIT, Sequence, sequenceFromSteps } from './assistant/queries/sequence';
 import {
+  TOUR_LIMIT,
+  Toured,
+  callGraphPlaces,
+  classDiagramPlaces,
+  lightTour,
+  missedSentence,
+  sequencePlaces,
+} from './assistant/tour';
+import {
   CLASS_DIAGRAM_LIMIT,
   ClassDiagram,
   readClassDiagram,
@@ -195,14 +204,22 @@ export interface McpUiHooks {
   /** An object open in the inspector the user chose, read from session `sessionId`. */
   showObject(title: string, object: InspectedObject, sessionId: number): Promise<string>;
   /** Methods and the calls between them as a graph, in a tab of its own. */
-  showCallGraph(title: string, subtitle: string | undefined, graph: CallGraph): Promise<string>;
+  showCallGraph(
+    title: string,
+    subtitle: string | undefined,
+    graph: CallGraph & Toured,
+  ): Promise<string>;
   /** Steps between methods, in order, as a sequence diagram in a tab of its own. */
-  showSequence(title: string, subtitle: string | undefined, sequence: Sequence): Promise<string>;
+  showSequence(
+    title: string,
+    subtitle: string | undefined,
+    sequence: Sequence & Toured,
+  ): Promise<string>;
   /** Classes and how they relate as a diagram, in a tab of its own. */
   showClassDiagram(
     title: string,
     subtitle: string | undefined,
-    diagram: ClassDiagram,
+    diagram: ClassDiagram & Toured,
   ): Promise<string>;
   /** The changes proposed from session `sessionId` in this window, oldest first, as they were
    *  read when they were proposed. */
@@ -1551,7 +1568,8 @@ export function registerMcpTools(
       'show_trail_in_search',
       'Show the methods to read, in order, to see how something works, as a numbered list in a new ' +
         "tab of Jasper's Assistant Results panel, each with a note on what it does there. Use it when the user asks how " +
-        'something works or where something happens: follow the real sends, from where it starts ' +
+        'something works or which methods to read (for where something happens, use a diagram ' +
+        'with a tour): follow the real sends, from where it starts ' +
         'to where the work is done, usually 3 to 12 steps. Give the main steps depth 0; where you ' +
         'follow a step into the methods it sends, list those right after it at depth 1 (2 for ' +
         'deeper), so the main steps stand out. Give each step a focus: the lines its note is about, ' +
@@ -1614,6 +1632,26 @@ export function registerMcpTools(
       .string()
       .min(1)
       .describe('A method as Class>>selector, or Class class>>selector for a class-side one');
+    const tour = z
+      .array(
+        z.object({
+          at: z
+            .string()
+            .min(1)
+            .describe('A class or a method (Class>>selector) drawn on the diagram'),
+          note: z.string().min(1).describe('What happens there, under 80 characters'),
+        }),
+      )
+      .max(TOUR_LIMIT)
+      .optional()
+      .describe(
+        'For a "where" question: the answer as stops in order, each a class or method on the ' +
+          'diagram. The tab lights the first, dims the rest, and the user steps through them.',
+      );
+    const tourHint =
+      ' For a question of where something happens ("where do orders get saved?"), answer on ' +
+      'a diagram with a tour: the stops that answer it, in order, the diagram holding them and ' +
+      'enough around them to place them.';
     server.tool(
       'show_call_graph_in_jasper',
       'Show how methods call each other as a call graph in an editor tab of its own: a box per ' +
@@ -1624,7 +1662,9 @@ export function registerMcpTools(
         "Jasper checks each call against the caller's compiled code: a call whose selector the " +
         'caller does not send (a perform: of a computed Symbol, a guess) is drawn dashed and ' +
         `named in the answer. At most ${CALL_GRAPH_LIMIT} methods. Afterwards reply with one or ` +
-        'two sentences; do not repeat the graph.',
+        'two sentences; do not repeat the graph.' +
+        tourHint +
+        ' A call graph suits where behaviour happens.',
       {
         title: z
           .string()
@@ -1651,6 +1691,7 @@ export function registerMcpTools(
           .array(z.object({ method: methodName, note: z.string().min(1) }))
           .optional()
           .describe("A method's part in the chains, under 60 characters, for the ones worth one"),
+        tour,
       },
       async (args) =>
         await uiTool(async () => {
@@ -1672,7 +1713,11 @@ export function registerMcpTools(
               (unknown.length ? ` Not methods: ${unknown.join(', ')}.` : '')
             );
           }
-          const said = [await ui.showCallGraph(args.title, args.subtitle, graph)];
+          const toured = args.tour ? lightTour(args.tour, callGraphPlaces(graph)) : undefined;
+          const said = [
+            await ui.showCallGraph(args.title, args.subtitle, { ...graph, tour: args.tour }),
+          ];
+          if (toured?.missed.length) said.push(missedSentence(toured.missed).trim());
           if (unknown.length)
             said.push(`Left out, since no such method exists: ${unknown.join(', ')}.`);
           if (overLimit) {
@@ -1715,7 +1760,9 @@ export function registerMcpTools(
         "from the method. Jasper checks each step against its caller's compiled code: " +
         'one whose selector the caller does not send is drawn dashed and named in the answer. ' +
         `At most ${SEQUENCE_LIMIT} steps. Afterwards reply with one or two sentences; do not ` +
-        'repeat the steps.',
+        'repeat the steps.' +
+        tourHint +
+        ' A sequence diagram suits where, in an order of events, something happens.',
       {
         title: z
           .string()
@@ -1802,6 +1849,7 @@ export function registerMcpTools(
             'Boxes around steps that loop, choose a branch, happen only sometimes, or exit. ' +
               'Frames nest or keep apart; they never cross.',
           ),
+        tour,
       },
       async (args) =>
         await uiTool(async () => {
@@ -1819,7 +1867,11 @@ export function registerMcpTools(
             );
           }
           if (args.startedBy) sequence.startedBy = args.startedBy;
-          const said = [await ui.showSequence(args.title, args.subtitle, sequence)];
+          const toured = args.tour ? lightTour(args.tour, sequencePlaces(sequence)) : undefined;
+          const said = [
+            await ui.showSequence(args.title, args.subtitle, { ...sequence, tour: args.tour }),
+          ];
+          if (toured?.missed.length) said.push(missedSentence(toured.missed).trim());
           if (unknown.length) {
             said.push(
               `Not methods, so their steps were left out (a caller that is not one is drawn ` +
@@ -2152,7 +2204,9 @@ export function registerMcpTools(
         'instance variables hold, for the ones that hold another class of the diagram (a ' +
         "proposal's own holds are drawn without giving them again). Test classes are drawn when " +
         `the user asks for them in the tab. At most ${CLASS_DIAGRAM_LIMIT} classes. Afterwards ` +
-        'reply with one or two sentences; do not repeat the diagram.',
+        'reply with one or two sentences; do not repeat the diagram.' +
+        tourHint +
+        ' A class diagram suits where data lives or which class does a job.',
       {
         title: z.string().min(1).describe('What it shows, e.g. "The warehouse classes"'),
         subtitle: z.string().optional().describe('A few words more, under the title'),
@@ -2172,6 +2226,7 @@ export function registerMcpTools(
           .array(z.object({ className: z.string().min(1), note: z.string().min(1) }))
           .optional()
           .describe("A class's part in it, under 60 characters, for the ones worth one"),
+        tour,
       },
       async (args) =>
         await uiTool(async () => {
@@ -2201,7 +2256,17 @@ export function registerMcpTools(
           });
           const leftOut = problems.length ? ` Left out: ${problems.join('; ')}.` : '';
           if (diagram.classes.length === 0) return `Nothing was drawn: no class to draw.${leftOut}`;
-          return (await ui.showClassDiagram(args.title, args.subtitle, diagram)) + leftOut;
+          const missed = args.tour
+            ? missedSentence(lightTour(args.tour, classDiagramPlaces(diagram)).missed)
+            : '';
+          return (
+            (await ui.showClassDiagram(args.title, args.subtitle, {
+              ...diagram,
+              tour: args.tour,
+            })) +
+            leftOut +
+            missed
+          );
         })(),
     );
 

@@ -1890,3 +1890,137 @@ describe('a class diagram in its own tab', () => {
     expect(document.getElementById('showTests')!.hidden).toBe(true);
   });
 });
+
+describe('a diagram with a tour through the answer', () => {
+  const m = (className: string, selector: string) => ({
+    name: `${className}>>${selector}`,
+    method: {
+      dictName: 'UserGlobals',
+      className,
+      isMeta: false,
+      selector,
+      category: 'x',
+      environmentId: 0,
+    },
+  });
+  const graph: Chart = {
+    type: 'callGraph',
+    title: 'Where an order is saved',
+    nodes: [m('Order', 'submit'), m('Order', 'save'), m('OrderRepository', 'store:')],
+    calls: [
+      { from: 0, to: 1, found: true },
+      { from: 1, to: 2, found: true },
+    ],
+    tour: [
+      { at: 'Order>>save', note: 'the order saves itself', lit: [1] },
+      { at: 'OrderRepository', note: 'keeps every order', lit: [2] },
+    ],
+  };
+  const bar = () => document.getElementById('tourBar')!;
+  const lit = () =>
+    [...document.querySelectorAll('#plot g.method')]
+      .filter((g) => g.classList.contains('lit'))
+      .map((g) => g.getAttribute('data-node'));
+  const click = (id: string) => (document.getElementById(id) as HTMLButtonElement).click();
+
+  it('lights the first stop, dims the rest, and says what happens there', () => {
+    mount(graph);
+
+    expect(bar().hidden).toBe(false);
+    expect(document.querySelector('#plot svg')!.classList.contains('touring')).toBe(true);
+    expect(lit()).toEqual(['1']);
+    expect(document.getElementById('tourCount')!.textContent).toBe('Stop 1 of 2');
+    expect(document.getElementById('tourText')!.textContent).toBe(
+      'Order>>save: the order saves itself',
+    );
+    expect((document.getElementById('tourBack') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('steps forward and back through the stops, Next stopping at the last', () => {
+    mount(graph);
+
+    click('tourNext');
+    expect(lit()).toEqual(['2']);
+    expect(document.getElementById('tourCount')!.textContent).toBe('Stop 2 of 2');
+    expect((document.getElementById('tourNext') as HTMLButtonElement).disabled).toBe(true);
+
+    click('tourBack');
+    expect(lit()).toEqual(['1']);
+  });
+
+  it('lights a call only when both its ends are lit', () => {
+    mount(graph);
+    const litCalls = () =>
+      [...document.querySelectorAll('#plot g.call')].map((g) => g.classList.contains('lit'));
+
+    expect(litCalls()).toEqual([false, false]);
+    click('tourAll');
+    expect(litCalls()).toEqual([false, true]);
+  });
+
+  it('lights every stop at once on Show all, and goes back to the first on a second press', () => {
+    mount(graph);
+
+    click('tourAll');
+    expect(lit()).toEqual(['1', '2']);
+    expect(document.getElementById('tourAll')!.getAttribute('aria-pressed')).toBe('true');
+    expect(document.getElementById('tourCount')!.textContent).toBe('All 2 stops');
+
+    click('tourAll');
+    expect(lit()).toEqual(['1']);
+  });
+
+  it('keeps the stop lit when the graph is drawn again', () => {
+    mount(graph);
+    click('tourNext');
+
+    api.render();
+
+    expect(lit()).toEqual(['2']);
+  });
+
+  it('lights the arrows of a sequence diagram and the columns they join', () => {
+    const story: Chart = {
+      type: 'sequence',
+      title: 'Where an order is saved',
+      lanes: [{ name: 'Order' }, { name: 'OrderRepository' }, { name: 'Warehouse' }],
+      steps: [
+        {
+          from: 0,
+          to: 2,
+          name: 'Warehouse>>reserve:',
+          selector: 'reserve:',
+          found: true,
+          method: m('Warehouse', 'reserve:').method,
+        },
+        {
+          from: 0,
+          to: 1,
+          name: 'OrderRepository>>store:',
+          selector: 'store:',
+          found: true,
+          method: m('OrderRepository', 'store:').method,
+        },
+      ],
+      tour: [{ at: 'OrderRepository>>store:', note: 'keeps it', lit: [1] }],
+    };
+    mount(story);
+
+    const litSteps = [...document.querySelectorAll('#plot g.step')].map((g) =>
+      g.classList.contains('lit'),
+    );
+    const litLanes = [...document.querySelectorAll('#plot g.lane')]
+      .filter((g) => g.classList.contains('lit'))
+      .map((g) => g.getAttribute('data-lane-name'));
+    expect(litSteps).toEqual([false, true]);
+    expect(litLanes).toEqual(['Order', 'OrderRepository']);
+  });
+
+  it('shows no tour bar, and dims nothing, for a diagram without a tour', () => {
+    mount(graph);
+    mount({ ...graph, tour: undefined });
+
+    expect(bar().hidden).toBe(true);
+    expect(document.querySelector('#plot svg')!.classList.contains('touring')).toBe(false);
+  });
+});

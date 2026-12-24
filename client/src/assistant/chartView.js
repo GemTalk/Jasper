@@ -505,6 +505,7 @@
           font: font,
           width: width,
         });
+        lightTour();
         if (graphPlace) {
           plotEl.scrollLeft = graphPlace.left;
           plotEl.scrollTop = graphPlace.top;
@@ -1323,7 +1324,16 @@
       var edges = el('g', { class: 'calls' }, svg);
       var edgeEls = calls.map(function (call, k) {
         var d = callPath(call, k);
-        var g = el('g', { class: 'call', 'data-call': k }, edges);
+        var g = el(
+          'g',
+          {
+            class: 'call',
+            'data-call': k,
+            'data-from': view.at[call.from],
+            'data-to': view.at[call.to],
+          },
+          edges,
+        );
         var line = el(
           'path',
           {
@@ -1549,6 +1559,125 @@
       plotEl.appendChild(svg);
       showGraphZoom();
     }
+
+    // The tour stop lit, by its place in chart.tour; ALL_STOPS lights them all; null, no tour.
+    var ALL_STOPS = -1;
+    var tourAt = null;
+    var tourBarEl = doc.getElementById('tourBar');
+    var tourBackEl = doc.getElementById('tourBack');
+    var tourNextEl = doc.getElementById('tourNext');
+    var tourAllEl = doc.getElementById('tourAll');
+
+    /** The places the tour lights now: boxes of a call graph or class diagram, arrows of a
+     *  sequence diagram. */
+    function tourLit() {
+      var lit = {};
+      chart.tour.forEach(function (stop, k) {
+        if (tourAt === ALL_STOPS || tourAt === k) {
+          stop.lit.forEach(function (i) {
+            lit[i] = true;
+          });
+        }
+      });
+      return lit;
+    }
+
+    /** Dim all but what the tour lights, and say where it is in the bar. */
+    function lightTour() {
+      var svg = plotEl.querySelector('svg');
+      var touring = tourAt !== null && !!chart.tour;
+      tourBarEl.hidden = !touring;
+      if (!svg) return;
+      svg.classList.toggle('touring', touring);
+      if (!touring) return;
+      var lit = tourLit();
+      var seq = chart.type === 'sequence';
+      var lanes = {};
+      plotEl.querySelectorAll(seq ? 'g.step[data-node]' : 'g.method').forEach(function (g) {
+        var on = !!lit[g.getAttribute('data-node')];
+        g.classList.toggle('lit', on);
+        if (on && seq) {
+          var step = chart.steps[Number(g.getAttribute('data-node'))];
+          lanes[chart.lanes[step.from].name] = true;
+          lanes[chart.lanes[step.to].name] = true;
+        }
+      });
+      plotEl.querySelectorAll('g.call').forEach(function (g) {
+        g.classList.toggle(
+          'lit',
+          !!lit[g.getAttribute('data-from')] && !!lit[g.getAttribute('data-to')],
+        );
+      });
+      plotEl.querySelectorAll('g.lane').forEach(function (g) {
+        g.classList.toggle('lit', !!lanes[g.getAttribute('data-lane-name')]);
+      });
+      var n = chart.tour.length;
+      var all = tourAt === ALL_STOPS;
+      tourBackEl.disabled = !all && tourAt === 0;
+      tourNextEl.disabled = !all && tourAt === n - 1;
+      tourAllEl.setAttribute('aria-pressed', String(all));
+      doc.getElementById('tourCount').textContent = all
+        ? 'All ' + n + (n === 1 ? ' stop' : ' stops')
+        : 'Stop ' + (tourAt + 1) + ' of ' + n;
+      doc.getElementById('tourText').textContent = all
+        ? chart.tour
+            .map(function (stop, k) {
+              return k + 1 + '. ' + stop.at;
+            })
+            .join(' \u00b7 ')
+        : chart.tour[tourAt].at + ': ' + chart.tour[tourAt].note;
+    }
+
+    /** Zoom and scroll so what the tour lights fills most of the tab, never past full size. */
+    function frameTour() {
+      var view = plotEl.getBoundingClientRect();
+      var box = null;
+      plotEl.querySelectorAll('svg.touring .lit[data-node]').forEach(function (g) {
+        var r = g.getBoundingClientRect();
+        box = box
+          ? {
+              left: Math.min(box.left, r.left),
+              top: Math.min(box.top, r.top),
+              right: Math.max(box.right, r.right),
+              bottom: Math.max(box.bottom, r.bottom),
+            }
+          : { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+      });
+      if (!box || box.right <= box.left || !plotEl.clientWidth) return;
+      var x = (box.left - view.left + plotEl.scrollLeft) / graphZoom;
+      var y = (box.top - view.top + plotEl.scrollTop) / graphZoom;
+      var w = (box.right - box.left) / graphZoom;
+      var h = (box.bottom - box.top) / graphZoom;
+      var room = 0.8;
+      var scale = Math.min(1, (plotEl.clientWidth * room) / w, (plotEl.clientHeight * room) / h);
+      graphFitting = false;
+      graphZoom = Math.max(ZOOM_LEAST, Math.round(scale * 1000) / 1000);
+      showGraphZoom();
+      var left = x * graphZoom - plotEl.scrollLeft;
+      var top = y * graphZoom - plotEl.scrollTop;
+      if (left < 0 || left + w * graphZoom > plotEl.clientWidth) {
+        plotEl.scrollLeft = (x + w / 2) * graphZoom - plotEl.clientWidth / 2;
+      }
+      if (top < 0 || top + h * graphZoom > plotEl.clientHeight) {
+        plotEl.scrollTop = (y + h / 2) * graphZoom - plotEl.clientHeight / 2;
+      }
+    }
+
+    function goToStop(k) {
+      tourAt = k;
+      lightTour();
+      frameTour();
+    }
+
+    tourBackEl.addEventListener('click', function () {
+      goToStop(tourAt === ALL_STOPS ? chart.tour.length - 1 : Math.max(0, tourAt - 1));
+    });
+    tourNextEl.addEventListener('click', function () {
+      goToStop(tourAt === ALL_STOPS ? 0 : Math.min(chart.tour.length - 1, tourAt + 1));
+    });
+    tourAllEl.addEventListener('click', function () {
+      goToStop(tourAt === ALL_STOPS ? 0 : ALL_STOPS);
+    });
 
     /** Whether the chart is drawn as boxes and arrows the user zooms and drags. */
     function isGraph() {
@@ -3719,6 +3848,8 @@
       if (!msg || msg.command !== 'chart') return;
       litStep = null;
       chart = msg.chart;
+      tourAt = chart.tour && chart.tour.length ? 0 : null;
+      tourBarEl.hidden = tourAt === null;
       source = msg.source || '';
       when = msg.when || '';
       prompt = msg.prompt || '';
@@ -3779,6 +3910,7 @@
         laneWidth = null;
         zoom = null;
         render();
+        if (tourAt !== null) frameTour();
         return;
       }
       var line = chart.type === 'line';

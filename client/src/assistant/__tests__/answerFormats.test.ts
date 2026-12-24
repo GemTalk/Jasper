@@ -20,7 +20,9 @@ import {
   TEXT_TABLE_ROWS,
   REFERENCE_GRAPH_LIMIT,
   ROOT_PATH_FOLD_AT,
+  type CallGraphChart,
   type Chart,
+  type SequenceChart,
 } from '../answerFormats';
 import type { MethodSearchResult } from '../../queries/methodSearch';
 
@@ -1693,5 +1695,99 @@ describe('a class diagram', () => {
     answers.remember({ kind: 'changes', title: 'B', sessionId: 1, changes: [] });
 
     expect(answers.proposals(1).map((p) => p.title)).toEqual(['A', 'B']);
+  });
+});
+
+describe('a diagram answering where something happens', () => {
+  const graph: AnswerData = {
+    kind: 'callGraph',
+    title: 'Where an order is totalled',
+    methods: [
+      { method: method('Order', 'total') },
+      { method: method('OrderLine', 'price') },
+      { method: method('Money', '*') },
+    ],
+    calls: [
+      { from: 0, to: 1, found: true },
+      { from: 1, to: 2, found: true },
+    ],
+    tour: [
+      { at: 'OrderLine>>price', note: 'each line works out its price' },
+      { at: 'Ghost>>boo', note: 'not drawn' },
+      { at: 'Order>>total', note: 'the order adds them up' },
+    ],
+  };
+
+  it('carries its tour to the call graph, each stop lighting its box, a stop not drawn left out', () => {
+    const chart = answerChart(graph, 'callGraph') as CallGraphChart;
+
+    expect(chart.tour).toEqual([
+      { at: 'OrderLine>>price', note: 'each line works out its price', lit: [1] },
+      { at: 'Order>>total', note: 'the order adds them up', lit: [0] },
+    ]);
+  });
+
+  it('carries its tour to a sequence diagram, each stop lighting the arrows of its method', () => {
+    const story: AnswerData = {
+      kind: 'sequence',
+      title: 'Where an order is loaded',
+      methods: [{ method: method('Order', 'receive') }, { method: method('Truck', 'load:') }],
+      steps: [
+        { to: 0, found: true },
+        { from: 0, to: 1, found: true },
+        { from: 0, to: 1, found: true },
+      ],
+      tour: [{ at: 'Truck>>load:', note: 'loaded twice' }],
+    };
+
+    const chart = answerChart(story, 'sequenceDiagram') as SequenceChart;
+
+    expect(chart.tour).toEqual([{ at: 'Truck>>load:', note: 'loaded twice', lit: [1, 2] }]);
+  });
+
+  it('carries its tour to a class diagram, a method lighting its class', () => {
+    const diagram: AnswerData = {
+      kind: 'classDiagram',
+      title: 'Where orders live',
+      classes: ['Order', 'OrderRepository'].map((className) => ({
+        className,
+        dictName: 'UserGlobals',
+        state: 'existing' as const,
+        superclassName: 'Object',
+        instVars: [],
+        methods: [],
+        isTest: false,
+      })),
+      links: [],
+      tour: [{ at: 'OrderRepository>>store:', note: 'keeps every order' }],
+    };
+
+    const chart = answerChart(diagram, 'classDiagram') as CallGraphChart;
+
+    expect(chart.tour).toEqual([
+      { at: 'OrderRepository>>store:', note: 'keeps every order', lit: [1] },
+    ]);
+  });
+
+  it('draws no tour when it has none', () => {
+    const { tour: _tour, ...untoured } = graph;
+
+    expect((answerChart(untoured, 'callGraph') as CallGraphChart).tour).toBeUndefined();
+  });
+
+  it('lists the stops drawn in order, with their notes, before the diagram, in Text in Chat', () => {
+    const text = answerText(graph);
+
+    expect(text).toContain(
+      [
+        'Where it happens, stop by stop:',
+        '',
+        '1. `OrderLine>>price` — each line works out its price',
+        '2. `Order>>total` — the order adds them up',
+        '',
+        'The whole diagram:',
+      ].join('\n'),
+    );
+    expect(text.indexOf('stop by stop')).toBeLessThan(text.indexOf('- `Order>>total`'));
   });
 });

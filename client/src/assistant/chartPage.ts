@@ -43,6 +43,16 @@ export function chartHtml(): string {
     #plot svg.grab { cursor: grab; }
     #plot svg.grabbing, #plot svg.grabbing .method { cursor: grabbing; }
     #plot svg { display: block; }
+    #tourBar { display: flex; align-items: center; gap: 12px; margin: 0 0 12px; padding: 6px 10px; border-left: 3px solid var(--vscode-focusBorder, #0078d4); background: var(--vscode-textBlockQuote-background, #8881); }
+    #tourBar[hidden] { display: none; }
+    #tourBar button { background: transparent; color: inherit; border: none; padding: 3px 10px; font: inherit; cursor: pointer; }
+    #tourBar button:disabled { opacity: .4; cursor: default; }
+    #tourBar button[aria-pressed="true"] { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+    #tourBar #tourAll { border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); border-radius: 4px; }
+    #tourText { flex: 1; }
+    #tourCount { color: var(--vscode-descriptionForeground); white-space: nowrap; }
+    #plot svg.touring g.method:not(.lit), #plot svg.touring g.call:not(.lit), #plot svg.touring g.step:not(.lit), #plot svg.touring g.lane:not(.lit) { opacity: .2; }
+    #plot svg.touring g.method.lit > rect:first-of-type, #plot svg.touring g.lane.lit > rect:first-of-type { stroke: var(--vscode-focusBorder, #0078d4); stroke-width: 3; }
     #plot .opens { cursor: pointer; }
     #plot .legend-item { cursor: pointer; }
     #plot .crosshair { cursor: crosshair; }
@@ -117,6 +127,15 @@ export function chartHtml(): string {
     <button type="button" id="showPrompt" aria-pressed="false" hidden title="Show the prompt to the Jasper Assistant that made this chart">Prompt</button>
     <button type="button" id="savePng" title="Save the chart as a PNG image">Save PNG</button>
     <button type="button" id="saveSvg" title="Save the chart as an SVG image">Save SVG</button>
+  </div>
+  <div id="tourBar" hidden role="group" aria-label="Tour through the answer">
+    <span class="seg">
+      <button type="button" id="tourBack" title="The stop before">Back</button>
+      <button type="button" id="tourNext" title="The next stop">Next</button>
+    </span>
+    <span id="tourCount"></span>
+    <span id="tourText"></span>
+    <button type="button" id="tourAll" aria-pressed="false" title="Light every stop at once">Show all</button>
   </div>
   <div id="promptBox" hidden>
     <div class="prompt-head"><span>Prompt</span>
