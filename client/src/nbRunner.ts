@@ -160,7 +160,19 @@ export interface NbRunOptions {
    * than being refused as if a run were going.
    */
   queuedRead?: boolean;
+  /**
+   * Whether this call waits for whatever holds the session, a user's run included, for as
+   * long as it takes, instead of being refused: an edit, which must never be dropped
+   * (category B in the design doc's Contention categories). Stop the wait with
+   * {@link NbRunOptions.stopWhileWaitingForSession}, which rejects at once.
+   */
+  waitForRun?: boolean;
+  /** With `waitForRun`: called once, when the call finds the session held and starts to wait. */
+  onWaitForRun?: () => void;
 }
+
+/** How often a call waiting for a run looks again, should nothing it listens for wake it. */
+const WAIT_FOR_RUN_RECHECK_MS = 100;
 
 /**
  * How long a call waits for a queued read holding the session before it is refused. A
@@ -671,12 +683,16 @@ function stillBusy(session: ActiveSession): boolean {
  * Once `stop` has fired, `start` never runs: when the session is free, this
  * rejects with {@link NbCancelledError} instead (see {@link NbRunOptions.stopWhileWaitingForSession}).
  * Not sooner, so whatever the caller does next still finds the session free.
+ *
+ * With `wait.waitForRun`, none of that is refused: see {@link NbRunOptions.waitForRun}.
  */
 export function whenSessionFree<T>(
   session: ActiveSession,
   start: () => T,
   stop?: AbortSignal,
+  wait: Pick<NbRunOptions, 'waitForRun' | 'onWaitForRun'> = {},
 ): T | Promise<Awaited<T>> {
+  if (wait.waitForRun) return whenSessionFreeAfterAnyRun(session, start, stop, wait.onWaitForRun);
   // Clean-up takes as long as the user's ensure: blocks do, too long to wait out
   // without a word: refused with the notice instead.
   const drainToWaitFor = (): Promise<unknown> | undefined =>
@@ -710,6 +726,35 @@ export function whenSessionFree<T>(
   })();
 }
 
+/**
+ * {@link whenSessionFree} for a call that waits out any run, stopped or not, however long it
+ * takes, and is never refused for it. A stop while it waits rejects at once: the call is taken
+ * out of the queue, and the run it waited for goes on.
+ */
+function whenSessionFreeAfterAnyRun<T>(
+  session: ActiveSession,
+  start: () => T,
+  stop: AbortSignal | undefined,
+  onWait: (() => void) | undefined,
+): T | Promise<Awaited<T>> {
+  const held = (): boolean => isRunning(session) || abandonedRunHolds(session);
+  if (!held()) {
+    if (stop?.aborted) throw new NbCancelledError();
+    return start();
+  }
+  return (async (): Promise<Awaited<T>> => {
+    onWait?.();
+    while (held()) {
+      if (stop?.aborted) throw new NbCancelledError();
+      // A stopped call's collection moves on only when asked, so look again now and then.
+      await runEndsWithin(session, WAIT_FOR_RUN_RECHECK_MS, stop);
+    }
+    if (stop?.aborted) throw new NbCancelledError();
+    ensureSessionFree(session);
+    return await start();
+  })();
+}
+
 /** Whether a call is still being polled on the session. */
 export function isRunning(session: ActiveSession): boolean {
   return live.has(session.connection);
@@ -721,14 +766,26 @@ export function queuedReadHolds(session: ActiveSession): boolean {
   return run?.queuedRead === true && !run.stopRequested();
 }
 
-/** Settles when the session's run ends, or after `ms`, whichever is first. */
-function runEndsWithin(session: ActiveSession, ms: number): Promise<void> {
+/** Settles when the session's run ends, the session frees up, `stop` fires, or after `ms`. */
+function runEndsWithin(session: ActiveSession, ms: number, stop?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    whenRunEnds(session.connection, () => {
-      clearTimeout(timer);
+    const cleanUps: Array<() => void> = [];
+    const wake = (): void => {
+      for (const cleanUp of cleanUps) cleanUp();
       resolve();
-    });
+    };
+    const timer = setTimeout(wake, ms);
+    cleanUps.push(() => clearTimeout(timer));
+    cleanUps.push(whenRunEnds(session.connection, wake));
+    try {
+      cleanUps.push(session.onFreed(wake));
+    } catch {
+      // Logged out: the next look finds nothing holding it.
+    }
+    if (stop) {
+      stop.addEventListener('abort', wake);
+      cleanUps.push(() => stop.removeEventListener('abort', wake));
+    }
   });
 }
 
@@ -748,8 +805,14 @@ export interface TrackedRun {
 /** Called once each, when the session's run leaves {@link live} or the session logs out. */
 const runEndListeners = new WeakMap<object, Array<() => void>>();
 
-function whenRunEnds(connection: object, listener: () => void): void {
+/** Answers a function that stops listening. */
+function whenRunEnds(connection: object, listener: () => void): () => void {
   runEndListeners.set(connection, [...(runEndListeners.get(connection) ?? []), listener]);
+  return () => {
+    const rest = (runEndListeners.get(connection) ?? []).filter((l) => l !== listener);
+    if (rest.length > 0) runEndListeners.set(connection, rest);
+    else runEndListeners.delete(connection);
+  };
 }
 
 function endRun(connection: object, run?: TrackedRun): void {
@@ -1517,6 +1580,7 @@ export async function runNbCall<T>(
     session,
     () => beginNbCall(session, start, onReady, opts),
     opts.stopWhileWaitingForSession,
+    opts,
   );
 }
 

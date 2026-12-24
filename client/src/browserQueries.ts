@@ -1,3 +1,4 @@
+import * as vscode from 'vscode';
 import type { CancellationToken } from 'vscode';
 import { ActiveSession } from './sessionManager';
 import { GCI_ERR_OP_IN_PROGRESS, OOP_ILLEGAL, OOP_NIL } from './gciConstants';
@@ -515,6 +516,8 @@ async function fetchStringNonBlocking(
     | 'onStart'
     | 'stopWhileWaitingForSession'
     | 'queuedRead'
+    | 'waitForRun'
+    | 'onWaitForRun'
   >,
   maxBytes?: number,
 ): Promise<string> {
@@ -699,35 +702,104 @@ export function queuedNbQueryExecutorUsing(
   title?: string,
   token?: CancellationToken,
 ): NbQueryExecutor {
-  const id = activeSession.id;
+  return (code) => queuedQuery(queryTails, activeSession, code, title, token);
+}
+
+// Each session's last ordered edit, kept apart from queryTails: an edit waiting for a run must
+// not hold up the reads behind it, which would wait silently.
+const editTails = new Map<number, Promise<unknown>>();
+
+/**
+ * Binds a session to the {@link NbQueryExecutor} shape for edits, which are never refused
+ * (category B, "Ordered edits", in the Contention categories of
+ * `docs/explanation/non-blocking-gemstone-calls.md`). An edit runs without blocking the extension
+ * host, after the session's earlier edits, in the order they were made, the way
+ * {@link queuedNbQueryExecutorUsing}'s queries do. Unlike them, it also waits out whatever else
+ * holds the session, a user's run included, however long it takes.
+ *
+ * While it waits for a run, a notification says so, with a Cancel that takes the edit out of the
+ * queue: it rejects with `NbCancelledError` and is never sent. With `quiet`, for clean-up the user
+ * didn't ask for, it waits without the notification.
+ */
+export function orderedEditNbQueryExecutorUsing(
+  activeSession: ActiveSession,
+  title: string,
+  { quiet = false }: { quiet?: boolean } = {},
+): NbQueryExecutor {
   return (code) => {
-    const stop = token && stopOnCancel(token);
-    const run = (): Promise<string> => {
-      // Checked here as well as by the runner, which would refuse a busy session first, with a notice.
-      if (token?.isCancellationRequested) return Promise.reject(new NbCancelledError());
-      return fetchStringNonBlocking(
-        activeSession,
-        code,
-        { stopped: () => new NbCancelledError(), busyAsNbSessionBusyError: false },
+    const cancel = new vscode.CancellationTokenSource();
+    let sent: () => void = () => {};
+    const sayWaiting = (): void => {
+      void vscode.window.withProgress(
         {
-          title: title ?? 'GemStone: Running query…',
-          label: codeLabel(code),
-          onStart: stop?.onStart,
-          stopWhileWaitingForSession: stop?.stopWhileWaitingForSession,
-          queuedRead: true,
+          location: vscode.ProgressLocation.Notification,
+          title: `${title} Waiting for the run to finish.`,
+          cancellable: true,
+        },
+        (_progress, token) => {
+          token.onCancellationRequested(() => cancel.cancel());
+          return new Promise<void>((resolve) => (sent = resolve));
         },
       );
     };
-    const previous = queryTails.get(id);
-    const mine = previous ? previous.catch(cleanUpAfterCancel(activeSession)).then(run) : run();
-    queryTails.set(id, mine);
-    const forget = (): void => {
-      if (queryTails.get(id) === mine) queryTails.delete(id);
-      stop?.dispose();
+    const edit = queuedQuery(editTails, activeSession, code, title, cancel.token, {
+      waitForRun: true,
+      onWaitForRun: quiet ? undefined : sayWaiting,
+      onStarted: () => sent(),
+    });
+    const done = (): void => {
+      sent();
+      cancel.dispose();
     };
-    mine.then(forget, forget);
-    return mine;
+    edit.then(done, done);
+    return edit;
   };
+}
+
+/**
+ * One query of a queued executor: it waits for the last one in `tails` for its session to settle,
+ * and for a cancelled one's clean-up, then runs. See {@link queuedNbQueryExecutorUsing}.
+ */
+function queuedQuery(
+  tails: Map<number, Promise<unknown>>,
+  activeSession: ActiveSession,
+  code: string,
+  title: string | undefined,
+  token: CancellationToken | undefined,
+  edit?: Pick<NbRunOptions, 'waitForRun' | 'onWaitForRun'> & { onStarted?: () => void },
+): Promise<string> {
+  const id = activeSession.id;
+  const stop = token && stopOnCancel(token);
+  const run = (): Promise<string> => {
+    // Checked here as well as by the runner, which would refuse a busy session first, with a notice.
+    if (token?.isCancellationRequested) return Promise.reject(new NbCancelledError());
+    return fetchStringNonBlocking(
+      activeSession,
+      code,
+      { stopped: () => new NbCancelledError(), busyAsNbSessionBusyError: false },
+      {
+        title: title ?? 'GemStone: Running query…',
+        label: codeLabel(code),
+        onStart: (cancel, stopRequested) => {
+          edit?.onStarted?.();
+          stop?.onStart(cancel, stopRequested);
+        },
+        stopWhileWaitingForSession: stop?.stopWhileWaitingForSession,
+        queuedRead: true,
+        waitForRun: edit?.waitForRun,
+        onWaitForRun: edit?.onWaitForRun,
+      },
+    );
+  };
+  const previous = tails.get(id);
+  const mine = previous ? previous.catch(cleanUpAfterCancel(activeSession)).then(run) : run();
+  tails.set(id, mine);
+  const forget = (): void => {
+    if (tails.get(id) === mine) tails.delete(id);
+    stop?.dispose();
+  };
+  mine.then(forget, forget);
+  return mine;
 }
 
 /**

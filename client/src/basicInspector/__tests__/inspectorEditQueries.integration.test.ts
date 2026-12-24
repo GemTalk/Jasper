@@ -4,8 +4,15 @@ vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 import { useIntegrationTest } from '../../__tests__/useIntegrationTest';
 import { testActiveSession } from '../../__tests__/testActiveSession';
 import { GciLibrary } from '../../gciLibrary';
-import { executeFetchString, nbQueryExecutorUsing } from '../../browserQueries';
+import {
+  executeFetchString,
+  executeFetchStringNb,
+  nbQueryExecutorUsing,
+  orderedEditNbQueryExecutorUsing,
+} from '../../browserQueries';
+import { expectEventLoopToRemainResponsiveDuring } from '../../__tests__/support/timers';
 import type { ActiveSession } from '../../sessionManager';
+import * as pins from '../../exportSetPins';
 import { symbolExpression, textExpression } from '../../queries/util';
 import { fetchEntries, fetchObjectHeader, fetchSlots } from '../queries/basicInspectorQueries';
 import {
@@ -155,7 +162,7 @@ describe('editing objects from the Inspector (integration)', () => {
       ['not ASCII', 'caf\u00e9'],
       ['beyond Latin-1', '\u6771\u4eac'],
     ])('writes, lists and removes a name that is %s', async (_n, name) => {
-      const oop = make('Object new');
+      const oop = make(`Object new dynamicInstVarAt: ${symbolExpression(name)} put: 0; yourself`);
       const slot = { kind: 'dynamic' as const, index: 0, name };
 
       expect((await writeSlot(nb(), oop, slot, '7', null)).ok).toBe(true);
@@ -414,7 +421,8 @@ describe('editing objects from the Inspector (integration)', () => {
     );
   });
 
-  it('says how many it removed before the stone refused the rest', async () => {
+  it('removes none of the keys when one of them is not in the dictionary', async () => {
+    // Checked before any goes, so the user is never left with part of a removal.
     const oop = make('Dictionary new at: #a put: 1; at: #b put: 2; yourself');
     const keys = ['#a', '#JasperEditTestAbsent', '#b'].map((k) =>
       BigInt(run(`${k} asOop printString`)),
@@ -422,8 +430,8 @@ describe('editing objects from the Inspector (integration)', () => {
 
     const result = await removeRows(nb(), oop, { by: 'key', keyOops: keys });
 
-    expect(result).toMatchObject({ ok: false, removed: 1 });
-    expect(!result.ok && result.error).toMatch(/^1 of the 3 were removed before GemStone refused/);
+    expect(result).toEqual({ ok: false, error: expect.stringMatching(/Nothing was removed/) });
+    expect(run(`${'(Object _objectForOop: ' + oop + ')'} size printString`)).toBe('2');
   });
 
   describe('undoing an add', () => {
@@ -647,6 +655,334 @@ describe('editing objects from the Inspector (integration)', () => {
       const header = fetchObjectHeader(run, make(expr));
 
       expect(header).toMatchObject({ writable: true, addKind, removeKind });
+    });
+  });
+
+  describe('while an Execute It runs', () => {
+    /** A user run that holds the session for about a second, then runs `andThen`. */
+    const startRun = (s: ActiveSession, andThen = '') =>
+      executeFetchStringNb(
+        s,
+        'Execute It',
+        `(Delay forSeconds: 1) wait. ${andThen} 'done'`,
+        undefined,
+        true,
+      );
+    const editor = (s: ActiveSession) =>
+      orderedEditNbQueryExecutorUsing(s, 'GemStone: Changing the object…');
+    /** Free what nothing holds any more, as the gem would on its own sooner or later. */
+    const COLLECT_GARBAGE = 'System _generationScavenge_vmMarkSweep.';
+    const at = (oop: bigint) => `(Object _objectForOop: ${oop})`;
+
+    it('makes an edit wait for the run instead of refusing it, then writes it, without freezing VS Code', async () => {
+      const s = session();
+      const oop = make('Array with: 1 with: 2');
+      const landed: string[] = [];
+      const run = startRun(s).then(() => landed.push('run'));
+
+      await expectEventLoopToRemainResponsiveDuring(100, 800, async () => {
+        const edit = orderedEditNbQueryExecutorUsing(s, 'GemStone: Changing the object…');
+        const result = await writeSlot(edit, oop, { kind: 'indexed', index: 1 }, '42', null);
+        landed.push('edit');
+        expect(result).toMatchObject({ ok: true });
+      });
+      await run;
+
+      expect(landed).toEqual(['run', 'edit']);
+      expect(print(oop)).toBe('anArray( 42, 2)');
+    });
+
+    it("lets go of a closed panel's kept values once the run ends, rather than dropping the release", async () => {
+      const s = session();
+      run(`SessionTemps current at: #JasperEditTestHeld put: IdentitySet new. 'ok'`);
+      const userRun = startRun(s);
+
+      const release = orderedEditNbQueryExecutorUsing(s, 'GemStone: Releasing…', { quiet: true });
+      await releaseHeld(release, 'JasperEditTestHeld');
+      await userRun;
+
+      expect(run(`(SessionTemps current includesKey: #JasperEditTestHeld) printString`)).toBe(
+        'false',
+      );
+    });
+
+    describe('a panel closed while the run goes on', () => {
+      /** Collect garbage, then print what `oop` answers: nil once it was freed. */
+      const printAfterCollecting = (oop: bigint) =>
+        `${COLLECT_GARBAGE} (Object _objectForOop: ${oop}) printString`;
+      const runThatCollects = (s: ActiveSession, oop: bigint) =>
+        executeFetchStringNb(
+          s,
+          'Execute It',
+          `(Delay forSeconds: 1) wait. ${printAfterCollecting(oop)}`,
+          undefined,
+          true,
+        );
+
+      it('keeps what it held for reverts alive through the run, and lets it be freed once released', async () => {
+        const s = session();
+        const kept = BigInt(
+          run(
+            `| a | a := Array with: 'kept for a revert'. (SessionTemps current at: #JasperEditTestClosed put: IdentitySet new) add: a. a asOop printString`,
+          ),
+        );
+        const userRun = runThatCollects(s, kept);
+
+        const release = orderedEditNbQueryExecutorUsing(s, 'GemStone: Releasing…', { quiet: true });
+        await releaseHeld(release, 'JasperEditTestClosed');
+
+        expect(await userRun).toBe("anArray( 'kept for a revert')");
+        expect(run(printAfterCollecting(kept))).toBe('nil');
+      });
+
+      it('keeps the inspected object in the export set through the run, and lets it be freed once unpinned', async () => {
+        const s = session();
+        const inspected = BigInt(
+          run(
+            `(SessionTemps current at: #JasperEditTestInspected put: (Array with: 'inspected')) asOop printString`,
+          ),
+        );
+        // Answered by Inspect It, the object is in the export set and nowhere else.
+        pins.pinUnlessImmediate(s, inspected);
+        run(`SessionTemps current removeKey: #JasperEditTestInspected. 'ok'`);
+        const userRun = runThatCollects(s, inspected);
+
+        expect(await userRun).toBe("anArray( 'inspected')");
+        pins.unpinObjects(s, [inspected]);
+        expect(run(printAfterCollecting(inspected))).toBe('nil');
+      });
+    });
+
+    describe('finding, once its turn comes, that what it was to change is gone', () => {
+      it('refuses an edit of an entry whose key the run removed, rather than putting the key back', async () => {
+        const s = session();
+        const oop = make('Dictionary new at: #a put: 1; at: #b put: 2; yourself');
+        const key = BigInt(run('#a asOop printString'));
+        const userRun = startRun(s, `${at(oop)} removeKey: #a.`);
+
+        const result = await writeSlot(
+          editor(s),
+          oop,
+          { kind: 'entry', index: 0, keyOop: key },
+          '42',
+          null,
+        );
+        await userRun;
+
+        expect(result).toEqual({
+          ok: false,
+          error: expect.stringMatching(/no longer in the dictionary/),
+        });
+        expect(run(`(${at(oop)} includesKey: #a) printString`)).toBe('false');
+      });
+
+      it('refuses an edit of an entry whose key the run removed and the gem then collected', async () => {
+        const s = session();
+        const oop = make("Dictionary new at: 'gone' copy put: 1; yourself");
+        const key = BigInt(run(`(${at(oop)} keys detect: [:k | true]) asOop printString`));
+        const userRun = startRun(s, `${at(oop)} removeKey: 'gone'. ${COLLECT_GARBAGE}`);
+
+        const result = await writeSlot(
+          editor(s),
+          oop,
+          { kind: 'entry', index: 0, keyOop: key },
+          '42',
+          null,
+        );
+        await userRun;
+
+        expect(result).toEqual({
+          ok: false,
+          error: expect.stringMatching(/no longer in the dictionary/),
+        });
+        expect(run(`${at(oop)} size printString`)).toBe('0');
+      });
+
+      it('refuses a revert of an entry whose key the run removed', async () => {
+        const s = session();
+        const oop = make('Dictionary new at: #a put: 1; yourself');
+        const key = BigInt(run('#a asOop printString'));
+        const one = BigInt(run('1 asOop printString'));
+        const userRun = startRun(s, `${at(oop)} removeKey: #a.`);
+
+        const result = await restoreSlot(
+          editor(s),
+          oop,
+          { kind: 'entry', index: 0, keyOop: key },
+          one,
+        );
+        await userRun;
+
+        expect(result).toEqual({
+          ok: false,
+          error: expect.stringMatching(/no longer in the dictionary/),
+        });
+        expect(run(`${at(oop)} size printString`)).toBe('0');
+      });
+
+      it('refuses an edit of a dynamic variable the run removed, rather than adding it back', async () => {
+        const s = session();
+        const oop = make("Object new dynamicInstVarAt: #color put: 'red'; yourself");
+        const userRun = startRun(s, `${at(oop)} removeDynamicInstVar: #color.`);
+
+        const result = await writeSlot(
+          editor(s),
+          oop,
+          { kind: 'dynamic', index: 0, name: 'color' },
+          "'blue'",
+          null,
+        );
+        await userRun;
+
+        expect(result).toEqual({
+          ok: false,
+          error: expect.stringMatching(/no longer on the object/),
+        });
+        expect(run(`${at(oop)} dynamicInstanceVariables printString`)).toBe('anArray( )');
+      });
+
+      it('refuses an edit of a position the run removed from the collection', async () => {
+        const s = session();
+        const oop = make('OrderedCollection with: 1 with: 2 with: 3');
+        const three = BigInt(run('3 asOop printString'));
+        const userRun = startRun(s, `${at(oop)} removeLast.`);
+
+        const result = await writeSlot(
+          editor(s),
+          oop,
+          { kind: 'indexed', index: 3, expectOop: three },
+          '42',
+          null,
+        );
+        await userRun;
+
+        expect(result).toEqual({
+          ok: false,
+          error: expect.stringMatching(/collection has changed/),
+        });
+        expect(print(oop)).toBe('anOrderedCollection( 1, 2)');
+      });
+
+      it('refuses an edit of a position whose element the run moved, rather than change another element', async () => {
+        const s = session();
+        const oop = make("OrderedCollection with: 'a' with: 'b'");
+        const b = BigInt(run(`(${at(oop)} at: 2) asOop printString`));
+        const userRun = startRun(s, `${at(oop)} addFirst: 'new'.`);
+
+        const result = await writeSlot(
+          editor(s),
+          oop,
+          { kind: 'indexed', index: 2, expectOop: b },
+          "'changed'",
+          null,
+        );
+        await userRun;
+
+        expect(result).toEqual({
+          ok: false,
+          error: expect.stringMatching(/collection has changed/),
+        });
+        expect(print(oop)).toBe("anOrderedCollection( 'new', 'a', 'b')");
+      });
+
+      it('still changes a position whose element is the one the user saw, the last one included', async () => {
+        const s = session();
+        const oop = make("OrderedCollection with: 'a' with: 'b'");
+        const b = BigInt(run(`(${at(oop)} at: 2) asOop printString`));
+        const userRun = startRun(s, `${at(oop)} at: 1 put: 'A'.`);
+
+        const result = await writeSlot(
+          editor(s),
+          oop,
+          { kind: 'indexed', index: 2, expectOop: b },
+          "'changed'",
+          null,
+        );
+        await userRun;
+
+        expect(result).toMatchObject({ ok: true });
+        expect(print(oop)).toBe("anOrderedCollection( 'A', 'changed')");
+      });
+
+      it('removes none of the keys when the run removed one of them', async () => {
+        const s = session();
+        const oop = make('Dictionary new at: #a put: 1; at: #b put: 2; yourself');
+        const keys = ['#a', '#b'].map((k) => BigInt(run(`${k} asOop printString`)));
+        const userRun = startRun(s, `${at(oop)} removeKey: #b.`);
+
+        const result = await removeRows(editor(s), oop, { by: 'key', keyOops: keys });
+        await userRun;
+
+        expect(result).toEqual({ ok: false, error: expect.stringMatching(/no longer there/) });
+        expect(run(`(${at(oop)} includesKey: #a) printString`)).toBe('true');
+      });
+
+      it('removes none of the elements when the run removed one of them', async () => {
+        const s = session();
+        const oop = make('Set withAll: #(1 2 3)');
+        const oops = [1, 3].map((n) => BigInt(run(`${n} asOop printString`)));
+        const userRun = startRun(s, `${at(oop)} remove: 3.`);
+
+        const result = await removeRows(editor(s), oop, { by: 'element', elementOops: oops });
+        await userRun;
+
+        expect(result).toEqual({ ok: false, error: expect.stringMatching(/no longer there/) });
+        expect(run(`(${at(oop)} includes: 1) printString`)).toBe('true');
+      });
+
+      it('removes none of the dynamic variables when the run removed one of them', async () => {
+        const s = session();
+        const oop = make(
+          'Object new dynamicInstVarAt: #a put: 1; dynamicInstVarAt: #b put: 2; yourself',
+        );
+        const userRun = startRun(s, `${at(oop)} removeDynamicInstVar: #b.`);
+
+        const result = await removeRows(editor(s), oop, { by: 'dynamic', names: ['a', 'b'] });
+        await userRun;
+
+        expect(result).toEqual({ ok: false, error: expect.stringMatching(/no longer there/) });
+        expect(run(`${at(oop)} dynamicInstanceVariables printString`)).toBe("anArray( #'a')");
+      });
+
+      it('removes none of the positions when the run moved the elements at them', async () => {
+        const s = session();
+        const oop = make('OrderedCollection withAll: #(1 2 3 4)');
+        const expected = [2, 4].map((n) => BigInt(run(`${n} asOop printString`)));
+        const userRun = startRun(s, `${at(oop)} addFirst: 0.`);
+
+        const result = await removeRows(editor(s), oop, {
+          by: 'index',
+          indexes: [2, 4],
+          expectOops: expected,
+        });
+        await userRun;
+
+        expect(result).toEqual({ ok: false, error: expect.stringMatching(/no longer there/) });
+        expect(print(oop)).toBe('anOrderedCollection( 0, 1, 2, 3, 4)');
+      });
+
+      it('still edits the object itself after the run took it out of the collection it was in and the gem collected garbage', async () => {
+        // The panel holds every object it shows, so taking it out of its collection can't free it.
+        const s = session();
+        const outer = make("Array with: (Array with: 'inner')");
+        const inner = BigInt(run(`(${at(outer)} at: 1) asOop printString`));
+        run(
+          `(SessionTemps current at: #JasperEditTestPanel put: IdentitySet new) add: ${at(inner)}. 'ok'`,
+        );
+        const userRun = startRun(s, `${at(outer)} at: 1 put: nil. ${COLLECT_GARBAGE}`);
+
+        const result = await writeSlot(
+          editor(s),
+          inner,
+          { kind: 'indexed', index: 1 },
+          "'edited'",
+          null,
+        );
+        await userRun;
+
+        expect(result).toMatchObject({ ok: true });
+        expect(print(inner)).toBe("anArray( 'edited')");
+      });
     });
   });
 });

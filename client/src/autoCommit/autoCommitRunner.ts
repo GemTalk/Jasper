@@ -6,6 +6,7 @@
  * `vscode`, so the failure prompt is a registered handler; see docs/explanation/auto-commit.md.
  */
 import { ActiveSession } from '../sessionManager';
+import type { NbQueryExecutor } from '../queries/types';
 import { ERR_NOT_IN_TRANSACTION } from '../queries/transactionMode';
 import { logInfo, logWarning } from '../gciLog';
 import { announceMethodsChanged } from '../methodsChanged';
@@ -123,27 +124,78 @@ function reportFailure(
 function commitNow(session: ActiveSession, what: string): AutoCommitOutcome {
   try {
     const { success, err } = session.GciTsCommit();
-    if (success) {
-      logInfo(`[autoCommit] session ${session.id}: committed (${what})`);
-      // The session now sees others' committed methods, as after a manual Commit.
-      announceMethodsChanged();
-      try {
-        committedHandler?.(session);
-      } catch {
-        /* a stale cache must not fail the edit that triggered the commit */
-      }
-      return 'committed';
-    }
-    reportFailure(
+    if (success) return commitLanded(session, what);
+    return commitFailed(
       session,
       err.message || `error ${err.number}`,
       err.number === ERR_NOT_IN_TRANSACTION ? 'notInTransaction' : 'refused',
     );
-    return 'failed';
   } catch (e: unknown) {
-    reportFailure(session, e instanceof Error ? e.message : String(e), 'threw');
-    return 'failed';
+    return commitFailed(session, e instanceof Error ? e.message : String(e), 'threw');
   }
+}
+
+/**
+ * {@link commitNow} without blocking, through `execute`. An error the commit raises comes back as
+ * its answer, so the not-in-transaction error is told from the rest as GciTsCommit's is.
+ */
+async function commitNowNb(
+  session: ActiveSession,
+  what: string,
+  execute: NbQueryExecutor,
+): Promise<AutoCommitOutcome> {
+  let answer: string;
+  try {
+    answer = await execute(`| tab |
+tab := String with: Character tab.
+[System commitTransaction ifTrue: ['committed'] ifFalse: ['refused']]
+  on: Error
+  do: [:e | 'error', tab, e number printString, tab, e messageText asString]`);
+  } catch (e: unknown) {
+    return commitFailed(session, e instanceof Error ? e.message : String(e), 'threw');
+  }
+  if (answer === 'committed') return commitLanded(session, what);
+  if (answer.startsWith('error\t')) {
+    const [, number, ...message] = answer.split('\t');
+    return commitFailed(
+      session,
+      message.join('\t'),
+      Number(number) === ERR_NOT_IN_TRANSACTION ? 'notInTransaction' : 'refused',
+    );
+  }
+  return commitFailed(session, 'the stone refused the commit', 'refused');
+}
+
+function commitLanded(session: ActiveSession, what: string): AutoCommitOutcome {
+  logInfo(`[autoCommit] session ${session.id}: committed (${what})`);
+  // The session now sees others' committed methods, as after a manual Commit.
+  announceMethodsChanged();
+  try {
+    committedHandler?.(session);
+  } catch {
+    /* a stale cache must not fail the edit that triggered the commit */
+  }
+  return 'committed';
+}
+
+function commitFailed(
+  session: ActiveSession,
+  reason: string,
+  kind: AutoCommitFailureKind,
+): AutoCommitOutcome {
+  reportFailure(session, reason, kind);
+  return 'failed';
+}
+
+/** What auto-commit does about a write that has landed, short of committing it. */
+function beforeCommit(session: ActiveSession): 'skipped' | 'deferred' | 'commit' {
+  announceWriteLanded(session);
+  if (!isAutoCommitArmed(session.id)) return 'skipped';
+  if (isAutoCommitSuspended(session.id)) {
+    markAutoCommitPending(session.id);
+    return 'deferred';
+  }
+  return 'commit';
 }
 
 /**
@@ -155,13 +207,22 @@ function commitNow(session: ActiveSession, what: string): AutoCommitOutcome {
  * one map lookup and no round trip. `what` names the action in the commit's log line.
  */
 export function autoCommitAfterWrite(session: ActiveSession, what: string): AutoCommitOutcome {
-  announceWriteLanded(session);
-  if (!isAutoCommitArmed(session.id)) return 'skipped';
-  if (isAutoCommitSuspended(session.id)) {
-    markAutoCommitPending(session.id);
-    return 'deferred';
-  }
-  return commitNow(session, what);
+  const next = beforeCommit(session);
+  return next === 'commit' ? commitNow(session, what) : next;
+}
+
+/**
+ * {@link autoCommitAfterWrite} for a write made without blocking: the commit doesn't block
+ * either. `execute` runs it; bind one that refuses while a run holds the session, since a commit
+ * that waited for the run would commit the run's changes too.
+ */
+export async function autoCommitAfterWriteNb(
+  session: ActiveSession,
+  what: string,
+  execute: NbQueryExecutor,
+): Promise<AutoCommitOutcome> {
+  const next = beforeCommit(session);
+  return next === 'commit' ? await commitNowNb(session, what, execute) : next;
 }
 
 /**

@@ -4,6 +4,10 @@ All notable changes to the **GemStone Smalltalk** extension will be documented i
 
 ## [Unreleased]
 
+### Fixed
+
+- **A change made in the Inspector while your Execute It runs now waits for the run, instead of being refused.** Jasper used to say the session was busy and drop the change. It now makes the change as soon as the run ends, and while it waits a notification says so, with a Cancel that takes the change back. Changes made one after another are made in that order. VS Code stays responsive while the change waits. If the run removed or moved what you were changing (a dictionary key, a dynamic variable, the element at a position), the change is refused and nothing is changed, rather than putting the key back or changing a different element. A removal of several rows removes none of them if any is gone. With auto-commit on, the commit after an Inspector change no longer freezes VS Code either. ([#1069](https://github.com/GemTalk/Jasper/issues/1069))
+
 ## [1.23.0] - 2026-12-23
 
 ### Changed

@@ -1155,6 +1155,26 @@ describe('editing a value', () => {
     expect(sent('fetchTab').length).toBe(before);
   });
 
+  it('sends the element the user saw with an edit of a position, so a collection changed meanwhile refuses it', () => {
+    const col = openRoot({ itemCount: 3 });
+    sendRows(0, 'items', [row({ label: '[1]', oop: '901' })]);
+    const input = openEditor(col)!;
+
+    input.value = '7';
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+
+    expect(sent('setSlot').at(-1)).toMatchObject({ kind: 'indexed', index: 1, valueOop: '901' });
+  });
+
+  it('sends the element the user saw with a revert, so a collection changed meanwhile refuses it', () => {
+    const col = openRoot({ namedSize: 1 });
+    sendRows(0, 'slots', [row({ revertible: true, oop: '902' })]);
+
+    (col.el.contentPane.querySelector('.revert-btn') as HTMLElement).click();
+
+    expect(sent('revertSlot').at(-1)).toMatchObject({ valueOop: '902' });
+  });
+
   it('restores the original value when a revert is asked for', () => {
     const col = openRoot({ namedSize: 1 });
     sendRows(0, 'slots', [row({ revertible: true })]);
