@@ -36,6 +36,16 @@
   // A flame graph's colour is how much of a method's time is its own, light to dark: one hue's
   // steps, from the same palette as the series colours.
   var RAMP = ['#cde2fb', '#9ec5f4', '#6da7ec', '#3987e5', '#256abf', '#184f95', '#0d366b'];
+  // A graph coloured by a measure: one hue, the more the stronger, each theme with steps of its
+  // own; for no senders, the palette's red alone (an index into it).
+  var MEASURE_LIGHT = ['#84b9f3', '#519ced', '#257de0', '#1b64be', '#0f4a96'];
+  var MEASURE_DARK = ['#1757ac', '#2370cd', '#338ced', '#6aabf1', '#b6d5f8'];
+  var UNSENT_COLOR = 7;
+  var COLOUR_BY_WORDS = {
+    changes: 'Times changed',
+    unsent: 'No senders',
+    length: 'Length in lines',
+  };
   // A class diagram's box: the height of a line in it, and the most variables, or methods, listed.
   var ROW = 15;
   var MOST_ROWS = 15;
@@ -289,6 +299,12 @@
     var showUses = true;
     var showTests = false;
     var lastAcross = false;
+    // What the graph's boxes are coloured by ('' for nothing), the measures read for it (null
+    // until they arrive), and whether they are being read, or why they could not be.
+    var colourBy = '';
+    var measures = null;
+    var measuring = false;
+    var measureError = '';
     // The call graph's zoom, as a scale of its drawn size; while fitting it is worked out afresh
     // on every draw, so the whole graph stays in the tab as the tab is resized.
     var graphZoom = 1;
@@ -498,6 +514,7 @@
       }
       if (isGraph()) {
         (chart.type === 'sequence' ? renderSequence : renderCallGraph)({
+          dark: dark,
           colors: colors,
           ink: ink,
           muted: muted,
@@ -1368,6 +1385,7 @@
         var frame = frames[i];
         frame.el.setAttribute('stroke-width', on ? 2.5 : frame.width);
       };
+      var scale = measureScale(c);
       var boxes = el('g', {}, svg);
       nodes.forEach(function (n, i) {
         var p = spots[i];
@@ -1403,6 +1421,19 @@
         frames[i] = { el: frame, width: frame.getAttribute('stroke-width') };
         if (folded || state === 'deleted') frame.setAttribute('stroke-dasharray', '4 3');
         el('rect', { x: p.x, y: p.y, width: p.w, height: p.h, rx: 4, fill: tint, opacity: 0.1 }, g);
+        var heat = folded ? null : measureColor(scale, boxMeasure(n).value);
+        if (heat) {
+          el(
+            'rect',
+            { x: p.x, y: p.y, width: p.w, height: p.h, rx: 4, fill: heat, opacity: 0.22 },
+            g,
+          );
+          el(
+            'rect',
+            { class: 'heat', x: p.x, y: p.y, width: 6, height: p.h, rx: 3, fill: heat },
+            g,
+          );
+        }
         if (STATE_WORDS[state]) {
           text(g, p.x + p.w - 8, p.y + 15, STATE_WORDS[state], {
             'text-anchor': 'end',
@@ -1431,6 +1462,22 @@
         }
         rows[i].forEach(function (row, k) {
           var inset = row.kind === 'method' ? 20 : 8;
+          var rowHeat = row.measured && measureColor(scale, measureOf(row.measured));
+          if (rowHeat) {
+            el(
+              'rect',
+              {
+                class: 'heat',
+                x: p.x + 9,
+                y: p.y + 38 + ROW * (k + 1) - 9,
+                width: 8,
+                height: 8,
+                rx: 2,
+                fill: rowHeat,
+              },
+              g,
+            );
+          }
           var line = text(g, p.x + inset, p.y + 38 + ROW * (k + 1), clip(row.text, room), {
             fill: row.kind === 'var' ? c.ink : c.muted,
             'font-size': 11.5,
@@ -1529,6 +1576,10 @@
           });
         }
       }
+      if (colourBy) {
+        height += 26;
+        width = Math.max(width, drawMeasureKey(svg, height, scale, c));
+      }
       height += 40;
       var narrow = c.width < NARROW;
       if (narrow) height += 16;
@@ -1548,6 +1599,36 @@
       svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
       plotEl.appendChild(svg);
       showGraphZoom();
+    }
+
+    /** The key to a graph's colouring on the line at `y`: the colours with the numbers they
+     *  stand for, or that the measures are being read, or why they could not be. Answers how
+     *  wide it is. */
+    function drawMeasureKey(svg, y, scale, c) {
+      var key = el('g', { class: 'measure-key' }, svg);
+      var head = COLOUR_BY_WORDS[colourBy] + ':';
+      text(key, 0, y + 4, head, { fill: c.ink, 'font-size': 11 });
+      var x = 8 + 6.2 * head.length;
+      var say = function (words) {
+        text(key, x, y + 4, words, { fill: c.muted, 'font-size': 11 });
+        return x + 6.2 * words.length;
+      };
+      if (measuring) return say('reading from the stone…');
+      if (measureError) return say('could not be read: ' + measureError);
+      if (!scale) return x;
+      var swatch = function (color) {
+        el('rect', { x: x, y: y - 5, width: 14, height: 10, rx: 2, fill: color }, key);
+        x += 16;
+      };
+      if (colourBy === 'unsent') {
+        swatch(scale.colors[0]);
+        return say(" no senders found (a perform: of a built-up selector isn't seen)");
+      }
+      var unit = colourBy === 'changes' ? 'versions' : 'lines';
+      if (scale.most <= 1) return say('every method has 1 ' + unit.replace(/s$/, ''));
+      x = say('2') + 4;
+      scale.colors.forEach(swatch);
+      return say(fmt(scale.most) + ' ' + unit + '; uncoloured: 1');
     }
 
     /** Whether the chart is drawn as boxes and arrows the user zooms and drags. */
@@ -2377,14 +2458,128 @@
       });
     }
 
+    /** Whether the chart has methods in the stone its boxes can be coloured by. */
+    function measurable() {
+      return (
+        !!chart &&
+        chart.type === 'callGraph' &&
+        chart.nodes.some(function (n) {
+          return n.measured && n.measured.length;
+        })
+      );
+    }
+
+    function measureKey(m) {
+      return m.className + (m.isMeta ? ' class' : '') + '>>' + m.selector;
+    }
+
+    /** The number colouring goes by for method `m`, as measureValue in methodMeasures.ts: for no
+     *  senders 1 when it has none. Undefined when nothing was read for it. */
+    function measureOf(m) {
+      var read = measures && measures[measureKey(m)];
+      if (!read) return undefined;
+      if (colourBy === 'changes') return read.versions;
+      if (colourBy === 'length') return read.lines;
+      return read.senders === 0 ? 1 : 0;
+    }
+
+    /** One method's measure in words, as measureWords in methodMeasures.ts. */
+    function measureWords(m) {
+      var read = measures && measures[measureKey(m)];
+      if (!read) return 'not read: not in the stone as drawn';
+      if (colourBy === 'changes') {
+        if (read.versions === undefined) return 'its method history could not be read';
+        return read.versions === 1
+          ? 'not changed since it was first recorded'
+          : read.versions + ' versions';
+      }
+      if (colourBy === 'length') return read.lines + (read.lines === 1 ? ' line' : ' lines');
+      return read.senders === 0
+        ? 'no senders found'
+        : read.senders + (read.senders === 1 ? ' sender' : ' senders');
+    }
+
+    /** The colour scale now: its colours, and the largest measure among the graph's methods. A
+     *  method changed never, or one line long, is the scale's floor and takes no colour. */
+    function measureScale(c) {
+      if (!colourBy || !measures) return null;
+      if (colourBy === 'unsent') return { colors: [c.colors[UNSENT_COLOR]], most: 1 };
+      var most = 0;
+      chart.nodes.forEach(function (n) {
+        (n.measured || []).forEach(function (m) {
+          var v = measureOf(m);
+          if (v !== undefined && v > most) most = v;
+        });
+      });
+      return { colors: c.dark ? MEASURE_DARK : MEASURE_LIGHT, most: most };
+    }
+
+    /** The colour for measure `v` on `scale`, or null for none. */
+    function measureColor(scale, v) {
+      if (!scale || v === undefined || v <= (colourBy === 'unsent' ? 0 : 1)) return null;
+      if (colourBy === 'unsent') return scale.colors[0];
+      var n = scale.colors.length;
+      return scale.colors[Math.max(0, Math.min(n - 1, Math.ceil((n * v) / scale.most) - 1))];
+    }
+
+    /** A box's measure: its method's, or the largest of a class's methods, with that method; for
+     *  no senders, how many of a class's methods have none. */
+    function boxMeasure(n) {
+      var list = n.measured || [];
+      if (colourBy === 'unsent') {
+        var none = list.filter(function (m) {
+          return measureOf(m) === 1;
+        });
+        return { value: none.length ? 1 : 0, count: none.length, top: none[0] };
+      }
+      var best = { value: undefined, top: undefined };
+      list.forEach(function (m) {
+        var v = measureOf(m);
+        if (v !== undefined && (best.value === undefined || v > best.value)) {
+          best = { value: v, top: m };
+        }
+      });
+      return best;
+    }
+
+    /** What hovering a box says of its measure. */
+    function measureTipLines(n) {
+      if (!colourBy || !n.measured || !n.measured.length) return [];
+      if (measuring) return [COLOUR_BY_WORDS[colourBy] + ': reading…'];
+      if (!measures) return [];
+      if (!n.box) return [COLOUR_BY_WORDS[colourBy] + ': ' + measureWords(n.measured[0])];
+      var b = boxMeasure(n);
+      if (colourBy === 'unsent') {
+        return [
+          b.count +
+            ' of its ' +
+            n.measured.length +
+            (n.measured.length === 1 ? ' method has' : ' methods have') +
+            ' no senders found',
+        ];
+      }
+      if (!b.top) return [];
+      return ['Most: ' + b.top.selector + ', ' + measureWords(b.top)];
+    }
+
+    /** Ask for the measures, once per chart: the extension reads them from the stone. */
+    function needMeasures() {
+      if (!colourBy || measures || measuring) return;
+      measuring = true;
+      measureError = '';
+      vscode.postMessage({ command: 'measure' });
+    }
+
     /** The lines a class diagram's box lists under its name: its instance variables, then a line
      *  that shows or hides its methods, then those. Nothing for any other box. */
     function boxRows(n, at) {
       if (!n.box) return [];
       var some = function (list, kind) {
         var shown = list.slice(0, list.length > MOST_ROWS ? MOST_ROWS - 1 : MOST_ROWS);
-        var out = shown.map(function (t) {
-          return { kind: kind, text: t };
+        var out = shown.map(function (t, k) {
+          var row = { kind: kind, text: t };
+          if (kind === 'method' && n.measured) row.measured = n.measured[k];
+          return row;
         });
         if (shown.length < list.length) {
           out.push({ kind: kind, text: '…and ' + (list.length - shown.length) + ' more' });
@@ -2428,6 +2623,7 @@
         if (lines.length > 9)
           lines = lines.slice(0, 8).concat('…and ' + (lines.length - 8) + ' more');
       } else if (!chart.edgeWord) lines.push('Called by ' + callers + ' here, calls ' + callees);
+      lines = lines.concat(measureTipLines(n));
       var hint = n.inspects
         ? 'Click to inspect'
         : n.proposal
@@ -3525,6 +3721,13 @@
       usesEl.setAttribute('aria-pressed', String(showUses));
       refold();
     });
+    var colourByEl = doc.getElementById('colourBy');
+    colourByEl.addEventListener('change', function () {
+      colourBy = colourByEl.value;
+      needMeasures();
+      hideTip();
+      render();
+    });
     var testsEl = doc.getElementById('showTests');
     testsEl.addEventListener('click', function () {
       showTests = !showTests;
@@ -3716,6 +3919,12 @@
       if (msg && msg.command === 'lightStep' && chart && chart.type === 'sequence') {
         return lightStep(msg.index);
       }
+      if (msg && msg.command === 'measures' && chart && chart.type === 'callGraph') {
+        measuring = false;
+        measures = msg.measures || null;
+        measureError = msg.error || '';
+        return render();
+      }
       if (!msg || msg.command !== 'chart') return;
       litStep = null;
       chart = msg.chart;
@@ -3755,6 +3964,13 @@
         graphPlace = null;
         foldedNodes = {};
         unfoldedBoxes = {};
+        colourBy = (measurable() && chart.colourBy) || '';
+        measures = chart.measures || null;
+        measuring = false;
+        measureError = '';
+        colourByEl.value = colourBy;
+        doc.getElementById('colourTools').hidden = !measurable();
+        needMeasures();
         showUses = true;
         showTests = false;
         usesEl.setAttribute('aria-pressed', 'true');

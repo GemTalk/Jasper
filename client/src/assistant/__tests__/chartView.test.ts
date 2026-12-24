@@ -1890,3 +1890,152 @@ describe('a class diagram in its own tab', () => {
     expect(document.getElementById('showTests')!.hidden).toBe(true);
   });
 });
+
+describe('a call graph or class diagram coloured by what the stone says', () => {
+  const measured = (className: string, selector: string) => ({
+    className,
+    dictName: 'UserGlobals',
+    isMeta: false,
+    selector,
+  });
+  const node = (className: string, selector: string) => ({
+    name: `${className}>>${selector}`,
+    measured: [measured(className, selector)],
+  });
+  const graph: Chart = {
+    type: 'callGraph',
+    title: 'How an order is totalled',
+    nodes: [node('Order', 'total'), node('OrderLine', 'price'), node('Money', 'times:')],
+    calls: [
+      { from: 0, to: 1, found: true },
+      { from: 1, to: 2, found: true },
+    ],
+  };
+  const measures = {
+    'Order>>total': { lines: 12, senders: 3, versions: 9 },
+    'OrderLine>>price': { lines: 4, senders: 0, versions: 1 },
+    'Money>>times:': { lines: 3, senders: 40, versions: 3 },
+  };
+  const colourBy = (value: string) => {
+    const select = document.getElementById('colourBy') as HTMLSelectElement;
+    select.value = value;
+    select.dispatchEvent(new Event('change'));
+  };
+  const asked = () => posted.filter((m) => m.command === 'measure').length;
+  const shaded = () =>
+    [...document.querySelectorAll('#plot [data-node]')]
+      .filter((b) => b.querySelector('.heat'))
+      .map((b) => b.getAttribute('data-node'));
+  const send = (data: object) => api.onMessage({ data });
+
+  it('offers to colour a graph of methods in the stone, and nothing else', () => {
+    mount(graph);
+    const offered = !document.getElementById('colourTools')!.hidden;
+    mount({ ...graph, nodes: graph.nodes.map((n) => ({ name: n.name })) });
+
+    expect(offered).toBe(true);
+    expect(document.getElementById('colourTools')!.hidden).toBe(true);
+  });
+
+  it('reads the measures once, saying it is reading them until they come', () => {
+    mount(graph);
+
+    colourBy('changes');
+    const whileReading = texts().join(' ');
+    colourBy('length');
+    send({ command: 'measures', measures });
+    colourBy('unsent');
+
+    expect(asked()).toBe(1);
+    expect(whileReading).toContain('reading from the stone');
+    expect(texts().join(' ')).not.toContain('reading from the stone');
+  });
+
+  it('shades the methods changed more than once, darker the more, and keys the scale', () => {
+    mount(graph);
+    colourBy('changes');
+
+    send({ command: 'measures', measures });
+
+    expect(shaded()).toEqual(['0', '2']);
+    const fill = (i: number) =>
+      document.querySelector(`#plot [data-node="${i}"] .heat`)!.getAttribute('fill');
+    expect(fill(0)).not.toBe(fill(2));
+    expect(texts()).toEqual(
+      expect.arrayContaining(['Times changed:', '9 versions; uncoloured: 1']),
+    );
+  });
+
+  it('picks out only the methods with no senders when coloured by that', () => {
+    mount({ ...graph, colourBy: 'unsent', measures } as Chart);
+
+    expect(shaded()).toEqual(['1']);
+    expect(asked()).toBe(0);
+  });
+
+  it('says on hover what was read for a method', () => {
+    mount({ ...graph, colourBy: 'length', measures } as Chart);
+
+    document
+      .querySelector('#plot [data-node="0"]')!
+      .dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+
+    expect(document.getElementById('tip')!.textContent).toContain('Length in lines: 12 lines');
+  });
+
+  it("shades a class by its methods, each method's row once its methods are shown", () => {
+    const diagram = {
+      type: 'callGraph',
+      classes: true,
+      title: 'Orders',
+      nodes: [
+        {
+          name: 'Order',
+          lines: ['subclass of Object', 'Order'],
+          box: { vars: [], methods: ['total', 'printOn:'], state: 'existing' },
+          measured: [measured('Order', 'total'), measured('Order', 'printOn:')],
+        },
+      ],
+      calls: [],
+      colourBy: 'unsent',
+      measures: {
+        'Order>>total': { lines: 2, senders: 1 },
+        'Order>>printOn:': { lines: 5, senders: 0 },
+      },
+    } as unknown as Chart;
+    mount(diagram);
+    const before = document.querySelectorAll('#plot .heat').length;
+
+    document
+      .querySelector('[data-methods-of="0"]')!
+      .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    document
+      .querySelector('#plot [data-node="0"]')!
+      .dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+
+    expect(before).toBe(1);
+    expect(document.querySelectorAll('#plot .heat')).toHaveLength(2);
+    expect(document.getElementById('tip')!.textContent).toContain(
+      '1 of its 2 methods have no senders found',
+    );
+  });
+
+  it('says why the measures could not be read', () => {
+    mount(graph);
+    colourBy('length');
+
+    send({ command: 'measures', error: 'log in to GemStone to read them' });
+
+    expect(texts().join(' ')).toContain('could not be read: log in to GemStone to read them');
+    expect(shaded()).toEqual([]);
+  });
+
+  it('starts uncoloured when another graph replaces a coloured one', () => {
+    mount({ ...graph, colourBy: 'unsent', measures } as Chart);
+
+    send({ command: 'chart', chart: graph, source: '', when: '' });
+
+    expect((document.getElementById('colourBy') as HTMLSelectElement).value).toBe('');
+    expect(shaded()).toEqual([]);
+  });
+});

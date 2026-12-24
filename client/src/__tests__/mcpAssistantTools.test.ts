@@ -589,6 +589,63 @@ describe("the assistant's tools that show answers in Jasper", () => {
     );
   });
 
+  it('colour a call graph by what the stone says when asked, giving the graph what was read', async () => {
+    stoneAnswers([
+      [/h keyFor: b selector:/, `12\u00013\u00012\u0002\u0002`],
+      [/_selectorPool/, '1'],
+      [TRAIL, [`${method('Order', 'total')}\t1`, `${method('OrderLine', 'price')}\t2`].join('\n')],
+    ]);
+
+    await tools.get('show_call_graph_in_jasper')!({
+      title: 'How an order is totalled',
+      calls: [{ caller: 'Order>>total', callee: 'OrderLine>>price' }],
+      colourBy: 'changes',
+    });
+
+    const [, , , colouring] = vi.mocked(ui.showCallGraph).mock.calls[0];
+    expect(colouring).toEqual({
+      colourBy: 'changes',
+      measures: { 'Order>>total': { lines: 12, senders: 3, versions: 2 } },
+    });
+  });
+
+  it('show a call graph uncoloured when what it is coloured by cannot be read, saying why', async () => {
+    stoneAnswers([
+      [/_selectorPool/, '1'],
+      [TRAIL, [`${method('Order', 'total')}\t1`, `${method('OrderLine', 'price')}\t2`].join('\n')],
+    ]);
+    const answer = vi.mocked(queries.executeFetchString).getMockImplementation()!;
+    vi.mocked(queries.executeFetchString).mockImplementation((session, code: string) => {
+      if (/h keyFor: b selector:/.test(code)) throw new Error('the stone is busy');
+      return answer(session, code);
+    });
+
+    const result = await tools.get('show_call_graph_in_jasper')!({
+      title: 'How an order is totalled',
+      calls: [{ caller: 'Order>>total', callee: 'OrderLine>>price' }],
+      colourBy: 'length',
+    });
+
+    expect(vi.mocked(ui.showCallGraph).mock.calls[0][3]).toEqual({ colourBy: 'length' });
+    expect(result.content[0].text).toContain('The colouring could not be read: the stone is busy');
+  });
+
+  it('read nothing more for a call graph not asked to be coloured', async () => {
+    stoneAnswers([
+      [/_selectorPool/, '1'],
+      [TRAIL, [`${method('Order', 'total')}\t1`, `${method('OrderLine', 'price')}\t2`].join('\n')],
+    ]);
+
+    await tools.get('show_call_graph_in_jasper')!({
+      title: 'How an order is totalled',
+      calls: [{ caller: 'Order>>total', callee: 'OrderLine>>price' }],
+    });
+
+    const codes = vi.mocked(queries.executeFetchString).mock.calls.map(([, code]) => code);
+    expect(codes.some((code) => /h keyFor: b selector:/.test(code))).toBe(false);
+    expect(vi.mocked(ui.showCallGraph).mock.calls[0][3]).toBeUndefined();
+  });
+
   it('show a sequence diagram of the steps in their order, naming dashed steps and missing methods', async () => {
     stoneAnswers([
       [/_selectorPool/, '10'],
@@ -915,6 +972,37 @@ describe("the assistant's tools that show answers in Jasper", () => {
       { kind: 'holds', from: 0, to: 0, variable: 'next', many: false },
     ]);
     expect(result.content[0].text).toBe('diagram shown.');
+  });
+
+  it('colour a class diagram without reading a class that is only proposed', async () => {
+    vi.mocked(ui.proposals).mockReturnValueOnce([
+      {
+        title: 'Orders',
+        changes: [
+          {
+            kind: 'classDefinition',
+            className: 'Order',
+            dictName: 'UserGlobals',
+            oldSource: '',
+            newSource: "Object subclass: 'Order' instVarNames: #()",
+          },
+        ],
+      },
+    ]);
+    stoneAnswers([[/./, '']]);
+
+    await tools.get('show_class_diagram_in_jasper')!({
+      title: 'The order classes',
+      proposals: ['Orders'],
+      colourBy: 'unsent',
+    });
+
+    const codes = vi.mocked(queries.executeFetchString).mock.calls.map(([, code]) => code);
+    expect(codes.some((code) => /h keyFor: b selector:/.test(code))).toBe(false);
+    expect(vi.mocked(ui.showClassDiagram).mock.calls[0][3]).toEqual({
+      colourBy: 'unsent',
+      measures: {},
+    });
   });
 
   it('name the proposals there are when asked to draw one that was not made', async () => {
