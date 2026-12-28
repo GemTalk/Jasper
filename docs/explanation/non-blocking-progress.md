@@ -18,6 +18,15 @@ that instant crashes or fails with error 2203, depending on the GemStone version
 and a non-blocking call must never overlap, not even to be refused. `ActiveSession` refuses the
 second one itself, without calling GemStone (#1091). Don't remove that check.
 
+## Facts found since the hand-off
+
+**Before GemStone 3.7.5, a break can put the gem's clock wrong.** A soft break that lands while a
+run waits, with a timed wait pending, makes the gem take its next wake-up time as "now" 500 ms
+later. If the session is idle by then, every timed wait due by that time ends at once, in any
+process: a `Delay` returns early, and a `Semaphore` or socket wait with a timeout fails. It happens
+once per break; measured on 3.6.2 to 3.7.4.3, not on 3.7.5 or later. `ActiveSession` puts the clock
+right before the next execute, perform, continue or clear-stack call (`settleDelayTimer`, #1102).
+
 ## Already non-blocking at the hand-off
 
 Copied from the hand-off's

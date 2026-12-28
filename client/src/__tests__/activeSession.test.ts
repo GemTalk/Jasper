@@ -2,7 +2,9 @@ import { describe, it, expect, vi } from 'vitest';
 import type { GemStoneLogin } from '../loginTypes';
 import { ActiveSession } from '../activeSession';
 import type { GciLibrary } from '../gciLibrary';
-import { GCI_ERR_OP_IN_PROGRESS } from '../gciConstants';
+import { GCI_ERR_OP_IN_PROGRESS, OOP_ILLEGAL, SOFT_BREAK_ERROR } from '../gciConstants';
+import { ERR_GEM_AUTO_ABORT } from '../queries/transactionMode';
+import { SETTLE_DELAY_TIMER } from '../delayTimerAfterBreak';
 import { GciLibraryError, SESSION_BUSY_MESSAGE } from '../gciLibraryError';
 import { fakeActiveSession, sessionOn, startNonBlockingCall } from './fakeActiveSession';
 
@@ -140,8 +142,14 @@ describe('the connection a session names', () => {
 
 const noError = { number: 0, message: '' };
 
-/** A fake GCI library that records every call and answers whether a logout freed the session. */
-function recordingLibrary() {
+/**
+ * A fake GCI library that records every call by name. By default it answers only
+ * whether a logout freed the session.
+ */
+function recordingLibrary(
+  answer: (name: string) => unknown = (name) =>
+    name === 'logout' ? { sessionFreed: true } : undefined,
+) {
   const calls: string[] = [];
   const gci = new Proxy(
     {},
@@ -150,7 +158,7 @@ function recordingLibrary() {
         (_target, name) =>
         (..._args: unknown[]) => {
           calls.push(String(name));
-          return name === 'logout' ? { sessionFreed: true } : undefined;
+          return answer(String(name));
         },
     },
   );
@@ -168,8 +176,13 @@ const libraryLevelMembers = [
 // Private helpers that only read or change the busy counts, for callers that
 // have already checked the session.
 const busyBookkeeping = ['hasCallOutstanding', 'noticeIfFreed'];
+// Private helpers run first by calls that then check the session themselves.
+const beforeTheCall = ['settleDelayTimer', 'runSettleDelayTimer'];
 const membersThatNeedTheSession = Object.getOwnPropertyNames(ActiveSession.prototype).filter(
-  (name) => !libraryLevelMembers.includes(name) && !busyBookkeeping.includes(name),
+  (name) =>
+    !libraryLevelMembers.includes(name) &&
+    !busyBookkeeping.includes(name) &&
+    !beforeTheCall.includes(name),
 );
 
 describe('logging a session out', () => {
@@ -489,5 +502,268 @@ describe('a call that would overlap another one on the session', () => {
     expect(success).toBe(false);
     expect(err).toMatchObject({ number: GCI_ERR_OP_IN_PROGRESS, message: SESSION_BUSY_MESSAGE });
     expect(start).not.toHaveBeenCalled();
+  });
+});
+
+describe("putting the gem's timer right after a break, before GemStone 3.7.5", () => {
+  const noError = { number: 0, message: '' };
+
+  function library() {
+    return {
+      GciTsBreak: vi.fn(() => ({ success: true, err: noError })),
+      execute: vi.fn((_session: unknown, _code: string) => 0x14n),
+      executeAndFetchString: vi.fn((_session: unknown, _code: string) => 'ok'),
+      GciTsFetchSize: vi.fn(() => ({ result: 0n, err: noError })),
+      GciTsNbExecute: vi.fn(() => ({ success: true, err: noError })),
+      GciTsNbResult: vi.fn(() => ({ result: 0x14n, err: noError })),
+    };
+  }
+
+  it('puts it right before the first code run after the break, and only then', () => {
+    const gci = library();
+    const session = sessionOn(gci, { stoneVersion: '3.6.2' });
+
+    session.GciTsBreak(false);
+    session.executeAndFetchString('1');
+    session.executeAndFetchString('2');
+
+    expect(gci.execute).toHaveBeenCalledExactlyOnceWith(expect.anything(), SETTLE_DELAY_TIMER);
+    expect(gci.execute.mock.invocationCallOrder[0]).toBeLessThan(
+      gci.executeAndFetchString.mock.invocationCallOrder[0],
+    );
+  });
+
+  /** Answers every call with success, recording its name. */
+  function answeringLibrary() {
+    const success = { result: 0x14n, success: true, err: noError, sessionFreed: true };
+    return recordingLibrary((name) => {
+      if (name === 'execute') return 0x14n;
+      return name.endsWith('Async') ? Promise.resolve(success) : success;
+    });
+  }
+
+  // Found by name, so a code-running call added later is checked too.
+  const membersThatRunCode = Object.getOwnPropertyNames(ActiveSession.prototype).filter((name) =>
+    /Execute|Perform|ContinueWith|ClearStack|^execute/.test(name),
+  );
+
+  it('finds every call that runs code', () => {
+    expect(membersThatRunCode).toHaveLength(12);
+  });
+
+  it.each(membersThatRunCode)('puts it right before %s runs code', async (name) => {
+    const { gci, calls } = answeringLibrary();
+    const session = sessionOn(gci, { stoneVersion: '3.6.2' });
+    session.GciTsBreak(false);
+    calls.length = 0;
+
+    await (session as unknown as Record<string, () => unknown>)[name]();
+
+    expect(calls).toEqual(['execute', name]);
+  });
+
+  it('refuses a call after a logout as before, logging no failure to put it right', () => {
+    const { gci } = answeringLibrary();
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const session = sessionOn(gci, { stoneVersion: '3.6.2' });
+    session.GciTsBreak(false);
+    session.logout();
+
+    const call = () => session.executeAndFetchString('1');
+
+    expect(call).toThrow('The GemStone session is logged out.');
+    expect(logged).not.toHaveBeenCalled();
+    logged.mockRestore();
+  });
+
+  it.each(['3.6.8', '3.7.2', '3.7.4.3'])('puts it right on GemStone %s too', (stoneVersion) => {
+    const gci = library();
+    const session = sessionOn(gci, { stoneVersion });
+
+    session.GciTsBreak(false);
+    session.executeAndFetchString('1');
+
+    expect(gci.execute).toHaveBeenCalledOnce();
+  });
+
+  it.each(['3.7.5', '3.7.6'])(
+    'adds no call on GemStone %s, whose timer a break leaves alone',
+    (stoneVersion) => {
+      const gci = library();
+      const session = sessionOn(gci, { stoneVersion });
+
+      session.GciTsBreak(false);
+      session.executeAndFetchString('1');
+
+      expect(gci.execute).not.toHaveBeenCalled();
+    },
+  );
+
+  it('makes no extra call after a break that was not sent', () => {
+    const gci = library();
+    gci.GciTsBreak.mockReturnValueOnce({ success: false, err: { number: 4100, message: 'lost' } });
+    const session = sessionOn(gci, { stoneVersion: '3.6.2' });
+
+    session.GciTsBreak(false);
+    session.executeAndFetchString('1');
+
+    expect(gci.execute).not.toHaveBeenCalled();
+  });
+
+  it('leaves it to the next code run while calls only read objects', () => {
+    const gci = library();
+    const session = sessionOn(gci, { stoneVersion: '3.6.2' });
+
+    session.GciTsBreak(false);
+    session.GciTsFetchSize(1n);
+    expect(gci.execute).not.toHaveBeenCalled();
+    session.executeAndFetchString('1');
+
+    expect(gci.execute).toHaveBeenCalledOnce();
+  });
+
+  it('waits until the stopped call is collected, since its stop may send the break again', () => {
+    const gci = library();
+    const session = sessionOn(gci, { stoneVersion: '3.6.2' });
+    startNonBlockingCall(session);
+
+    session.GciTsBreak(false);
+    session.executeAndFetchString('refused by GemStone while the call is out');
+    expect(gci.execute).not.toHaveBeenCalled();
+    session.GciTsNbResult();
+    session.executeAndFetchString('1');
+
+    expect(gci.execute).toHaveBeenCalledOnce();
+  });
+
+  it('is put right by whichever wrap of the login runs code next', () => {
+    const gci = library();
+    const handle = {};
+    const stopping = sessionOn(gci, { handle, stoneVersion: '3.6.2' });
+    const running = sessionOn(gci, { handle, stoneVersion: '3.6.2' });
+
+    stopping.GciTsBreak(false);
+    running.executeAndFetchString('1');
+
+    expect(gci.execute).toHaveBeenCalledOnce();
+  });
+
+  function refusedOnce(gci: ReturnType<typeof library>, errorNumber: number) {
+    gci.execute.mockImplementationOnce(() => {
+      throw GciLibraryError.fromGciError({ number: errorNumber, message: 'interrupted' });
+    });
+  }
+
+  it('tries again at the next code run when GemStone refuses it as busy', () => {
+    const gci = library();
+    refusedOnce(gci, GCI_ERR_OP_IN_PROGRESS);
+    const session = sessionOn(gci, { stoneVersion: '3.6.2' });
+
+    session.GciTsBreak(false);
+    session.executeAndFetchString('1');
+    session.executeAndFetchString('2');
+    session.executeAndFetchString('3');
+
+    expect(gci.execute).toHaveBeenCalledTimes(2);
+    expect(gci.executeAndFetchString).toHaveBeenCalledTimes(3);
+  });
+
+  it('tries again at once when GemStone hands it a soft break, which it reports only once', () => {
+    const gci = library();
+    refusedOnce(gci, SOFT_BREAK_ERROR);
+    const session = sessionOn(gci, { stoneVersion: '3.6.2' });
+
+    session.GciTsBreak(false);
+    session.executeAndFetchString('1');
+    session.executeAndFetchString('2');
+
+    expect(gci.execute).toHaveBeenCalledTimes(2);
+    expect(gci.execute.mock.invocationCallOrder[1]).toBeLessThan(
+      gci.executeAndFetchString.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('reports an automatic abort handed to it in place of the call, and tries again next time', () => {
+    const gci = library();
+    refusedOnce(gci, ERR_GEM_AUTO_ABORT);
+    const session = sessionOn(gci, { stoneVersion: '3.6.2' });
+    session.GciTsBreak(false);
+
+    const first = () => session.executeAndFetchString('1');
+
+    expect(first).toThrow(expect.objectContaining({ number: ERR_GEM_AUTO_ABORT }));
+    expect(gci.executeAndFetchString).not.toHaveBeenCalled();
+    session.executeAndFetchString('2');
+    expect(gci.execute).toHaveBeenCalledTimes(2);
+    expect(gci.executeAndFetchString).toHaveBeenCalledOnce();
+  });
+
+  /** A library whose timer correction is handed an automatic abort; every other call succeeds. */
+  function abortingLibrary() {
+    return recordingLibrary((called) => {
+      if (called === 'execute') {
+        throw GciLibraryError.fromGciError({ number: ERR_GEM_AUTO_ABORT, message: 'aborted' });
+      }
+      const success = { result: 0x14n, success: true, bytesReturned: 2, data: 'ok', err: noError };
+      return called.endsWith('Async') ? Promise.resolve(success) : success;
+    });
+  }
+
+  // What each kind of call answers when it did not run.
+  const notRun = (name: string) =>
+    /ClearStack|Nb/.test(name)
+      ? { success: false }
+      : /FetchBytes/.test(name)
+        ? { bytesReturned: -1, data: '' }
+        : { result: OOP_ILLEGAL };
+
+  const membersThatRunUserCode = membersThatRunCode.filter(
+    (name) => name.startsWith('GciTs') && !name.includes('ClearStack'),
+  );
+
+  it.each(membersThatRunUserCode)(
+    '%s answers an automatic abort handed to the correction as its error, without running',
+    async (name) => {
+      const { gci, calls } = abortingLibrary();
+      const session = sessionOn(gci, { stoneVersion: '3.6.2' });
+      session.GciTsBreak(false);
+      calls.length = 0;
+
+      const answer = await (session as unknown as Record<string, () => unknown>)[name]();
+
+      expect(answer).toMatchObject({ ...notRun(name), err: { number: ERR_GEM_AUTO_ABORT } });
+      expect(calls).toEqual(['execute']);
+    },
+  );
+
+  it.each(['GciTsClearStack', 'GciTsClearStackAsync'])(
+    '%s still clears the stopped process when the correction is handed an automatic abort',
+    async (name) => {
+      const { gci, calls } = abortingLibrary();
+      const session = sessionOn(gci, { stoneVersion: '3.6.2' });
+      session.GciTsBreak(false);
+      calls.length = 0;
+
+      const answer = await (session as unknown as Record<string, (p: bigint) => unknown>)[name](1n);
+
+      expect(answer).toMatchObject({ success: true });
+      expect(calls).toEqual(['execute', name]);
+    },
+  );
+
+  it('logs a failure to put it right, and still makes the call', () => {
+    const gci = library();
+    gci.execute.mockImplementation(() => {
+      throw GciLibraryError.withMessage('no such method');
+    });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const session = sessionOn(gci, { stoneVersion: '3.6.2' });
+
+    session.GciTsBreak(false);
+    const answer = session.executeAndFetchString('1');
+
+    expect(answer).toBe('ok');
+    expect(logged).toHaveBeenCalledOnce();
+    logged.mockRestore();
   });
 });
