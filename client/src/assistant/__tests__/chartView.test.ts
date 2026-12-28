@@ -1498,11 +1498,17 @@ describe('a sequence diagram in its own tab', () => {
     const heads = [...document.querySelectorAll('#plot .lane text')].map((t) => t.textContent);
 
     expect(heads).toEqual(['Customer', 'Order', 'Truck']);
+    expect(arrows().map((a) => a.querySelector('.step-num')!.textContent)).toEqual([
+      '1',
+      '2',
+      '3',
+      '4',
+    ]);
     expect(arrows().map((a) => a.querySelector('.step-label')!.textContent)).toEqual([
-      '1  an order comes in',
-      '2  check',
-      '3  load:',
-      '4  paid',
+      'an order comes in',
+      'check',
+      'load:',
+      'paid',
     ]);
   });
 
@@ -1518,13 +1524,13 @@ describe('a sequence diagram in its own tab', () => {
       steps: [{ ...story.steps[2], note: long }],
     });
 
-    const lines = [...arrows()[0].querySelectorAll('.step-label tspan')].slice(1);
+    const lines = [...arrows()[0].querySelectorAll('.step-label tspan')];
 
     expect(lines).toHaveLength(2);
     expect(lines[1].textContent.endsWith('...')).toBe(true);
   });
 
-  it('shades the classes of each dictionary when the story crosses more than one', () => {
+  it('names the dictionary over its classes when the story crosses more than one', () => {
     const zones = () =>
       [...document.querySelectorAll('#plot .zone')].map((z) => z.getAttribute('data-zone'));
     const oneDictionary = zones();
@@ -1607,8 +1613,8 @@ describe('a sequence diagram in its own tab', () => {
     const clicked = [width(0), width(1)];
     window.dispatchEvent(new MessageEvent('message', { data: { command: 'lightStep', index: 3 } }));
 
-    expect(clicked).toEqual(['1.6', '2.6']);
-    expect([width(1), width(3)]).toEqual(['1.6', '2.6']);
+    expect(clicked).toEqual(['1.25', '2.5']);
+    expect([width(1), width(3)]).toEqual(['1.25', '2.5']);
   });
 
   it('lights no arrow when a new diagram opens', () => {
@@ -1618,7 +1624,7 @@ describe('a sequence diagram in its own tab', () => {
 
     expect(
       arrows().map((a) => a.querySelector('path')!.getAttribute('stroke-width')),
-    ).not.toContain('2.6');
+    ).not.toContain('2.5');
   });
 
   describe('with loops, branches and answers', () => {
@@ -1677,10 +1683,11 @@ describe('a sequence diagram in its own tab', () => {
       };
       const key = [...document.querySelectorAll('#plot .graph-key text')].map((t) => t.textContent);
 
+      const tagInk = (kind: string) =>
+        frame(kind).querySelector('.frame-kind')!.getAttribute('fill');
+
       expect(outline('break')).not.toEqual(outline('opt'));
-      expect(frame('break').querySelector('path')!.getAttribute('fill')).not.toBe(
-        frame('opt').querySelector('path')!.getAttribute('fill'),
-      );
+      expect(tagInk('break')).not.toBe(tagInk('opt'));
       expect(key).toContain('break: the rest of the enclosing fragment is skipped');
     });
 
@@ -1733,6 +1740,41 @@ describe('a sequence diagram in its own tab', () => {
       expect(ay).toBeGreaterThan(ly);
       expect(ax + aw).toBeLessThan(lx + lw);
       expect(ay + ah).toBeLessThan(ly + lh);
+    });
+
+    it("gives each frame's tag a row of its own, above the words of its first step", () => {
+      const tagY = (kind: string) =>
+        Number(frame(kind).querySelector('.frame-kind')!.getAttribute('y'));
+      const labelTop = (k: number) =>
+        Number(arrows()[k].querySelector('.step-label')!.getAttribute('y')) - 12;
+
+      expect(tagY('loop')).toBeLessThan(labelTop(1));
+      expect(tagY('alt')).toBeLessThan(labelTop(2));
+    });
+
+    it("keeps a step's words inside the band of the frame round it, a message to itself's too", () => {
+      mount({
+        ...framed,
+        steps:
+          framed.type === 'sequence'
+            ? framed.steps.map((st, i) =>
+                i === 1 ? { ...st, note: 'checks every line of the order against stock' } : st,
+              )
+            : [],
+        frames: [{ kind: 'opt', sections: [{ condition: 'a big order', first: 1, last: 1 }] }],
+      } as Chart);
+      const [x, y, w, h] = box('opt');
+      const label = arrows()[1].querySelector('.step-label')!;
+      const lx = Number(label.getAttribute('x'));
+      const ly = Number(label.getAttribute('y'));
+      const widest = Math.max(
+        ...[...label.querySelectorAll('tspan')].map((t) => t.textContent.length),
+      );
+
+      expect(lx).toBeGreaterThan(x);
+      expect(lx + 6.9 * widest).toBeLessThan(x + w);
+      expect(ly - 12).toBeGreaterThan(y);
+      expect(ly).toBeLessThan(y + h);
     });
 
     it('dashes a frame whose condition Jasper did not find in the code', () => {
@@ -2094,6 +2136,27 @@ describe('a diagram with a tour through the answer', () => {
         'Where it happens: Dictionary>>rebuild: grows the table',
       );
       expect(toldList()).toEqual([{ command: 'stepPicked', index: 2 }]);
+    });
+
+    it('dims the frames and dictionary names while one step is lit, but not when every step is', () => {
+      const svg = () => document.querySelector('#plot svg')!;
+      const css = chartHtml();
+      mount({
+        ...story,
+        frames: [{ kind: 'opt', sections: [{ condition: 'no room left', first: 2, last: 2 }] }],
+      } as Chart);
+
+      const onOneStep = [
+        svg().classList.contains('touring'),
+        svg().classList.contains('all-stops'),
+      ];
+      click('tourAll');
+
+      expect(onOneStep).toEqual([true, false]);
+      expect(svg().classList.contains('all-stops')).toBe(true);
+      expect(css).toMatch(
+        /svg\.touring:not\(\.all-stops\) g\.frame, #plot svg\.touring:not\(\.all-stops\) g\.zone[^{]*\{ opacity: \.3; \}/,
+      );
     });
 
     it('moves the list of steps with it on Next and Back', () => {

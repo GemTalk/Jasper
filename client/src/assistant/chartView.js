@@ -1640,6 +1640,7 @@
       tourBarEl.hidden = !touring;
       if (!svg) return;
       svg.classList.toggle('touring', touring);
+      svg.classList.toggle('all-stops', touring && tourAt === ALL_STOPS);
       if (!touring) return;
       var lit = tourLit();
       var seq = chart.type === 'sequence';
@@ -1815,13 +1816,6 @@
       }
     }
 
-    var SEQ_ROW = 62;
-    var SEQ_FRAME_HEAD = 34;
-    var SEQ_FRAME_DIVIDER = 32;
-    var SEQ_FRAME_END = 16;
-    var SEQ_BACK = 30;
-    var SEQ_FAN = 22;
-
     /** The frames, a frame before every frame it holds, as answerFormats.ts orders them. */
     function outermostFirst(frames) {
       var span = function (f) {
@@ -1841,35 +1835,33 @@
       });
     }
 
-    /** A box round each frame's steps, as wide as the lanes its steps touch, a frame inside
-     *  another a little narrower; its kind in a tab at its top left, each section's condition
-     *  beside it or on the dashed line that starts the section. A condition Jasper did not find
-     *  in the code dashes its frame. */
-    function drawFrames(c, svg, frames, steps, laneX, laneW) {
+    /** A pale band behind each frame's steps, as wide as the lanes and labels its steps touch, a
+     *  frame inside another a little narrower; its kind as a small tag at its top left on a row
+     *  of its own, each section's condition beside it or under the dotted line that starts the
+     *  section. Only a condition Jasper did not find in the code gives a frame an outline:
+     *  dashed. */
+    function drawFrames(c, svg, frames, steps, laneX, laneW, extents) {
       var layer = el('g', { class: 'frames' }, svg);
       var depths = frameDepths(frames);
       frames.forEach(function (f, i) {
         var lo = Infinity;
         var hi = -Infinity;
-        var selfAtEdge = false;
+        var reach = -Infinity;
         for (var k = f.first; k <= f.last; k++) {
           lo = Math.min(lo, steps[k].from, steps[k].to);
           hi = Math.max(hi, steps[k].from, steps[k].to);
-        }
-        for (var j = f.first; j <= f.last; j++) {
-          if (steps[j].from === steps[j].to && steps[j].to === hi) selfAtEdge = true;
+          reach = Math.max(reach, extents[k]);
         }
         var inset = 6 + depths[i] * 7;
         var left = laneX(lo) - laneW / 2 + inset;
-        var right = laneX(hi) + (selfAtEdge ? SEQ_SELF + 8 : laneW / 2) - inset;
-        if (selfAtEdge) right = Math.max(right, laneX(hi) + laneW / 2 - inset);
+        var right = Math.max(laneX(hi) + laneW / 2, reach + 14) - inset;
         var unchecked = f.sections.some(function (sec) {
           return sec.codeFound === false;
         });
-        // A break ends the enclosing fragment, so it is drawn to be seen at a glance: in the
-        // answers' red, heavier, tinted, its tag filled. A dash still marks an unchecked one.
+        // A break ends the enclosing fragment, so it is set apart at a glance: tinted in the
+        // answers' red, its tag in red. A dash still marks an unchecked one.
         var isBreak = f.kind === 'break';
-        var edge = isBreak ? c.colors[7] : unchecked ? c.colors[1] : c.muted;
+        var tint = isBreak ? c.colors[7] : c.muted;
         var g = el('g', { class: 'frame', 'data-frame': f.kind }, layer);
         el(
           'rect',
@@ -1878,30 +1870,34 @@
             y: f.top,
             width: right - left,
             height: f.bottom - f.top,
-            fill: isBreak ? edge : 'none',
-            'fill-opacity': isBreak ? 0.06 : 1,
-            stroke: edge,
-            'stroke-width': isBreak ? 2 : 1,
+            fill: tint,
+            'fill-opacity': isBreak ? 0.09 : 0.07,
+            stroke: unchecked ? c.colors[1] : 'none',
             'stroke-dasharray': unchecked ? '5 4' : 'none',
             rx: 2,
           },
           g,
         );
-        var tagW = 8 + 7 * f.kind.length;
-        var tag = el('g', { class: 'frame-tag' }, g);
         el(
           'path',
           {
-            d: 'M' + left + ',' + f.top + ' h' + tagW + ' v12 l-6,6 h-' + (tagW - 6) + ' z',
-            fill: isBreak ? edge : c.surface,
-            stroke: edge,
+            d: 'M' + left + ',' + f.top + ' V' + f.bottom,
+            stroke: tint,
+            'stroke-width': 2,
+            'stroke-opacity': isBreak ? 0.8 : 0.35,
           },
-          tag,
+          g,
         );
-        text(tag, left + 4, f.top + 13, f.kind, {
-          fill: isBreak ? c.surface : c.ink,
+        var tagW = 10 + 7.6 * f.kind.length;
+        var tag = el('g', { class: 'frame-tag' }, g);
+        el('rect', { x: left, y: f.top, width: tagW + 4, height: 22, fill: 'transparent' }, tag);
+        text(tag, left + 8, f.top + 15, f.kind, {
+          class: 'frame-kind',
+          fill: isBreak ? c.colors[7] : c.muted,
           'font-weight': 'bold',
-          'font-size': 11,
+          'font-size': 10.5,
+          'letter-spacing': '0.06em',
+          style: 'text-transform: uppercase',
         });
         tag.style.cursor = 'help';
         tag.addEventListener('mousemove', function (ev) {
@@ -1920,31 +1916,39 @@
         });
         tag.addEventListener('mouseleave', hideTip);
         var cond = function (x, yAt, sec) {
-          text(g, x, yAt, '[' + sec.condition + ']', {
-            class: 'condition',
-            fill: sec.codeFound === false ? c.colors[1] : c.muted,
-            'font-size': 11,
-          });
+          text(
+            g,
+            x,
+            yAt,
+            '[' + sec.condition + ']',
+            halo(c, {
+              class: 'condition',
+              fill: sec.codeFound === false ? c.colors[1] : c.muted,
+              'font-size': 11.5,
+              'stroke-opacity': 0.7,
+            }),
+          );
         };
-        cond(left + tagW + 8, f.top + 13, f.sections[0]);
+        cond(left + 8 + tagW, f.top + 15, f.sections[0]);
         f.dividers.forEach(function (div) {
           el(
             'path',
             {
               d: 'M' + left + ',' + div.y + ' H' + right,
               stroke: c.muted,
-              'stroke-dasharray': '6 4',
+              'stroke-dasharray': '2 3',
             },
             g,
           );
-          cond(left + 6, div.y + 14, div.section);
+          cond(left + 8, div.y + 15, div.section);
         });
       });
     }
+
     // What each UML frame tag means, for its hover.
     var FRAME_MEANING = {
       loop: 'loop: the steps inside repeat, while its condition holds or once for each item.',
-      alt: 'alt: alternatives. Only one branch runs, the first whose condition holds; dashed lines split the branches.',
+      alt: 'alt: alternatives. Only one branch runs, the first whose condition holds; a dotted line splits the branches.',
       opt: 'opt: optional. The steps inside run only when its condition holds, and are skipped otherwise.',
       break:
         'break: when its condition holds, these steps run and the rest of the enclosing fragment is skipped.',
@@ -1984,25 +1988,79 @@
       return fans;
     }
 
+    /** Text attributes that keep words readable where a lifeline or rule runs behind them: an
+     *  outline in the surface colour, painted under the glyphs. */
+    function halo(c, attrs) {
+      return Object.assign(
+        {
+          stroke: c.surface,
+          'stroke-width': 3,
+          'stroke-linejoin': 'round',
+          'paint-order': 'stroke',
+        },
+        attrs,
+      );
+    }
+
+    // Above and below its arrow, the room a step's words take, and the rows between steps.
+    var SEQ_LINE = 16;
+    var SEQ_GAP = 14;
+    var SEQ_TAG_ROW = 24;
+    var SEQ_DIVIDER_ROW = 22;
+    var SEQ_NUM_R = 8;
+    // Width of a character of the step labels' 12.5px text, near enough to lay them out.
+    var SEQ_CHAR = 6.9;
+
+    /** How step `s` is worded and where its words reach: `words` in at most two lines, `x`
+     *  where they start, and how far they reach to the right. */
+    function stepWords(s, laneX, laneW) {
+      var x1 = laneX(s.from);
+      var x2 = laneX(s.to);
+      var self = s.from === s.to;
+      var span = self ? laneW - SEQ_SELF : Math.abs(x2 - x1) - 20;
+      // A label may run past its arrow's head, since each step has its row to itself.
+      var words = twoLines(s.note || s.selector, Math.max(34, Math.floor(span / SEQ_CHAR)));
+      var x = self ? x1 + SEQ_SELF + 8 : Math.min(x1, x2) + 14;
+      var widest = Math.max(
+        longest(words) * SEQ_CHAR,
+        s.note ? s.selector.length * 6.1 : 0,
+        s.answers && !self ? s.answers.length * SEQ_CHAR : 0,
+      );
+      return { words: words, x: x, reach: x + widest };
+    }
+
     /** A column for each class, and an arrow for each step, in order, down the page: each
-     *  labelled in plain words by its note, its selector small under it; sends in one colour and
-     *  answers in another; classes of one dictionary on a shaded band of their own. */
+     *  numbered in a dot at its start, labelled in plain words by its note just above it, its
+     *  selector small under it; sends in one colour and answers in another. Classes of one
+     *  dictionary share a thin rule with its name over their heads. */
     function renderSequence(c) {
       var lanes = chart.lanes;
       var steps = chart.steps;
       var sendInk = c.colors[0];
       var answerInk = c.colors[7];
-      var longest = Math.max.apply(
+      var widestName = Math.max.apply(
         null,
         lanes.map(function (l) {
           return l.name.length;
         }),
       );
-      var laneW = Math.max(170, Math.min(260, longest * 8.5 + 40));
+      var laneW = Math.max(170, Math.min(260, widestName * 8.5 + 40));
       var laneX = function (i) {
         return laneW * i + laneW / 2;
       };
-      var width = Math.max(c.width, laneW * lanes.length + SEQ_SELF);
+      var worded = steps.map(function (s) {
+        return stepWords(s, laneX, laneW);
+      });
+      var width = Math.max(
+        c.width,
+        laneW * lanes.length + SEQ_SELF,
+        Math.max.apply(
+          null,
+          worded.map(function (w) {
+            return w.reach + 20;
+          }),
+        ),
+      );
       var svg = el('svg', {
         xmlns: NS,
         role: 'img',
@@ -2012,8 +2070,9 @@
       });
       el('rect', { x: 0, y: 0, width: '100%', height: '100%', fill: c.surface }, svg);
       text(svg, 0, 24, chart.title, {
-        'font-family': 'Georgia, "Times New Roman", serif',
-        'font-size': 19,
+        class: 'chart-title',
+        'font-size': 17,
+        'font-weight': 'bold',
         fill: c.ink,
       });
       var classes = lanes.filter(function (l) {
@@ -2024,33 +2083,39 @@
         (classes === 1 ? ' class, ' : ' classes, ') +
         fmt(steps.length) +
         (steps.length === 1 ? ' step' : ' steps');
-      text(svg, 0, 46, (chart.subtitle ? chart.subtitle + ' · ' : '') + counts, {
+      text(svg, 0, 45, (chart.subtitle ? chart.subtitle + ' · ' : '') + counts, {
         fill: c.muted,
-        'font-size': 12.5,
+        'font-size': 13,
       });
       var defs = el('defs', {}, svg);
       [
-        ['sq-arrow', sendInk],
-        ['sq-arrow-answer', answerInk],
-        ['sq-arrow-unfound', c.colors[1]],
+        ['sq-arrow', sendInk, true],
+        ['sq-arrow-answer', answerInk, false],
+        ['sq-arrow-unfound', c.colors[1], true],
       ].forEach(function (a) {
         var m = el(
           'marker',
           {
             id: a[0],
             viewBox: '0 0 10 10',
-            refX: 8,
+            refX: 9,
             refY: 5,
-            markerWidth: 5,
-            markerHeight: 5,
+            markerWidth: 6,
+            markerHeight: 6,
             orient: 'auto',
           },
           defs,
         );
-        el('path', { d: 'M0,0 L10,5 L0,10 z', fill: a[1] }, m);
+        el(
+          'path',
+          a[2]
+            ? { d: 'M0,1 L10,5 L0,9 z', fill: a[1] }
+            : { d: 'M1,1 L9,5 L1,9', fill: 'none', stroke: a[1], 'stroke-width': 1.5 },
+          m,
+        );
       });
 
-      // Bands of classes by dictionary, when the story crosses more than one.
+      // The dictionaries the classes are in, named over their heads when there is more than one.
       var groups = [];
       lanes.forEach(function (l, i) {
         if (l.outside || !l.group) return;
@@ -2066,9 +2131,8 @@
           .filter(function (n, i, all) {
             return all.indexOf(n) === i;
           }).length > 1;
-      var headTop = zoned ? 96 : 70;
-      var y = headTop + SEQ_HEAD + 40;
-      // Outermost first, so a frame's header comes above those of the frames inside it.
+      var headTop = zoned ? 92 : 66;
+      // Outermost first, so a frame's tag comes above those of the frames inside it.
       var allFrames = outermostFirst(chart.frames || []).map(function (f) {
         return {
           kind: f.kind,
@@ -2082,74 +2146,70 @@
       var frames = allFrames.filter(function (f) {
         return !(fans[f.first] && fans[f.first] === f.sections[0]);
       });
+      // Each step's words get room of their own above and below its arrow, and each frame's
+      // tag a row of its own, so no label is crossed by a frame or crowded by the next step.
+      var y = headTop + SEQ_HEAD + 6;
       var rows = steps.map(function (s, k) {
         frames.forEach(function (f) {
           f.sections.forEach(function (sec, n) {
             if (sec.first !== k) return;
             if (n === 0) {
-              f.top = y - 34;
-              y += SEQ_FRAME_HEAD;
+              f.top = y + 6;
+              y = f.top + SEQ_TAG_ROW;
             } else {
-              f.dividers.push({ y: y - 34, section: sec });
-              y += SEQ_FRAME_DIVIDER;
+              f.dividers.push({ y: y + 6, section: sec });
+              y += 6 + SEQ_DIVIDER_ROW;
             }
           });
         });
         var waitAt = null;
         if (s.waits) {
-          waitAt = y - 26;
-          y += SEQ_WAIT;
+          waitAt = y + 8;
+          y = waitAt + SEQ_WAIT - 12;
         }
-        var at = { y: y, waitAt: waitAt, fan: fans[k] };
-        y += SEQ_ROW + (s.from === s.to ? 8 : 0) + (fans[k] ? SEQ_FAN : 0);
-        if (s.answers && s.from !== s.to) {
-          at.back = y - 14;
-          y += SEQ_BACK;
+        var lines = worded[k].words.length;
+        var self = s.from === s.to;
+        var above = self ? SEQ_NUM_R + 1 : 18 + (lines - 1) * SEQ_LINE;
+        var below = self
+          ? 4 + (lines - 1) * SEQ_LINE + (s.note ? 15 : 0) + 6
+          : (s.note || fans[k] ? 19 : SEQ_NUM_R + 2) + (fans[k] ? 24 : 0);
+        var at = { y: y + SEQ_GAP + above, waitAt: waitAt, fan: fans[k] };
+        y = at.y + below;
+        if (s.answers && !self) {
+          at.back = y + 22;
+          y = at.back + 6;
         }
         frames
           .slice()
           .reverse()
           .forEach(function (f) {
             if (f.last !== k) return;
-            f.bottom = y - 28;
-            y += SEQ_FRAME_END;
+            f.bottom = y + 10;
+            y = f.bottom;
           });
         return at;
       });
-      var bottom = y - 20;
+      var bottom = y + 16;
 
       if (zoned) {
         var zones = el('g', { class: 'zones' }, svg);
         groups.forEach(function (g) {
-          var left = laneX(g.from) - laneW / 2 + 4;
-          var right = laneX(g.to) + laneW / 2 - 4;
+          var left = laneX(g.from) - laneW / 2 + 12;
+          var right = laneX(g.to) + laneW / 2 - 12;
           var z = el('g', { class: 'zone', 'data-zone': g.name }, zones);
-          el(
-            'rect',
-            {
-              x: left,
-              y: headTop - 22,
-              width: right - left,
-              height: bottom - headTop + 22,
-              fill: sendInk,
-              opacity: 0.07,
-            },
-            z,
-          );
           el(
             'path',
             {
-              d: 'M' + left + ',' + (headTop - 22) + ' H' + right,
+              d: 'M' + left + ',' + (headTop - 12) + ' H' + right,
               stroke: c.muted,
-              'stroke-width': 2,
+              'stroke-opacity': 0.6,
             },
             z,
           );
-          text(z, (left + right) / 2, headTop - 30, g.name, {
-            'text-anchor': 'middle',
+          text(z, left, headTop - 18, g.name, {
             fill: c.muted,
-            'font-weight': 'bold',
-            'font-size': 13,
+            'font-weight': 600,
+            'font-size': 12,
           });
         });
       }
@@ -2162,35 +2222,34 @@
           {
             d: 'M' + x + ',' + (headTop + SEQ_HEAD) + ' V' + bottom,
             stroke: c.muted,
-            'stroke-dasharray': '3 4',
-            opacity: 0.6,
+            'stroke-opacity': 0.3,
           },
           lifelines,
         );
-        // Boxed as the call graph boxes its methods, so the charts read alike.
         var g = el('g', { class: 'lane', 'data-lane-name': l.name }, lifelines);
-        var boxW = laneW - 24;
+        var headW = laneW - 24;
         el(
           'rect',
+          { x: x - headW / 2, y: headTop, width: headW, height: SEQ_HEAD, fill: 'transparent' },
+          g,
+        );
+        text(g, x, headTop + 17, l.name, {
+          'text-anchor': 'middle',
+          fill: l.outside ? c.muted : c.ink,
+          'font-weight': l.outside ? 'normal' : 600,
+          'font-style': l.outside ? 'italic' : 'normal',
+          'font-size': 13,
+        });
+        el(
+          'path',
           {
-            x: x - boxW / 2,
-            y: headTop,
-            width: boxW,
-            height: SEQ_HEAD,
-            rx: 4,
-            fill: c.surface,
-            stroke: l.outside ? c.muted : sendInk,
-            'stroke-dasharray': l.outside ? '4 3' : 'none',
+            class: 'lane-rule',
+            d: 'M' + (x - headW / 2) + ',' + (headTop + SEQ_HEAD - 4) + ' h' + headW,
+            stroke: l.outside ? c.muted : c.ink,
+            'stroke-opacity': l.outside ? 0.35 : 0.55,
           },
           g,
         );
-        text(g, x, headTop + 19, l.name, {
-          'text-anchor': 'middle',
-          fill: l.outside ? c.muted : c.ink,
-          'font-weight': l.outside ? 'normal' : 'bold',
-          'font-style': l.outside ? 'italic' : 'normal',
-          'font-size': 12.5,
-        });
         if (l.outside) return;
         g.style.cursor = 'pointer';
         g.addEventListener('mousemove', function (ev) {
@@ -2204,7 +2263,17 @@
         });
       });
 
-      drawFrames(c, svg, frames, steps, laneX, laneW);
+      drawFrames(
+        c,
+        svg,
+        frames,
+        steps,
+        laneX,
+        laneW,
+        worded.map(function (w) {
+          return w.reach;
+        }),
+      );
       var waits = el('g', { class: 'waits' }, svg);
       var arrows = el('g', { class: 'steps' }, svg);
       stepLooks = [];
@@ -2217,10 +2286,10 @@
             {
               x: 0,
               y: at.waitAt,
-              width: laneW * lanes.length,
+              width: Math.max(laneW * lanes.length, width),
               height: SEQ_WAIT - 12,
               fill: c.muted,
-              opacity: 0.08,
+              opacity: 0.07,
             },
             band,
           );
@@ -2233,13 +2302,15 @@
         var x1 = laneX(s.from);
         var x2 = laneX(s.to);
         var self = s.from === s.to;
+        var toward = x2 > x1 ? 1 : -1;
         var path = function (dy) {
           return self
-            ? 'M' + x1 + ',' + at.y + ' h' + SEQ_SELF + ' v16 h-' + (SEQ_SELF - 4)
-            : 'M' + x1 + ',' + (at.y + dy) + ' H' + (x2 + (x2 > x1 ? -4 : 4));
+            ? 'M' + (x1 + SEQ_NUM_R) + ',' + at.y + ' H' + (x1 + SEQ_SELF) + ' v16 H' + (x1 + 3)
+            : 'M' + (x1 + toward * SEQ_NUM_R) + ',' + (at.y + dy) + ' H' + (x2 - toward * 2);
         };
         var d = path(0);
         var ink = s.found ? sendInk : c.colors[1];
+        var head = 'url(#' + (s.found ? 'sq-arrow' : 'sq-arrow-unfound') + ')';
         if (at.fan) {
           for (var f = 1; f <= 4; f++) {
             el(
@@ -2249,9 +2320,9 @@
                 d: path(f * 6),
                 fill: 'none',
                 stroke: ink,
-                'stroke-width': 1.1,
-                opacity: 0.8 - f * 0.12,
-                'marker-end': 'url(#' + (s.found ? 'sq-arrow' : 'sq-arrow-unfound') + ')',
+                'stroke-width': 1,
+                opacity: 0.7 - f * 0.12,
+                'marker-end': head,
               },
               g,
             );
@@ -2261,46 +2332,55 @@
         var label;
         var dress = function (lit) {
           line.setAttribute('stroke', ink);
-          line.setAttribute('stroke-width', lit ? 2.6 : 1.6);
-          line.setAttribute(
-            'marker-end',
-            'url(#' + (s.found ? 'sq-arrow' : 'sq-arrow-unfound') + ')',
-          );
+          line.setAttribute('stroke-width', lit ? 2.5 : 1.25);
+          line.setAttribute('marker-end', head);
           if (s.found) line.removeAttribute('stroke-dasharray');
           else line.setAttribute('stroke-dasharray', '6 4');
           if (label) label.setAttribute('font-weight', lit ? 'bold' : 'normal');
         };
         el('path', { d: d, fill: 'none', stroke: 'transparent', 'stroke-width': 14 }, g);
-        // The note says what happens; the selector, under the arrow, says which method does it.
-        var span = self ? laneW - SEQ_SELF : Math.abs(x2 - x1);
-        var words = twoLines(s.note || s.selector, Math.max(14, Math.floor(span / 7.4)));
-        var labelX = self ? x1 + SEQ_SELF + 8 : (x1 + x2) / 2;
-        var anchor = self ? 'start' : 'middle';
-        var topY = self ? at.y + 4 : at.y - 8 - (words.length - 1) * 16;
-        label = text(g, labelX, topY, '', {
-          class: 'step-label',
-          'text-anchor': anchor,
-          fill: c.ink,
-          'font-size': 12.5,
+        var num = el('g', { class: 'step-num' }, g);
+        el('circle', { cx: x1, cy: at.y, r: SEQ_NUM_R, fill: ink }, num);
+        text(num, x1, at.y + 3.5, String(k + 1), {
+          'text-anchor': 'middle',
+          fill: '#ffffff',
+          'font-weight': 'bold',
+          'font-size': k + 1 > 99 ? 8 : 10,
         });
-        var num = el('tspan', { 'font-weight': 'bold', fill: ink }, label);
-        num.textContent = k + 1 + '  ';
+        // The note says what happens; the selector, under the arrow, says which method does it.
+        var words = worded[k].words;
+        var labelX = worded[k].x;
+        var topY = self ? at.y + 4 : at.y - 7 - (words.length - 1) * SEQ_LINE;
+        label = text(
+          g,
+          labelX,
+          topY,
+          '',
+          halo(c, { class: 'step-label', fill: c.ink, 'font-size': 12.5 }),
+        );
         var first = el('tspan', {}, label);
         first.textContent = words[0];
         if (words[1]) {
-          var second = el('tspan', { x: labelX, dy: 16 }, label);
+          var second = el('tspan', { x: labelX, dy: SEQ_LINE }, label);
           second.textContent = words[1];
         }
-        var under = self ? topY + (words.length - 1) * 16 + 16 : at.y + 16 + (at.fan ? 24 : 0);
+        var under = self
+          ? topY + (words.length - 1) * SEQ_LINE + 15
+          : at.y + 15 + (at.fan ? 24 : 0);
         var sub = s.note ? s.selector : '';
         if (at.fan) sub = (sub ? sub + ' · ' : '') + 'repeats [' + at.fan.condition + ']';
         if (sub) {
-          text(g, labelX, under, sub, {
-            class: 'step-selector',
-            'text-anchor': anchor,
-            fill: at.fan && at.fan.codeFound === false ? c.colors[1] : c.muted,
-            'font-size': 11,
-          });
+          text(
+            g,
+            labelX,
+            under,
+            sub,
+            halo(c, {
+              class: 'step-selector',
+              fill: at.fan && at.fan.codeFound === false ? c.colors[1] : c.muted,
+              'font-size': 11,
+            }),
+          );
         }
         stepLooks.push(dress);
         dress(k === litStep);
@@ -2309,19 +2389,22 @@
           el(
             'path',
             {
-              d: 'M' + x2 + ',' + at.back + ' H' + (x1 + (x1 > x2 ? -4 : 4)),
+              d: 'M' + x2 + ',' + at.back + ' H' + (x1 + toward * 2),
               fill: 'none',
               stroke: answerInk,
-              'stroke-width': 1.6,
+              'stroke-width': 1,
+              'stroke-dasharray': '4 3',
               'marker-end': 'url(#sq-arrow-answer)',
             },
             back,
           );
-          text(back, (x1 + x2) / 2, at.back - 7, s.answers, {
-            'text-anchor': 'middle',
-            fill: answerInk,
-            'font-size': 12.5,
-          });
+          text(
+            back,
+            Math.min(x1, x2) + 14,
+            at.back - 6,
+            s.answers,
+            halo(c, { fill: answerInk, 'font-size': 12 }),
+          );
         }
         g.addEventListener('mouseenter', function () {
           if (!dragged) dress(true);
@@ -2370,7 +2453,7 @@
         keyAt += 34 + 6.2 * words.length + 22;
       };
       keyEntry(
-        { stroke: sendInk, 'stroke-width': 1.6, 'marker-end': 'url(#sq-arrow)' },
+        { stroke: sendInk, 'stroke-width': 1.25, 'marker-end': 'url(#sq-arrow)' },
         'sends, in the order numbered',
       );
       if (
@@ -2379,7 +2462,12 @@
         })
       ) {
         keyEntry(
-          { stroke: answerInk, 'stroke-width': 1.6, 'marker-end': 'url(#sq-arrow-answer)' },
+          {
+            stroke: answerInk,
+            'stroke-width': 1,
+            'stroke-dasharray': '4 3',
+            'marker-end': 'url(#sq-arrow-answer)',
+          },
           'answers',
         );
       }
@@ -2391,7 +2479,7 @@
         keyEntry(
           {
             stroke: c.colors[1],
-            'stroke-width': 1.6,
+            'stroke-width': 1.25,
             'stroke-dasharray': '6 4',
             'marker-end': 'url(#sq-arrow-unfound)',
           },

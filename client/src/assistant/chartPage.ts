@@ -52,7 +52,9 @@ export function chartHtml(): string {
     #tourText { flex: 1; }
     #tourCount { color: var(--vscode-descriptionForeground); white-space: nowrap; }
     #plot svg.touring g.method:not(.lit), #plot svg.touring g.call:not(.lit), #plot svg.touring g.step:not(.lit), #plot svg.touring g.lane:not(.lit) { opacity: .2; }
-    #plot svg.touring g.method.lit > rect:first-of-type, #plot svg.touring g.lane.lit > rect:first-of-type { stroke: var(--vscode-focusBorder, #0078d4); stroke-width: 3; }
+    #plot svg.touring g.method.lit > rect:first-of-type { stroke: var(--vscode-focusBorder, #0078d4); stroke-width: 3; }
+    #plot svg.touring:not(.all-stops) g.frame, #plot svg.touring:not(.all-stops) g.zone, #plot svg.touring:not(.all-stops) g.wait { opacity: .3; }
+    #plot svg.touring g.lane.lit > .lane-rule { stroke: var(--vscode-focusBorder, #0078d4); stroke-width: 2.5; stroke-opacity: 1; }
     #plot .opens { cursor: pointer; }
     #plot .legend-item { cursor: pointer; }
     #plot .crosshair { cursor: crosshair; }
