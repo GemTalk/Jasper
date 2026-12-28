@@ -310,7 +310,7 @@ import { gemNrsFor } from './loginTypes';
 import {
   hierarchyImplementorsOf as sharedHierarchyImplementorsOf,
   implementorsOf as sharedImplementorsOf,
-  referencesToClassInDict as sharedReferencesToClassInDict,
+  referencesToClassInDictAsync as sharedReferencesToClassInDictAsync,
   referencesToObject as sharedReferencesToObject,
   searchMethodSource as sharedSearchMethodSource,
   searchMethodSourceAsync as sharedSearchMethodSourceAsync,
@@ -320,8 +320,8 @@ import {
   MethodSearchResult,
   SourceScanMode,
 } from './queries/methodSearch';
-import { methodsAccessingInstVar as sharedMethodsAccessingInstVar } from './refactoring/queries/methodsAccessingInstVar';
-import { methodsAccessingClassVar as sharedMethodsAccessingClassVar } from './refactoring/queries/methodsAccessingClassVar';
+import { methodsAccessingInstVarAsync as sharedMethodsAccessingInstVarAsync } from './refactoring/queries/methodsAccessingInstVar';
+import { methodsAccessingClassVarAsync as sharedMethodsAccessingClassVarAsync } from './refactoring/queries/methodsAccessingClassVar';
 
 // Write-path shared queries.
 import { compileMethod as sharedCompileMethod } from './queries/compileMethod';
@@ -694,6 +694,8 @@ const queryTails = new Map<number, Promise<unknown>>();
  * @param activeSession - The active GCI session to execute against.
  * @param title - What the notification of a query that runs long says.
  * @param token - Stops the executor's queries when cancelled.
+ * @param quiet - No notification of the query's own, for a caller that shows its progress and
+ * cancels through `token`.
  * @returns An {@link NbQueryExecutor} that runs `code` in `session` after the
  * session's earlier queued queries and resolves to its String result.
  */
@@ -701,8 +703,10 @@ export function queuedNbQueryExecutorUsing(
   activeSession: ActiveSession,
   title?: string,
   token?: CancellationToken,
+  { quiet = false }: { quiet?: boolean } = {},
 ): NbQueryExecutor {
-  return (code) => queuedQuery(queryTails, activeSession, code, title, token);
+  return (code) =>
+    queuedQuery(queryTails, activeSession, code, title, token, { suppressNotification: quiet });
 }
 
 // Each session's last ordered edit, kept apart from queryTails: an edit waiting for a run must
@@ -766,7 +770,9 @@ function queuedQuery(
   code: string,
   title: string | undefined,
   token: CancellationToken | undefined,
-  edit?: Pick<NbRunOptions, 'waitForRun' | 'onWaitForRun'> & { onStarted?: () => void },
+  opts?: Pick<NbRunOptions, 'waitForRun' | 'onWaitForRun' | 'suppressNotification'> & {
+    onStarted?: () => void;
+  },
 ): Promise<string> {
   const id = activeSession.id;
   const stop = token && stopOnCancel(token);
@@ -780,14 +786,15 @@ function queuedQuery(
       {
         title: title ?? 'GemStone: Running query…',
         label: codeLabel(code),
+        suppressNotification: opts?.suppressNotification,
         onStart: (cancel, stopRequested) => {
-          edit?.onStarted?.();
+          opts?.onStarted?.();
           stop?.onStart(cancel, stopRequested);
         },
         stopWhileWaitingForSession: stop?.stopWhileWaitingForSession,
         queuedRead: true,
-        waitForRun: edit?.waitForRun,
-        onWaitForRun: edit?.onWaitForRun,
+        waitForRun: opts?.waitForRun,
+        onWaitForRun: opts?.onWaitForRun,
       },
     );
   };
@@ -2886,12 +2893,9 @@ export function sendersOfAsync(
   session: ActiveSession,
   selector: string | readonly string[],
   environmentId: number,
+  token?: CancellationToken,
 ) {
-  return sharedSendersOfAsync(
-    queuedNbQueryExecutorUsing(session, 'GemStone: Finding references…'),
-    selector,
-    environmentId,
-  );
+  return sharedSendersOfAsync(referenceScanExecutorUsing(session, token), selector, environmentId);
 }
 
 export function sendSitesOfAsync(
@@ -2943,29 +2947,38 @@ export function referencesToObject(
   return sharedReferencesToObject(defaultQueryExecutorUsing(session), objectName, environmentId);
 }
 
-export function referencesToClassInDict(
+// The reference scans behind a guarded delete (see `scanReferences` in gemstoneExplorer.ts). They
+// run quietly: the caller shows one notification for the whole scan, with its own Cancel, which
+// cancels `token`.
+function referenceScanExecutorUsing(session: ActiveSession, token?: CancellationToken) {
+  return queuedNbQueryExecutorUsing(session, undefined, token, { quiet: true });
+}
+
+export function referencesToClassInDictAsync(
   session: ActiveSession,
   className: string,
   dict?: number | string,
   environmentId: number = 0,
-): MethodSearchResult[] {
-  return sharedReferencesToClassInDict(
-    defaultQueryExecutorUsing(session),
+  token?: CancellationToken,
+): Promise<MethodSearchResult[]> {
+  return sharedReferencesToClassInDictAsync(
+    referenceScanExecutorUsing(session, token),
     className,
     dict,
     environmentId,
   );
 }
 
-export function methodsAccessingInstVar(
+export function methodsAccessingInstVarAsync(
   session: ActiveSession,
   className: string,
   ivarName: string,
   dict?: number | string,
   environmentId: number = 0,
-): MethodSearchResult[] {
-  return sharedMethodsAccessingInstVar(
-    defaultQueryExecutorUsing(session),
+  token?: CancellationToken,
+): Promise<MethodSearchResult[]> {
+  return sharedMethodsAccessingInstVarAsync(
+    referenceScanExecutorUsing(session, token),
     className,
     ivarName,
     dict,
@@ -2973,15 +2986,16 @@ export function methodsAccessingInstVar(
   );
 }
 
-export function methodsAccessingClassVar(
+export function methodsAccessingClassVarAsync(
   session: ActiveSession,
   className: string,
   classVarName: string,
   dict?: number | string,
   environmentId: number = 0,
-): MethodSearchResult[] {
-  return sharedMethodsAccessingClassVar(
-    defaultQueryExecutorUsing(session),
+  token?: CancellationToken,
+): Promise<MethodSearchResult[]> {
+  return sharedMethodsAccessingClassVarAsync(
+    referenceScanExecutorUsing(session, token),
     className,
     classVarName,
     dict,

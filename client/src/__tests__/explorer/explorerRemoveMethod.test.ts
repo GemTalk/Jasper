@@ -9,7 +9,7 @@ vi.mock('../../browserQueries', () => ({
   deleteMethod: vi.fn(() => 'Deleted: Array >> at:'),
   getClassEnvironments: vi.fn(() => []),
   defaultQueryExecutorUsing: vi.fn(() => () => ''),
-  sendersOf: vi.fn(() => []),
+  sendersOfAsync: vi.fn(() => []),
   hierarchyImplementorsOf: vi.fn(() => []),
 }));
 // The undo recorder's one round trip, stubbed so the snapshot is data this test controls
@@ -20,6 +20,10 @@ vi.mock('../../undo/queries/methodSlotQueries', () => ({
 }));
 // The reference picker navigates a System Browser; the decision is covered in
 // safeDelete.test.ts, so here it only has to not reach live wiring.
+vi.mock('../../nbRunner', async (orig) => {
+  const real = await orig<typeof import('../../nbRunner')>();
+  return { ...real, whenSessionFreeOrRefused: vi.fn(real.whenSessionFreeOrRefused) };
+});
 vi.mock('../../methodResultsPicker', () => ({
   showMethodResults: vi.fn(),
   describeMethodResult: (r: { className: string; isMeta: boolean; selector: string }) =>
@@ -34,6 +38,8 @@ import { peekUndoEntry, resetUndoStacks } from '../../undo/undoStack';
 import type { SessionManager, ActiveSession } from '../../sessionManager';
 import type { MethodSearchResult } from '../../queries/methodSearch';
 import { onDidChangeMethods } from '../../methodsChanged';
+import { cancelDuringScan, whileScanning } from './safeDeleteScanControl';
+import { NbCancelledError, whenSessionFreeOrRefused } from '../../nbRunner';
 
 /**
  * The Explorer's Remove Method action. Removal is guarded by a sender scan: a selector
@@ -87,7 +93,7 @@ const sender = (over: Partial<MethodSearchResult> = {}): MethodSearchResult => (
 
 const deleteMethod = queries.deleteMethod as ReturnType<typeof vi.fn>;
 const canClassBeWritten = queries.canClassBeWritten as ReturnType<typeof vi.fn>;
-const sendersOf = queries.sendersOf as ReturnType<typeof vi.fn>;
+const sendersOfAsync = queries.sendersOfAsync as ReturnType<typeof vi.fn>;
 const hierarchyImplementorsOf = queries.hierarchyImplementorsOf as ReturnType<typeof vi.fn>;
 const getClassEnvironments = queries.getClassEnvironments as ReturnType<typeof vi.fn>;
 const showWarningMessage = window.showWarningMessage as ReturnType<typeof vi.fn>;
@@ -101,7 +107,7 @@ beforeEach(() => {
   // defaults so a failure-path test's override can't leak into a shuffled neighbour.
   canClassBeWritten.mockReturnValue(true);
   deleteMethod.mockReturnValue('Deleted: Array >> at:');
-  sendersOf.mockReturnValue([]);
+  sendersOfAsync.mockReturnValue([]);
   hierarchyImplementorsOf.mockReturnValue([]);
   getClassEnvironments.mockReturnValue([]);
   // clearAllMocks keeps implementations, so an undo capture stubbed by one describe would
@@ -131,7 +137,7 @@ describe('ExplorerController.removeMethod — nothing sends the selector', () =>
 
   it('does not count the method itself as a surviving sender', async () => {
     // A recursive method sends its own selector; deleting it takes that send with it.
-    sendersOf.mockReturnValue([sender({ className: 'Array', selector: 'at:' })]);
+    sendersOfAsync.mockReturnValue([sender({ className: 'Array', selector: 'at:' })]);
     const ctl = makeController();
 
     await ctl.removeMethod(methodItem());
@@ -143,7 +149,7 @@ describe('ExplorerController.removeMethod — nothing sends the selector', () =>
   it('still tells the class side apart when discounting the method itself', async () => {
     // Same class and selector, but the instance side — deleting the class-side method
     // leaves this sender behind, so it must still count.
-    sendersOf.mockReturnValue([sender({ className: 'Array', selector: 'new' })]);
+    sendersOfAsync.mockReturnValue([sender({ className: 'Array', selector: 'new' })]);
     const ctl = makeController();
 
     await ctl.removeMethod(methodItem({ selector: 'new' }, true));
@@ -163,7 +169,7 @@ describe('ExplorerController.removeMethod — nothing sends the selector', () =>
 
 describe('ExplorerController.removeMethod — the selector still has senders', () => {
   beforeEach(() => {
-    sendersOf.mockReturnValue([sender()]);
+    sendersOfAsync.mockReturnValue([sender()]);
   });
 
   it('asks the user to confirm before removing anything', async () => {
@@ -234,7 +240,7 @@ describe('ExplorerController.removeMethod — the selector still has senders', (
 
 describe('ExplorerController.removeMethod — the sender scan could not answer', () => {
   it('asks for confirmation rather than removing the method unasked', async () => {
-    sendersOf.mockImplementation(() => {
+    sendersOfAsync.mockImplementation(() => {
       throw new Error('a SecurityError occurred');
     });
     showWarningMessage.mockResolvedValue(undefined);
@@ -273,7 +279,7 @@ describe('ExplorerController.removeMethod — guards and failures', () => {
     await ctl.removeMethod(methodItem());
 
     expect(showWarningMessage).toHaveBeenCalledWith(expect.stringContaining('cannot be modified'));
-    expect(sendersOf).not.toHaveBeenCalled();
+    expect(sendersOfAsync).not.toHaveBeenCalled();
     expect(deleteMethod).not.toHaveBeenCalled();
   });
 
@@ -367,7 +373,7 @@ describe('removeMethod records an undo (#434)', () => {
   it('records nothing when the removal was refused at the prompt', async () => {
     // Safe delete only PROMPTS when something references the method; with nothing referencing
     // it the removal goes through silently and there is no prompt to refuse.
-    sendersOf.mockReturnValue([sender({ className: 'Other', selector: 'usesIt' })]);
+    sendersOfAsync.mockReturnValue([sender({ className: 'Other', selector: 'usesIt' })]);
     (window.showWarningMessage as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
 
     await makeController().removeMethod(methodItem());
@@ -394,7 +400,7 @@ describe('removeMethod records an undo (#434)', () => {
   it('stays quiet about a removal the user just confirmed, but still records it', async () => {
     // main's rule: do not tell the user what they just approved through a modal. The entry is
     // still on the stack, reachable from the status bar and Ctrl+K U.
-    sendersOf.mockReturnValue([sender({ className: 'Other', selector: 'usesIt' })]);
+    sendersOfAsync.mockReturnValue([sender({ className: 'Other', selector: 'usesIt' })]);
     (window.showWarningMessage as ReturnType<typeof vi.fn>).mockResolvedValue('Remove Anyway');
     vi.mocked(captureMethodSlots).mockReturnValue([
       { exists: true, source: 'at: i\n\t^1', category: 'accessing' },
@@ -428,12 +434,14 @@ describe('ExplorerController.removeMethod — the environment it scans', () => {
 
     await ctl.removeMethod(methodItem());
 
-    expect(sendersOf).toHaveBeenCalledTimes(1);
-    expect(sendersOf).toHaveBeenCalledWith(SESSION, ['at:'], 0);
+    expect(sendersOfAsync).toHaveBeenCalledTimes(1);
+    expect(sendersOfAsync).toHaveBeenCalledWith(SESSION, ['at:'], 0, expect.anything());
   });
 
   it('discounts the removed method’s own send', async () => {
-    sendersOf.mockReturnValue([sender({ className: 'Array', selector: 'at:', environmentId: 0 })]);
+    sendersOfAsync.mockReturnValue([
+      sender({ className: 'Array', selector: 'at:', environmentId: 0 }),
+    ]);
     const ctl = makeController();
 
     await ctl.removeMethod(methodItem());
@@ -456,7 +464,7 @@ describe('ExplorerController.removeMethod — reporting a scan that came back fu
     );
 
   it('hedges the count when the scan came back full', async () => {
-    sendersOf.mockReturnValue(fullPage());
+    sendersOfAsync.mockReturnValue(fullPage());
     showWarningMessage.mockResolvedValue(undefined);
     const ctl = makeController();
 
@@ -470,7 +478,7 @@ describe('ExplorerController.removeMethod — reporting a scan that came back fu
   it('still hedges when discounting the self-send took the count under the cap', async () => {
     // A recursive method whose scan came back full: 499 other senders plus its own send.
     // The self-send is excluded, so the dialog shows 499 — but the list was still cut off.
-    sendersOf.mockReturnValue([
+    sendersOfAsync.mockReturnValue([
       ...fullPage().slice(0, CAP - 1),
       sender({ className: 'Array', selector: 'at:', environmentId: 0 }),
     ]);
@@ -517,7 +525,7 @@ describe('ExplorerController.removeMethod — the selector is still implemented 
 
     await ctl.removeMethod(methodItem());
 
-    expect(sendersOf).not.toHaveBeenCalled();
+    expect(sendersOfAsync).not.toHaveBeenCalled();
   });
 
   it('says where the senders now resolve rather than that nothing referenced it', async () => {
@@ -545,13 +553,13 @@ describe('ExplorerController.removeMethod — the selector is still implemented 
 
   it('asks about senders when nothing above implements it', async () => {
     hierarchyImplementorsOf.mockReturnValue([]);
-    sendersOf.mockReturnValue([sender()]);
+    sendersOfAsync.mockReturnValue([sender()]);
     showWarningMessage.mockResolvedValue(undefined);
     const ctl = makeController();
 
     await ctl.removeMethod(methodItem());
 
-    expect(sendersOf).toHaveBeenCalled();
+    expect(sendersOfAsync).toHaveBeenCalled();
     expect(showWarningMessage).toHaveBeenCalled();
   });
 
@@ -561,13 +569,13 @@ describe('ExplorerController.removeMethod — the selector is still implemented 
     hierarchyImplementorsOf.mockImplementation(() => {
       throw new Error('boom');
     });
-    sendersOf.mockReturnValue([sender()]);
+    sendersOfAsync.mockReturnValue([sender()]);
     showWarningMessage.mockResolvedValue(undefined);
     const ctl = makeController();
 
     await ctl.removeMethod(methodItem());
 
-    expect(sendersOf).toHaveBeenCalled();
+    expect(sendersOfAsync).toHaveBeenCalled();
     expect(showWarningMessage).toHaveBeenCalled();
   });
 
@@ -617,7 +625,7 @@ describe('ExplorerController.removeMethod — the selector also lives in another
   it('says only the environment 0 method goes when it has to ask anyway', async () => {
     const ctl = makeController();
     seedEnvironments(ctl, bothEnvironments);
-    sendersOf.mockReturnValue([sender()]);
+    sendersOfAsync.mockReturnValue([sender()]);
     showWarningMessage.mockResolvedValue(undefined);
 
     await ctl.removeMethod(methodItem());
@@ -678,5 +686,131 @@ describe('removing a method tells the hover and Go to Definition it is gone', ()
     await makeController().removeMethod(methodItem());
 
     expect(changed).not.toHaveBeenCalled();
+  });
+});
+
+describe('ExplorerController.removeMethod — while the sender scan runs', () => {
+  it('shows the scan under a notification the user can cancel', async () => {
+    const ctl = makeController();
+
+    await ctl.removeMethod(methodItem());
+
+    expect(window.withProgress).toHaveBeenCalledWith(
+      expect.objectContaining({ cancellable: true }),
+      expect.any(Function),
+    );
+  });
+
+  it('removes nothing and asks nothing when the scan is cancelled', async () => {
+    cancelDuringScan(sendersOfAsync);
+    const ctl = makeController();
+
+    await ctl.removeMethod(methodItem());
+
+    expect(deleteMethod).not.toHaveBeenCalled();
+    expect(showWarningMessage).not.toHaveBeenCalled();
+    expect(showInformationMessage).not.toHaveBeenCalled();
+  });
+
+  it('removes the method from the class and dictionary it scanned, even if the Explorer moved on', async () => {
+    const ctl = makeController();
+    whileScanning(sendersOfAsync, () => {
+      ctl.state.className = 'Bag';
+      ctl.state.dictIndex = 7;
+    });
+
+    await ctl.removeMethod(methodItem());
+
+    expect(deleteMethod).toHaveBeenCalledWith(SESSION, 'Array', false, 'at:', 1);
+  });
+});
+
+describe('ExplorerController.removeMethod — what the user did during the search', () => {
+  it('removes the method once, however often its trash is clicked during the search', async () => {
+    const ctl = makeController();
+    let finish: (rows: MethodSearchResult[]) => void = () => {};
+    vi.mocked(queries.sendersOfAsync).mockImplementationOnce(
+      () => new Promise((resolve) => (finish = resolve)),
+    );
+
+    const first = ctl.removeMethod(methodItem());
+    await ctl.removeMethod(methodItem());
+    finish([]);
+    await first;
+
+    expect(deleteMethod).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts removing a second method only once the first removal is done', async () => {
+    const ctl = makeController();
+    let finish: (rows: MethodSearchResult[]) => void = () => {};
+    vi.mocked(queries.sendersOfAsync).mockImplementationOnce(
+      () => new Promise((resolve) => (finish = resolve)),
+    );
+
+    const first = ctl.removeMethod(methodItem({ selector: 'first' }));
+    await vi.waitFor(() => expect(queries.sendersOfAsync).toHaveBeenCalledTimes(1));
+    const second = ctl.removeMethod(methodItem({ selector: 'second' }));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(canClassBeWritten).toHaveBeenCalledTimes(1);
+    finish([]);
+    await Promise.all([first, second]);
+
+    expect(deleteMethod).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops a repeat click on a method still waiting its turn behind another removal', async () => {
+    const ctl = makeController();
+    let finish: (rows: MethodSearchResult[]) => void = () => {};
+    vi.mocked(queries.sendersOfAsync).mockImplementationOnce(
+      () => new Promise((resolve) => (finish = resolve)),
+    );
+
+    const first = ctl.removeMethod(methodItem({ selector: 'first' }));
+    await vi.waitFor(() => expect(queries.sendersOfAsync).toHaveBeenCalledTimes(1));
+    const waiting = ctl.removeMethod(methodItem({ selector: 'second' }));
+    await ctl.removeMethod(methodItem({ selector: 'second' }));
+    finish([]);
+    await Promise.all([first, waiting]);
+
+    expect(deleteMethod).toHaveBeenCalledTimes(2);
+  });
+
+  it('treats a search stopped from elsewhere as the user changing their mind', async () => {
+    vi.mocked(queries.sendersOfAsync).mockRejectedValueOnce(new NbCancelledError());
+    const ctl = makeController();
+
+    await ctl.removeMethod(methodItem());
+
+    expect(showWarningMessage).not.toHaveBeenCalled();
+    expect(deleteMethod).not.toHaveBeenCalled();
+  });
+
+  it('waits for the reads queued during the search before removing', async () => {
+    let letWrite: () => void = () => {};
+    vi.mocked(whenSessionFreeOrRefused).mockImplementationOnce(
+      (_session, write) =>
+        new Promise((resolve) => (letWrite = () => resolve({ started: true, value: write() }))),
+    );
+    const ctl = makeController();
+
+    const removal = ctl.removeMethod(methodItem());
+    await vi.waitFor(() => expect(whenSessionFreeOrRefused).toHaveBeenCalled());
+    expect(deleteMethod).not.toHaveBeenCalled();
+    letWrite();
+    await removal;
+
+    expect(deleteMethod).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes nothing, and says so, when those reads keep the session busy', async () => {
+    vi.mocked(whenSessionFreeOrRefused).mockResolvedValueOnce({ started: false });
+    const ctl = makeController();
+
+    await ctl.removeMethod(methodItem());
+
+    expect(deleteMethod).not.toHaveBeenCalled();
+    expect(showInformationMessage).not.toHaveBeenCalled();
+    expect(showWarningMessage).toHaveBeenCalledWith(expect.stringContaining('was not removed'));
   });
 });

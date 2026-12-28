@@ -6,6 +6,7 @@ import { GciLibrary } from '../../gciLibrary';
 import * as q from '../../browserQueries';
 import type { ActiveSession } from '../../sessionManager';
 import { testActiveSession } from '../../__tests__/testActiveSession';
+import { isRunning } from '../../nbRunner';
 
 /**
  * The reference scans that decide whether a delete is safe, over the real GCI transport.
@@ -78,96 +79,150 @@ describe('safe-delete reference scans (integration)', () => {
     results.map((r) => `${r.className}>>${r.selector}`).sort();
 
   describe('methods that send a selector', () => {
-    it('finds the sender of a method', () => {
+    it('finds the sender of a method', async () => {
       defineFixture();
 
-      const senders = q.sendersOf(session(), 'readsBalance', 0);
+      const senders = await q.sendersOfAsync(session(), 'readsBalance', 0);
 
       expect(selectorsIn(senders)).toContain(`${CALLER}>>callsIt`);
     });
 
-    it('finds nothing for a selector nobody sends', () => {
+    it('finds nothing for a selector nobody sends', async () => {
       defineFixture();
 
-      const senders = q.sendersOf(session(), 'mentionsBalance', 0);
+      const senders = await q.sendersOfAsync(session(), 'mentionsBalance', 0);
 
       expect(selectorsIn(senders)).not.toContain(`${CALLER}>>callsIt`);
     });
   });
 
   describe('methods that access an instance variable', () => {
-    it('finds the accessors in the declaring class and in a subclass', () => {
+    it('finds the accessors in the declaring class and in a subclass', async () => {
       defineFixture();
 
-      const found = q.methodsAccessingInstVar(session(), BASE, 'balance', userIndex());
+      const found = await q.methodsAccessingInstVarAsync(session(), BASE, 'balance', userIndex());
 
       expect(selectorsIn(found)).toEqual([`${BASE}>>readsBalance`, `${SUB}>>accrue`].sort());
     });
 
-    it('does not count a method that only names the variable in a comment', () => {
+    it('does not count a method that only names the variable in a comment', async () => {
       defineFixture();
 
-      const found = q.methodsAccessingInstVar(session(), BASE, 'balance', userIndex());
+      const found = await q.methodsAccessingInstVarAsync(session(), BASE, 'balance', userIndex());
 
       expect(selectorsIn(found)).not.toContain(`${BASE}>>mentionsBalance`);
     });
 
-    it('finds nothing for a variable no method touches', () => {
+    it('finds nothing for a variable no method touches', async () => {
       defineFixture();
 
-      expect(q.methodsAccessingInstVar(session(), BASE, 'untouched', userIndex())).toEqual([]);
+      expect(
+        await q.methodsAccessingInstVarAsync(session(), BASE, 'untouched', userIndex()),
+      ).toEqual([]);
     });
   });
 
   describe('methods that access a class variable', () => {
-    it('finds the accessors on both sides of the hierarchy', () => {
+    it('finds the accessors on both sides of the hierarchy', async () => {
       defineFixture();
 
-      const found = q.methodsAccessingClassVar(session(), BASE, 'SdItRegistry', userIndex());
+      const found = await q.methodsAccessingClassVarAsync(
+        session(),
+        BASE,
+        'SdItRegistry',
+        userIndex(),
+      );
 
       expect(selectorsIn(found)).toEqual([`${BASE}>>record`, `${BASE}>>resetRegistry`].sort());
     });
 
-    it('does not count a method that reads a same-named global instead', () => {
+    it('does not count a method that reads a same-named global instead', async () => {
       defineFixture();
 
-      const found = q.methodsAccessingClassVar(session(), BASE, 'SdItRegistry', userIndex());
+      const found = await q.methodsAccessingClassVarAsync(
+        session(),
+        BASE,
+        'SdItRegistry',
+        userIndex(),
+      );
 
       expect(selectorsIn(found)).not.toContain(`${CALLER}>>usesTheGlobal`);
     });
 
-    it('does not count a method that only names the variable in a comment', () => {
+    it('does not count a method that only names the variable in a comment', async () => {
       defineFixture();
 
-      const found = q.methodsAccessingClassVar(session(), BASE, 'SdItRegistry', userIndex());
+      const found = await q.methodsAccessingClassVarAsync(
+        session(),
+        BASE,
+        'SdItRegistry',
+        userIndex(),
+      );
 
       expect(selectorsIn(found)).not.toContain(`${BASE}>>mentionsRegistry`);
     });
 
-    it('finds the accessors from a subclass row, resolving to the declaring class', () => {
+    it('finds the accessors from a subclass row, resolving to the declaring class', async () => {
       defineFixture();
 
-      const found = q.methodsAccessingClassVar(session(), SUB, 'SdItRegistry', userIndex());
+      const found = await q.methodsAccessingClassVarAsync(
+        session(),
+        SUB,
+        'SdItRegistry',
+        userIndex(),
+      );
 
       expect(selectorsIn(found)).toContain(`${BASE}>>record`);
     });
   });
 
   describe('methods that reference a class', () => {
-    it('finds the method that names the class', () => {
+    it('finds the method that names the class', async () => {
       defineFixture();
 
-      const found = q.referencesToClassInDict(session(), BASE, userIndex());
+      const found = await q.referencesToClassInDictAsync(session(), BASE, userIndex());
 
       expect(selectorsIn(found)).toContain(`${CALLER}>>callsIt`);
     });
 
-    it("reports the class's own referencing method, for the caller to discount", () => {
+    it("reports the class's own referencing method, for the caller to discount", async () => {
       defineFixture();
 
-      const found = q.referencesToClassInDict(session(), BASE, userIndex());
+      const found = await q.referencesToClassInDictAsync(session(), BASE, userIndex());
 
       expect(selectorsIn(found)).toContain(`${BASE}>>makeAnother`);
+    });
+
+    it('finds a reference made only inside a block, nested or not', async () => {
+      defineFixture();
+      compile(CALLER, false, `inBlock\n  ^#(1) collect: [:e | ${BASE} new]`);
+      compile(CALLER, false, `inNestedBlock\n  ^[[${BASE}] value] value`);
+
+      const found = await q.referencesToClassInDictAsync(session(), BASE, userIndex());
+
+      expect(selectorsIn(found)).toEqual(
+        expect.arrayContaining([`${CALLER}>>inBlock`, `${CALLER}>>inNestedBlock`]),
+      );
+    });
+
+    it('finds a reference from a class-side method, and reports it as class-side', async () => {
+      defineFixture();
+      compile(CALLER, true, `makeBase\n  ^${BASE} new`);
+
+      const found = await q.referencesToClassInDictAsync(session(), BASE, userIndex());
+
+      expect(found).toContainEqual(
+        expect.objectContaining({ className: CALLER, selector: 'makeBase', isMeta: true }),
+      );
+    });
+
+    it('does not count a method that only names the class in a symbol or a comment', async () => {
+      defineFixture();
+      compile(CALLER, false, `namesIt\n  "${BASE} is only named here"\n  ^#${BASE}`);
+
+      const found = await q.referencesToClassInDictAsync(session(), BASE, userIndex());
+
+      expect(selectorsIn(found)).not.toContain(`${CALLER}>>namesIt`);
     });
   });
 
@@ -227,23 +282,23 @@ b := (${OTHER_CALLER} compiledMethodAt: #usesIt) literals
       return { userIndex: user, otherIndex: 1 };
     };
 
-    it('reports only the method that references the class in the dictionary asked about', () => {
+    it('reports only the method that references the class in the dictionary asked about', async () => {
       const { userIndex: user } = defineShadowFixture();
 
-      const found = q.referencesToClassInDict(session(), SHADOW, user);
+      const found = await q.referencesToClassInDictAsync(session(), SHADOW, user);
 
       expect(selectorsIn(found)).toEqual([`${USER_CALLER}>>usesIt`]);
     });
 
-    it('reports the other dictionary’s referencing method when asked about that one', () => {
+    it('reports the other dictionary’s referencing method when asked about that one', async () => {
       const { otherIndex } = defineShadowFixture();
 
-      const found = q.referencesToClassInDict(session(), SHADOW, otherIndex);
+      const found = await q.referencesToClassInDictAsync(session(), SHADOW, otherIndex);
 
       expect(selectorsIn(found)).toEqual([`${OTHER_CALLER}>>usesIt`]);
     });
 
-    it('reports nothing for a dictionary that does not bind the name at all', () => {
+    it('reports nothing for a dictionary that does not bind the name at all', async () => {
       defineShadowFixture();
 
       const globalsIndex = parseInt(
@@ -251,7 +306,7 @@ b := (${OTHER_CALLER} compiledMethodAt: #usesIt) literals
         10,
       );
 
-      expect(q.referencesToClassInDict(session(), SHADOW, globalsIndex)).toEqual([]);
+      expect(await q.referencesToClassInDictAsync(session(), SHADOW, globalsIndex)).toEqual([]);
     });
   });
 
@@ -297,42 +352,54 @@ b := (${OTHER_CALLER} compiledMethodAt: #usesIt) literals
       );
     };
 
-    it('finds a class reference that exists only in a higher environment', () => {
+    it('finds a class reference that exists only in a higher environment', async () => {
       defineEnvFixture();
 
-      const found = q.referencesToClassInDict(session(), BASE, userIndex(), ENV);
+      const found = await q.referencesToClassInDictAsync(session(), BASE, userIndex(), ENV);
 
       expect(selectorsIn(found)).toContain(`${CALLER}>>usesInEnvOne`);
     });
 
-    it('does not report that environment-1 reference when asked about environment 0', () => {
+    it('does not report that environment-1 reference when asked about environment 0', async () => {
       defineEnvFixture();
 
-      const found = q.referencesToClassInDict(session(), BASE, userIndex(), 0);
+      const found = await q.referencesToClassInDictAsync(session(), BASE, userIndex(), 0);
 
       expect(selectorsIn(found)).not.toContain(`${CALLER}>>usesInEnvOne`);
     });
 
-    it('finds an instance-variable accessor that exists only in a higher environment', () => {
+    it('finds an instance-variable accessor that exists only in a higher environment', async () => {
       defineEnvFixture();
 
-      const found = q.methodsAccessingInstVar(session(), BASE, 'balance', userIndex(), ENV);
+      const found = await q.methodsAccessingInstVarAsync(
+        session(),
+        BASE,
+        'balance',
+        userIndex(),
+        ENV,
+      );
 
       expect(selectorsIn(found)).toContain(`${BASE}>>touchesInEnvOne`);
     });
 
-    it('finds a class-variable accessor that exists only in a higher environment', () => {
+    it('finds a class-variable accessor that exists only in a higher environment', async () => {
       defineEnvFixture();
 
-      const found = q.methodsAccessingClassVar(session(), BASE, 'SdItRegistry', userIndex(), ENV);
+      const found = await q.methodsAccessingClassVarAsync(
+        session(),
+        BASE,
+        'SdItRegistry',
+        userIndex(),
+        ENV,
+      );
 
       expect(selectorsIn(found)).toContain(`${BASE}>>touchesInEnvOne`);
     });
 
-    it('reports the environment each row was found in, so rows stay distinguishable', () => {
+    it('reports the environment each row was found in, so rows stay distinguishable', async () => {
       defineEnvFixture();
 
-      const found = q.referencesToClassInDict(session(), BASE, userIndex(), ENV);
+      const found = await q.referencesToClassInDictAsync(session(), BASE, userIndex(), ENV);
 
       expect(found.every((r) => r.environmentId === ENV)).toBe(true);
     });
@@ -391,6 +458,17 @@ b := (${OTHER_CALLER} compiledMethodAt: #usesIt) literals
       q.deleteClassVariable(session(), BASE, 'SdItRegistry', userIndex());
 
       expect(q.sessionNeedsCommit(session())).toBe(true);
+    });
+  });
+
+  describe('searching without blocking', () => {
+    it('hands the thread back while the stone searches for references to a class', async () => {
+      defineFixture();
+
+      const found = q.referencesToClassInDictAsync(session(), BASE, userIndex());
+
+      expect(isRunning(session())).toBe(true);
+      expect(selectorsIn(await found)).toContain(`${CALLER}>>callsIt`);
     });
   });
 });

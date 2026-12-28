@@ -26,9 +26,9 @@
  * resolve to the inherited implementation. For the two VARIABLE kinds the scan is exact —
  * bytecode access and binding identity leave no room for either error.
  *
- * The scans themselves live with the queries — sendersOf, referencesToClassInDict,
- * methodsAccessingInstVar, methodsAccessingClassVar — so this module is pure decision, and
- * unit-tests without a stone.
+ * The scans themselves live with the queries — sendersOfAsync, referencesToClassInDictAsync,
+ * methodsAccessingInstVarAsync, methodsAccessingClassVarAsync — so this module is pure decision,
+ * and unit-tests without a stone.
  */
 import * as vscode from 'vscode';
 import { MethodSearchResult } from '../queries/methodSearch';
@@ -281,6 +281,13 @@ export async function decideSafeDelete(
  *  Only for the `silent` decision — a confirmed deletion already had the user's attention. */
 export function announceSilentDelete(target: SafeDeleteTarget): void {
   void vscode.window.showInformationMessage(silentDeleteMessage(target));
+}
+
+/** Said when a removal the user went ahead with never started: a run held the session. */
+export function announceNotRemoved(target: SafeDeleteTarget): void {
+  void vscode.window.showWarningMessage(
+    `The ${target.kind} ${target.label} was not removed: a run is still going on this session. Try again once it ends.`,
+  );
 }
 
 /** The same sentence, for a caller that has its own notice to put it on — a deletion that is

@@ -6,7 +6,7 @@ vi.mock('../../browserQueries', () => ({
   deleteMethod: vi.fn(() => 'Deleted: Array >> at:'),
   getClassEnvironments: vi.fn(() => []),
   defaultQueryExecutorUsing: vi.fn(() => () => ''),
-  sendersOf: vi.fn(() => []),
+  sendersOfAsync: vi.fn(() => []),
   hierarchyImplementorsOf: vi.fn(() => []),
 }));
 vi.mock('../../undo/queries/methodSlotQueries', () => ({
@@ -79,7 +79,7 @@ const rows = (n: number): MethodItem[] => Array.from({ length: n }, (_, i) => ro
 const removeMethods = (ctl: ExplorerController, picked: MethodItem[]) =>
   (ctl as unknown as { removeMethods: (n: MethodItem[]) => Promise<void> }).removeMethods(picked);
 
-const sendersOf = queries.sendersOf as ReturnType<typeof vi.fn>;
+const sendersOfAsync = queries.sendersOfAsync as ReturnType<typeof vi.fn>;
 const hierarchyImplementorsOf = queries.hierarchyImplementorsOf as ReturnType<typeof vi.fn>;
 // `showWarningMessage` is overloaded and `vi.mocked` types the mock via the last
 // (`MessageItem`) overload; removeMethods uses the string one, so narrow to it.
@@ -91,13 +91,13 @@ const showStringWarning: (
 const showWarningMessage = vi.mocked(showStringWarning);
 const withProgress = window.withProgress as ReturnType<typeof vi.fn>;
 
-/** How many sender queries the run issued: one per `sendersOf` call, which takes the whole list
+/** How many sender queries the run issued: one per `sendersOfAsync` call, which takes the whole list
  *  of selectors at once. */
-const senderQueries = (): number => sendersOf.mock.calls.length;
+const senderQueries = (): number => sendersOfAsync.mock.calls.length;
 
 /** Every selector the run scanned for, whether asked about one at a time or as a list. */
 const scannedSelectors = (): string[] =>
-  sendersOf.mock.calls.flatMap((c) =>
+  sendersOfAsync.mock.calls.flatMap((c) =>
     Array.isArray(c[1]) ? (c[1] as string[]) : [c[1] as string],
   );
 
@@ -123,7 +123,7 @@ beforeEach(() => {
   vi.mocked(queries.deleteMethod).mockReturnValue('Deleted: Array >> at:');
   // Nothing is an override, so every row takes the scan — the case the cost is about.
   hierarchyImplementorsOf.mockReturnValue([]);
-  sendersOf.mockReturnValue([]);
+  sendersOfAsync.mockReturnValue([]);
   vi.mocked(captureMethodSlots).mockImplementation((_exec: unknown, slots: MethodSlot[]) =>
     slots.map((sl) => ({ exists: true, source: `${sl.selector}\n\t^1`, category: 'accessing' })),
   );
@@ -191,7 +191,7 @@ describe('what the scan finds for a selection', () => {
       category: 'accessing',
       environmentId: 0,
     };
-    sendersOf.mockImplementation((_s: unknown, selector: string | string[]) =>
+    sendersOfAsync.mockImplementation((_s: unknown, selector: string | string[]) =>
       (Array.isArray(selector) ? selector : [selector]).includes('selector2:')
         ? [senderOfLast]
         : [],

@@ -8,7 +8,7 @@ vi.mock('../../browserQueries', async (orig) => ({
   getClassesWithCategory: vi.fn(() => []),
   deleteClass: vi.fn(() => 'Deleted class: X'),
   defaultQueryExecutorUsing: vi.fn(() => () => ''),
-  referencesToClassInDict: vi.fn(() => []),
+  referencesToClassInDictAsync: vi.fn(() => []),
 }));
 // The revert recorder's one round trip, stubbed so the snapshot is data this test controls
 // rather than a live doit (#434).
@@ -19,6 +19,10 @@ vi.mock('../../undo/queries/classSlotQueries', () => ({
   newStashKey: vi.fn(() => 'k1'),
   releaseStashKeys: vi.fn(),
 }));
+vi.mock('../../nbRunner', async (orig) => {
+  const real = await orig<typeof import('../../nbRunner')>();
+  return { ...real, whenSessionFreeOrRefused: vi.fn(real.whenSessionFreeOrRefused) };
+});
 vi.mock('../../methodResultsPicker', () => ({
   showMethodResults: vi.fn(),
   describeMethodResult: (r: { className: string; isMeta: boolean; selector: string }) =>
@@ -31,7 +35,8 @@ import {
   canClassBeWritten,
   getClassDescendantNames,
   deleteClass,
-  referencesToClassInDict,
+  getClassesWithCategory,
+  referencesToClassInDictAsync,
 } from '../../browserQueries';
 import { captureClassSlots } from '../../undo/queries/classSlotQueries';
 import { peekUndoEntry, resetUndoStacks } from '../../undo/undoStack';
@@ -43,6 +48,8 @@ import {
 import { autoCommitAfterWrite } from '../../autoCommit/autoCommitRunner';
 import type { MethodSearchResult } from '../../queries/methodSearch';
 import { onDidChangeMethods } from '../../methodsChanged';
+import { cancelDuringScan, whileScanning } from './safeDeleteScanControl';
+import { whenSessionFreeOrRefused } from '../../nbRunner';
 
 const commit = vi.fn(() => ({ success: true, err: { number: 0, message: '' } }));
 
@@ -68,7 +75,7 @@ const error = vi.mocked(window.showErrorMessage);
 const deleteClassMock = vi.mocked(deleteClass);
 const descendantsMock = vi.mocked(getClassDescendantNames);
 const writableMock = vi.mocked(canClassBeWritten);
-const referencesMock = vi.mocked(referencesToClassInDict);
+const referencesMock = vi.mocked(referencesToClassInDictAsync);
 
 // A descendant now carries the dictionary that binds it (resolved by object identity
 // in the query layer), so removeClass never has to guess by name.
@@ -102,7 +109,7 @@ beforeEach(() => {
   writableMock.mockReturnValue(true);
   deleteClassMock.mockReturnValue('Deleted class: X');
   descendantsMock.mockReturnValue([]);
-  referencesMock.mockReturnValue([]);
+  referencesMock.mockResolvedValue([]);
   // clearAllMocks keeps implementations, so an undo capture stubbed by one describe would
   // otherwise leak into another and put a button on a notice that test asserts is plain.
   vi.mocked(captureClassSlots).mockReset();
@@ -132,7 +139,7 @@ describe('ExplorerController.removeClass — nothing references the class', () =
 
   it('does not count the class’s own methods as references to it', async () => {
     // Doomed class >> new naming Doomed goes away with the class, so it is no reason to ask.
-    referencesMock.mockReturnValue([reference({ className: 'Doomed', isMeta: true })]);
+    referencesMock.mockResolvedValue([reference({ className: 'Doomed', isMeta: true })]);
     const ctl = makeController();
 
     await ctl.removeClass();
@@ -143,7 +150,7 @@ describe('ExplorerController.removeClass — nothing references the class', () =
 
   it('does not count a doomed subclass’s methods as references either', async () => {
     descendantsMock.mockReturnValue([descendant('Sub1', 1)]);
-    referencesMock.mockReturnValue([reference({ className: 'Sub1' })]);
+    referencesMock.mockResolvedValue([reference({ className: 'Sub1' })]);
     const ctl = makeController();
     confirmSubtreeOnce();
 
@@ -161,7 +168,7 @@ describe('ExplorerController.removeClass — nothing references the class', () =
     // "Shadowed" in dict 3 is going away with Doomed. A DIFFERENT class, also called
     // "Shadowed", lives in OtherDict and is not going anywhere — its reference survives.
     descendantsMock.mockReturnValue([descendant('Shadowed', 3, 'MyDict')]);
-    referencesMock.mockReturnValue([
+    referencesMock.mockResolvedValue([
       reference({ className: 'Shadowed', dictName: 'OtherDict', selector: 'stillUsesIt' }),
     ]);
     const ctl = makeController();
@@ -178,7 +185,7 @@ describe('ExplorerController.removeClass — nothing references the class', () =
   // is still excluded — the fix must not turn every subclass reference back into a question.
   it('does not count a reference from the doomed subclass in its own dictionary', async () => {
     descendantsMock.mockReturnValue([descendant('Shadowed', 3, 'MyDict')]);
-    referencesMock.mockReturnValue([
+    referencesMock.mockResolvedValue([
       reference({ className: 'Shadowed', dictName: 'MyDict', selector: 'goesAwayToo' }),
     ]);
     const ctl = makeController();
@@ -192,7 +199,7 @@ describe('ExplorerController.removeClass — nothing references the class', () =
 
 describe('ExplorerController.removeClass — methods still reference the class', () => {
   beforeEach(() => {
-    referencesMock.mockReturnValue([reference()]);
+    referencesMock.mockResolvedValue([reference()]);
   });
 
   it('asks before deleting', async () => {
@@ -408,7 +415,7 @@ describe('ExplorerController.removeClass — telling cached corpora what went', 
   it('reports nothing when the confirmation is dismissed', async () => {
     const onClassRemoved = vi.fn();
     const ctl = makeController(onClassRemoved);
-    referencesMock.mockReturnValue([reference()]);
+    referencesMock.mockResolvedValue([reference()]);
     warn.mockResolvedValueOnce(undefined);
 
     await ctl.removeClass();
@@ -498,7 +505,7 @@ describe('removeClass records a revert (#434)', () => {
   it('records nothing when the removal was refused at the prompt', async () => {
     // Safe delete only PROMPTS when something references the class; with nothing referencing
     // it the removal goes through silently and there is no prompt to refuse.
-    referencesMock.mockReturnValue([reference({ className: 'Other', selector: 'usesIt' })]);
+    referencesMock.mockResolvedValue([reference({ className: 'Other', selector: 'usesIt' })]);
     warn.mockResolvedValue(undefined);
 
     await makeController().removeClass();
@@ -532,7 +539,7 @@ describe('ExplorerController.removeClass — reporting a scan that came back ful
     Array.from({ length: CAP }, (_, i) => reference({ className: `C${i}`, selector: 'usesIt' }));
 
   it('states the count as a floor and says the list is incomplete', async () => {
-    referencesMock.mockReturnValue(fullPage());
+    referencesMock.mockResolvedValue(fullPage());
     warn.mockResolvedValueOnce(undefined);
     const ctl = makeController();
 
@@ -547,7 +554,7 @@ describe('ExplorerController.removeClass — reporting a scan that came back ful
     // A capped page of 500 whose last row belongs to a subclass going away with the target:
     // the exclusion drops it to 499, which no longer looks capped, but the list WAS cut off.
     descendantsMock.mockReturnValue([descendant('Sub1', 1)]);
-    referencesMock.mockReturnValue([
+    referencesMock.mockResolvedValue([
       ...fullPage().slice(0, CAP - 1),
       reference({ className: 'Sub1', selector: 'goesAwayToo' }),
     ]);
@@ -563,7 +570,7 @@ describe('ExplorerController.removeClass — reporting a scan that came back ful
   });
 
   it('states a short count plainly, with no hedge', async () => {
-    referencesMock.mockReturnValue([reference()]);
+    referencesMock.mockResolvedValue([reference()]);
     warn.mockResolvedValueOnce(undefined);
     const ctl = makeController();
 
@@ -635,5 +642,155 @@ describe('removing a class tells the hover and Go to Definition its methods are 
     await makeController().removeClass();
 
     expect(changed).not.toHaveBeenCalled();
+  });
+});
+
+describe('ExplorerController.removeClass — while the reference scan runs', () => {
+  it('shows the scan under a notification the user can cancel', async () => {
+    const ctl = makeController();
+
+    await ctl.removeClass();
+
+    expect(window.withProgress).toHaveBeenCalledWith(
+      expect.objectContaining({ cancellable: true }),
+      expect.any(Function),
+    );
+  });
+
+  it('removes nothing and asks nothing when the scan is cancelled', async () => {
+    cancelDuringScan(referencesMock);
+    const ctl = makeController();
+
+    await ctl.removeClass();
+
+    expect(deleteClassMock).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(info).not.toHaveBeenCalled();
+    expect(ctl.state.className).toBe('Doomed');
+  });
+
+  it('removes the class it scanned, from its own dictionary, even if the Explorer moved on', async () => {
+    const ctl = makeController();
+    whileScanning(referencesMock, () => {
+      ctl.state.className = 'Survivor';
+      ctl.state.dictIndex = 7;
+    });
+
+    await ctl.removeClass();
+
+    expect(deleteClassMock).toHaveBeenCalledTimes(1);
+    expect(deleteClassMock).toHaveBeenCalledWith(expect.anything(), 1, 'Doomed');
+  });
+});
+
+describe('ExplorerController.removeClass — what the user did during the search', () => {
+  it('lets go of a subclass the user selected during the search, since it went with the class', async () => {
+    descendantsMock.mockReturnValue([descendant('Sub1', 1)]);
+    confirmSubtreeOnce();
+    const ctl = makeController();
+    whileScanning(referencesMock, () => {
+      ctl.state.className = 'Sub1';
+    });
+
+    await ctl.removeClass();
+
+    expect(deleteClassMock).toHaveBeenCalledWith(expect.anything(), 1, 'Sub1');
+    expect(ctl.state.className).toBeUndefined();
+  });
+
+  it('keeps a class of the same name selected in another dictionary', async () => {
+    const ctl = makeController();
+    whileScanning(referencesMock, () => {
+      ctl.state.dictIndex = 2;
+      ctl.state.dictName = 'Other';
+    });
+
+    await ctl.removeClass();
+
+    expect(deleteClassMock).toHaveBeenCalledWith(expect.anything(), 1, 'Doomed');
+    expect(ctl.state.className).toBe('Doomed');
+  });
+
+  it('starts removing a second class only once the first removal is done', async () => {
+    const ctl = makeController();
+    let finish: (rows: MethodSearchResult[]) => void = () => {};
+    referencesMock.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+
+    const first = ctl.removeClass();
+    await vi.waitFor(() => expect(referencesMock).toHaveBeenCalledTimes(1));
+    ctl.state.className = 'Other';
+    const second = ctl.removeClass();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(writableMock).toHaveBeenCalledTimes(1);
+    finish([]);
+    await Promise.all([first, second]);
+
+    expect(deleteClassMock).toHaveBeenCalledWith(expect.anything(), 1, 'Doomed');
+    expect(deleteClassMock).toHaveBeenCalledWith(expect.anything(), 1, 'Other');
+  });
+
+  it('still drops the removed class from the list when the list fails to load afterwards', async () => {
+    const ctl = makeController();
+    const listed = (className: string) => ({ className, category: 'Kernel', hasComment: false });
+    (ctl as unknown as { classCategoryEntries: unknown[] }).classCategoryEntries = [
+      listed('Doomed'),
+      listed('Keep'),
+    ];
+    vi.mocked(getClassesWithCategory).mockImplementationOnce(() => {
+      throw new Error('session busy');
+    });
+
+    await ctl.removeClass();
+
+    expect((ctl as unknown as { classCategoryEntries: unknown[] }).classCategoryEntries).toEqual([
+      listed('Keep'),
+    ]);
+  });
+
+  it('removes the class once, however often its trash is clicked during the search', async () => {
+    const ctl = makeController();
+    let finish: (rows: MethodSearchResult[]) => void = () => {};
+    referencesMock.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+
+    const first = ctl.removeClass();
+    await vi.waitFor(() => expect(referencesMock).toHaveBeenCalled());
+    await ctl.removeClass();
+    finish([]);
+    await first;
+
+    expect(deleteClassMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps Undo and tells GemStone Search the class went, even if the class list then fails to load', async () => {
+    vi.mocked(captureClassSlots)
+      .mockReturnValueOnce([{ bound: true, oop: '1', selectors: [] }])
+      .mockReturnValueOnce([{ bound: false, oop: null, selectors: [] }]);
+    warn.mockResolvedValue('Remove');
+    const onClassRemoved = vi.fn();
+    const ctl = makeController(onClassRemoved);
+    vi.mocked(getClassesWithCategory).mockImplementationOnce(() => {
+      throw new Error('session busy');
+    });
+
+    await ctl.removeClass();
+
+    expect(deleteClassMock).toHaveBeenCalledTimes(1);
+    expect(peekUndoEntry(1)).toMatchObject({ label: 'Remove class Doomed' });
+    expect(onClassRemoved).toHaveBeenCalledWith(1, 'Doomed');
+    expect(ctl.state.className).toBeUndefined();
+  });
+
+  it('removes nothing, and says so, when reads queued during the search keep the session busy', async () => {
+    vi.mocked(whenSessionFreeOrRefused).mockResolvedValueOnce({ started: false });
+    const ctl = makeController();
+
+    await ctl.removeClass();
+
+    expect(deleteClassMock).not.toHaveBeenCalled();
+    expect(info).not.toHaveBeenCalled();
+    expect(ctl.state.className).toBe('Doomed');
+    expect(window.showWarningMessage).toHaveBeenCalledWith(
+      expect.stringContaining('was not removed'),
+    );
   });
 });

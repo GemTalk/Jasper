@@ -38,7 +38,16 @@ import {
 } from './explorerInspect/inspectTarget';
 import * as queries from './browserQueries';
 import { unboundHierarchyMarker, unboundHierarchyTooltip } from './hierarchyBinding';
-import { isRunning, NbCancelledError, RUN_IN_PROGRESS_MESSAGE, stoppedRunHolds } from './nbRunner';
+import { allEnvironments, sweepEnvironmentsAsync } from './methodEnvironments';
+import { InFlightGuard } from './inFlightGuard';
+import { OneAtATime } from './oneAtATime';
+import {
+  isRunning,
+  NbCancelledError,
+  RUN_IN_PROGRESS_MESSAGE,
+  stoppedRunHolds,
+  whenSessionFreeOrRefused,
+} from './nbRunner';
 import { SESSION_BUSY_MESSAGE } from './gciLibraryError';
 import { RetryWhenFree } from './retryWhenFree';
 import { messageOf } from './messageOf';
@@ -106,6 +115,7 @@ import {
 import { showRenameInstVarPanel } from './refactoring/renameInstVarPanel';
 import {
   decideSafeDelete,
+  announceNotRemoved,
   announceSilentDelete,
   silentDeleteMessage,
   SafeDeleteTarget,
@@ -931,6 +941,13 @@ interface RemovalTarget {
   envLines: queries.EnvCategoryLine[];
 }
 
+/** What a guarded delete's reference scan found (see `scanReferences`). */
+interface ReferenceScan {
+  references: queries.MethodSearchResult[];
+  scanFailed?: string;
+  truncated: boolean;
+}
+
 type MethodCommandArg = MethodItem | { selector: string; isMeta: boolean } | undefined;
 function methodArg(arg: MethodCommandArg): { selector: string; isMeta: boolean } | undefined {
   if (arg instanceof MethodItem) return { selector: arg.info.selector, isMeta: arg.isMeta };
@@ -1320,12 +1337,18 @@ export class ExplorerController {
   // Holds the fetch from the moment a class is first asked for, not just its answer: a
   // class row and its two side rows ask at once, and must share one query. A fetch
   // started before the class list reloaded fills nothing, since clearing drops it.
+  // A removal's search leaves the editor free, so its 🗑 can be clicked again before it is done.
+  // The repeat is dropped rather than searching and deleting a second time.
+  private readonly removalsUnderway = new InFlightGuard();
+  // Method, class and class-variable removals run whole, one at a time: each checks and deletes
+  // with blocking calls, which another removal's search would have refused. Not an instance
+  // variable's: it waits on its preview panel, and checks and deletes without blocking.
+  private readonly removalsInTurn = new OneAtATime();
   private readonly classRows = new Map<string, Promise<queries.ClassRowContents>>();
   // Counts how often classRows was cleared, so a fetch still queued from before skips its
   // query instead of making the fresh rows wait behind an answer nobody keeps.
   private classRowsCleared = 0;
-  // Settles once the last read queued by inReadOrder has; never rejects.
-  private readsTail: Promise<void> = Promise.resolve();
+  private readonly reads = new OneAtATime();
   // The row click still waiting for its reads. Only this one may commit: a newer click
   // replaces it, and every commit clears it, so a jump made meanwhile wins too.
   private pendingClick: PendingClick | undefined;
@@ -3570,16 +3593,8 @@ export class ExplorerController {
    * click queued before it leaves. It also lets a row read decide whether it is
    * still wanted when its turn comes rather than when it was asked for.
    */
-  private async inReadOrder<T>(read: () => Promise<T>): Promise<T> {
-    const previous = this.readsTail;
-    let settled!: () => void;
-    this.readsTail = new Promise<void>((resolve) => (settled = resolve));
-    try {
-      await previous;
-      return await read();
-    } finally {
-      settled();
-    }
+  private inReadOrder<T>(read: () => Promise<T>): Promise<T> {
+    return this.reads.run(read);
   }
 
   /**
@@ -4041,12 +4056,25 @@ export class ExplorerController {
     dict: number | string | undefined,
     forAssistant = false,
   ): Promise<void> {
+    await this.removalsUnderway.run(`instance variable|${dict}|${className}|${ivarName}`, () =>
+      this.removeInstVarNow(className, ivarName, dict, forAssistant),
+    );
+  }
+
+  private async removeInstVarNow(
+    className: string,
+    ivarName: string,
+    dict: number | string | undefined,
+    forAssistant: boolean,
+  ): Promise<void> {
     const session = this.session();
     if (!session) return;
+    const shownBefore = this.shows(className, dict);
 
-    const scan = await this.scanReferences(`Finding methods that use ${ivarName}…`, (env) =>
-      queries.methodsAccessingInstVar(session, className, ivarName, dict, env),
+    const scan = await this.scanReferences(`Finding methods that use ${ivarName}…`, (env, token) =>
+      queries.methodsAccessingInstVarAsync(session, className, ivarName, dict, env, token),
     );
+    if (!scan) return;
     const target: SafeDeleteTarget = {
       kind: 'instance variable',
       label: `${ivarName} from ${className}`,
@@ -4068,7 +4096,7 @@ export class ExplorerController {
     });
     if (!outcome) return;
     this.claimNextEditorActivation();
-    await this.refreshAfterClassReshape(className);
+    await this.refreshAfterRemovalFrom(className, dict, shownBefore);
     // Only when the panel really was skipped: the engine can send an autoApply request to
     // the panel after all, and that removal was not unasked.
     if (outcome.autoApplied) announceSilentDelete(target);
@@ -4080,13 +4108,25 @@ export class ExplorerController {
   // way as every other delete: a variable no method references goes without a question and
   // is announced, one that is referenced asks first. Committed only if the session auto-commits.
   async removeClassVar(item: ClassVarItem): Promise<void> {
+    const dictIndex = this.state.dictIndex;
+    await this.removeOnceInTurn(
+      `class variable|${dictIndex}|${item.className}|${item.classVarName}`,
+      () => this.removeClassVarFrom(item, dictIndex),
+    );
+  }
+
+  private async removeClassVarFrom(
+    item: ClassVarItem,
+    dictIndex: number | undefined,
+  ): Promise<void> {
     const session = this.session();
     if (!session) return;
 
     const { className, classVarName } = item;
+    const shownBefore = this.shows(className, dictIndex);
 
     // Kernel/system classes can't be modified here, so a removal could only fail.
-    if (!queries.canClassBeWritten(session, className, this.state.dictIndex)) {
+    if (!queries.canClassBeWritten(session, className, dictIndex)) {
       void vscode.window.showWarningMessage(`${className} cannot be modified in this repository.`);
       return;
     }
@@ -4104,9 +4144,19 @@ export class ExplorerController {
       return;
     }
 
-    const scan = await this.scanReferences(`Finding methods that use ${classVarName}…`, (env) =>
-      queries.methodsAccessingClassVar(session, className, classVarName, this.state.dictIndex, env),
+    const scan = await this.scanReferences(
+      `Finding methods that use ${classVarName}…`,
+      (env, token) =>
+        queries.methodsAccessingClassVarAsync(
+          session,
+          className,
+          classVarName,
+          dictIndex,
+          env,
+          token,
+        ),
     );
+    if (!scan) return;
     const target: SafeDeleteTarget = {
       kind: 'class variable',
       label: `${classVarName} from ${className}`,
@@ -4121,7 +4171,14 @@ export class ExplorerController {
 
     let result: string;
     try {
-      result = queries.deleteClassVariable(session, className, classVarName, this.state.dictIndex);
+      const written = await whenSessionFreeOrRefused(session, () =>
+        queries.deleteClassVariable(session, className, classVarName, dictIndex),
+      );
+      if (!written.started) {
+        announceNotRemoved(target);
+        return;
+      }
+      result = written.value;
     } catch (e: unknown) {
       void vscode.window.showErrorMessage(
         `Remove class variable failed: ${e instanceof Error ? e.message : String(e)}`,
@@ -4137,7 +4194,10 @@ export class ExplorerController {
 
     // Removing a class variable does NOT reshape the class (no new version); this is just
     // the general "class members changed" pane refresh, reused despite its name.
-    await this.refreshAfterClassReshape(className);
+    if (!(await this.refreshAfterRemovalFrom(className, dictIndex, shownBefore))) {
+      if (decision === 'silent') announceSilentDelete(target);
+      return;
+    }
     // The variable's row is gone, so land the selection on the class-variable side
     // node — the parent row, which stays put while the class still has variables of
     // either kind — falling back to the class itself when that was the last one.
@@ -6335,14 +6395,6 @@ export class ExplorerController {
     );
   }
 
-  // Every environment the user has asked to see, so a scan covers the same ground the
-  // Senders / Implementors commands do.
-  private environmentsToScan(): number[] {
-    const envs: number[] = [];
-    for (let env = 0; env <= this.maxEnv(); env++) envs.push(env);
-    return envs;
-  }
-
   // The nearest ancestor that also implements `selector`, or undefined. Answers the class a
   // send would reach once this implementation is gone, which is what makes removing an
   // override harmless. Best-effort: a failure here answers undefined, which only means the
@@ -6390,44 +6442,79 @@ export class ExplorerController {
   // others returned, and several environments summing past the cap without any one of them
   // reaching it means nothing was dropped at all.
   //
-  // Shown under a progress notification because these are whole-image scans that block the
-  // extension host: without it, clicking a delete freezes the editor with no explanation for
-  // as long as the scan takes, where the old unguarded delete popped a modal instantly. The
-  // GCI call is synchronous so the notification cannot spin, but it does say what is
-  // happening and why the window is busy — the same treatment the Senders command gives the
-  // identical loop.
+  // Each environment is its own non-blocking query, asked in turn, so the editor stays responsive
+  // and the notification's Cancel works. A cancel answers undefined, which the caller takes as
+  // "don't delete": it is neither "nothing found" nor a failure to confirm past. Once the editor
+  // is free the Explorer can move on during the scan, so callers capture their target before it.
   private async scanReferences(
     title: string,
-    scan: (environmentId: number) => queries.MethodSearchResult[],
-    environments: number[] = this.environmentsToScan(),
-  ): Promise<{
-    references: queries.MethodSearchResult[];
-    scanFailed?: string;
-    truncated: boolean;
-  }> {
+    scan: (
+      environmentId: number,
+      token: vscode.CancellationToken,
+    ) => Promise<queries.MethodSearchResult[]>,
+    environments: readonly number[] = allEnvironments(),
+  ): Promise<ReferenceScan | undefined> {
     return await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
         title,
-        cancellable: false,
+        cancellable: true,
       },
-      () => {
+      async (progress, token) => {
+        let truncated = false;
         try {
-          const perEnv = environments.map((env) => scan(env));
-          const truncated = perEnv.some((rows) => rows.length >= METHOD_SEARCH_RESULT_LIMIT);
-          return Promise.resolve({
-            references: dedupeMethodResults(perEnv.flat()),
-            truncated,
-          });
+          const found = await sweepEnvironmentsAsync(
+            async (env) => {
+              if (environments.length > 1) progress.report({ message: `environment ${env}` });
+              const rows = await scan(env, token);
+              if (rows.length >= METHOD_SEARCH_RESULT_LIMIT) truncated = true;
+              return rows;
+            },
+            token,
+            environments,
+          );
+          if (token.isCancellationRequested) return undefined;
+          return { references: dedupeMethodResults(found), truncated };
         } catch (e: unknown) {
-          return Promise.resolve({
+          // A Stop from elsewhere (the busy notice, say) is the user's wish too.
+          if (token.isCancellationRequested || e instanceof NbCancelledError) return undefined;
+          return {
             references: [],
             scanFailed: e instanceof Error ? e.message : String(e),
             truncated: false,
-          });
+          };
         }
       },
     );
+  }
+
+  /** Whether the Explorer shows `className`, from `dict` when one is given (an index or a name). */
+  private async removeOnceInTurn(key: string, removal: () => Promise<void>): Promise<void> {
+    await this.removalsUnderway.run(key, () => this.removalsInTurn.run(removal));
+  }
+
+  private shows(className: string, dict: number | string | undefined): boolean {
+    if (this.state.className !== className) return false;
+    if (dict === undefined) return true;
+    return typeof dict === 'number' ? this.state.dictIndex === dict : this.state.dictName === dict;
+  }
+
+  // The panes after a removal from `className`. A user who browsed away from it during the
+  // search is not pulled back: only what the Explorer remembers of the class is dropped. Answers
+  // false when the user browsed away.
+  private async refreshAfterRemovalFrom(
+    className: string,
+    dict: number | string | undefined,
+    shownBefore: boolean,
+  ): Promise<boolean> {
+    if (shownBefore && !this.shows(className, dict)) {
+      this.forgetClassRows();
+      this.classProvider.refresh();
+      return false;
+    }
+    // Without the dictionary: given one the Explorer isn't on, it would go there.
+    await this.refreshAfterClassReshape(className);
+    return true;
   }
 
   // Remove one method from its class (the row's 🗑 button, or Remove… on a one-row
@@ -6437,6 +6524,14 @@ export class ExplorerController {
   // is committed either way (the user commits explicitly, same as every other Explorer
   // edit). After removal the class's method set changed, so re-cascade the method panes.
   async removeMethod(node: MethodItem): Promise<void> {
+    const { className, dictIndex } = this.state;
+    await this.removeOnceInTurn(
+      `method|${dictIndex}|${className}|${node.isMeta}|${node.info.selector}`,
+      () => this.removeMethodNow(node),
+    );
+  }
+
+  private async removeMethodNow(node: MethodItem): Promise<void> {
     const session = this.session();
     if (!session || this.state.className === undefined) return;
 
@@ -6459,6 +6554,7 @@ export class ExplorerController {
     };
     const { inheritedFrom, alsoIn } = this.methodRemovalCheck(session, where, node);
     const scan = await this.survivingSenders(session, where, inheritedFrom ? [] : [node], [node]);
+    if (!scan) return;
     const target: SafeDeleteTarget = {
       kind: 'method',
       label: `#${selector} from ${side}`,
@@ -6494,23 +6590,24 @@ export class ExplorerController {
     // the method still present and the user thinks the click didn't register.
     // Snapshot before removing: the source only exists until the removal lands, so undo
     // has to capture it here (#434). A capture that fails just means no undo.
-    const recording = beginMethodDeletion(session, {
-      dict: this.state.dictIndex,
-      className,
-      isMeta: node.isMeta,
-      selector,
-      environmentId: 0,
-    });
-
+    let recording: ReturnType<typeof beginMethodDeletion>;
     let result: string;
     try {
-      result = queries.deleteMethod(
-        session,
-        className,
-        node.isMeta,
-        selector,
-        this.state.dictIndex,
-      );
+      const written = await whenSessionFreeOrRefused(session, () => {
+        recording = beginMethodDeletion(session, {
+          dict: where.dictIndex,
+          className,
+          isMeta: node.isMeta,
+          selector,
+          environmentId: 0,
+        });
+        return queries.deleteMethod(session, className, node.isMeta, selector, where.dictIndex);
+      });
+      if (!written.started) {
+        announceNotRemoved(target);
+        return;
+      }
+      result = written.value;
     } catch (e) {
       void vscode.window.showErrorMessage(
         `Remove method failed: ${e instanceof Error ? e.message : String(e)}`,
@@ -6581,11 +6678,7 @@ export class ExplorerController {
     where: RemovalTarget,
     scanned: MethodItem[],
     removing: MethodItem[],
-  ): Promise<{
-    references: queries.MethodSearchResult[];
-    scanFailed?: string;
-    truncated: boolean;
-  }> {
+  ): Promise<ReferenceScan | undefined> {
     if (scanned.length === 0) return { references: [], truncated: false };
     // One entry per distinct selector. A selection can hold both sides of the same name --
     // Array >> #size and Array class >> #size are two rows -- but `sendersOf:` asks who sends
@@ -6598,9 +6691,10 @@ export class ExplorerController {
         : `Finding senders of ${selectors.length} methods…`;
     const scan = await this.scanReferences(
       title,
-      (env) => queries.sendersOf(session, selectors, env),
+      (env, token) => queries.sendersOfAsync(session, selectors, env, token),
       [EXPLORER_METHOD_ENVIRONMENT],
     );
+    if (!scan) return undefined;
     const goingToo = (r: queries.MethodSearchResult) =>
       r.className === where.className &&
       removing.some((n) => n.isMeta === r.isMeta && n.info.selector === r.selector);
@@ -6626,14 +6720,20 @@ export class ExplorerController {
     });
     if (rows.length === 0) return;
     if (rows.length === 1) return await this.removeMethod(rows[0]);
+    const { className, dictIndex } = this.state;
+    const selection = [...seen].sort().join(',');
+    await this.removeOnceInTurn(`methods|${dictIndex}|${className}|${selection}`, () =>
+      this.removeMethodRows(rows),
+    );
+  }
 
+  private async removeMethodRows(rows: MethodItem[]): Promise<void> {
     const session = this.session();
     if (!session || this.state.className === undefined) return;
     const className = this.state.className;
     const dictIndex = this.state.dictIndex;
     // Captured once, before the scan, and every row is judged against these. The checks reach
-    // into the pane's own state, which a click could in principle move underneath a run that
-    // waits on a whole-image scan.
+    // into the pane's own state, which the user can move while the scan runs.
     const where: RemovalTarget = { className, dictIndex, envLines: this.envLines };
     if (!queries.canClassBeWritten(session, className, dictIndex)) {
       void vscode.window.showWarningMessage(`${className} cannot be modified in this repository.`);
@@ -6651,6 +6751,7 @@ export class ExplorerController {
     // bare list of selectors would name it twice with nothing to tell the two apart.
     const scanned = checks.filter((c) => c.inheritedFrom === undefined).map((c) => c.node);
     const scan = await this.survivingSenders(session, where, scanned, rows);
+    if (!scan) return;
 
     const notes: string[] = [];
     const silentNotes: string[] = [];
@@ -6697,36 +6798,42 @@ export class ExplorerController {
       selector: n.info.selector,
       environmentId: 0,
     }));
-    const recording = beginMethodDeletions(session, slots, className);
-
+    let recording: ReturnType<typeof beginMethodDeletions>;
     const removed: typeof slots = [];
     const failures: string[] = [];
-    runWithAutoCommitDeferredSync(
-      session,
-      'method remove',
-      () => {
-        for (const [i, node] of rows.entries()) {
-          let result: string;
-          try {
-            result = queries.deleteMethod(
-              session,
-              className,
-              node.isMeta,
-              node.info.selector,
-              dictIndex,
-            );
-          } catch (e) {
-            result = e instanceof Error ? e.message : String(e);
+    const written = await whenSessionFreeOrRefused(session, () => {
+      recording = beginMethodDeletions(session, slots, className);
+      runWithAutoCommitDeferredSync(
+        session,
+        'method remove',
+        () => {
+          for (const [i, node] of rows.entries()) {
+            let result: string;
+            try {
+              result = queries.deleteMethod(
+                session,
+                className,
+                node.isMeta,
+                node.info.selector,
+                dictIndex,
+              );
+            } catch (e) {
+              result = e instanceof Error ? e.message : String(e);
+            }
+            if (!result.startsWith('Deleted:')) {
+              failures.push(`#${node.info.selector} from ${sideOf(node)}: ${result}`);
+              continue;
+            }
+            removed.push(slots[i]);
           }
-          if (!result.startsWith('Deleted:')) {
-            failures.push(`#${node.info.selector} from ${sideOf(node)}: ${result}`);
-            continue;
-          }
-          removed.push(slots[i]);
-        }
-      },
-      () => failures.length === 0,
-    );
+        },
+        () => failures.length === 0,
+      );
+    });
+    if (!written.started) {
+      announceNotRemoved(target);
+      return;
+    }
     const undoEntry = recording?.commit(removed);
     if (failures.length > 0) {
       const done = removed.map((sl) => `#${sl.selector}`);
@@ -8192,8 +8299,15 @@ export class ExplorerController {
 
     const picked = await this.targetClass(session, item);
     if (!picked) return;
-    const { className, dictName, dictIndex } = picked;
+    await this.removeOnceInTurn(`class|${picked.dictIndex}|${picked.className}`, () =>
+      this.removeClassPicked(session, picked),
+    );
+  }
 
+  private async removeClassPicked(
+    session: ActiveSession,
+    { className, dictName, dictIndex }: { className: string; dictName: string; dictIndex: number },
+  ): Promise<void> {
     // Kernel/system classes can't be modified in this repository — guard before prompting.
     if (!queries.canClassBeWritten(session, className, dictIndex)) {
       void vscode.window.showWarningMessage(`${className} cannot be modified in this repository.`);
@@ -8249,9 +8363,10 @@ export class ExplorerController {
     // the direction to err in: asking too often is a nuisance, not a lost reference.
     const doomedKey = (className: string, dictName: string) => `${className}|${dictName}`;
     const doomed = new Set(targets.map((t) => doomedKey(t.className, t.dictName)));
-    const scan = await this.scanReferences(`Finding references to ${className}…`, (env) =>
-      queries.referencesToClassInDict(session, className, dictIndex, env),
+    const scan = await this.scanReferences(`Finding references to ${className}…`, (env, token) =>
+      queries.referencesToClassInDictAsync(session, className, dictIndex, env, token),
     );
+    if (!scan) return;
     const target: SafeDeleteTarget = {
       kind: 'class',
       label: `${className} from ${dictName}`,
@@ -8284,48 +8399,49 @@ export class ExplorerController {
     // the stone -- `deleteClass` only unbinds the name, so the very same version can go back
     // exactly as it was, but only while something still holds it (#434). One entry for the
     // subtree: putting half of it back is not a reversal of what the user asked for.
-    const recording = beginClassDeletion(
-      session,
-      targets.map((t) => ({ dict: t.dictIndex, className: t.className })),
-    );
-
+    let recording: ReturnType<typeof beginClassDeletion>;
     const failures: string[] = [];
     const removed: string[] = [];
-    await runWithAutoCommitDeferred(
-      session,
-      'class remove',
-      () => {
-        for (const t of targets) {
-          try {
-            const result = queries.deleteClass(session, t.dictIndex, t.className);
-            if (result.startsWith('Deleted class:')) removed.push(t.className);
-            else failures.push(`${t.className}: ${result}`);
-          } catch (e: unknown) {
-            failures.push(`${t.className}: ${e instanceof Error ? e.message : String(e)}`);
+    const written = await whenSessionFreeOrRefused(session, () => {
+      recording = beginClassDeletion(
+        session,
+        targets.map((t) => ({ dict: t.dictIndex, className: t.className })),
+      );
+      runWithAutoCommitDeferredSync(
+        session,
+        'class remove',
+        () => {
+          for (const t of targets) {
+            try {
+              const result = queries.deleteClass(session, t.dictIndex, t.className);
+              if (result.startsWith('Deleted class:')) removed.push(t.className);
+              else failures.push(`${t.className}: ${result}`);
+            } catch (e: unknown) {
+              failures.push(`${t.className}: ${e instanceof Error ? e.message : String(e)}`);
+            }
           }
-        }
-      },
-      () => failures.length === 0,
-    );
+        },
+        () => failures.length === 0,
+      );
+    });
+    if (!written.started) {
+      announceNotRemoved(target);
+      return;
+    }
 
-    // Drop the removed class from selection/hierarchy and reload the current dict's
-    // class list so the pane reflects the deletion.
-    if (this.state.className === className) {
+    // Let go of the selection when it is a class that went, the root or a subclass, by name and
+    // dictionary: the user can select one while the search runs.
+    const removedTargets = targets.filter((t) => removed.includes(t.className));
+    if (
+      removedTargets.some(
+        (t) => t.className === this.state.className && t.dictIndex === this.state.dictIndex,
+      )
+    ) {
       this.state.className = undefined;
       this.envLines = [];
       this.hierChain = [];
       this.hierSubs = [];
     }
-    if (this.state.dictIndex !== undefined) {
-      this.classCategoryEntries = queries.getClassesWithCategory(session, this.state.dictIndex);
-      this.loadClassRowMetadata();
-    }
-    this.categoryProvider.refresh();
-    this.classProvider.refresh();
-    this.hierarchyProvider.refresh();
-    this.methodProvider.refresh();
-    this.syncTitles();
-
     // Views that cache a class corpus can't see this deletion — it is uncommitted, so nothing else
     // announces it, and until now a removed class stayed listed (and clickable) in an open GemStone
     // Search until the next commit/abort resync. Notify the ones that ACTUALLY went, so a partial
@@ -8334,6 +8450,27 @@ export class ExplorerController {
     if (removed.length > 0) announceMethodsChanged();
 
     const undoEntry = removed.length > 0 ? recording?.commit() : undefined;
+
+    // After Undo and the announcements, which a failed reload must not cost: a read the user
+    // queued while browsing can hold the session by now.
+    if (this.state.dictIndex !== undefined) {
+      try {
+        this.classCategoryEntries = queries.getClassesWithCategory(session, this.state.dictIndex);
+        this.loadClassRowMetadata();
+      } catch {
+        this.classCategoryEntries = this.classCategoryEntries.filter(
+          (e) =>
+            !removedTargets.some(
+              (t) => t.className === e.className && t.dictIndex === this.state.dictIndex,
+            ),
+        );
+      }
+    }
+    this.categoryProvider.refresh();
+    this.classProvider.refresh();
+    this.hierarchyProvider.refresh();
+    this.methodProvider.refresh();
+    this.syncTitles();
 
     if (failures.length > 0) {
       void vscode.window.showErrorMessage(
