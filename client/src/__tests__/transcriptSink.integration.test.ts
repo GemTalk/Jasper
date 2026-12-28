@@ -296,8 +296,7 @@ tmps := SessionTemps current.
     // main thread, not only for the proxy that did it the first time.
     //
     // Same 1s delay and 800ms floor as gciLibrary.integration.test.ts's two responsiveness
-    // tests: 20% headroom over a whole second, measured as elapsed time between
-    // samples rather than a count of them, so a loaded machine still passes.
+    // tests: 20% headroom over a whole second.
     const chunks: string[] = [];
 
     await expectEventLoopToRemainResponsiveDuring(100, 800, async () => {
