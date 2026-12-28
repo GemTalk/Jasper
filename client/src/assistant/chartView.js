@@ -1866,6 +1866,7 @@
         var firstStep = f.sections[0].first;
         var lastStep = f.sections[f.sections.length - 1].last;
         var liftInside = function (on) {
+          g.classList.toggle('hover-lit', on);
           plotEl.querySelectorAll('g.step[data-node]').forEach(function (step) {
             var k = Number(step.getAttribute('data-node'));
             if (k >= firstStep && k <= lastStep) step.classList.toggle('hover-lit', on);
@@ -1951,7 +1952,7 @@
             yAt,
             '[' + sec.condition + ']',
             halo(c, {
-              class: 'condition',
+              class: sec.codeFound === false ? 'condition unchecked' : 'condition',
               fill: sec.codeFound === false ? c.colors[1] : c.muted,
               'font-size': 11.5,
               'stroke-opacity': 0.7,

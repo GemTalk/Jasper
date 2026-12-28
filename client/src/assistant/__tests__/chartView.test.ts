@@ -2191,6 +2191,24 @@ describe('a diagram with a tour through the answer', () => {
       expect(over).toEqual(['0', '1']);
       expect(onAStepInside).toEqual(['0', '1']);
       expect(shown()).toEqual([]);
+    });
+
+    it("makes a box's tag and condition stand out while the pointer is over the box", () => {
+      mount({
+        ...story,
+        frames: [{ kind: 'loop', sections: [{ condition: 'each key', first: 0, last: 1 }] }],
+      } as Chart);
+      const box = document.querySelector('#plot .frame[data-frame="loop"]')!;
+
+      box.dispatchEvent(new MouseEvent('mouseenter'));
+      const over = box.classList.contains('hover-lit');
+      box.dispatchEvent(new MouseEvent('mouseleave', { relatedTarget: document.body }));
+
+      expect(over).toBe(true);
+      expect(box.classList.contains('hover-lit')).toBe(false);
+      expect(chartHtml()).toMatch(
+        /g\.frame\.hover-lit[^{]*text\.condition[^{]*\{[^}]*font-weight: bold/,
+      );
       expect(chartHtml()).toMatch(/svg\.touring g\.step\.hover-lit[^{]*\{ opacity: 1; \}/);
     });
 
