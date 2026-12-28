@@ -1888,6 +1888,7 @@
           g,
         );
         var tagW = 8 + 7 * f.kind.length;
+        var tag = el('g', { class: 'frame-tag' }, g);
         el(
           'path',
           {
@@ -1895,13 +1896,29 @@
             fill: isBreak ? edge : c.surface,
             stroke: edge,
           },
-          g,
+          tag,
         );
-        text(g, left + 4, f.top + 13, f.kind, {
+        text(tag, left + 4, f.top + 13, f.kind, {
           fill: isBreak ? c.surface : c.ink,
           'font-weight': 'bold',
           'font-size': 11,
         });
+        tag.style.cursor = 'help';
+        tag.addEventListener('mousemove', function (ev) {
+          var lines = [FRAME_MEANING[f.kind] || f.kind].concat(
+            f.sections.map(function (sec) {
+              return (
+                '[' +
+                sec.condition +
+                ']' +
+                (sec.codeFound === false ? ' (not found in the code, so drawn dashed)' : '')
+              );
+            }),
+          );
+          tipLines(f.kind, lines);
+          placeTip(ev);
+        });
+        tag.addEventListener('mouseleave', hideTip);
         var cond = function (x, yAt, sec) {
           text(g, x, yAt, '[' + sec.condition + ']', {
             class: 'condition',
@@ -1924,6 +1941,14 @@
         });
       });
     }
+    // What each UML frame tag means, for its hover.
+    var FRAME_MEANING = {
+      loop: 'loop: the steps inside repeat, while its condition holds or once for each item.',
+      alt: 'alt: alternatives. Only one branch runs, the first whose condition holds; dashed lines split the branches.',
+      opt: 'opt: optional. The steps inside run only when its condition holds, and are skipped otherwise.',
+      break:
+        'break: when its condition holds, these steps run and the rest of the enclosing fragment is skipped.',
+    };
     var SEQ_WAIT = 36;
     var SEQ_HEAD = 30;
     // Room right of a lane for a message a class sends itself, and the step's words beside it.

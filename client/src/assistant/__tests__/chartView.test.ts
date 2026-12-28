@@ -1684,6 +1684,39 @@ describe('a sequence diagram in its own tab', () => {
       expect(key).toContain('break: the rest of the enclosing fragment is skipped');
     });
 
+    it('explains what a frame kind means when its tag is hovered, with its condition', () => {
+      const hover = (kind: string) => {
+        frame(kind)
+          .querySelector('.frame-tag')!
+          .dispatchEvent(new MouseEvent('mousemove', { clientX: 5, clientY: 5 }));
+        return document.getElementById('tip')!;
+      };
+
+      const loop = hover('loop');
+
+      expect(loop.hidden).toBe(false);
+      expect(loop.textContent).toContain('loop: the steps inside repeat');
+      expect(loop.textContent).toContain('[each line]');
+      expect(hover('alt').textContent).toContain('alt: alternatives');
+    });
+
+    it('explains every kind of frame the Assistant can draw', () => {
+      const kinds = ['loop', 'alt', 'opt', 'break'];
+
+      const tips = kinds.map((kind) => {
+        mount({
+          ...framed,
+          frames: [{ kind, sections: [{ condition: 'c', first: 1, last: 1 }] }],
+        } as Chart);
+        frame(kind)
+          .querySelector('.frame-tag')!
+          .dispatchEvent(new MouseEvent('mousemove', { clientX: 5, clientY: 5 }));
+        return document.getElementById('tip')!.textContent;
+      });
+
+      kinds.forEach((kind, i) => expect(tips[i]).toContain(`${kind}: `));
+    });
+
     it('leaves the key without a break line when the diagram has no break', () => {
       const key = [...document.querySelectorAll('#plot .graph-key text')].map((t) => t.textContent);
 
