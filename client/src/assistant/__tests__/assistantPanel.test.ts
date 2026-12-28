@@ -423,11 +423,17 @@ describe("the assistant's instructions about where something happens", () => {
   const line = () =>
     SYSTEM_PROMPT.split('\n').find((l) => l.startsWith('When the user asks where something'));
 
-  it('answer on a diagram with a tour, choosing the diagram by the question', () => {
-    expect(line()).toMatch(/answer on a diagram with a tour/);
-    expect(line()).toMatch(/show_class_diagram_in_jasper for where data lives/);
-    expect(line()).toMatch(/show_call_graph_in_jasper for where behaviour happens/);
-    expect(line()).toMatch(/show_sequence_diagram_in_jasper for where in an order of events/);
+  it('answer with a sequence diagram opened on the step where it happens, when there is an order of events', () => {
+    expect(line()).toMatch(
+      /answer with show_sequence_diagram_in_jasper whenever there is an order of events/,
+    );
+    expect(line()).toMatch(/answersQuestion on the step or steps where it happens/);
+  });
+
+  it('keep the class diagram and call graph tours for where data lives or no order of events', () => {
+    expect(line()).toMatch(
+      /where data lives or which class does a job, or nothing happens in an order, answer on show_class_diagram_in_jasper or show_call_graph_in_jasper with a tour/,
+    );
   });
 
   it('no longer send a "where" question to the trail of methods to read', () => {

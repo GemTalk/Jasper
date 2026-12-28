@@ -27,6 +27,7 @@ type Inbound =
   | { command: 'ready' }
   | { command: 'open'; index: number }
   | { command: 'openLane'; index: number }
+  | { command: 'stepPicked'; index: number }
   | { command: 'save'; format: 'svg' | 'png'; data: string }
   | { command: 'saveFailed' }
   | { command: 'openCode' }
@@ -151,6 +152,10 @@ export class ChartPanels {
           if (opens) await this.deps.openRow({ cells: [], opens });
           return;
         }
+        case 'stepPicked':
+          if (entry.chart.type === 'sequence')
+            await this.deps.showStep?.(entry.chart.title, m.index);
+          return;
         case 'openLane': {
           const lane = entry.chart.type === 'sequence' ? entry.chart.lanes[m.index] : undefined;
           if (lane && !lane.outside && lane.group !== undefined) {

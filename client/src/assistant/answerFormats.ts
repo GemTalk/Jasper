@@ -15,7 +15,6 @@ import {
   callGraphPlaces,
   classDiagramPlaces,
   lightTour,
-  sequencePlaces,
 } from './tour';
 import { LocatedHighlight, linesLabel } from './highlightPlaces';
 import type { MarkedFrame } from '../debugger/frameMarks';
@@ -78,7 +77,7 @@ export type AnswerData =
   | ({ kind: 'references'; title: string } & FoundReferences)
   | ({ kind: 'rootPath'; title: string } & FoundRootPath)
   | ({ kind: 'callGraph'; title: string; subtitle?: string } & CallGraph & Toured)
-  | ({ kind: 'sequence'; title: string; subtitle?: string } & Sequence & Toured)
+  | ({ kind: 'sequence'; title: string; subtitle?: string } & Sequence)
   | ({ kind: 'classDiagram'; title: string; subtitle?: string } & ClassDiagram & Toured)
   // The session the proposal was read from, which Show Answer As applies it to.
   | ({ kind: 'changes'; sessionId: number } & Proposal)
@@ -951,8 +950,10 @@ export interface SequenceChart {
   }[];
   /** Boxes around steps that loop, branch, happen only sometimes or exit early. */
   frames?: SequenceFrame[];
-  /** Stops lighting arrows, by their places in `steps`, for the user to step through. */
+  /** One stop per step, lighting its arrow, when some step answers the user's question:
+   *  the tab opens on the first of those, `tourStart`. */
   tour?: ChartTourStep[];
+  tourStart?: number;
 }
 
 export type Chart =
@@ -1355,8 +1356,25 @@ function sequenceChart(data: Extract<AnswerData, { kind: 'sequence' }>): Sequenc
     lanes,
     steps,
     ...(data.frames?.length ? { frames: data.frames } : {}),
-    ...chartTour(data.tour, sequencePlaces(data)),
+    ...sequenceTour(data),
   };
+}
+
+/** Every step as a stop, so the tour and the list of steps count alike; none unless some step
+ *  answers the question. */
+function sequenceTour(data: Extract<AnswerData, { kind: 'sequence' }>): {
+  tour?: ChartTourStep[];
+  tourStart?: number;
+} {
+  const start = data.steps.findIndex((st) => st.answersQuestion);
+  if (start < 0) return {};
+  const tour = data.steps.map((st, k) => ({
+    at: plainMethodName(data.methods[st.to].method),
+    note: st.note ?? '',
+    lit: [k],
+    ...(st.answersQuestion ? { answer: true } : {}),
+  }));
+  return { tour, tourStart: start };
 }
 
 function chartTour(
@@ -1554,11 +1572,9 @@ export function answerText(data: AnswerData): string {
   const tour =
     data.kind === 'callGraph'
       ? chartTour(data.tour, callGraphPlaces(data)).tour
-      : data.kind === 'sequence'
-        ? chartTour(data.tour, sequencePlaces(data)).tour
-        : data.kind === 'classDiagram'
-          ? chartTour(data.tour, classDiagramPlaces(data)).tour
-          : undefined;
+      : data.kind === 'classDiagram'
+        ? chartTour(data.tour, classDiagramPlaces(data)).tour
+        : undefined;
   if (tour) {
     lines.push('Where it happens, stop by stop:', '');
     tour.forEach((t, i) => lines.push(`${i + 1}. ${withNote(`\`${t.at}\``, t.note)}`));
@@ -1618,7 +1634,8 @@ export function answerText(data: AnswerData): string {
       const unfound = st.found ? '' : " (not found in its caller's code)";
       const to = withNote(methodName(data.methods[st.to].method), st.note);
       const answers = st.answers ? `, answering ${st.answers}` : '';
-      lines.push(`${i + 1}. ${from} -> ${to}${answers}${unfound}`);
+      const where = st.answersQuestion ? ' **(where it happens)**' : '';
+      lines.push(`${i + 1}. ${from} -> ${to}${answers}${unfound}${where}`);
       for (const f of [...frames].reverse()) {
         if (f.sections[f.sections.length - 1].last === i) lines.push(`   _end of ${f.kind}_`);
       }

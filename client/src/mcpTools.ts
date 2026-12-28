@@ -97,9 +97,9 @@ import {
   Toured,
   callGraphPlaces,
   classDiagramPlaces,
+  keptStops,
   lightTour,
   missedSentence,
-  sequencePlaces,
 } from './assistant/tour';
 import {
   CLASS_DIAGRAM_LIMIT,
@@ -1568,8 +1568,8 @@ export function registerMcpTools(
       'show_trail_in_search',
       'Show the methods to read, in order, to see how something works, as a numbered list in a new ' +
         "tab of Jasper's Assistant Results panel, each with a note on what it does there. Use it when the user asks how " +
-        'something works or which methods to read (for where something happens, use a diagram ' +
-        'with a tour): follow the real sends, from where it starts ' +
+        'something works or which methods to read (for where something happens, use ' +
+        'show_sequence_diagram_in_jasper instead): follow the real sends, from where it starts ' +
         'to where the work is done, usually 3 to 12 steps. Give the main steps depth 0; where you ' +
         'follow a step into the methods it sends, list those right after it at depth 1 (2 for ' +
         'deeper), so the main steps stand out. Give each step a focus: the lines its note is about, ' +
@@ -1649,9 +1649,11 @@ export function registerMcpTools(
           'diagram. The tab lights the first, dims the rest, and the user steps through them.',
       );
     const tourHint =
-      ' For a question of where something happens ("where do orders get saved?"), answer on ' +
-      'a diagram with a tour: the stops that answer it, in order, the diagram holding them and ' +
-      'enough around them to place them.';
+      ' For a question of where something happens ("where do orders get saved?"), draw ' +
+      'show_sequence_diagram_in_jasper whenever there is an order of events to follow. Use this ' +
+      'diagram, with a tour (the stops that answer it, in order, and enough around them to ' +
+      'place them), only when the question is about where data lives or nothing happens in ' +
+      'an order.';
     server.tool(
       'show_call_graph_in_jasper',
       'Show how methods call each other as a call graph in an editor tab of its own: a box per ' +
@@ -1715,7 +1717,10 @@ export function registerMcpTools(
           }
           const toured = args.tour ? lightTour(args.tour, callGraphPlaces(graph)) : undefined;
           const said = [
-            await ui.showCallGraph(args.title, args.subtitle, { ...graph, tour: args.tour }),
+            await ui.showCallGraph(args.title, args.subtitle, {
+              ...graph,
+              tour: keptStops(toured),
+            }),
           ];
           if (toured?.missed.length) said.push(missedSentence(toured.missed).trim());
           if (unknown.length)
@@ -1761,8 +1766,11 @@ export function registerMcpTools(
         'one whose selector the caller does not send is drawn dashed and named in the answer. ' +
         `At most ${SEQUENCE_LIMIT} steps. Afterwards reply with one or two sentences; do not ` +
         'repeat the steps.' +
-        tourHint +
-        ' A sequence diagram suits where, in an order of events, something happens.',
+        ' It is also the answer to a question of where something happens ("where do orders ' +
+        'get saved?", "where does a Dictionary grow?"): draw the steps that lead there, and ' +
+        'mark with answersQuestion the step or steps where it happens. The tab opens on the ' +
+        'first of those, the rest dimmed, and its steps, the list in Assistant Results and the ' +
+        'code move together as the user steps through them.',
       {
         title: z
           .string()
@@ -1807,6 +1815,13 @@ export function registerMcpTools(
                   'What the method answers, only when that matters to the story, e.g. "the ' +
                     'invoice": drawn as an arrow back to the sender',
                 ),
+              answersQuestion: z
+                .boolean()
+                .optional()
+                .describe(
+                  'For a "where" question: true on the step or steps where what the user asked ' +
+                    'about happens',
+                ),
             }),
           )
           .min(1)
@@ -1849,7 +1864,6 @@ export function registerMcpTools(
             'Boxes around steps that loop, choose a branch, happen only sometimes, or exit. ' +
               'Frames nest or keep apart; they never cross.',
           ),
-        tour,
       },
       async (args) =>
         await uiTool(async () => {
@@ -1867,11 +1881,7 @@ export function registerMcpTools(
             );
           }
           if (args.startedBy) sequence.startedBy = args.startedBy;
-          const toured = args.tour ? lightTour(args.tour, sequencePlaces(sequence)) : undefined;
-          const said = [
-            await ui.showSequence(args.title, args.subtitle, { ...sequence, tour: args.tour }),
-          ];
-          if (toured?.missed.length) said.push(missedSentence(toured.missed).trim());
+          const said = [await ui.showSequence(args.title, args.subtitle, sequence)];
           if (unknown.length) {
             said.push(
               `Not methods, so their steps were left out (a caller that is not one is drawn ` +
@@ -2256,13 +2266,12 @@ export function registerMcpTools(
           });
           const leftOut = problems.length ? ` Left out: ${problems.join('; ')}.` : '';
           if (diagram.classes.length === 0) return `Nothing was drawn: no class to draw.${leftOut}`;
-          const missed = args.tour
-            ? missedSentence(lightTour(args.tour, classDiagramPlaces(diagram)).missed)
-            : '';
+          const toured = args.tour ? lightTour(args.tour, classDiagramPlaces(diagram)) : undefined;
+          const missed = toured ? missedSentence(toured.missed) : '';
           return (
             (await ui.showClassDiagram(args.title, args.subtitle, {
               ...diagram,
-              tour: args.tour,
+              tour: keptStops(toured),
             })) +
             leftOut +
             missed

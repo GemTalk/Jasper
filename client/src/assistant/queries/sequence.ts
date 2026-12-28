@@ -20,6 +20,8 @@ export interface NamedStep {
   focus?: string;
   /** What the method answers, when that matters to the story: drawn as an arrow back. */
   answers?: string;
+  /** Whether this step is where what the user asked about happens. */
+  answersQuestion?: boolean;
 }
 
 /** A loop, a choice between branches (`alt`), steps that happen only sometimes (`opt`), or steps
@@ -49,6 +51,7 @@ export interface SequenceStep {
   waits?: string;
   focus?: string;
   answers?: string;
+  answersQuestion?: boolean;
   found: boolean;
 }
 
@@ -133,6 +136,7 @@ export function sequenceFromSteps(
       ...(s.waits ? { waits: s.waits } : {}),
       ...(s.focus ? { focus: s.focus } : {}),
       ...(s.answers ? { answers: s.answers } : {}),
+      ...(s.answersQuestion ? { answersQuestion: true } : {}),
       found: true,
     });
   }

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import { chartHtml } from '../chartPage';
@@ -2002,7 +2002,11 @@ describe('a diagram with a tour through the answer', () => {
           method: m('OrderRepository', 'store:').method,
         },
       ],
-      tour: [{ at: 'OrderRepository>>store:', note: 'keeps it', lit: [1] }],
+      tour: [
+        { at: 'Warehouse>>reserve:', note: '', lit: [0] },
+        { at: 'OrderRepository>>store:', note: 'keeps it', lit: [1], answer: true },
+      ],
+      tourStart: 1,
     };
     mount(story);
 
@@ -2014,6 +2018,122 @@ describe('a diagram with a tour through the answer', () => {
       .map((g) => g.getAttribute('data-lane-name'));
     expect(litSteps).toEqual([false, true]);
     expect(litLanes).toEqual(['Order', 'OrderRepository']);
+  });
+
+  describe('a "where" answer drawn as a sequence diagram', () => {
+    const step = (k: number, className: string, selector: string) => ({
+      from: 0,
+      to: k,
+      name: `${className}>>${selector}`,
+      selector,
+      found: true,
+      method: m(className, selector).method,
+    });
+    const story: Chart = {
+      type: 'sequence',
+      title: 'Where a Dictionary grows',
+      lanes: [{ name: 'Dictionary' }, { name: 'Dictionary' }, { name: 'Dictionary' }],
+      steps: [
+        step(0, 'Dictionary', 'at:put:'),
+        step(1, 'Dictionary', 'addNewAssociation:hash:'),
+        step(2, 'Dictionary', 'rebuild'),
+      ],
+      tour: [
+        { at: 'Dictionary>>at:put:', note: 'a new key', lit: [0] },
+        { at: 'Dictionary>>addNewAssociation:hash:', note: 'checks the room left', lit: [1] },
+        { at: 'Dictionary>>rebuild', note: 'grows the table', lit: [2], answer: true },
+      ],
+      tourStart: 2,
+    };
+    const litSteps = () =>
+      [...document.querySelectorAll('#plot g.step')]
+        .filter((g) => g.classList.contains('lit'))
+        .map((g) => g.getAttribute('data-node'));
+    const count = () => document.getElementById('tourCount')!.textContent;
+    const toldList = () => posted.filter((p) => p.command === 'stepPicked');
+
+    it('opens on the step where it happens, counting steps as the list of steps does', () => {
+      mount(story);
+
+      expect(litSteps()).toEqual(['2']);
+      expect(count()).toBe('Step 3 of 3');
+      expect(document.getElementById('tourText')!.textContent).toBe(
+        'Where it happens: Dictionary>>rebuild: grows the table',
+      );
+      expect(toldList()).toEqual([{ command: 'stepPicked', index: 2 }]);
+    });
+
+    it('moves the list of steps with it on Next and Back', () => {
+      mount(story);
+
+      click('tourBack');
+      click('tourBack');
+      click('tourNext');
+
+      expect(count()).toBe('Step 2 of 3');
+      expect(toldList().map((p) => p.index)).toEqual([2, 1, 0, 1]);
+    });
+
+    it('goes to the step of an arrow clicked, leaving the list to the click itself', () => {
+      mount(story);
+      posted = [];
+
+      document
+        .querySelectorAll('#plot g.step')[0]
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+      expect(litSteps()).toEqual(['0']);
+      expect(count()).toBe('Step 1 of 3');
+      expect(posted).toEqual([{ command: 'open', index: 0 }]);
+    });
+
+    it('goes to a step picked in the list, without telling the list back', () => {
+      mount(story);
+      posted = [];
+
+      window.dispatchEvent(
+        new MessageEvent('message', { data: { command: 'lightStep', index: 1 } }),
+      );
+
+      expect(litSteps()).toEqual(['1']);
+      expect(count()).toBe('Step 2 of 3');
+      expect(posted).toEqual([]);
+    });
+
+    it("keeps the user's zoom as Next moves through the steps", () => {
+      mount(story);
+      const plot = document.getElementById('plot')!;
+      Object.defineProperty(plot, 'clientWidth', { value: 200, configurable: true });
+      Object.defineProperty(plot, 'clientHeight', { value: 100, configurable: true });
+      const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
+        left: 0,
+        top: 0,
+        right: 400,
+        bottom: 100,
+        width: 400,
+        height: 100,
+      } as DOMRect);
+      const level = () => (document.getElementById('zoomLevel') as HTMLInputElement).value;
+      click('tourAll');
+      button('#zoomOut').click();
+      const zoomed = level();
+
+      click('tourNext');
+      rect.mockRestore();
+
+      expect(level()).toBe(zoomed);
+    });
+
+    it('names every step where it happens on Show all', () => {
+      mount(story);
+
+      click('tourAll');
+
+      expect(count()).toBe('All 3 steps');
+      expect(document.getElementById('tourText')!.textContent).toBe(
+        'Where it happens: step 3, Dictionary>>rebuild',
+      );
+    });
   });
 
   it('shows no tour bar, and dims nothing, for a diagram without a tour', () => {

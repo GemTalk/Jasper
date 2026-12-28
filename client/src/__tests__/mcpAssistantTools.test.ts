@@ -589,7 +589,7 @@ describe("the assistant's tools that show answers in Jasper", () => {
     );
   });
 
-  it('passes a tour on with the call graph, naming the stops that are not on it', async () => {
+  it('passes on only the tour stops on the call graph, naming the ones left out', async () => {
     stoneAnswers([
       [/_selectorPool/, '10'],
       [TRAIL, [`${method('Order', 'total')}\t1`, `${method('OrderLine', 'price')}\t2`].join('\n')],
@@ -606,33 +606,28 @@ describe("the assistant's tools that show answers in Jasper", () => {
     });
 
     const [, , graph] = vi.mocked(ui.showCallGraph).mock.calls[0];
-    expect(graph.tour).toEqual(tour);
+    expect(graph.tour).toEqual([tour[0]]);
     expect(result.content[0].text).toBe(
       'graph shown. Tour stops left out, since nothing on the diagram is that class or method: Ghost.',
     );
   });
 
-  it('passes a tour on with the sequence diagram, naming the stops that are not on it', async () => {
+  it('marks on the sequence diagram the steps where what was asked about happens', async () => {
     stoneAnswers([
       [/_selectorPool/, '10'],
       [TRAIL, [`${method('Order', 'receive')}\t1`, `${method('Truck', 'load:')}\t2`].join('\n')],
     ]);
-    const tour = [
-      { at: 'Truck>>load:', note: 'the truck takes it' },
-      { at: 'Order>>ship', note: 'no such step' },
-    ];
 
-    const result = await tools.get('show_sequence_diagram_in_jasper')!({
+    await tools.get('show_sequence_diagram_in_jasper')!({
       title: 'Where an order is loaded',
-      steps: [{ callee: 'Order>>receive' }, { caller: 'Order>>receive', callee: 'Truck>>load:' }],
-      tour,
+      steps: [
+        { callee: 'Order>>receive' },
+        { caller: 'Order>>receive', callee: 'Truck>>load:', answersQuestion: true },
+      ],
     });
 
     const [, , sequence] = vi.mocked(ui.showSequence).mock.calls[0];
-    expect(sequence.tour).toEqual(tour);
-    expect(result.content[0].text).toBe(
-      'sequence shown. Tour stops left out, since nothing on the diagram is that class or method: Order>>ship.',
-    );
+    expect(sequence.steps.map((st) => st.answersQuestion)).toEqual([undefined, true]);
   });
 
   it('show a sequence diagram of the steps in their order, naming dashed steps and missing methods', async () => {

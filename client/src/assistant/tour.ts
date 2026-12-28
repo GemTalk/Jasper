@@ -1,7 +1,6 @@
 import type { CallGraph } from './queries/callGraph';
 import { parseMethodRef } from './queries/callGraph';
 import type { ClassDiagram } from './queries/classDiagram';
-import type { Sequence } from './queries/sequence';
 import { methodNoteKey } from './queries/startingPoints';
 
 /** The most stops a tour through a diagram has. */
@@ -20,9 +19,11 @@ export interface Toured {
 }
 
 /** A stop as the diagram draws it: the places it lights, by their indices among the diagram's
- *  boxes (a call graph or class diagram) or arrows (a sequence diagram). */
+ *  boxes (a call graph or class diagram) or arrows (a sequence diagram). `answer` marks a
+ *  sequence step where what the user asked about happens. */
 export interface ChartTourStep extends TourStep {
   lit: number[];
+  answer?: boolean;
 }
 
 /** What a stop can light: a box or arrow, the class it is of, and the method it is, if any. */
@@ -70,16 +71,14 @@ export function callGraphPlaces(g: CallGraph): TourPlace[] {
   }));
 }
 
-/** A sequence diagram's arrows, each the method that runs in its step. */
-export function sequencePlaces(s: Sequence): TourPlace[] {
-  return s.steps.map((st) => {
-    const m = s.methods[st.to].method;
-    return { className: m.className, method: methodNoteKey(m.className, m.isMeta, m.selector) };
-  });
-}
-
 export function classDiagramPlaces(d: ClassDiagram): TourPlace[] {
   return d.classes.map((c) => ({ className: c.className }));
+}
+
+/** The stops that light something, as the tool was given them; none when there are none. */
+export function keptStops(toured: { steps: ChartTourStep[] } | undefined): TourStep[] | undefined {
+  const kept = toured?.steps.map(({ at, note }) => ({ at, note }));
+  return kept?.length ? kept : undefined;
 }
 
 /** The reply's sentence naming the stops left out, or empty when none was. */

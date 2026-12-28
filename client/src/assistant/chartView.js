@@ -1613,19 +1613,33 @@
       });
       var n = chart.tour.length;
       var all = tourAt === ALL_STOPS;
+      var unit = seq ? 'step' : 'stop';
       tourBackEl.disabled = !all && tourAt === 0;
       tourNextEl.disabled = !all && tourAt === n - 1;
       tourAllEl.setAttribute('aria-pressed', String(all));
       doc.getElementById('tourCount').textContent = all
-        ? 'All ' + n + (n === 1 ? ' stop' : ' stops')
-        : 'Stop ' + (tourAt + 1) + ' of ' + n;
+        ? 'All ' + n + ' ' + unit + (n === 1 ? '' : 's')
+        : unit.charAt(0).toUpperCase() + unit.slice(1) + ' ' + (tourAt + 1) + ' of ' + n;
+      var stop = all ? null : chart.tour[tourAt];
       doc.getElementById('tourText').textContent = all
-        ? chart.tour
-            .map(function (stop, k) {
-              return k + 1 + '. ' + stop.at;
-            })
-            .join(' \u00b7 ')
-        : chart.tour[tourAt].at + ': ' + chart.tour[tourAt].note;
+        ? seq
+          ? 'Where it happens: ' + answerStops()
+          : chart.tour
+              .map(function (s, k) {
+                return k + 1 + '. ' + s.at;
+              })
+              .join(' \u00b7 ')
+        : (stop.answer ? 'Where it happens: ' : '') + stop.at + (stop.note ? ': ' + stop.note : '');
+    }
+
+    /** The steps that answer the question, by number and method. */
+    function answerStops() {
+      return chart.tour
+        .map(function (s, k) {
+          return s.answer ? 'step ' + (k + 1) + ', ' + s.at : null;
+        })
+        .filter(Boolean)
+        .join(' \u00b7 ');
     }
 
     /** Zoom and scroll so what the tour lights fills most of the tab, never past full size. */
@@ -1663,10 +1677,15 @@
       }
     }
 
+    /** Go to stop `k`. A sequence diagram's stops are its steps: it scrolls only, keeping the
+     *  user's zoom, and tells the list of steps to follow. */
     function goToStop(k) {
       tourAt = k;
       lightTour();
-      frameTour();
+      if (chart.type !== 'sequence') return frameTour();
+      if (k === ALL_STOPS) return;
+      lightStep(k);
+      vscode.postMessage({ command: 'stepPicked', index: k });
     }
 
     tourBackEl.addEventListener('click', function () {
@@ -1688,12 +1707,21 @@
     var litStep = null;
     var stepLooks = [];
 
-    /** Light step `k`'s arrow, and bring it into view when it is out of sight. */
-    function lightStep(k) {
+    /** Light step `k`'s arrow, and the tour's stop with it, without moving the diagram. */
+    function markStep(k) {
       litStep = k;
       stepLooks.forEach(function (look, i) {
         look(i === k);
       });
+      if (tourAt !== null && chart.tour && chart.tour[k]) {
+        tourAt = k;
+        lightTour();
+      }
+    }
+
+    /** Light step `k`'s arrow, and bring it into view when it is out of sight. */
+    function lightStep(k) {
+      markStep(k);
       var g = plotEl.querySelector('[data-node="' + k + '"]');
       if (!g || !g.getBoundingClientRect) return;
       var box = g.getBoundingClientRect();
@@ -2217,7 +2245,7 @@
         });
         g.addEventListener('click', function () {
           if (dragged) return;
-          lightStep(k);
+          markStep(k);
           vscode.postMessage({ command: 'open', index: k });
         });
       });
@@ -3847,7 +3875,7 @@
       if (!msg || msg.command !== 'chart') return;
       litStep = null;
       chart = msg.chart;
-      tourAt = chart.tour && chart.tour.length ? 0 : null;
+      tourAt = chart.tour && chart.tour.length ? chart.tourStart || 0 : null;
       tourBarEl.hidden = tourAt === null;
       source = msg.source || '';
       when = msg.when || '';
@@ -3909,7 +3937,7 @@
         laneWidth = null;
         zoom = null;
         render();
-        if (tourAt !== null) frameTour();
+        if (tourAt !== null) goToStop(tourAt);
         return;
       }
       var line = chart.type === 'line';

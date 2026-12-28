@@ -4384,7 +4384,10 @@ export function activate(context: vscode.ExtensionContext) {
         answers.remember(data, heldDisplay.question);
         const inTab = `in an editor tab titled "${title}", its steps listed in Assistant Results`;
         const n = sequence.steps.length;
-        const what = `a sequence diagram of ${n} ${n === 1 ? 'step' : 'steps'}${tourPhrase(sequence.tour)}`;
+        const where = sequence.steps.some((st) => st.answersQuestion)
+          ? ', opened on the step where it happens, to step through'
+          : '';
+        const what = `a sequence diagram of ${n} ${n === 1 ? 'step' : 'steps'}${where}`;
         return await heldDisplay.show(async () => {
           // The list first: a click on an arrow selects its step there.
           const listed = await omniSearch.showAnswer(data, 'trail');

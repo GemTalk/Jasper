@@ -1764,22 +1764,48 @@ describe('a diagram answering where something happens', () => {
     ]);
   });
 
-  it('carries its tour to a sequence diagram, each stop lighting the arrows of its method', () => {
-    const story: AnswerData = {
+  describe('a "where" answer drawn as a sequence diagram', () => {
+    const story = (answersQuestion?: boolean): AnswerData => ({
       kind: 'sequence',
       title: 'Where an order is loaded',
       methods: [{ method: method('Order', 'receive') }, { method: method('Truck', 'load:') }],
       steps: [
-        { to: 0, found: true },
-        { from: 0, to: 1, found: true },
+        { to: 0, note: 'an order comes in', found: true },
+        { from: 0, to: 1, note: 'the truck takes it', found: true, answersQuestion },
         { from: 0, to: 1, found: true },
       ],
-      tour: [{ at: 'Truck>>load:', note: 'loaded twice' }],
-    };
+    });
 
-    const chart = answerChart(story, 'sequenceDiagram') as SequenceChart;
+    it('makes every step a stop, so the tour and the list of steps count alike', () => {
+      const chart = answerChart(story(true), 'sequenceDiagram') as SequenceChart;
 
-    expect(chart.tour).toEqual([{ at: 'Truck>>load:', note: 'loaded twice', lit: [1, 2] }]);
+      expect(chart.tour).toEqual([
+        { at: 'Order>>receive', note: 'an order comes in', lit: [0] },
+        { at: 'Truck>>load:', note: 'the truck takes it', lit: [1], answer: true },
+        { at: 'Truck>>load:', note: '', lit: [2] },
+      ]);
+      expect(chart.tour).toHaveLength(answerSteps(story(true)).length);
+    });
+
+    it('opens on the step where it happens', () => {
+      expect((answerChart(story(true), 'sequenceDiagram') as SequenceChart).tourStart).toBe(1);
+    });
+
+    it('draws a walk-through with no step marked as the answer without a tour', () => {
+      const chart = answerChart(story(), 'sequenceDiagram') as SequenceChart;
+
+      expect(chart.tour).toBeUndefined();
+      expect(chart.tourStart).toBeUndefined();
+    });
+
+    it('marks in Text in Chat the step where it happens', () => {
+      const text = answerText(story(true));
+
+      expect(text).toContain(
+        '2. `Order>>receive` -> `Truck>>load:` — the truck takes it **(where it happens)**',
+      );
+      expect(text).not.toContain('stop by stop');
+    });
   });
 
   it('carries its tour to a class diagram, a method lighting its class', () => {
