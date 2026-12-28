@@ -639,6 +639,8 @@ describe('EnhancedInspector', () => {
       const m = setup(1000n);
       startNonBlockingCall(session);
       m.close();
+      // Still held while it waits, so the run can't free it.
+      expect(pins.pinCount(session.id, 1000n)).toBe(1);
 
       session.forgetUncollectedCall();
       // Not inside the call that freed the session, where no GCI call may be made.
@@ -647,6 +649,22 @@ describe('EnhancedInspector', () => {
 
       expect(debug.releaseObjs).toHaveBeenCalledTimes(1);
       expect(debug.releaseObjs).toHaveBeenCalledWith(session, [1000n]);
+      expect(pins.pinCount(session.id, 1000n)).toBe(0);
+    });
+
+    it("still lets go of the object when another run starts before the first one's end is acted on", async () => {
+      const m = setup(1000n);
+      startNonBlockingCall(session);
+      m.close();
+
+      session.forgetUncollectedCall();
+      startNonBlockingCall(session);
+      await settle();
+      expect(debug.releaseObjs).not.toHaveBeenCalled();
+
+      session.forgetUncollectedCall();
+      await settle();
+      expect(debug.releaseObjs).toHaveBeenCalledTimes(1);
       expect(pins.pinCount(session.id, 1000n)).toBe(0);
     });
 

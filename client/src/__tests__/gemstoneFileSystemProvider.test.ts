@@ -73,10 +73,13 @@ import {
   languages,
   TabInputText,
   TabInputTextDiff,
+  workspace,
 } from '../__mocks__/vscode';
+import type { FileSystemProvider } from 'vscode';
 import { logInfo } from '../gciLog';
 import {
   GemStoneFileSystemProvider,
+  registerGemStoneFileSystem,
   buildMethodUri,
   buildNewClassUri,
   buildNewMethodUri,
@@ -1716,6 +1719,28 @@ describe('GemStoneFileSystemProvider', () => {
         ).toThrow();
         expect(getDiagCollection().set).not.toHaveBeenCalled();
       });
+    });
+
+    it('hands VS Code a file system whose refused save rejects, never throws, so a retry of that document still runs', async () => {
+      registerGemStoneFileSystem(provider);
+      // The mock is declared without parameters, so its calls are typed as empty.
+      const [scheme, registered] = vi.mocked(workspace.registerFileSystemProvider).mock
+        .calls[0] as unknown as [string, FileSystemProvider];
+      vi.mocked(queries.compileMethod).mockImplementationOnce(() => {
+        throw new BrowserQueryError('This session is busy with a run that is still going.', 2203);
+      });
+      const uri = Uri.parse('gemstone://1/Globals/Array/instance/accessing/new-method');
+      let answer: unknown;
+
+      const save = () =>
+        (answer = registered.writeFile(uri, encode('size\n  ^0'), {
+          create: true,
+          overwrite: true,
+        }));
+
+      expect(scheme).toBe('gemstone');
+      expect(save).not.toThrow();
+      await expect(answer).rejects.toThrow('This session is busy with a run');
     });
 
     it('clears diagnostics on successful compile', () => {

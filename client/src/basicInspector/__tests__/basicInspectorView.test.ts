@@ -1155,6 +1155,128 @@ describe('editing a value', () => {
     expect(sent('fetchTab').length).toBe(before);
   });
 
+  it('sends the element the user saw with an edit of a position, so a collection changed meanwhile refuses it', () => {
+    const col = openRoot({ itemCount: 3 });
+    sendRows(0, 'items', [row({ label: '[1]', oop: '901' })]);
+    const input = openEditor(col)!;
+
+    input.value = '7';
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+
+    expect(sent('setSlot').at(-1)).toMatchObject({ kind: 'indexed', index: 1, valueOop: '901' });
+  });
+
+  it('sends the element the user saw with a revert, so a collection changed meanwhile refuses it', () => {
+    const col = openRoot({ namedSize: 1 });
+    sendRows(0, 'slots', [row({ revertible: true, oop: '902' })]);
+
+    (col.el.contentPane.querySelector('.revert-btn') as HTMLElement).click();
+
+    expect(sent('revertSlot').at(-1)).toMatchObject({ valueOop: '902' });
+  });
+
+  describe('a row whose change is still waiting', () => {
+    const statusEvent = () => document.querySelector('#status .status-event')?.textContent ?? '';
+    const ROW_BUSY = /still being changed/;
+
+    /** Edit the first row to `expression`, answering the request the view sent. */
+    function editFirstRow(col: Column, expression = '7') {
+      const input = openEditor(col)!;
+      input.value = expression;
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      return sent('setSlot').at(-1)!.requestId as number;
+    }
+
+    it('sends one change, however often Enter is pressed', () => {
+      const col = openRoot({ itemCount: 3 });
+      sendRows(0, 'items', [row({ label: '[1]', oop: '901' })]);
+      const input = openEditor(col)!;
+      input.value = '7';
+
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+
+      expect(sent('setSlot')).toHaveLength(1);
+    });
+
+    it('cannot be edited again, and says why, until the Inspector has updated', () => {
+      const col = openRoot({ itemCount: 3 });
+      sendRows(0, 'items', [row({ label: '[1]', oop: '901' })]);
+      editFirstRow(col);
+      const sentInput = col.el.contentPane.querySelector('.row-editor');
+
+      expect(openEditor(col)).toBe(sentInput);
+      expect(statusEvent()).toMatch(ROW_BUSY);
+      expect(sent('setSlot')).toHaveLength(1);
+    });
+
+    it('can be edited again once its rows are read again after the change', () => {
+      const col = openRoot({ itemCount: 3 });
+      sendRows(0, 'items', [row({ label: '[1]', oop: '901' })]);
+      const requestId = editFirstRow(col);
+      view.handleHostMessage({
+        command: 'setSlotResult',
+        oop: '100',
+        columnId: 0,
+        ok: true,
+        requestId,
+      });
+
+      sendRows(0, 'items', [row({ label: '[1]', oop: '977', value: '7' })]);
+
+      expect(openEditor(col)).not.toBeNull();
+      expect(sent('setSlot')).toHaveLength(1);
+    });
+
+    it('can be edited again at once when its change was refused, which changed nothing', () => {
+      const col = openRoot({ itemCount: 3 });
+      sendRows(0, 'items', [row({ label: '[1]', oop: '901' })]);
+      const requestId = editFirstRow(col);
+      view.handleHostMessage({
+        command: 'setSlotResult',
+        oop: '100',
+        columnId: 0,
+        ok: false,
+        error: 'The collection has changed since you looked at it',
+        requestId,
+      });
+
+      expect(openEditor(col)).not.toBeNull();
+    });
+
+    it('leaves other rows free to edit', () => {
+      const col = openRoot({ itemCount: 3 });
+      sendRows(0, 'items', [
+        row({ label: '[1]', oop: '901', index: 1 }),
+        row({ label: '[2]', oop: '902', index: 2 }),
+      ]);
+      editFirstRow(col);
+
+      expect(openEditorOn(col, 1)).not.toBeNull();
+    });
+
+    it('cannot be reverted while its change waits', () => {
+      const col = openRoot({ namedSize: 1 });
+      sendRows(0, 'slots', [row({ revertible: true, oop: '902' })]);
+      editFirstRow(col);
+      sendRows(0, 'slots', [row({ revertible: true, oop: '902' })]);
+
+      (col.el.contentPane.querySelector('.revert-btn') as HTMLElement).click();
+
+      expect(sent('revertSlot')).toHaveLength(0);
+      expect(statusEvent()).toMatch(ROW_BUSY);
+    });
+
+    it('cannot be edited while its revert waits', () => {
+      const col = openRoot({ namedSize: 1 });
+      sendRows(0, 'slots', [row({ revertible: true, oop: '902' })]);
+      (col.el.contentPane.querySelector('.revert-btn') as HTMLElement).click();
+
+      expect(openEditor(col)).toBeNull();
+      expect(statusEvent()).toMatch(ROW_BUSY);
+    });
+  });
+
   it('restores the original value when a revert is asked for', () => {
     const col = openRoot({ namedSize: 1 });
     sendRows(0, 'slots', [row({ revertible: true })]);
@@ -2858,6 +2980,39 @@ describe('changing what a collection holds', () => {
       rows: [{ index: 2, rowOop: '902', description: 'element 2 (20)' }],
       from: 'OrderedCollection',
     });
+  });
+
+  it('refuses to remove a row whose change is still waiting, and says why', () => {
+    const col = openRoot(COLLECTION);
+    sendRows(0, 'items', items);
+    rightClickRow(col, 1);
+    menuItem('edit').click();
+    const input = col.el.contentPane.querySelector<HTMLInputElement>('.row-editor')!;
+    input.value = '7';
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    rightClickRow(col, 1);
+
+    menuItem('remove').click();
+
+    expect(sent('removeRow')).toHaveLength(0);
+    expect(document.querySelector('#status .status-event')?.textContent).toMatch(
+      /still being changed/,
+    );
+  });
+
+  it('removes a row beside one whose change is still waiting', () => {
+    const col = openRoot(COLLECTION);
+    sendRows(0, 'items', items);
+    rightClickRow(col, 1);
+    menuItem('edit').click();
+    const input = col.el.contentPane.querySelector<HTMLInputElement>('.row-editor')!;
+    input.value = '7';
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    rightClickRow(col, 0);
+
+    menuItem('remove').click();
+
+    expect(sent('removeRow')).toHaveLength(1);
   });
 
   it('says whether the collection is committed, so the confirmation can say what undoes it', () => {

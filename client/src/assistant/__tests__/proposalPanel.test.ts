@@ -64,6 +64,7 @@ describe('the proposed changes tab', () => {
   let applyAsOne: ReturnType<typeof vi.fn>;
   let sessionName: ReturnType<typeof vi.fn<(sessionId: number) => string | undefined>>;
   let afterApply: ReturnType<typeof vi.fn<ProposalPanelDeps['afterApply']>>;
+  let openExample: ReturnType<typeof vi.fn<ProposalPanelDeps['openExample']>>;
   let order: ListOrder;
   const setListOrder = vi.fn();
   const showDiagram = vi.fn(async () => {});
@@ -92,12 +93,14 @@ describe('the proposed changes tab', () => {
     );
     sessionName = vi.fn((sessionId: number) => `Session ${sessionId} · DataCurator`);
     afterApply = vi.fn(async () => {});
+    openExample = vi.fn(async () => {});
     panels = new ProposalPanels({
       applyAsOne: applyAsOne as ProposalPanelDeps['applyAsOne'],
       reread,
       sessionName,
       openRow,
       afterApply,
+      openExample,
       listOrder: (inParts) => (inParts ? 'byClass' : order),
       setListOrder,
       showDiagram,
@@ -247,10 +250,73 @@ describe('the proposed changes tab', () => {
     expect(panel.webview.html).toContain('Everything here is in the stone.');
   });
 
+  describe('a proposal with an example', () => {
+    const withExample: Proposal = {
+      ...proposal,
+      example: { className: 'Order', code: 'Order new total' },
+    };
+
+    it('stays open once everything is applied, offering its example rather than opening it', async () => {
+      panels.show(withExample, 1);
+      const { panel, send } = lastPanel();
+
+      await send({ command: 'apply', ids: ['0', '1'] });
+
+      expect(panel.dispose).not.toHaveBeenCalled();
+      expect(panel.webview.html).toContain('id="example"');
+      expect(openExample).not.toHaveBeenCalled();
+    });
+
+    it('comes back to the front once Apply has shown what it created, to offer the example', async () => {
+      panels.show(withExample, 1);
+      const { panel, send } = lastPanel();
+      const seen: string[] = [];
+      afterApply.mockImplementationOnce(async () => void seen.push('shown what Apply created'));
+      vi.mocked(panel.reveal).mockImplementation(() => void seen.push('tab to the front'));
+
+      await send({ command: 'apply', ids: ['0', '1'] });
+
+      expect(seen).toEqual(['shown what Apply created', 'tab to the front']);
+    });
+
+    it('opens the example in its session when asked', async () => {
+      panels.show(withExample, 1);
+      const { send } = lastPanel();
+      await send({ command: 'apply', ids: ['0', '1'] });
+
+      await send({ command: 'example' });
+
+      expect(openExample).toHaveBeenCalledWith(
+        1,
+        expect.objectContaining({ title: 'Fix rounding' }),
+      );
+    });
+
+    it('does not offer the example while some changes are not applied', async () => {
+      panels.show(withExample, 1);
+      const { panel, send } = lastPanel();
+      reread.mockImplementationOnce(firstApplied);
+
+      await send({ command: 'apply', ids: ['0'] });
+
+      expect(panel.webview.html).not.toContain('id="example"');
+    });
+  });
+
   /** The stone after applying only the first change. */
   const firstApplied = async (_sessionId: number, p: Proposal) => ({
     ...p,
     changes: p.changes.map((c, i) => (i === 0 ? { ...c, oldSource: changeNewSource(c) } : c)),
+  });
+
+  it('leaves a tab it closed in the back once Apply has shown what it created', async () => {
+    panels.show(proposal, 1);
+    const { panel, send } = lastPanel();
+    vi.mocked(panel.reveal).mockClear();
+
+    await send({ command: 'apply', ids: ['0', '1'] });
+
+    expect(panel.reveal).not.toHaveBeenCalled();
   });
 
   it('keeps the tab after applying some of the changes, for the rest', async () => {
@@ -438,6 +504,62 @@ describe('the proposed changes tab', () => {
     expect(vi.mocked(vscode.window.showInformationMessage).mock.calls).toEqual([
       ['Applied the change.', 'Undo'],
     ]);
+  });
+
+  it('marks what was applied, and says how it went, before the stone is read again', async () => {
+    panels.show(proposal, 1);
+    const { panel, send } = lastPanel();
+    reread.mockImplementationOnce(() => new Promise<Proposal>(() => {}));
+
+    void send({ command: 'apply', ids: ['0'] });
+
+    await vi.waitFor(() => expect(panel.webview.html).toContain('changed: applied'));
+    expect(panel.webview.html).toContain('Applied the change.');
+  });
+
+  it('tells the tab which change Apply is on while it runs', async () => {
+    panels.show(proposal, 1);
+    const { panel, send } = lastPanel();
+
+    await send({ command: 'apply', ids: ['0', '1'] });
+
+    expect(vi.mocked(panel.webview.postMessage).mock.calls.map(([m]: unknown[]) => m)).toEqual([
+      { command: 'applying', step: 1, total: 2, name: 'Order>>total' },
+      { command: 'applying', step: 2, total: 2, name: 'Order>>tax' },
+    ]);
+  });
+
+  it('keeps saying how the last Apply went on a tab left open', async () => {
+    panels.show(proposal, 1);
+    const { panel, send } = lastPanel();
+    reread.mockImplementationOnce(firstApplied);
+
+    await send({ command: 'apply', ids: ['0'] });
+
+    expect(panel.webview.html).toContain('Applied the change.');
+  });
+
+  it('stops saying how Apply went once an undo or abort reads the tab again', async () => {
+    panels.show(proposal, 1);
+    const { panel, send } = lastPanel();
+    reread.mockImplementationOnce(firstApplied);
+    await send({ command: 'apply', ids: ['0'] });
+    reread.mockImplementationOnce(async (_sessionId: number, p: Proposal) => p);
+
+    await panels.refresh();
+
+    expect(panel.webview.html).not.toContain('Applied the change.');
+  });
+
+  it('stops saying how Apply went when the proposal is shown again', async () => {
+    panels.show(proposal, 1);
+    const { panel, send } = lastPanel();
+    reread.mockImplementationOnce(firstApplied);
+    await send({ command: 'apply', ids: ['0'] });
+
+    panels.show(proposal, 1);
+
+    expect(panel.webview.html).not.toContain('Applied the change.');
   });
 
   it('redraws the tab after Apply even when the stone cannot be read again, and says so', async () => {

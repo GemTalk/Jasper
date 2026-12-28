@@ -187,6 +187,7 @@ import {
   classCompiledTarget,
   isMethodEditorUri,
   isClassCommentUri,
+  registerGemStoneFileSystem,
 } from './gemstoneFileSystemProvider';
 import {
   GCI_PROVIDER_SELECTORS,
@@ -211,7 +212,7 @@ import {
 } from './walkthroughPage';
 import { HeldDisplay } from './assistant/heldDisplay';
 import { assistantActions } from './assistant/assistantActions';
-import { showWhatApplyCreated } from './assistant/afterApply';
+import { showProposalExample, showWhatApplyCreated } from './assistant/afterApply';
 import {
   AnswerData,
   AnswerStore,
@@ -1418,12 +1419,7 @@ export function activate(context: vscode.ExtensionContext) {
 
   // ── GemStone FileSystem Provider ─────────────────────────
   const gemstoneFs = new GemStoneFileSystemProvider(sessionManager, exportManager);
-  context.subscriptions.push(
-    gemstoneFs,
-    vscode.workspace.registerFileSystemProvider('gemstone', gemstoneFs, {
-      isCaseSensitive: true,
-    }),
-  );
+  context.subscriptions.push(gemstoneFs, registerGemStoneFileSystem(gemstoneFs));
 
   // ── Method-history side-by-side diff provider ───────────
   // Serves the read-only virtual documents behind "Diff ⇄ current" in the method
@@ -3842,6 +3838,7 @@ export function activate(context: vscode.ExtensionContext) {
       ),
     editPrompt: (prompt) => draftAssistantPrompt?.(prompt),
     canAsk: () => draftAssistantPrompt !== undefined,
+    showStep: (title, index) => omniSearch.showAnswerRow(title, index),
     openProposal: async (title, className) => {
       if (!(await proposalPanels?.showClass(title, className))) {
         throw new Error(`"${title}" is no longer held. Ask the assistant to propose it again.`);
@@ -3863,6 +3860,7 @@ export function activate(context: vscode.ExtensionContext) {
       );
     },
   });
+  omniSearch.onAnswerRowPicked((title, index) => charts.lightStep(title, index));
   setReferenceScanRunner((session, scan, oop, label) =>
     showReferenceScan(
       {
@@ -4028,6 +4026,17 @@ export function activate(context: vscode.ExtensionContext) {
           },
           p,
           applied,
+        );
+      },
+      openExample: async (sessionId, p) => {
+        const session = proposalSession(sessionId);
+        await showProposalExample(
+          (code) => queries.executeFetchString(session, code),
+          {
+            showExample: (className, code) => mcpUi.showExample(className, code),
+            whenFree: (read) => whileFree(session, read),
+          },
+          p,
         );
       },
     });
@@ -4366,6 +4375,23 @@ export function activate(context: vscode.ExtensionContext) {
         return await heldDisplay.show(async () => {
           const chart = answerChart(data, 'callGraph');
           if (chart) charts.show(chart, chartSource(), heldDisplay.question);
+          return `Showing ${what} ${inTab}.`;
+        }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
+      },
+      showSequence: async (title, subtitle, sequence) => {
+        const data: AnswerData = { kind: 'sequence', title, subtitle, ...sequence };
+        answers.remember(data, heldDisplay.question);
+        const inTab = `in an editor tab titled "${title}", its steps listed in Assistant Results`;
+        const n = sequence.steps.length;
+        const what = `a sequence diagram of ${n} ${n === 1 ? 'step' : 'steps'}`;
+        return await heldDisplay.show(async () => {
+          // The list first: a click on an arrow selects its step there.
+          const listed = await omniSearch.showAnswer(data, 'trail');
+          const chart = answerChart(data, 'sequenceDiagram');
+          if (chart) charts.show(chart, chartSource(), heldDisplay.question);
+          if ('error' in listed) {
+            return `Showing ${what} in an editor tab titled "${title}"; its steps could not be listed: ${listed.error}`;
+          }
           return `Showing ${what} ${inTab}.`;
         }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
       },

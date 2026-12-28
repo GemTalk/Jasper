@@ -16,6 +16,12 @@
  * same slot (`fetchObjectHeader`). Releasing a panel's holdings is dropping
  * that one slot.
  *
+ * An edit can wait for a run before it is sent, and the user may have looked a while before
+ * making it, so each one first checks that what it changes is still what the user saw: a key
+ * still in its dictionary, a dynamic variable still on its object, a position still holding the
+ * element seen. A removal checks every row before taking any. Otherwise the answer is `gone`, and
+ * nothing changes. The object itself can't have gone: the panel holds it.
+ *
  * Like the rest of the Inspector's queries these need no server-side support,
  * and the doits stay ASCII-only for 3.6.x (see `textExpression`).
  */
@@ -42,6 +48,11 @@ export interface SlotRef {
   keyOop?: bigint;
   /** The name of a dynamic instance variable. */
   name?: string;
+  /**
+   * For a position: the OOP of the element the user saw there. The write is refused if the
+   * position now holds another, as after a run added at the front.
+   */
+  expectOop?: bigint;
 }
 
 /**
@@ -58,7 +69,8 @@ const NO_WRITE_AUTHORIZATION = 2116;
 /** GemStone's error for a write to an invariant object (a Symbol, a literal). */
 const INVARIANT_OBJECT = 2031;
 
-const obj = (oop: bigint) => `(Object _objectForOop: ${oop})`;
+/** The object whose OOP is `oop`: a number, or a Smalltalk variable holding one. */
+const obj = (oop: bigint | string) => `(Object _objectForOop: ${oop})`;
 
 const evaluated = (expression: string) =>
   `(${textExpression(expression)} evaluateInContext: obj symbolList: System myUserProfile symbolList)`;
@@ -90,6 +102,48 @@ function slotRead(slot: SlotRef): string {
   return `obj at: ${obj(slot.keyOop!)}`;
 }
 
+/**
+ * Smalltalk answering whether `slot` is still what the user saw, or null when it can't have
+ * gone (a named instance variable). A run, or an edit waiting behind one, can take it away
+ * between the user's look and the write; writing it anyway would put back a removed key or
+ * variable, or change another element than the one meant.
+ */
+function slotStillThere(slot: SlotRef): string | null {
+  if (slot.kind === 'indexed') return positionStillHolds(slot.index, slot.expectOop ?? 0n);
+  if (slot.kind === 'entry') return keyStillThere(slot.keyOop!);
+  if (slot.kind === 'dynamic') return dynamicStillThere(symbolExpression(slot.name!));
+  return null;
+}
+
+// Each takes Smalltalk: a literal, or a variable of the loop that checks many rows at once.
+
+/** Whether `index` is still a position holding the object of OOP `expectOop`; 0 checks no object. */
+const positionStillHolds = (index: number | string, expectOop: bigint | string) =>
+  `(${index} <= obj size and: [${expectOop} = 0 or: [(obj at: ${index}) asOop = ${expectOop}]])`;
+
+// A key nothing else holds is freed once removed, and its OOP then answers nil.
+const keyStillThere = (keyOop: bigint | string) =>
+  `([obj includesKey: ${obj(keyOop)}] on: Error do: [:e | false])`;
+
+const elementStillThere = (elementOop: string) =>
+  `([obj includes: ${obj(elementOop)}] on: Error do: [:e | false])`;
+
+const dynamicStillThere = (symbol: string) =>
+  `(([obj dynamicInstanceVariables] on: Error do: [:e | #()]) includes: ${symbol})`;
+
+/** Why a write found its slot gone; see {@link slotStillThere}. */
+function slotGoneMessage(slot: SlotRef): string {
+  const after = 'it changed after you looked. Nothing was changed.';
+  if (slot.kind === 'entry') return `That key is no longer in the dictionary: ${after}`;
+  if (slot.kind === 'dynamic') return `That variable is no longer on the object: ${after}`;
+  return `The collection has changed since you looked at it: that position no longer holds the element you saw. Nothing was changed.`;
+}
+
+/** `body`, or a refusal answering `gone` when `stillThere` is false. */
+function unlessGone(stillThere: string | null, body: string): string {
+  return stillThere === null ? body : `${stillThere} ifFalse: [^'gone'].\n${body}`;
+}
+
 function slotWrite(slot: SlotRef, value: string): string {
   if (slot.kind === 'instvar') return `obj instVarAt: ${slot.index} put: ${value}`;
   if (slot.kind === 'indexed') return `obj at: ${slot.index} put: ${value}`;
@@ -117,6 +171,7 @@ function explainRefusal(errorNumber: number, message: string): string {
 async function runEdit(
   execute: NbQueryExecutor,
   code: string,
+  goneMessage = 'What you meant to change is no longer there. Nothing was changed.',
 ): Promise<{ ok: true; fields: string[] } | { ok: false; error: string; removed?: number }> {
   let answer: string;
   try {
@@ -126,6 +181,7 @@ async function runEdit(
   }
   const fields = answer.split('\t');
   if (fields[0] === 'ok') return { ok: true, fields: fields.slice(1) };
+  if (fields[0] === 'gone') return { ok: false, error: goneMessage };
   if (fields[0] === 'err' && fields.length >= 3) {
     const message = unescapeDumpField(fields.slice(2).join('\t'));
     return { ok: false, error: explainRefusal(parseInt(fields[1], 10), message) };
@@ -170,12 +226,15 @@ export async function writeSlot(
   const code = doit(
     oop,
     'val old',
-    `val := ${evaluated(expression)}.
+    unlessGone(
+      slotStillThere(slot),
+      `val := ${evaluated(expression)}.
 old := ${slotRead(slot)}.
 ${hold(holdIn, 'old')}${slotWrite(slot, 'val')}.
 'ok', tab, old asOop printString`,
+    ),
   );
-  const r = await runEdit(execute, code);
+  const r = await runEdit(execute, code, slotGoneMessage(slot));
   if (!r.ok) return r;
   const previousOop = oopField(r.fields[0]);
   return previousOop === null ? unreadable() : { ok: true, previousOop };
@@ -188,8 +247,12 @@ export async function restoreSlot(
   slot: SlotRef,
   originalOop: bigint,
 ): Promise<EditResult> {
-  const code = doit(oop, '', `${slotWrite(slot, obj(originalOop))}.\n'ok'`);
-  const r = await runEdit(execute, code);
+  const code = doit(
+    oop,
+    '',
+    unlessGone(slotStillThere(slot), `${slotWrite(slot, obj(originalOop))}.\n'ok'`),
+  );
+  const r = await runEdit(execute, code, slotGoneMessage(slot));
   return r.ok ? { ok: true } : r;
 }
 
@@ -260,13 +323,41 @@ export async function addEntry(
  * or a dynamic instance variable by name.
  */
 export type Removal =
-  | { by: 'index'; indexes: number[] }
+  /** `expectOops`, when given, are the elements the user saw at `indexes`, in the same order. */
+  | { by: 'index'; indexes: number[]; expectOops?: (bigint | undefined)[] }
   | { by: 'element'; elementOops: bigint[] }
   | { by: 'key'; keyOops: bigint[] }
   | { by: 'dynamic'; names: string[] };
 
+const REMOVAL_GONE =
+  'Some of what you chose to remove is no longer there: the object has changed since you looked at it. Nothing was removed.';
+
 /**
- * Remove rows in one call, answering how many went. Positions go from the
+ * Smalltalk answering `gone` unless every row `removal` names is still there, checked before any
+ * goes, so a row a run took away refuses the whole removal instead of part of it. A loop over
+ * literal arrays, as the removal itself is: one expression per row nests too deep to compile
+ * past about a thousand rows.
+ */
+function refuseUnlessRemovalStillThere(removal: Removal): string {
+  const gone = `ifFalse: [^'gone']`;
+  if (removal.by === 'index') {
+    // 0 is no OOP of any object: that position's element isn't checked.
+    const expected = removal.indexes.map((_, n) => removal.expectOops?.[n] ?? 0n);
+    return `#(${removal.indexes.join(' ')}) with: #(${expected.join(' ')}) do: [:i :o |
+  ${positionStillHolds('i', 'o')} ${gone}].`;
+  }
+  if (removal.by === 'dynamic') {
+    return `{${removal.names.map(symbolExpression).join('. ')}} do: [:n |
+  ${dynamicStillThere('n')} ${gone}].`;
+  }
+  const oops = removal.by === 'key' ? removal.keyOops : removal.elementOops;
+  const stillThere = removal.by === 'key' ? keyStillThere('o') : elementStillThere('o');
+  return `#(${oops.join(' ')}) do: [:o | ${stillThere} ${gone}].`;
+}
+
+/**
+ * Remove rows in one call, answering how many went. Nothing goes if any row named is no longer
+ * there. Positions go from the
  * last back, so removing one doesn't shift the ones still to go. If the stone
  * refuses partway, the refusal says how many went first, and `removed` counts
  * them, since the collection has changed all the same. Refused before any
@@ -297,7 +388,8 @@ export async function removeRows(
   const code = doit(
     oop,
     'done',
-    `done := 0.
+    `${refuseUnlessRemovalStillThere(removal)}
+done := 0.
 [${each}]
   on: Error
   do: [:e |
@@ -305,7 +397,7 @@ export async function removeRows(
       (esc value: (e messageText ifNil: [e description]) asString)].
 'ok', tab, done printString`,
   );
-  const r = await runEdit(execute, code);
+  const r = await runEdit(execute, code, REMOVAL_GONE);
   if (!r.ok) {
     return r.removed
       ? {

@@ -91,6 +91,7 @@ import {
   callGraphFromCalls,
   parseMethodRef,
 } from './assistant/queries/callGraph';
+import { SEQUENCE_LIMIT, Sequence, sequenceFromSteps } from './assistant/queries/sequence';
 import {
   CLASS_DIAGRAM_LIMIT,
   ClassDiagram,
@@ -195,6 +196,8 @@ export interface McpUiHooks {
   showObject(title: string, object: InspectedObject, sessionId: number): Promise<string>;
   /** Methods and the calls between them as a graph, in a tab of its own. */
   showCallGraph(title: string, subtitle: string | undefined, graph: CallGraph): Promise<string>;
+  /** Steps between methods, in order, as a sequence diagram in a tab of its own. */
+  showSequence(title: string, subtitle: string | undefined, sequence: Sequence): Promise<string>;
   /** Classes and how they relate as a diagram, in a tab of its own. */
   showClassDiagram(
     title: string,
@@ -1692,6 +1695,167 @@ export function registerMcpTools(
     );
 
     server.tool(
+      'show_sequence_diagram_in_jasper',
+      'Show a story through the code, step by step, as a sequence diagram in an editor tab of ' +
+        "its own, with the same steps listed in Jasper's Assistant Results panel: a column for " +
+        'each class, and an arrow for each step, in the order the steps ' +
+        'run, from the class that sends the message to the class whose method runs. Use it when ' +
+        'the user asks to be walked through what happens, in order, across several classes: ' +
+        '"walk me through an order from receiving it to payment", "what happens when a truck ' +
+        'leaves". Follow the real sends (read the methods). Give each step the method that runs ' +
+        'and the method that sends it; leave out the caller for a step that starts from outside ' +
+        'the code (the user, a scheduler, a test), and name that in startedBy. A method may run ' +
+        'more than once. Where the story waits (time passes, a person acts), say so in waits on ' +
+        'the step after the wait. Put steps that repeat, branch, happen only sometimes or end ' +
+        'the story early in frames, each condition with its code. Where the story can end ' +
+        'early (a refusal, an error signalled, an early ^), draw what happens instead as its own ' +
+        'steps inside a break frame with that condition; when the method sends nothing on the ' +
+        'way out, put the break around the step whose method ends it. The note of the step ' +
+        'before says only what happens on the path drawn, never "refuse if" or "unless". Give each step a focus: the lines its note is about, copied ' +
+        "from the method. Jasper checks each step against its caller's compiled code: " +
+        'one whose selector the caller does not send is drawn dashed and named in the answer. ' +
+        `At most ${SEQUENCE_LIMIT} steps. Afterwards reply with one or two sentences; do not ` +
+        'repeat the steps.',
+      {
+        title: z
+          .string()
+          .min(1)
+          .describe('What the steps show, e.g. "From a new order to its payment"'),
+        subtitle: z
+          .string()
+          .optional()
+          .describe('A few words on what the diagram shows, under the title'),
+        startedBy: z
+          .string()
+          .optional()
+          .describe('Who or what starts the steps that have no caller, e.g. "Customer"'),
+        steps: z
+          .array(
+            z.object({
+              caller: methodName
+                .optional()
+                .describe('The method that sends this step; leave out for a step from outside'),
+              callee: methodName.describe('The method that runs in this step'),
+              note: z
+                .string()
+                .optional()
+                .describe('What happens in this step, under 60 characters'),
+              waits: z
+                .string()
+                .optional()
+                .describe(
+                  'What the story waits for before this step, e.g. "until the route is due"',
+                ),
+              focus: z
+                .string()
+                .optional()
+                .describe(
+                  'The code in the method that runs that the note is about, copied exactly from ' +
+                    'its source: a statement or a few lines, so Jasper can open the method there',
+                ),
+              answers: z
+                .string()
+                .optional()
+                .describe(
+                  'What the method answers, only when that matters to the story, e.g. "the ' +
+                    'invoice": drawn as an arrow back to the sender',
+                ),
+            }),
+          )
+          .min(1)
+          .max(SEQUENCE_LIMIT * 2),
+        frames: z
+          .array(
+            z.object({
+              kind: z
+                .enum(['loop', 'alt', 'opt', 'break'])
+                .describe(
+                  'loop: steps that repeat (do:, whileTrue:, timesRepeat:); alt: a choice ' +
+                    'between branches (ifTrue:ifFalse:), one section each; opt: steps that ' +
+                    'happen only sometimes (ifTrue: alone, ifEmpty:); break: steps that end the ' +
+                    'story early (an early ^, an error signalled)',
+                ),
+              sections: z
+                .array(
+                  z.object({
+                    condition: z
+                      .string()
+                      .min(1)
+                      .describe('When it runs, in a few words, e.g. "each line", "van is full"'),
+                    code: z
+                      .string()
+                      .optional()
+                      .describe(
+                        'The condition as written, copied exactly from the method that sends ' +
+                          'the first step, e.g. "lines do:": Jasper checks it is there',
+                      ),
+                    firstStep: z.number().int().min(1).describe('Its first step, numbered from 1'),
+                    lastStep: z.number().int().min(1).describe('Its last step'),
+                  }),
+                )
+                .min(1)
+                .describe('One section; for alt, one per branch, in order'),
+            }),
+          )
+          .optional()
+          .describe(
+            'Boxes around steps that loop, choose a branch, happen only sometimes, or exit. ' +
+              'Frames nest or keep apart; they never cross.',
+          ),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const { sequence, unknown, overLimit, badFrames } = sequenceFromSteps(
+            (code) => executeString(session, code),
+            args.steps,
+            args.frames,
+          );
+          if (sequence.steps.length === 0) {
+            return (
+              'None of the steps names a method that exists, so nothing was shown.' +
+              (unknown.length ? ` Not methods: ${unknown.join(', ')}.` : '')
+            );
+          }
+          if (args.startedBy) sequence.startedBy = args.startedBy;
+          const said = [await ui.showSequence(args.title, args.subtitle, sequence)];
+          if (unknown.length) {
+            said.push(
+              `Not methods, so their steps were left out (a caller that is not one is drawn ` +
+                `as from outside): ${unknown.join(', ')}.`,
+            );
+          }
+          if (overLimit) said.push(`Only the first ${SEQUENCE_LIMIT} steps are drawn.`);
+          if (badFrames.length) {
+            said.push(
+              `Left out, since they hold no step drawn or cross another frame: ${badFrames.join(', ')}.`,
+            );
+          }
+          const unchecked = (sequence.frames ?? []).flatMap((f) =>
+            f.sections
+              .filter((sec) => sec.codeFound === false)
+              .map((sec) => `${f.kind} [${sec.condition}]`),
+          );
+          if (unchecked.length) {
+            said.push(
+              'Drawn dashed, since its code is not in the method that sends its first step: ' +
+                `${unchecked.join(', ')}.`,
+            );
+          }
+          const unfound = sequence.steps.map((st, i) => ({ st, i })).filter(({ st }) => !st.found);
+          if (unfound.length) {
+            said.push(
+              "Drawn dashed, since the caller's code does not send the selector: steps " +
+                unfound.map(({ i }) => i + 1).join(', ') +
+                '.',
+            );
+          }
+          return said.join(' ');
+        })(),
+    );
+
+    server.tool(
       'highlight_code_in_jasper',
       "Open one method in Jasper's editor with the code you point out highlighted, each piece " +
         'with a note shown at the end of its line and on hover; the user steps through them with ' +
@@ -2056,7 +2220,7 @@ export function registerMcpTools(
         'change. Deleting a class takes its subclasses too only when they are ' +
         'proposed for deletion as well. When the changes create classes, give each a class ' +
         'comment and pass an example: once the user applies them, Jasper shows the new classes ' +
-        'and opens the example in a Workspace, so do not show them yourself. Jasper applies ' +
+        'and offers to open the example in a Workspace, so do not show them yourself. Jasper applies ' +
         'class definitions first, then comments and methods, then moves and deletions, and copies methods ' +
         'forward when a definition makes a new version of a class. Applying them is one Undo ' +
         `for the user. At most ${PROPOSAL_LIMIT} changes a call. When the request needs more, ` +
