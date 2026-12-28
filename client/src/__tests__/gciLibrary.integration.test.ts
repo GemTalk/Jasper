@@ -520,6 +520,43 @@ describe('GciLibrary', () => {
         gciLibrary.execute(session, signalExpectedErrorExpression);
       });
     });
+
+    it("leaves none of the error's objects in the session when the expression signals an error", () => {
+      expectPureExportSetToStayUnchanged(() =>
+        expectToThrowExpectedGciLibraryError((signalExpectedErrorExpression) => {
+          gciLibrary.execute(session, signalExpectedErrorExpression);
+        }),
+      );
+    });
+
+    it("leaves none of a doesNotUnderstand's objects in the session, its receiver included", () => {
+      expectPureExportSetToStayUnchanged(() =>
+        expectToThrowGciLibraryError(
+          () => gciLibrary.execute(session, 'Object new new'),
+          "a MessageNotUnderstood occurred (error 2010), a Object does not understand  #'new'",
+        ),
+      );
+    });
+
+    it("still reports the expression's own error when cleaning up after it fails", () => {
+      const spy = vi.spyOn(gciLibrary, 'GciTsClearStack').mockImplementation(() => {
+        throw new Error('Simulated clear failure');
+      });
+      try {
+        expectToThrowExpectedGciLibraryError((signalExpectedErrorExpression) => {
+          gciLibrary.execute(session, signalExpectedErrorExpression);
+        });
+        expect(spy).toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it("leaves none of a compile error's objects in the session", () => {
+      expectPureExportSetToStayUnchanged(() =>
+        expect(() => gciLibrary.execute(session, '1 +')).toThrow(GciLibraryError),
+      );
+    });
   });
 
   describe('evaluating expressions asynchronously', () => {
@@ -564,6 +601,28 @@ describe('GciLibrary', () => {
     it('throws when the expression signals an error', async () => {
       await expectToBeRejectedWithExpectedGciLibraryError((signalExpectedErrorExpression) =>
         gciLibrary.executeAndFetchOop(session, signalExpectedErrorExpression),
+      );
+    });
+
+    it("still reports the expression's own error when cleaning up after it fails", async () => {
+      const spy = vi
+        .spyOn(gciLibrary, 'GciTsClearStackAsync')
+        .mockRejectedValue(new Error('Simulated clear failure'));
+      try {
+        await expectToBeRejectedWithExpectedGciLibraryError((signalExpectedErrorExpression) =>
+          gciLibrary.executeAndFetchOop(session, signalExpectedErrorExpression),
+        );
+        expect(spy).toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it("leaves none of the error's objects in the session when the expression signals an error", async () => {
+      await expectPureExportSetToStayUnchangedAsync(() =>
+        expectToBeRejectedWithExpectedGciLibraryError((signalExpectedErrorExpression) =>
+          gciLibrary.executeAndFetchOop(session, signalExpectedErrorExpression),
+        ),
       );
     });
 
@@ -746,6 +805,48 @@ describe('GciLibrary', () => {
         "a MessageNotUnderstood occurred (error 2010), a Boolean does not understand  #'new'",
       );
     });
+
+    it("leaves none of the error's objects in the session when the sent method signals an error", () => {
+      const receiverOop = gciLibrary.execute(
+        session,
+        `
+                | errorClass |
+                errorClass := Object subclass: #GciLibraryTestLeakError instVarNames: {} inDictionary: UserGlobals.
+                errorClass compileMethod: 'signalError self error: ''oops'''.
+                errorClass new
+            `,
+      );
+
+      expectPureExportSetToStayUnchanged(() =>
+        expectToThrowGciLibraryError(
+          () => gciLibrary.perform(session, receiverOop, 'signalError'),
+          'a UserDefinedError occurred (error 2318), reason:halt, oops',
+        ),
+      );
+    });
+
+    it('keeps its receiver in the session when the receiver does not understand the selector', () => {
+      const receiverOop = gciLibrary.execute(session, 'Object new');
+
+      expectToThrowGciLibraryError(
+        () => gciLibrary.perform(session, receiverOop, 'new'),
+        "a MessageNotUnderstood occurred (error 2010), a Object does not understand  #'new'",
+      );
+
+      expectPureExportSetToIncludeOop(true, receiverOop);
+      gciLibrary.releaseObject(session, receiverOop);
+    });
+
+    it("leaves none of a doesNotUnderstand's other objects in the session", () => {
+      const receiverOop = gciLibrary.execute(session, 'Object new');
+
+      expectPureExportSetToStayUnchanged(() =>
+        expectToThrowGciLibraryError(
+          () => gciLibrary.perform(session, receiverOop, 'new'),
+          "a MessageNotUnderstood occurred (error 2010), a Object does not understand  #'new'",
+        ),
+      );
+    });
   });
 
   describe('sending messages asynchronously', () => {
@@ -784,6 +885,37 @@ describe('GciLibrary', () => {
         gciLibrary.performAsync(session, receiverOop, 'signalError'),
         'a UserDefinedError occurred (error 2318), reason:halt, oops',
       );
+    });
+
+    it("leaves none of the error's objects in the session when the sent method signals an error", async () => {
+      const receiverOop = gciLibrary.execute(
+        session,
+        `
+                | errorClass |
+                errorClass := Object subclass: #GciLibraryTestAsyncLeakError instVarNames: {} inDictionary: UserGlobals.
+                errorClass compileMethod: 'signalError self error: ''oops'''.
+                errorClass new
+            `,
+      );
+
+      await expectPureExportSetToStayUnchangedAsync(() =>
+        expectToBeRejectedWithGciLibraryError(
+          gciLibrary.performAsync(session, receiverOop, 'signalError'),
+          'a UserDefinedError occurred (error 2318), reason:halt, oops',
+        ),
+      );
+    });
+
+    it('keeps its receiver in the session when the receiver does not understand the selector', async () => {
+      const receiverOop = gciLibrary.execute(session, 'Object new');
+
+      await expectToBeRejectedWithGciLibraryError(
+        gciLibrary.performAsync(session, receiverOop, 'new'),
+        "a MessageNotUnderstood occurred (error 2010), a Object does not understand  #'new'",
+      );
+
+      expectPureExportSetToIncludeOop(true, receiverOop);
+      gciLibrary.releaseObject(session, receiverOop);
     });
 
     /**
@@ -1116,6 +1248,14 @@ describe('GciLibrary', () => {
       });
     });
 
+    it("leaves none of the error's objects in the session when the evaluated code signals an error", () => {
+      expectPureExportSetToStayUnchanged(() =>
+        expectToThrowExpectedGciLibraryError((signalExpectedErrorExpression) => {
+          gciLibrary.executeAndFetchString(session, signalExpectedErrorExpression);
+        }),
+      );
+    });
+
     function expectToThrowEncodingNotUnderstoodError() {
       expectToThrowGciLibraryError(
         () =>
@@ -1251,6 +1391,14 @@ describe('GciLibrary', () => {
     it('throws when the evaluated code signals an error', async () => {
       await expectToBeRejectedWithExpectedGciLibraryError((signalExpectedErrorExpression) =>
         gciLibrary.executeAndFetchStringAsync(session, signalExpectedErrorExpression),
+      );
+    });
+
+    it("leaves none of the error's objects in the session when the evaluated code signals an error", async () => {
+      await expectPureExportSetToStayUnchangedAsync(() =>
+        expectToBeRejectedWithExpectedGciLibraryError((signalExpectedErrorExpression) =>
+          gciLibrary.executeAndFetchStringAsync(session, signalExpectedErrorExpression),
+        ),
       );
     });
 

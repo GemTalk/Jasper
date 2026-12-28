@@ -1,4 +1,5 @@
 import { ActiveSession } from '../sessionManager';
+import { clearFailedRun } from '../activeSession';
 import {
   GCI_ERR_OP_IN_PROGRESS,
   OOP_NIL,
@@ -50,7 +51,10 @@ function gciPerform(
   args: bigint[] = [],
 ): bigint {
   const { result, err } = session.GciTsPerform(receiver, OOP_ILLEGAL, selector, args, 0, 0);
-  if (err.number !== 0) throw gciFailure(err, `GCI error ${err.number} in ${selector}`);
+  if (err.number !== 0) {
+    clearFailedRun(session, err, [receiver]);
+    throw gciFailure(err, `GCI error ${err.number} in ${selector}`);
+  }
   return result;
 }
 
@@ -61,7 +65,10 @@ function gciPerformFetchString(
   args: bigint[] = [],
 ): string {
   const { data, err } = session.GciTsPerformFetchBytes(receiver, selector, args, MAX_RESULT);
-  if (err.number !== 0) throw gciFailure(err, `GCI error ${err.number} in ${selector}`);
+  if (err.number !== 0) {
+    clearFailedRun(session, err, [receiver]);
+    throw gciFailure(err, `GCI error ${err.number} in ${selector}`);
+  }
   return data;
 }
 
@@ -82,7 +89,10 @@ function newExpressionString(session: ActiveSession, expression: string): bigint
         0,
         0,
       );
-  if (err.number !== 0) throw gciFailure(err, 'Cannot create expression string');
+  if (err.number !== 0) {
+    clearFailedRun(session, err);
+    throw gciFailure(err, 'Cannot create expression string');
+  }
   return result;
 }
 
@@ -1523,10 +1533,10 @@ export async function evaluateInFrameNb(
         0,
       );
     },
-    () => {
+    async () => {
       const { result, err } = session.GciTsNbResult();
       if (err.number !== 0) {
-        discardStoppedProcess(session, err);
+        if (!discardStoppedProcess(session, err)) await clearInBackground(session, err.context);
         throw new Error(
           withSelfUnavailableNote(
             explainGciError(err) || `GCI error ${err.number} in ${selector}`,
