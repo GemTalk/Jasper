@@ -38,7 +38,7 @@ import {
 } from './explorerInspect/inspectTarget';
 import * as queries from './browserQueries';
 import { unboundHierarchyMarker, unboundHierarchyTooltip } from './hierarchyBinding';
-import { isRunning, NbCancelledError, RUN_IN_PROGRESS_MESSAGE, stoppedRunHolds } from './nbRunner';
+import { NbCancelledError, RUN_IN_PROGRESS_MESSAGE, runHolds } from './nbRunner';
 import { SESSION_BUSY_MESSAGE } from './gciLibraryError';
 import { RetryWhenFree } from './retryWhenFree';
 import { messageOf } from './messageOf';
@@ -219,6 +219,7 @@ const VIEW_DICTS = 'gemstoneExplorerDicts';
 const VIEW_CATEGORIES = 'gemstoneExplorerCategories';
 const VIEW_CLASSES = 'gemstoneExplorerClasses';
 const VIEW_METHODS = 'gemstoneExplorerMethods';
+const VIEW_HIERARCHY = 'gemstoneExplorerClassHierarchy';
 // Panes that support the live filter (the Hierarchy pane doesn't).
 const EXPLORER_VIEWS = [VIEW_DICTS, VIEW_CATEGORIES, VIEW_CLASSES, VIEW_METHODS];
 
@@ -1157,6 +1158,36 @@ function paneOf(row: ClickedRow): 'hierarchy' | 'class' | 'dict' {
   return row instanceof ClassItem ? 'class' : 'dict';
 }
 
+/**
+ * How a click waits for a run holding its session: with its pane's progress bar, from the
+ * moment it starts to wait until `done`, which the caller calls however the click ends.
+ */
+function clickWait(
+  viewId: string,
+  withdraw: vscode.CancellationToken,
+  session: ActiveSession | undefined,
+): { wait: queries.ClickWait; done: () => void } {
+  let done!: () => void;
+  const ended = new Promise<void>((resolve) => (done = resolve));
+  let shown = false;
+  const onWaitForRun = (): void => {
+    if (shown) return;
+    shown = true;
+    void vscode.window.withProgress({ location: { viewId } }, () => ended);
+  };
+  // A click can wait behind another click before it reaches the session; it is waiting for
+  // the run all the same.
+  if (session && runHolds(session)) onWaitForRun();
+  return { wait: { withdraw, onWaitForRun }, done };
+}
+
+/** Cancels `source`, and answers a fresh one to take its place. */
+function renewed(source: vscode.CancellationTokenSource): vscode.CancellationTokenSource {
+  source.cancel();
+  source.dispose();
+  return new vscode.CancellationTokenSource();
+}
+
 // A read that failed with a BrowserQueryError has already given the busy notice or logged
 // its error, and a cancelled one was the user's choice. So was one whose session the user
 // left while it ran (logged out of or switched away from): it fails with the session gone.
@@ -1217,6 +1248,8 @@ interface PendingClick {
   done: Promise<void>;
   /** A move-back took the pane's highlight off this click's row while it read. */
   highlightMoved?: boolean;
+  /** Takes the click back out of the session's queue while it waits for a run. */
+  withdraw: vscode.CancellationTokenSource;
 }
 
 /** A method open whose source hasn't been read yet. */
@@ -1229,6 +1262,8 @@ interface MethodOpening {
   done: Promise<boolean>;
   /** Why it didn't open. */
   error?: unknown;
+  /** Takes the open back while it waits for a run. */
+  withdraw: vscode.CancellationTokenSource;
 }
 
 /** What the Classes pane shows on each class row of a dictionary, besides its name. */
@@ -1324,11 +1359,26 @@ export class ExplorerController {
   // Counts how often classRows was cleared, so a fetch still queued from before skips its
   // query instead of making the fresh rows wait behind an answer nobody keeps.
   private classRowsCleared = 0;
+  // Takes back the row reads still waiting for a run when the class list reloads.
+  private classRowsWithdraw = new vscode.CancellationTokenSource();
+  // Takes back a Back, Forward or history jump still waiting for a run.
+  private landingWithdraw = new vscode.CancellationTokenSource();
+  // True while a jump, its wait over, drives the panes: the clicks it makes are its own,
+  // and must not take it back.
+  private jumpLanding = false;
   // Settles once the last read queued by inReadOrder has; never rejects.
   private readsTail: Promise<void> = Promise.resolve();
   // The row click still waiting for its reads. Only this one may commit: a newer click
-  // replaces it, and every commit clears it, so a jump made meanwhile wins too.
-  private pendingClick: PendingClick | undefined;
+  // replaces it, and every commit clears it, so a jump made meanwhile wins too. A click that
+  // stops being pending is withdrawn, lest it wait for a run only to be thrown away.
+  private currentClick: PendingClick | undefined;
+  private get pendingClick(): PendingClick | undefined {
+    return this.currentClick;
+  }
+  private set pendingClick(click: PendingClick | undefined) {
+    if (this.currentClick !== click) this.currentClick?.withdraw.cancel();
+    this.currentClick = click;
+  }
   // The latest row click dropped, and when, so its second report is not read as a new click.
   private droppedClick: { item: ClickedRow; at: number } | undefined;
   // Counts refreshes. A dictionary click reads by the clicked row's index, which a refresh
@@ -2300,6 +2350,7 @@ export class ExplorerController {
     // A row click still reading would commit over this choice: a class the category may
     // filter out of the Classes pane, or a dictionary whose commit clears the category.
     this.pendingClick = undefined;
+    this.withdrawWaitingClicks();
     this.state.classCategory = item.fullPath;
     // A category node keeps showing (and the classes pane keeps highlighting) a
     // selected class that still lives under it. Dropping the controller's className
@@ -2582,9 +2633,12 @@ export class ExplorerController {
    * Selects a dictionary row the user clicked, reading its classes without blocking VS
    * Code.
    *
+   * A run holding the session makes the click wait, with the pane's progress bar, and
+   * the click loads once the run ends.
+   *
    * VS Code moves the highlight before this runs. When the click doesn't take, because
-   * the dictionary can't be read (a run holds the session, say), a later click or jump
-   * replaced it, or a refresh ran while it read, the highlight goes back to the dictionary
+   * the dictionary can't be read, a later click or jump replaced it, or a refresh ran
+   * while it read, the highlight goes back to the dictionary
    * still selected. A failure once the clicked dictionary is selected leaves the highlight
    * where it is, since there is nothing to go back to.
    *
@@ -2601,10 +2655,13 @@ export class ExplorerController {
     const isSelected = () =>
       item.dictName === this.state.dictName && item.dictIndex === this.state.dictIndex;
     const refreshes = this.refreshes;
-    return this.startClick(item, isSelected(), async (isLatest) => {
+    return this.startClick(item, isSelected(), async (isLatest, withdraw) => {
       const stillApplies = () => isLatest() && this.refreshes === refreshes;
+      const waiting = clickWait(VIEW_DICTS, withdraw, session);
       try {
-        const selection = await this.inReadOrder(() => this.readDictSelection(item, stillApplies));
+        const selection = await this.inReadOrder(() =>
+          this.readDictSelection(item, stillApplies, waiting.wait),
+        );
         if (selection && stillApplies())
           return this.commitClick(this.views?.dict, item, () =>
             this.commitDictSelection(item, selection),
@@ -2612,6 +2669,8 @@ export class ExplorerController {
       } catch (e) {
         logClickFailure(e, this.session() !== session);
         if (isSelected()) return;
+      } finally {
+        waiting.done();
       }
       const { dictName, dictIndex } = this.state;
       if (this.dropClick(item, isLatest) && dictName !== undefined && dictIndex !== undefined)
@@ -2625,6 +2684,7 @@ export class ExplorerController {
   private async readDictSelection(
     item: DictItem,
     stillApplies: () => boolean,
+    click?: queries.ClickWait,
   ): Promise<DictSelection | undefined> {
     const session = this.session();
     if (!stillApplies()) return undefined;
@@ -2632,6 +2692,7 @@ export class ExplorerController {
     const { entries, ...metadata } = await queries.getDictionaryListingAsync(
       session,
       item.dictIndex,
+      click,
     );
     return { entries, metadata };
   }
@@ -2639,9 +2700,12 @@ export class ExplorerController {
   /**
    * Selects a class row the user clicked, reading it without blocking VS Code.
    *
+   * A run holding the session makes the click wait, with the pane's progress bar, and
+   * the click loads once the run ends.
+   *
    * VS Code moves the highlight before this runs. When the click doesn't take, because
-   * the class can't be read (a run holds the session, say) or a later click or jump
-   * replaced it, the highlight goes back to the class still selected; otherwise it would
+   * the class can't be read or a later click or jump replaced it, the highlight goes
+   * back to the class still selected; otherwise it would
    * light a row whose methods aren't the ones listed. A failure once the clicked class is
    * selected leaves the highlight where it is, since there is nothing to go back to.
    *
@@ -2652,25 +2716,32 @@ export class ExplorerController {
   selectClassFromTree(item: ClassItem): Promise<void> {
     const session = this.session();
     const { dictIndex } = this.state;
-    return this.startClick(item, item.className === this.state.className, async (isLatest) => {
-      // A refresh can move the selected dictionary to another index while the click reads,
-      // and a class read at the old one may be another dictionary's class of that name.
-      const stillApplies = () => isLatest() && this.state.dictIndex === dictIndex;
-      try {
-        const selection = await this.inReadOrder(() =>
-          this.readClassSelection(item, dictIndex, stillApplies),
-        );
-        if (selection && stillApplies())
-          return this.commitClick(this.views?.klass, item, () =>
-            this.commitClassSelection(item, selection, true),
+    return this.startClick(
+      item,
+      item.className === this.state.className,
+      async (isLatest, withdraw) => {
+        // A refresh can move the selected dictionary to another index while the click reads,
+        // and a class read at the old one may be another dictionary's class of that name.
+        const stillApplies = () => isLatest() && this.state.dictIndex === dictIndex;
+        const waiting = clickWait(VIEW_CLASSES, withdraw, session);
+        try {
+          const selection = await this.inReadOrder(() =>
+            this.readClassSelection(item, dictIndex, stillApplies, waiting.wait),
           );
-      } catch (e) {
-        logClickFailure(e, this.session() !== session);
-        if (this.state.className === item.className) return;
-      }
-      if (this.dropClick(item, isLatest) && this.state.className !== undefined)
-        this.rehighlightSelection(this.views?.klass, new ClassItem(this.state.className));
-    });
+          if (selection && stillApplies())
+            return this.commitClick(this.views?.klass, item, () =>
+              this.commitClassSelection(item, selection, true),
+            );
+        } catch (e) {
+          logClickFailure(e, this.session() !== session);
+          if (this.state.className === item.className) return;
+        } finally {
+          waiting.done();
+        }
+        if (this.dropClick(item, isLatest) && this.state.className !== undefined)
+          this.rehighlightSelection(this.views?.klass, new ClassItem(this.state.className));
+      },
+    );
   }
 
   // What selecting `item` in the dictionary at `dictIndex` would show, or undefined once
@@ -2679,6 +2750,7 @@ export class ExplorerController {
     item: ClassItem,
     dictIndex: number | undefined,
     stillApplies: () => boolean,
+    click?: queries.ClickWait,
   ): Promise<ClassSelection | undefined> {
     const session = this.session();
     if (!stillApplies()) return undefined;
@@ -2691,11 +2763,12 @@ export class ExplorerController {
             dictIndex,
             item.className,
             this.maxEnv(),
+            click,
           );
     if (!stillApplies()) return undefined;
     return {
       envLines,
-      hierarchy: await this.fetchHierarchyAsync(session, item.className, dictIndex),
+      hierarchy: await this.fetchHierarchyAsync(session, item.className, dictIndex, click),
     };
   }
 
@@ -2710,7 +2783,7 @@ export class ExplorerController {
   private startClick(
     item: ClickedRow,
     alreadySelected: boolean,
-    run: (isLatest: () => boolean) => Promise<void>,
+    run: (isLatest: () => boolean, withdraw: vscode.CancellationToken) => Promise<void>,
   ): Promise<void> {
     const pending = this.pendingClick;
     if (pending && sameRow(pending.item, item)) return pending.done;
@@ -2720,21 +2793,30 @@ export class ExplorerController {
       return Promise.resolve();
     }
     if (alreadySelected) {
+      const rehighlighting = [...this.rowsBeingRehighlighted].some((row) => sameRow(row, item));
+      // A real click back to where the panes are takes back whatever still waits to move them.
+      if (!rehighlighting) this.withdrawWaitingClicks();
       // A pending Hierarchy click would change the class too.
       const goesBack =
         pending &&
         (samePane(pending.item, item) ||
           (item instanceof ClassItem && pending.item instanceof HierarchyItem));
       if (pending && goesBack) {
-        const rehighlighting = [...this.rowsBeingRehighlighted].some((row) => sameRow(row, item));
         if (rehighlighting) pending.highlightMoved = true;
         else this.pendingClick = undefined;
       }
       return Promise.resolve();
     }
-    const click: PendingClick = { item, startedAt: Date.now(), done: Promise.resolve() };
+    const click: PendingClick = {
+      item,
+      startedAt: Date.now(),
+      done: Promise.resolve(),
+      withdraw: new vscode.CancellationTokenSource(),
+    };
     this.pendingClick = click;
-    click.done = run(() => this.pendingClick === click);
+    this.withdrawWaitingClicks();
+    click.done = run(() => this.pendingClick === click, click.withdraw.token);
+    void click.done.finally(() => click.withdraw.dispose());
     return click.done;
   }
 
@@ -2783,13 +2865,14 @@ export class ExplorerController {
     className: string,
     dictName?: string,
     dictIndex?: number,
+    click?: queries.ClickWait,
   ): Promise<{ dictName: string; dictIndex: number } | undefined> {
     if (dictName) {
-      const names = await queries.getDictionaryNamesAsync(session);
+      const names = await queries.getDictionaryNamesAsync(session, click);
       const index = resolveDictionaryIndex(names, dictName, dictIndex);
       if (index > 0) return { dictName, dictIndex: index };
     }
-    const [match] = await queries.getClassNameEntriesForAsync(session, className);
+    const [match] = await queries.getClassNameEntriesForAsync(session, className, click);
     return match ? { dictName: match.dictName, dictIndex: match.dictIndex } : undefined;
   }
 
@@ -3051,7 +3134,7 @@ export class ExplorerController {
         if (queries.isBusyRefusal(e) || e instanceof NbCancelledError) return false;
         const message = e instanceof Error ? e.message : String(e);
         if (QUIET_OPEN_FAILURES.some((quiet) => message.includes(quiet))) return false;
-        if (openedIn && (isRunning(openedIn) || stoppedRunHolds(openedIn))) {
+        if (openedIn && runHolds(openedIn)) {
           logInfo(`Explorer could not open the editor while a run held the session: ${message}`);
           return false;
         }
@@ -3167,10 +3250,11 @@ export class ExplorerController {
     session: ActiveSession,
     className: string,
     dictIndex: number | undefined,
+    click?: queries.ClickWait,
   ): Promise<ClassHierarchy> {
     let entries: queries.ClassHierarchyEntry[];
     try {
-      entries = await queries.getClassHierarchyAsync(session, className, dictIndex);
+      entries = await queries.getClassHierarchyAsync(session, className, dictIndex, click);
     } catch (e) {
       if (queries.isBusyRefusal(e) || e instanceof NbCancelledError) throw e;
       return noHierarchy();
@@ -3318,23 +3402,32 @@ export class ExplorerController {
    * never rejects.
    */
   selectHierarchyNode(item: HierarchyItem): Promise<void> {
-    return this.startClick(item, item.role === 'self', (isLatest) =>
-      this.revealHierarchyNode(item, isLatest),
+    return this.startClick(item, item.role === 'self', (isLatest, withdraw) =>
+      this.revealHierarchyNode(item, isLatest, withdraw),
     );
   }
 
-  private async revealHierarchyNode(item: HierarchyItem, isLatest: () => boolean): Promise<void> {
+  private async revealHierarchyNode(
+    item: HierarchyItem,
+    isLatest: () => boolean,
+    withdraw: vscode.CancellationToken,
+  ): Promise<void> {
     const session = this.session();
     // A refresh can move the dictionary the node resolved to to another index.
     const refreshes = this.refreshes;
     const stillApplies = () => isLatest() && this.refreshes === refreshes;
+    const waiting = clickWait(VIEW_HIERARCHY, withdraw, session);
     try {
-      const read = await this.inReadOrder(() => this.readHierarchyNode(item, stillApplies));
+      const read = await this.inReadOrder(() =>
+        this.readHierarchyNode(item, stillApplies, waiting.wait),
+      );
       if (read && stillApplies()) return await this.commitReveal(read.target, read.selection);
       if (read === null && stillApplies())
         void vscode.window.showWarningMessage(`Can't locate class ${item.className}.`);
     } catch (e) {
       logClickFailure(e, this.session() !== session);
+    } finally {
+      waiting.done();
     }
     if (this.dropClick(item, isLatest)) void this.revealHierarchySelf();
   }
@@ -3344,6 +3437,7 @@ export class ExplorerController {
   private async readHierarchyNode(
     item: HierarchyItem,
     stillApplies: () => boolean,
+    click?: queries.ClickWait,
   ): Promise<
     { target: RevealTarget; selection: DictSelection & ClassSelection } | null | undefined
   > {
@@ -3354,18 +3448,21 @@ export class ExplorerController {
       item.className,
       item.dictName,
       item.dictIndex,
+      click,
     );
     if (!where) return null;
     if (!stillApplies()) return undefined;
     const dict = await this.readDictSelection(
       new DictItem(where.dictName, where.dictIndex),
       stillApplies,
+      click,
     );
     if (!dict) return undefined;
     const klass = await this.readClassSelection(
       new ClassItem(item.className),
       where.dictIndex,
       stillApplies,
+      click,
     );
     if (!klass) return undefined;
     return { target: { ...where, className: item.className }, selection: { ...dict, ...klass } };
@@ -3517,9 +3614,10 @@ export class ExplorerController {
    * ▼ arrow on its instance variables). Fetched without blocking VS Code and
    * remembered until the class list reloads.
    *
-   * A fetch refused because a run holds the session, or cancelled by the user,
-   * answers an empty row and isn't remembered, so the row fills in once asked
-   * again. Any other failure is remembered as an empty row.
+   * A run holding the session makes the fetch wait, with the Classes pane's
+   * progress bar. A fetch refused, cancelled by the user, or taken back because
+   * the class list reloaded answers an empty row and isn't remembered, so the
+   * row fills in once asked again. Any other failure is remembered as an empty row.
    */
   classRow(className: string): Promise<queries.ClassRowContents> {
     const known = this.classRows.get(className);
@@ -3539,10 +3637,11 @@ export class ExplorerController {
   ): Promise<queries.ClassRowContents> {
     const dictIndex = this.state.dictIndex;
     const cleared = this.classRowsCleared;
+    const waiting = clickWait(VIEW_CLASSES, this.classRowsWithdraw.token, session);
     try {
       return await this.inReadOrder(() =>
         cleared === this.classRowsCleared
-          ? queries.classRowContents(session, className, dictIndex)
+          ? queries.classRowContents(session, className, dictIndex, waiting.wait)
           : Promise.resolve(EMPTY_CLASS_ROW),
       );
     } catch (e) {
@@ -3553,12 +3652,27 @@ export class ExplorerController {
         this.classRows.delete(className);
       }
       return EMPTY_CLASS_ROW;
+    } finally {
+      waiting.done();
     }
+  }
+
+  private withdrawWaitingLanding(): void {
+    this.landingWithdraw = renewed(this.landingWithdraw);
+  }
+
+  // A click somewhere else takes back a method open or a jump still waiting for a run, so
+  // the last click is the one that lands. (Row clicks replace each other: see pendingClick.)
+  private withdrawWaitingClicks(): void {
+    this.methodOpening?.withdraw.cancel();
+    this.withdrawWaitingLanding();
+    if (!this.jumpLanding) this.history.abandonWaitingJump();
   }
 
   private forgetClassRows(): void {
     this.classRows.clear();
     this.classRowsCleared++;
+    this.classRowsWithdraw = renewed(this.classRowsWithdraw);
   }
 
   /**
@@ -6230,9 +6344,19 @@ export class ExplorerController {
       mode,
       selectorBefore: earlier ? earlier.selectorBefore : this.state.selectedSelector,
       done: new Promise((resolve) => (settle = resolve)),
+      withdraw: new vscode.CancellationTokenSource(),
     };
+    // A row click still waiting would load over the method's class.
+    this.pendingClick = undefined;
+    this.withdrawWaitingClicks();
     this.methodOpening = opening;
+    // VS Code reads the source through the document provider, which every method tab shares,
+    // so the click waits out a run here, before the open, rather than in that read.
+    const session = this.session();
+    const waiting = clickWait(VIEW_METHODS, opening.withdraw.token, session);
     try {
+      if (session && runHolds(session)) await queries.waitForRunToEnd(session, waiting.wait);
+      waiting.done();
       await this.showMethod(node, uri, mode, opening);
       settle(true);
     } catch (e) {
@@ -6240,6 +6364,8 @@ export class ExplorerController {
       settle(false);
       throw e;
     } finally {
+      waiting.done();
+      opening.withdraw.dispose();
       if (this.methodOpening === opening) this.methodOpening = undefined;
     }
   }
@@ -7147,7 +7273,7 @@ export class ExplorerController {
   // chain or the cursor moves. Also called once at registration to seed both.
   syncNavigationState(): void {
     const mode = this.trailLabelMode();
-    const here = this.history.current();
+    const here = this.history.shown();
     const hereKey = here && landingKey(here);
     // The Undo button names the change it would reverse, which is why the pane took over
     // from the status-bar item: a contributed menu entry's title is fixed text, but this
@@ -7329,7 +7455,9 @@ export class ExplorerController {
    * with that class as the coordinate it reached, so the chain records the place
    * the panes are on rather than the method that has gone.
    */
-  private async goToLanding(landing: ExplorerLanding): Promise<boolean | ExplorerLanding> {
+  private async goToLanding(
+    landing: ExplorerLanding,
+  ): Promise<boolean | ExplorerLanding | 'refused'> {
     const session = this.session();
     if (!session || session.id !== landing.sessionId) {
       // Deliberately does NOT reconnect or switch sessions behind the user's back.
@@ -7338,6 +7466,36 @@ export class ExplorerController {
       );
       return false;
     }
+    // The history has already made this the newest jump; take back the rest.
+    this.pendingClick = undefined;
+    this.methodOpening?.withdraw.cancel();
+    this.withdrawWaitingLanding();
+    const waiting = clickWait(NAVIGATION_VIEW_ID, this.landingWithdraw.token, session);
+    try {
+      // The jump's reads block, so nothing must take the session between the check and
+      // them; a read waiting beside this one can, as the run ends, so look again.
+      while (runHolds(session))
+        await queries.waitForRunToEnd(session, waiting.wait, { untilFree: true });
+    } catch {
+      return 'refused';
+    } finally {
+      waiting.done();
+    }
+    // The user may have switched sessions while it waited.
+    if (this.session()?.id !== landing.sessionId) return 'refused';
+    this.jumpLanding = true;
+    try {
+      return await this.landOn(landing, session);
+    } finally {
+      this.jumpLanding = false;
+    }
+  }
+
+  // The rest of goToLanding, once nothing holds the session.
+  private async landOn(
+    landing: ExplorerLanding,
+    session: ActiveSession,
+  ): Promise<boolean | ExplorerLanding | 'refused'> {
     let dictIndex: number;
     try {
       dictIndex = resolveDictionaryIndex(
@@ -7345,8 +7503,13 @@ export class ExplorerController {
         landing.dictName,
         landing.dictIndex,
       );
-    } catch {
-      return false;
+    } catch (e) {
+      // Not proof the place is gone, so the entry stays; a busy session gave its own notice.
+      if (!queries.isBusyRefusal(e))
+        void vscode.window.showWarningMessage(
+          `Couldn't go to ${landingLabel(landing)}: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      return 'refused';
     }
     if (dictIndex <= 0) {
       void vscode.window.showWarningMessage(
@@ -7375,14 +7538,26 @@ export class ExplorerController {
       landing.selector !== undefined
         ? { selector: landing.selector, isMeta: landing.isMeta === true }
         : undefined;
-    await this.revealClass(landing.dictName, dictIndex, landing.className, { revealMethod });
+    const revealed = await this.revealClass(landing.dictName, dictIndex, landing.className, {
+      revealMethod,
+    });
+    if (revealed === 'refused') return 'refused';
     // revealClass leaves state untouched when its queries fail (it warns itself).
     if (this.state.className !== landing.className) return false;
     if (!revealMethod) return true;
 
     // revealClass has already selected the row; reopen the source too, since a
-    // method landing is a method the user was reading.
-    if (!(await this.openRevealedMethodSource(revealMethod.isMeta, revealMethod.selector))) {
+    // method landing is a method the user was reading. An open taken back by a later click,
+    // or refused, still leaves the panes on the entry's class, so the jump has landed.
+    let implemented = true;
+    // openFromExplorer stays quiet for a busy session or a later click, and logs anything else.
+    const opened = await this.openFromExplorer(
+      this.openRevealedMethodSource(revealMethod.isMeta, revealMethod.selector).then((found) => {
+        implemented = found;
+      }),
+    );
+    if (!opened) return true;
+    if (!implemented) {
       void vscode.window.showWarningMessage(
         `${landing.className} no longer implements ${revealMethod.isMeta ? 'class method ' : ''}${revealMethod.selector}.`,
       );
@@ -7415,13 +7590,15 @@ export class ExplorerController {
     dictIndex: number,
     className: string,
     opts: RevealOptions = {},
-  ): Promise<void> {
+  ): Promise<'refused' | undefined> {
     const session = this.session();
     if (!session) return;
 
     // Fetch first, commit second: if a query fails (e.g. the class can't be
     // resolved in that dictionary), warn and leave the current state intact
     // rather than half-updating it — a half-update was breaking later syncs.
+    // Answers 'refused' when the session was busy, which says nothing about whether the class
+    // is still there.
     let entries: queries.ClassCategoryEntry[];
     let envLines: queries.EnvCategoryLine[];
     try {
@@ -7431,7 +7608,7 @@ export class ExplorerController {
       void vscode.window.showWarningMessage(
         `Couldn't open ${className}: ${e instanceof Error ? e.message : String(e)}`,
       );
-      return;
+      return queries.isBusyRefusal(e) ? 'refused' : undefined;
     }
     const rowDetails = this.readClassRowMetadata(dictIndex);
     const lineage = this.readHierarchy(className, dictIndex);

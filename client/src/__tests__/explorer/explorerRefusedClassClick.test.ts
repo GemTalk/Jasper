@@ -16,7 +16,7 @@ vi.mock('../../browserQueries', async (orig) => ({
 }));
 vi.mock('../../nbRunner', async (orig) => ({
   ...(await orig<typeof import('../../nbRunner')>()),
-  isRunning: vi.fn(() => false),
+  runHolds: vi.fn(() => false),
 }));
 vi.mock('../../gciLog', async (orig) => ({
   ...(await orig()),
@@ -55,7 +55,7 @@ import {
   settle,
   unhandledRejections,
 } from '../helpers/explorerClicks';
-import { isRunning, RUN_IN_PROGRESS_MESSAGE } from '../../nbRunner';
+import { runHolds, RUN_IN_PROGRESS_MESSAGE } from '../../nbRunner';
 
 const methodsOf = (className: string) => [
   { isMeta: false, envId: 0, category: `${className} methods`, selectors: ['foo'] },
@@ -377,7 +377,7 @@ describe('the selected class double-clicked while a run holds the session', () =
   beforeEach(() => (rejections = unhandledRejections()));
   afterEach(() => {
     rejections.stop();
-    vi.mocked(isRunning).mockReturnValue(false);
+    vi.mocked(runHolds).mockReturnValue(false);
   });
 
   async function doubleClickSelected(openFails: Error) {
@@ -391,7 +391,7 @@ describe('the selected class double-clicked while a run holds the session', () =
   }
 
   it('drops the refused open without an error nothing handles, or a log line', async () => {
-    vi.mocked(isRunning).mockReturnValue(true);
+    vi.mocked(runHolds).mockReturnValue(true);
     await doubleClickSelected(refusedOpen(RUN_IN_PROGRESS_MESSAGE));
 
     expect(workspace.openTextDocument).toHaveBeenCalledTimes(1);

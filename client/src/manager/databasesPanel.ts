@@ -55,6 +55,7 @@ import { isThisMachine } from '../thisMachine';
 import { pairsWithDatabase } from '../databaseForLogin';
 import type { BackupFileTarget } from '../restoreManager';
 
+const hoverTipJs = readWebviewScript('hoverTip.js', 'webview');
 const databasesViewJs = readWebviewScript('databasesView.js', 'manager');
 
 /**
@@ -2043,6 +2044,7 @@ export class DatabasesPanel {
 </head>
 <body>
   <main id="root" class="content" aria-busy="false"></main>
+  <script nonce="${nonce}">${hoverTipJs}</script>
   <script nonce="${nonce}">${databasesViewJs}</script>
   <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
@@ -2503,22 +2505,6 @@ th.v-num { text-align: right; }
 .note { display: flex; align-items: flex-start; gap: 8px; font-size: 0.92rem; color: var(--vscode-descriptionForeground, #9d9d9d); }
 .note .codicon { color: var(--gm-warn); }
 .skeleton { color: var(--vscode-descriptionForeground, #9d9d9d); padding: 30px 12px; text-align: center; }
-
-/* ── Tooltips ─────────────────────────────────────────────────────────────── */
-/* The panel's own hover explanation, drawn instead of a title attribute: the
-   browser's own tooltip waits about a second and a half, which on a row of
-   unlabelled icons reads as nothing at all. Fixed to the viewport and parented
-   to <body>, so the overflow rule that gives every section its rounded corners
-   cannot clip it; the script places it and pulls it back inside the edges. */
-.gm-tip {
-  position: fixed; z-index: 40; max-width: 340px; white-space: pre-line;
-  padding: 4px 8px; font-size: 0.9rem; line-height: 1.4;
-  background: var(--vscode-editorHoverWidget-background, var(--vscode-editorWidget-background));
-  color: var(--vscode-editorHoverWidget-foreground, var(--vscode-foreground));
-  border: 1px solid var(--vscode-editorHoverWidget-border, var(--gm-line));
-  border-radius: 4px; box-shadow: 0 2px 8px rgba(0, 0, 0, .35);
-  pointer-events: none;
-}
 
 /* Why the New Database form is not on screen, on a machine with no version to
    make one from. It sits above the lists, with Versions right below it. */

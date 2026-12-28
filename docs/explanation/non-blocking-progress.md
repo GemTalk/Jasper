@@ -33,23 +33,24 @@ work on `main`.
 
 ## Made non-blocking since the hand-off
 
-| Feature                                                                                          | Category | PR    |
-| ------------------------------------------------------------------------------------------------ | -------- | ----- |
-| VS Code's Find All References on a selector in a Smalltalk editor                                | E        | #940  |
-| The **Class Hierarchy** command, once a class is picked                                          | E        | #940  |
-| An Inspector's **Print** tab, and the Enhanced Inspector's **Show all…**                         | D        | #957  |
-| Clicking a class in the GemStone Explorer's **Hierarchy** pane                                   | D        | #1007 |
-| The **Globals** tab: Show Globals on a dictionary, and its re-read after an abort                | E        | #1016 |
-| An Inspector's **Edit Value**, revert, **Add…** and **Remove…** (a run refused them until #1166) | B (part) | #1023 |
-| An Inspector's header, read again after an abort (its tab's rows still block)                    | E        | #1023 |
-| **Show References** and **Show Path to Root** (see below)                                        | E        | #1077 |
-| The Jasper Assistant's class diagram, and a proposal tab's **Class Diagram** button              | E        | #1113 |
-| Loading the class list for a class picker (see below)                                            | E        | #1125 |
-| Finding one class by name in the Explorer (see below)                                            | E        | #1125 |
-| The **Breakpoints** view's read of the gem (see below)                                           | E        | #1139 |
-| Class sync after a commit, an abort or a save: its check for changes and its class fetches       | G        | #1155 |
-| An Inspector's edits wait for a run, with a notice whose Cancel takes them back (see below)      | B        | #1166 |
-| The auto-commit after an Inspector edit                                                          | C        | #1166 |
+| Feature                                                                                                          | Category | PR    |
+| ---------------------------------------------------------------------------------------------------------------- | -------- | ----- |
+| VS Code's Find All References on a selector in a Smalltalk editor                                                | E        | #940  |
+| The **Class Hierarchy** command, once a class is picked                                                          | E        | #940  |
+| An Inspector's **Print** tab, and the Enhanced Inspector's **Show all…**                                         | D        | #957  |
+| Clicking a class in the GemStone Explorer's **Hierarchy** pane                                                   | D        | #1007 |
+| The **Globals** tab: Show Globals on a dictionary, and its re-read after an abort                                | E        | #1016 |
+| An Inspector's **Edit Value**, revert, **Add…** and **Remove…** (a run refused them until #1166)                 | B (part) | #1023 |
+| An Inspector's header, read again after an abort (its tab's rows still block)                                    | E        | #1023 |
+| **Show References** and **Show Path to Root** (see below)                                                        | E        | #1077 |
+| The Jasper Assistant's class diagram, and a proposal tab's **Class Diagram** button                              | E        | #1113 |
+| Loading the class list for a class picker (see below)                                                            | E        | #1125 |
+| Finding one class by name in the Explorer (see below)                                                            | E        | #1125 |
+| The **Breakpoints** view's read of the gem (see below)                                                           | E        | #1139 |
+| Class sync after a commit, an abort or a save: its check for changes and its class fetches                       | G        | #1155 |
+| An Inspector's edits wait for a run, with a notice whose Cancel takes them back (see below)                      | B        | #1166 |
+| The auto-commit after an Inspector edit                                                                          | C        | #1166 |
+| Explorer clicks in every pane, class-row expands, and Back, Forward and history jumps wait for a run (see below) | D        | TBD   |
 
 The **Show References** row covers both Inspectors' menus and the Jasper Assistant: the repository scans, a
 reference graph's class click, and the Assistant's own code that finds the object. They are
@@ -88,6 +89,22 @@ since waiting would commit the run's changes too. A commit refused for a busy se
 failure: it is tried again once the session frees (never on a timer), dropped if another commit
 lands first, and counts as failed only after three refusals in a row. There is still no operation-spanning lease, so
 only edits that are one call each can use this.
+
+**Explorer clicks wait for a run instead of being refused (#831).** A dictionary, class,
+Hierarchy-pane or method click, a class-row expand, and Back, Forward or a click in the Actions &
+Navigation pane's history, made while a run holds the session (a method search, say) now wait
+for it, with that pane's progress bar and no notice, then go ahead. A class-category click reads
+nothing from GemStone, so it never waited. Every one waits in `waitForRunToEnd` in
+`browserQueries.ts`, built on #1166's `waitForRun`, sending nothing while it waits; a click's
+reads then go through the ordinary read queue (`clickNbQueryExecutorUsing`), so reads made
+meanwhile wait behind them. A method click waits before opening its tab, since VS Code reads the
+source through the document provider every method tab shares, and other ways of opening a method
+still get the short queued wait. A history jump waits until the session is free, Jasper's own
+short reads included, because its reads still block (#1145). Any newer click, or a click back to
+where the panes are, takes back whatever still waits, and a class-list reload does the same for
+waiting row expands. A stopped run still cleaning up gets the Force Stop notice as before. A jump
+refused for a busy session no longer deletes its history entry: `go` answers `'refused'`, and the
+pane keeps marking where the panes are until a jump lands.
 
 ## Still blocking, though it looks done
 

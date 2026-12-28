@@ -237,14 +237,171 @@ describe('ExplorerNavigationHistory', () => {
     expect(partial.canGoForward()).toBe(true);
   });
 
-  it('treats a throwing restore as unreachable rather than propagating', async () => {
+  it('keeps a landing whose restore threw, rather than taking the error as proof it is gone', async () => {
     const boom = new ExplorerNavigationHistory({
       go: () => Promise.reject(new Error('stone went away')),
     });
     boom.record(method('Array', 'at:'));
     boom.record(method('Set', 'add:'));
+
     await expect(boom.back()).resolves.toBeUndefined();
-    expect(boom.entries()).toHaveLength(1);
+
+    expect(boom.entries()).toHaveLength(2);
+    expect(boom.currentIndex()).toBe(1);
+  });
+
+  it('keeps a landing the session refused to reach, and puts the cursor back', async () => {
+    const busy = new ExplorerNavigationHistory({ go: () => Promise.resolve('refused') });
+    busy.record(method('Array', 'at:'));
+    busy.record(method('Set', 'add:'));
+
+    await busy.goToIndex(0);
+
+    expect(busy.entries().map((l) => landingLabel(l))).toEqual(['Array>>at:', 'Set>>add:']);
+    expect(busy.currentIndex()).toBe(1);
+  });
+
+  it('leaves the cursor where a later jump put it when a refused one ends after it', async () => {
+    let refuseFirst!: () => void;
+    const busy = new ExplorerNavigationHistory({
+      go: (landing) =>
+        landing.selector === 'at:'
+          ? new Promise((resolve) => (refuseFirst = () => resolve('refused')))
+          : Promise.resolve(true),
+    });
+    busy.record(method('Array', 'at:'));
+    busy.record(method('Array', 'size'));
+    busy.record(method('Set', 'add:'));
+
+    const first = busy.goToIndex(0);
+    await busy.goToIndex(1);
+    refuseFirst();
+    await first;
+
+    expect(busy.entries()).toHaveLength(3);
+    expect(busy.currentIndex()).toBe(1);
+  });
+
+  it('puts the cursor back where the panes are when two waiting jumps are both refused', async () => {
+    const refusals: Array<() => void> = [];
+    const busy = new ExplorerNavigationHistory({
+      go: () => new Promise((resolve) => refusals.push(() => resolve('refused'))),
+    });
+    for (const selector of ['a', 'b', 'c', 'd']) busy.record(method('Array', selector));
+
+    const first = busy.goToIndex(2);
+    const second = busy.goToIndex(0);
+    refusals[0]();
+    await first;
+    refusals[1]();
+    await second;
+
+    expect(busy.currentIndex()).toBe(3);
+    expect(busy.entries()).toHaveLength(4);
+  });
+
+  it('keeps the landings a later jump provokes out of the chain when an earlier jump ends first', async () => {
+    let refuseFirst!: () => void;
+    let landSecond!: () => void;
+    const busy = new ExplorerNavigationHistory({
+      go: (landing) =>
+        new Promise((resolve) => {
+          if (landing.selector === 'b') refuseFirst = () => resolve('refused');
+          else landSecond = () => resolve(true);
+        }),
+    });
+    for (const selector of ['a', 'b', 'c']) busy.record(method('Array', selector));
+
+    const first = busy.goToIndex(1);
+    const second = busy.goToIndex(0);
+    refuseFirst();
+    await first;
+    busy.record(method('Set', 'add:'));
+    landSecond();
+    await second;
+
+    expect(busy.entries().map((l) => landingLabel(l))).toEqual([
+      'Array>>a',
+      'Array>>b',
+      'Array>>c',
+    ]);
+    expect(busy.currentIndex()).toBe(0);
+  });
+
+  it('goes back to where the panes are, not one further, after dropping an entry well behind them', async () => {
+    for (const selector of ['a', 'b', 'c', 'd']) history.record(method('Array', selector));
+    reachable = false;
+
+    await history.goToIndex(0);
+
+    expect(history.entries().map((l) => landingLabel(l))).toEqual([
+      'Array>>b',
+      'Array>>c',
+      'Array>>d',
+    ]);
+    expect(landingLabel(history.current()!)).toBe('Array>>d');
+  });
+
+  it('says the panes are still where they were until a jump lands, then says they moved', async () => {
+    let land!: () => void;
+    let changes = 0;
+    const slow = new ExplorerNavigationHistory({
+      go: () => new Promise((resolve) => (land = () => resolve(true))),
+      onChange: () => changes++,
+    });
+    slow.record(method('Array', 'at:'));
+    slow.record(method('Set', 'add:'));
+
+    const jump = slow.goToIndex(0);
+    expect(landingLabel(slow.shown()!)).toBe('Set>>add:');
+    const before = changes;
+    land();
+    await jump;
+
+    expect(landingLabel(slow.shown()!)).toBe('Array>>at:');
+    expect(changes).toBeGreaterThan(before);
+  });
+
+  it('takes back a waiting jump at once, so a place recorded next is kept, and the jump then changes nothing', async () => {
+    let finish!: () => void;
+    const busy = new ExplorerNavigationHistory({
+      go: () => new Promise((resolve) => (finish = () => resolve(true))),
+    });
+    busy.record(method('Array', 'at:'));
+    busy.record(method('Set', 'add:'));
+
+    const jump = busy.goToIndex(0);
+    busy.abandonWaitingJump();
+    expect(busy.currentIndex()).toBe(1);
+    busy.record(method('Bag', 'add:'));
+    finish();
+    await jump;
+
+    expect(busy.entries().map((l) => landingLabel(l))).toEqual([
+      'Array>>at:',
+      'Set>>add:',
+      'Bag>>add:',
+    ]);
+    expect(busy.currentIndex()).toBe(2);
+  });
+
+  it('ignores how an older jump ends once a newer one has started, so it cannot drop a good entry', async () => {
+    let failFirst!: () => void;
+    const busy = new ExplorerNavigationHistory({
+      go: (landing) =>
+        landing.selector === 'a'
+          ? new Promise((resolve) => (failFirst = () => resolve(false)))
+          : Promise.resolve(true),
+    });
+    for (const selector of ['a', 'b', 'c']) busy.record(method('Array', selector));
+
+    const first = busy.goToIndex(0);
+    await busy.goToIndex(1);
+    failFirst();
+    await first;
+
+    expect(busy.entries()).toHaveLength(3);
+    expect(busy.currentIndex()).toBe(1);
   });
 
   it('jumps straight to a landing picked out of the pane', async () => {

@@ -9,6 +9,7 @@ vi.mock('../../browserQueries', () => ({
   addAccessors: vi.fn(() => ({ created: 2, skipped: 0, noClass: false })),
   getClassEnvironments: vi.fn(() => []),
   defaultQueryExecutorUsing: vi.fn(() => () => ''),
+  isBusyRefusal: vi.fn(() => false),
 }));
 // The undo recorder's two captures — mocked so the flow records without a stone (#434).
 vi.mock('../../undo/queries/classVarQueries', () => ({ captureClassVar: vi.fn() }));

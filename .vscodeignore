@@ -102,6 +102,7 @@ client/src/**
 !client/src/webview/evaluatePane.js
 !client/src/webview/millerColumns.js
 !client/src/webview/enterToApply.js
+!client/src/webview/hoverTip.js
 !client/src/basicInspector/basicInspectorView.js
 !client/src/refactoring/renameInstVarPanelView.js
 !client/src/refactoring/renameMethodEditorView.js
