@@ -1820,7 +1820,6 @@
     // Room right of a lane for a message a class sends itself, and the step's words beside it.
     var SEQ_SELF = 34;
 
-    /** A column for each class, and an arrow for each step, in order, down the page. */
     /** `words` in at most two lines of about `chars` characters, the second cut short with
      *  "..." when they do not fit. */
     function twoLines(words, chars) {

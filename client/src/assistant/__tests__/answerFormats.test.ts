@@ -868,7 +868,10 @@ describe('a sequence of steps', () => {
         { from: 0, to: 3, found: true },
         { from: 0, to: 4, found: true },
       ],
-      exceptions: ['CreditLimitExceeded', 'Error'],
+      exceptions: [
+        { className: 'CreditLimitExceeded', dictName: 'Freight' },
+        { className: 'Error', dictName: 'Globals' },
+      ],
     };
 
     const chart = answerChart(refusing, 'sequenceDiagram');
@@ -880,6 +883,40 @@ describe('a sequence of steps', () => {
       'CreditLimitExceeded',
       'Dictionary',
       'Error',
+    ]);
+  });
+
+  it('gives classes of the same name in different dictionaries a column each', () => {
+    const inDict = (className: string, selector: string, dictName: string) => ({
+      method: { ...method(className, selector), dictName },
+    });
+    const twins: AnswerData = {
+      kind: 'sequence',
+      title: 'Two of a name',
+      methods: [
+        inDict('Order', 'a', 'Freight'),
+        inDict('Order', 'b', 'Archive'),
+        inDict('Order', 'c', 'Freight'),
+      ],
+      steps: [
+        { to: 0, found: true },
+        { from: 0, to: 1, found: true },
+        { from: 1, to: 2, found: true },
+      ],
+      exceptions: [{ className: 'Order', dictName: 'Archive' }],
+    };
+
+    const chart = answerChart(twins, 'sequenceDiagram');
+
+    expect(chart?.type === 'sequence' && chart.lanes.map((l) => [l.name, l.group])).toEqual([
+      ['Start', undefined],
+      ['Order', 'Freight'],
+      ['Order', 'Archive'],
+    ]);
+    expect(chart?.type === 'sequence' && chart.steps.map((st) => [st.from, st.to])).toEqual([
+      [0, 1],
+      [1, 2],
+      [2, 1],
     ]);
   });
 

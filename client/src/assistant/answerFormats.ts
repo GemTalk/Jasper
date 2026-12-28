@@ -1311,7 +1311,7 @@ function sequenceChart(data: Extract<AnswerData, { kind: 'sequence' }>): Sequenc
   const met: { name: string; group: string }[] = [];
   const meet = (i: number) => {
     const m = data.methods[i].method;
-    if (!met.some((l) => l.name === m.className))
+    if (!met.some((l) => l.name === m.className && l.group === m.dictName))
       met.push({ name: m.className, group: m.dictName });
   };
   data.steps.forEach((st) => {
@@ -1319,21 +1319,21 @@ function sequenceChart(data: Extract<AnswerData, { kind: 'sequence' }>): Sequenc
     meet(st.to);
   });
   const groups = [...new Set(met.map((l) => l.group))];
-  const raised = new Set(data.exceptions ?? []);
+  const raised = (l: { name: string; group: string }) =>
+    (data.exceptions ?? []).some((e) => e.className === l.name && e.dictName === l.group);
   const ordered = groups.flatMap((g) => {
     const inGroup = met.filter((l) => l.group === g);
-    return [
-      ...inGroup.filter((l) => !raised.has(l.name)),
-      ...inGroup.filter((l) => raised.has(l.name)),
-    ];
+    return [...inGroup.filter((l) => !raised(l)), ...inGroup.filter(raised)];
   });
   const lanes: SequenceChart['lanes'] = [];
   if (data.steps.some((st) => st.from === undefined)) {
     lanes.push({ name: data.startedBy ?? 'Start', outside: true });
   }
   lanes.push(...ordered);
-  const lane = (i: number) =>
-    lanes.findIndex((l) => !l.outside && l.name === data.methods[i].method.className);
+  const lane = (i: number) => {
+    const m = data.methods[i].method;
+    return lanes.findIndex((l) => !l.outside && l.name === m.className && l.group === m.dictName);
+  };
   const steps = data.steps.map((st) => {
     const m = data.methods[st.to].method;
     return {

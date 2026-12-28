@@ -1996,4 +1996,15 @@ describe('Assistant Results steps linked to a chart', () => {
     expect(inSearch).toEqual([]);
     expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'rowPicked', id: 2 });
   });
+
+  it('reports no picked step when the list is only shown, or a chart picks the step', () => {
+    const { handle, vscode } = mount();
+    document.body.className = 'results-only';
+
+    handle.onMessage({ data: steps() });
+    handle.onMessage({ data: { command: 'selectRow', index: 2 } });
+
+    const picked = vscode.postMessage.mock.calls.filter((c) => c[0].command === 'rowPicked');
+    expect(picked).toEqual([]);
+  });
 });

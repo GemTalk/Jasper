@@ -47,7 +47,7 @@ describe('the steps of a sequence diagram, checked on the stone', () => {
       { caller: 'Order>>receive', callee: 'Order>>check' },
     ]);
 
-    expect(sequence.exceptions).toEqual(['Refused']);
+    expect(sequence.exceptions).toEqual([{ className: 'Refused', dictName: 'UserGlobals' }]);
     expect(execute.mock.calls.filter(([c]) => c.includes('AbstractException'))).toHaveLength(1);
   });
 
@@ -180,6 +180,33 @@ describe('the loops, branches and exits around steps', () => {
 
     expect(sequence.frames!.map((f) => f.kind)).toEqual(['loop']);
     expect(badFrames).toEqual(['opt [rush]', 'break [nothing]']);
+  });
+
+  it('leaves out a frame that runs across the line between two branches of a choice', () => {
+    const execute = stone(known, '1111');
+    const choice = {
+      kind: 'alt' as const,
+      sections: [
+        { condition: 'van free', firstStep: 1, lastStep: 2 },
+        { condition: 'else', firstStep: 4, lastStep: 5 },
+      ],
+    };
+    const across = {
+      kind: 'loop' as const,
+      sections: [{ condition: 'each line', firstStep: 2, lastStep: 4 }],
+    };
+    const inside = {
+      kind: 'opt' as const,
+      sections: [{ condition: 'rush', firstStep: 4, lastStep: 5 }],
+    };
+
+    const after = sequenceFromSteps(execute, steps, [choice, across, inside]);
+    const before = sequenceFromSteps(execute, steps, [across, choice]);
+
+    expect(after.sequence.frames!.map((f) => f.kind)).toEqual(['alt', 'opt']);
+    expect(after.badFrames).toEqual(['loop [each line]']);
+    expect(before.sequence.frames!.map((f) => f.kind)).toEqual(['loop']);
+    expect(before.badFrames).toEqual(['alt [van free]']);
   });
 
   it('checks a condition given as code against the code of the method that decides it', () => {

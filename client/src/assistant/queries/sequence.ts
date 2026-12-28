@@ -60,7 +60,7 @@ export interface Sequence {
   frames?: SequenceFrame[];
   /** The classes in the story that are exceptions, which the diagram puts last in their
    *  dictionary, so the arrow that signals one runs to the right. */
-  exceptions?: string[];
+  exceptions?: { className: string; dictName: string }[];
 }
 
 function methodKey(m: GraphMethod['method']): string {
@@ -160,10 +160,15 @@ export function sequenceFromSteps(
 }
 
 /** The classes of `methods` that are exceptions, asked of the stone in one call. */
-function exceptionClasses(execute: QueryExecutor, methods: readonly GraphMethod[]): string[] {
+function exceptionClasses(
+  execute: QueryExecutor,
+  methods: readonly GraphMethod[],
+): { className: string; dictName: string }[] {
   const classes: { className: string; dictName: string }[] = [];
   for (const { method: m } of methods) {
-    if (!classes.some((c) => c.className === m.className)) classes.push(m);
+    if (!classes.some((c) => c.className === m.className && c.dictName === m.dictName)) {
+      classes.push({ className: m.className, dictName: m.dictName });
+    }
   }
   if (classes.length === 0) return [];
   const checks = classes.map(
@@ -180,7 +185,7 @@ out contents`).trim();
   } catch {
     return [];
   }
-  return classes.filter((_, i) => answer[i] === '1').map((c) => c.className);
+  return classes.filter((_, i) => answer[i] === '1');
 }
 
 function frameName(f: NamedFrame): string {
@@ -189,8 +194,8 @@ function frameName(f: NamedFrame): string {
 }
 
 /** The frames whose sections still hold a kept step, each section narrowed to the kept steps in
- *  it. A frame that only partly overlaps one kept before it is left out: frames nest or keep
- *  apart, as their boxes must. Sections of an `alt` must follow each other in order. */
+ *  it. A frame that only partly overlaps one kept before it, or a branch of one, is left out:
+ *  frames nest or keep apart, as their boxes must. Sections of an `alt` must follow each other in order. */
 function placeFrames(
   named: readonly NamedFrame[],
   keptAt: readonly (number | undefined)[],
@@ -213,17 +218,22 @@ function placeFrames(
       badFrames.push(frameName(f));
       return;
     }
-    const span: [number, number] = [sections[0].first, sections[sections.length - 1].last];
-    const crosses = spans.some(
-      ([a, b]) =>
-        (span[0] < a && span[1] >= a && span[1] < b) ||
-        (span[0] > a && span[0] <= b && span[1] > b),
+    // An alt's branches count as well as its whole box: a frame inside the box can still cross
+    // the dashed line between two branches.
+    const own: [number, number][] = [
+      [sections[0].first, sections[sections.length - 1].last],
+      ...(sections.length > 1
+        ? sections.map((sec): [number, number] => [sec.first, sec.last])
+        : []),
+    ];
+    const crosses = own.some(([lo, hi]) =>
+      spans.some(([a, b]) => (lo < a && hi >= a && hi < b) || (lo > a && lo <= b && hi > b)),
     );
     if (crosses) {
       badFrames.push(frameName(f));
       return;
     }
-    spans.push(span);
+    spans.push(...own);
     frames.push({ frame: { kind: f.kind, sections }, from });
   });
   return { frames, badFrames };
