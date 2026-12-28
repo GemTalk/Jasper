@@ -47,7 +47,8 @@ export async function expectEventLoopToRemainResponsiveDuring(
  * Asserts that the event loop is blocked from doing other work for the
  * entire duration of `callback`'s returned promise, by checking that a timer
  * sampled every `pollTimeMs` never gets a chance to fire before `callback`
- * settles.
+ * settles. The operation must also last at least `pollTimeMs`: one that ends
+ * sooner never gave the timer its chance, so it proves nothing.
  *
  * @param pollTimeMs - how often, in milliseconds, a responsive event loop
  *   would let the sampling timer fire.
@@ -59,12 +60,15 @@ export async function expectEventLoopToBeBlockedDuring(
 ) {
   let timerWasRun = false;
   const timer = setInterval(() => (timerWasRun = true), pollTimeMs);
+  const startedAt = performance.now();
 
   try {
     await callback();
   } finally {
     clearInterval(timer);
   }
+  const elapsedMs = performance.now() - startedAt;
 
   expect(timerWasRun).toBe(false);
+  expect(elapsedMs).toBeGreaterThanOrEqual(pollTimeMs);
 }

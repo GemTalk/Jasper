@@ -74,4 +74,16 @@ describe('checking that the event loop is blocked during an operation', () => {
       /expected true to be false/,
     );
   });
+
+  it('fails an operation that ends before the timer could fire', async () => {
+    await expect(expectEventLoopToBeBlockedDuring(20, async () => {})).rejects.toThrow(
+      /to be greater than or equal to 20/,
+    );
+  });
+
+  it('fails an operation that holds the event loop for less than one interval', async () => {
+    await expect(
+      expectEventLoopToBeBlockedDuring(20, async () => holdEventLoopFor(10)),
+    ).rejects.toThrow(/to be greater than or equal to 20/);
+  });
 });
