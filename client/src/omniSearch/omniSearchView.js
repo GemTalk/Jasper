@@ -324,7 +324,8 @@
       if (activeIndex >= 0 && rows[activeIndex]) rows[activeIndex].classList.remove('active');
     }
 
-    function setActive(index, scroll, keepPicked) {
+    /** `quiet`: the row is selected for the user, not by them, so no chart is told it was picked. */
+    function setActive(index, scroll, keepPicked, quiet) {
       if (rows.length === 0) {
         activeIndex = -1;
         setPicked([]);
@@ -337,6 +338,10 @@
       if (!keepPicked) setPicked([activeIndex]);
       showCoach();
       if (scroll !== false && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
+      // Assistant Results tells a chart drawn from the same steps which one is picked.
+      if (!quiet && doc.body.classList.contains('results-only')) {
+        post('rowPicked', { id: activeRowId() });
+      }
       // A new left-row selection dismisses a sticky references list — the pane goes back to source.
       previewMode = 'source';
       requestPreview();
@@ -706,7 +711,7 @@
       if (scrollResetPending) resultsEl.scrollTop = 0;
       scrollResetPending = false;
       // Restore a sensible active row (first result) whenever the list changes.
-      if (rows.length > 0) setActive(0, false);
+      if (rows.length > 0) setActive(0, false, false, true);
       else {
         activeIndex = -1;
         clearPreview();
@@ -1311,6 +1316,9 @@
           break;
         case 'resultTabs':
           renderResultTabs(msg.tabs || [], msg.active);
+          break;
+        case 'selectRow':
+          setActive(msg.index, true, false, true);
           break;
         case 'busy':
           setBusy(!!msg.on);

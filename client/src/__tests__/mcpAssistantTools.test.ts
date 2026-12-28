@@ -55,6 +55,7 @@ function fakeUi(): McpUiHooks {
     showTable: vi.fn(async () => 'table shown.'),
     showProfile: vi.fn(async () => 'profile shown.'),
     showCallGraph: vi.fn(async () => 'graph shown.'),
+    showSequence: vi.fn(async () => 'sequence shown.'),
     showClassDiagram: vi.fn(async () => 'diagram shown.'),
     proposals: vi.fn(() => []),
     showCodeHighlights: vi.fn(async () => 'highlights shown.'),
@@ -101,6 +102,7 @@ const UI_TOOLS = [
   'propose_changes_in_jasper',
   'show_bar_chart_in_jasper',
   'show_call_graph_in_jasper',
+  'show_sequence_diagram_in_jasper',
   'show_class_diagram_in_jasper',
   'show_classes_in_search',
   'show_configuration_in_jasper',
@@ -145,6 +147,16 @@ describe('what a lock timeline is told', () => {
 
     expect(descriptions.get('show_timeline_in_jasper')).toContain(
       '`[System systemLocks] on: ImproperOperation do: [:e | e number = 2139 ifTrue: [e retry] ifFalse: [e pass]]`',
+    );
+  });
+});
+
+describe('what a sequence diagram is told', () => {
+  it('the model is told to draw a step that can end the story as a break frame, not in its note', () => {
+    register(fakeUi());
+
+    expect(descriptions.get('show_sequence_diagram_in_jasper')).toContain(
+      'Where the story can end early (a refusal, an error signalled, an early ^), draw what happens instead as its own steps inside a break frame with that condition; when the method sends nothing on the way out, put the break around the step whose method ends it. The note of the step before says only what happens on the path drawn, never "refuse if" or "unless".',
     );
   });
 });
@@ -574,6 +586,91 @@ describe("the assistant's tools that show answers in Jasper", () => {
       'graph shown. Left out, since no such method exists: Ghost>>boo. ' +
         "Drawn dashed, since the caller's code does not send the selector: " +
         'OrderLine>>price -> Money>>*.',
+    );
+  });
+
+  it('show a sequence diagram of the steps in their order, naming dashed steps and missing methods', async () => {
+    stoneAnswers([
+      [/_selectorPool/, '10'],
+      [TRAIL, [`${method('Order', 'receive')}\t1`, `${method('Truck', 'load:')}\t2`].join('\n')],
+    ]);
+
+    const result = await tools.get('show_sequence_diagram_in_jasper')!({
+      title: 'From an order to its truck',
+      startedBy: 'Customer',
+      steps: [
+        { callee: 'Order>>receive', note: 'an order comes in' },
+        { caller: 'Order>>receive', callee: 'Truck>>load:', waits: 'until a truck is free' },
+        { caller: 'Truck>>load:', callee: 'Order>>receive' },
+        { caller: 'Order>>receive', callee: 'Ghost>>boo' },
+      ],
+    });
+
+    const [title, , sequence] = vi.mocked(ui.showSequence).mock.calls[0];
+    expect(title).toBe('From an order to its truck');
+    expect(sequence.startedBy).toBe('Customer');
+    expect(sequence.steps.map((st) => [st.from, st.to, st.found])).toEqual([
+      [undefined, 0, true],
+      [0, 1, true],
+      [1, 0, false],
+    ]);
+    expect(result.content[0].text).toBe(
+      'sequence shown. Not methods, so their steps were left out (a caller that is not one is ' +
+        'drawn as from outside): Ghost>>boo. ' +
+        "Drawn dashed, since the caller's code does not send the selector: steps 3.",
+    );
+  });
+
+  it('frame steps of a sequence diagram, naming frames left out and conditions not in the code', async () => {
+    stoneAnswers([
+      [/_selectorPool/, '1'],
+      [/sourceString/, 'receive\n  lines do: [:l | truck load: l]'],
+      [TRAIL, [`${method('Order', 'receive')}\t1`, `${method('Truck', 'load:')}\t2`].join('\n')],
+    ]);
+
+    const result = await tools.get('show_sequence_diagram_in_jasper')!({
+      title: 'Loading',
+      steps: [
+        { callee: 'Order>>receive' },
+        { caller: 'Order>>receive', callee: 'Truck>>load:', answers: 'the truck' },
+      ],
+      frames: [
+        {
+          kind: 'loop',
+          sections: [{ condition: 'each line', code: 'lines do:', firstStep: 2, lastStep: 2 }],
+        },
+        {
+          kind: 'opt',
+          sections: [{ condition: 'rush', code: 'isRush', firstStep: 2, lastStep: 2 }],
+        },
+        { kind: 'break', sections: [{ condition: 'gone', firstStep: 7, lastStep: 9 }] },
+      ],
+    });
+
+    const [, , sequence] = vi.mocked(ui.showSequence).mock.calls[0];
+    expect(sequence.frames?.map((f) => [f.kind, f.sections[0].codeFound])).toEqual([
+      ['loop', true],
+      ['opt', false],
+    ]);
+    expect(sequence.steps[1].answers).toBe('the truck');
+    expect(result.content[0].text).toBe(
+      'sequence shown. Left out, since they hold no step drawn or cross another frame: ' +
+        'break [gone]. Drawn dashed, since its code is not in the method that sends its first ' +
+        'step: opt [rush].',
+    );
+  });
+
+  it('show no sequence diagram when no step names a method that exists', async () => {
+    stoneAnswers([[TRAIL, '']]);
+
+    const result = await tools.get('show_sequence_diagram_in_jasper')!({
+      title: 'Nothing',
+      steps: [{ callee: 'Ghost>>boo' }],
+    });
+
+    expect(ui.showSequence).not.toHaveBeenCalled();
+    expect(result.content[0].text).toBe(
+      'None of the steps names a method that exists, so nothing was shown. Not methods: Ghost>>boo.',
     );
   });
 

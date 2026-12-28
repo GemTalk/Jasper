@@ -409,6 +409,16 @@ describe('a prompt to change and send again', () => {
   });
 });
 
+describe("the assistant's instructions about walk-throughs", () => {
+  it('draw a step that can end the story as a break frame', () => {
+    const line = SYSTEM_PROMPT.split('\n').find((l) =>
+      l.includes('show_sequence_diagram_in_jasper'),
+    );
+
+    expect(line).toMatch(/a step that can end the story \(a refusal, an error\) in a break frame/);
+  });
+});
+
 describe("the assistant's instructions about history and settings", () => {
   it('send a question about how a method changed to its Method History', () => {
     const line = SYSTEM_PROMPT.split('\n').find((l) => l.includes('show_method_history_in_jasper'));

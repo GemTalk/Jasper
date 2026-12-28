@@ -15,6 +15,9 @@ export interface ChartPanelDeps {
   inspect?(sessionId: number, what: InspectWhat, label: string): Promise<void>;
   /** Show the proposal titled `title` at its changes to `className`. */
   openProposal?(title: string, className: string): Promise<void>;
+  /** Show and select step `index` of the steps titled `title` in Assistant Results;
+   *  false when those steps are no longer shown there. */
+  showStep?(title: string, index: number): Promise<boolean>;
   /** Whether the Jasper Assistant is there to ask about a mark; without it the menu leaves
    *  Ask about this out. Absent means it is. */
   canAsk?(): boolean;
@@ -23,6 +26,7 @@ export interface ChartPanelDeps {
 type Inbound =
   | { command: 'ready' }
   | { command: 'open'; index: number }
+  | { command: 'openLane'; index: number }
   | { command: 'save'; format: 'svg' | 'png'; data: string }
   | { command: 'saveFailed' }
   | { command: 'openCode' }
@@ -97,6 +101,14 @@ export class ChartPanels {
     return `${title} (${n})`;
   }
 
+  /** Light step `index` of the sequence diagram titled `title`, if one is open, as the user
+   *  picks that step in its list of steps. */
+  lightStep(title: string, index: number): void {
+    const found = this.open.get(title);
+    if (found?.chart.type !== 'sequence') return;
+    void found.panel.webview.postMessage({ command: 'lightStep', index });
+  }
+
   /** Bring the chart titled `title` to the front; false when none is open. */
   reveal(title: string): boolean {
     const found =
@@ -128,12 +140,23 @@ export class ChartPanels {
             await this.deps.inspect?.(chart.sessionId, node.inspects, node.name);
             return;
           }
+          if (chart.type === 'sequence' && (await this.deps.showStep?.(chart.title, m.index))) {
+            return;
+          }
           if (node?.proposal && this.deps.openProposal) {
             await this.deps.openProposal(node.proposal.title, node.proposal.className);
             return;
           }
           const opens = whatOpens(entry.chart, m.index);
           if (opens) await this.deps.openRow({ cells: [], opens });
+          return;
+        }
+        case 'openLane': {
+          const lane = entry.chart.type === 'sequence' ? entry.chart.lanes[m.index] : undefined;
+          if (lane && !lane.outside && lane.group !== undefined) {
+            const classEntry = { dictIndex: 0, dictName: lane.group, className: lane.name };
+            await this.deps.openRow({ cells: [], opens: { kind: 'class', entry: classEntry } });
+          }
           return;
         }
         case 'save':
@@ -226,6 +249,10 @@ function whatOpens(chart: Chart, index: number): TableRow['opens'] {
     const method = chart.nodes[index]?.method;
     return method ? { kind: 'method', method } : undefined;
   }
+  if (chart.type === 'sequence') {
+    const method = chart.steps[index]?.method;
+    return method ? { kind: 'method', method } : undefined;
+  }
   return chart.rows[index]?.opens;
 }
 
@@ -247,6 +274,7 @@ export function markName(chart: Chart, kind: MarkKind, index: number): string | 
   if (kind === 'node' && (chart.type === 'flame' || chart.type === 'callGraph')) {
     return chart.nodes[index]?.name;
   }
+  if (kind === 'node' && chart.type === 'sequence') return chart.steps[index]?.name;
   if (kind === 'event' && chart.type === 'timeline') {
     const e = chart.events[index];
     return e && (methodName(e.opens) ?? chart.lanes[e.lane]);
@@ -294,6 +322,18 @@ function askAboutMark(entry: OpenChart, kind: MarkKind, index: number, name: str
       facts.push(word ? `${from} ${word} it` : `it is called by ${from}`);
     }
     if (callees.length) facts.push(`it ${word ?? 'calls'} ${names(callees.map((c) => c.to))}`);
+  } else if (kind === 'node' && chart.type === 'sequence') {
+    const step = chart.steps[index];
+    const lane = (i: number) => chart.lanes[i].name;
+    facts.push(`it is step ${index + 1} of ${chart.steps.length}`);
+    facts.push(
+      chart.lanes[step.from].outside
+        ? `${lane(step.from)} starts it`
+        : `${lane(step.from)} sends it to ${lane(step.to)}`,
+    );
+    if (step.waits) facts.push(`before it the steps wait ${step.waits}`);
+    if (step.note) facts.push(`the note "${step.note}"`);
+    if (!step.found) facts.push("the sender's code does not send this selector");
   } else if (kind === 'event' && chart.type === 'timeline') {
     const e = chart.events[index];
     facts.push(`${chart.laneColumn}: ${chart.lanes[e.lane]}`, `Event: ${e.label}`);

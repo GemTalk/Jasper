@@ -385,13 +385,15 @@ export interface ApplyOutcome {
 /**
  * Apply the changes at `ids` (indexes into the proposal) in applyOrder, each with its text in
  * `texts` when the user edited it. A change whose source moved on since the proposal was read is
- * not applied over: the run stops there, as it does at the first change that fails.
+ * not applied over: the run stops there, as it does at the first change that fails. `onChange`
+ * is told each change before it is tried.
  */
 export async function applyChanges(
   p: Proposal,
   ids: readonly number[],
   deps: ApplyDeps,
   texts: ReadonlyMap<number, string> = new Map(),
+  onChange: (step: number, total: number, c: ProposedChange) => void = () => {},
 ): Promise<ApplyOutcome> {
   const order = applyOrder(p.changes).filter((i) => ids.includes(i));
   const applied: ProposedChange[] = [];
@@ -399,6 +401,7 @@ export async function applyChanges(
   for (let k = 0; k < order.length; k++) {
     const c = p.changes[order[k]];
     const rest = order.slice(k + 1).map((i) => p.changes[i]);
+    onChange(k + 1, order.length, c);
     try {
       const now = await deps.currentSource(c);
       if (now !== c.oldSource) {

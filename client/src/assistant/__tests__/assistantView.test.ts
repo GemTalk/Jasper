@@ -982,6 +982,48 @@ describe('saved prompts', () => {
     expect(input().value).toBe('');
   });
 
+  it('brings back with Up the prompts of the conversation shown after a restart, ticked or not', () => {
+    mount();
+    post({ command: 'promptHistory', save: false });
+
+    post({
+      command: 'replay',
+      log: [
+        { command: 'user', text: 'older' },
+        { command: 'error', text: 'x' },
+        { command: 'user', text: 'newest' },
+      ],
+    });
+    up();
+    const first = input().value;
+    up();
+
+    expect([first, input().value]).toEqual(['newest', 'older']);
+  });
+
+  it('keeps the prompts of this window, not the conversation shown, when the panel reopens', () => {
+    mount();
+    post({ command: 'promptHistory', save: false });
+    type('typed here');
+    post({ command: 'stopped' });
+
+    post({ command: 'replay', log: [{ command: 'user', text: 'from the log' }] });
+    up();
+
+    expect(input().value).toBe('typed here');
+  });
+
+  it('does not bring back on reopening the prompts Clear history forgot', () => {
+    mount();
+    post({ command: 'promptHistory', save: false });
+    document.getElementById('clearHistory')!.click();
+
+    post({ command: 'replay', log: [{ command: 'user', text: 'forgotten' }] });
+    up();
+
+    expect(input().value).toBe('');
+  });
+
   it('brings back the prompts after a restart when the box is ticked', () => {
     mount({ history: ['older', 'newest'] });
 

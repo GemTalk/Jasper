@@ -277,6 +277,50 @@ describe('the Assistant Results view', () => {
       'What does Library do?',
     );
   });
+
+  describe("a list's steps, linked to a chart of the same steps", () => {
+    it('shows and selects the step asked for, clearing the filter, without opening it in an editor', async () => {
+      const { results, send, posted, tabs } = mount();
+      const d = deps();
+      await results.open(d, library);
+      await send({ command: 'query', value: 'add' });
+      await results.open(deps(), trail);
+
+      const shown = await results.showRow('Methods in Library', 1);
+
+      expect(shown).toBe(true);
+      expect(tabs().active).toBe(tabs().tabs[0].id);
+      expect(
+        posted()
+          .filter((m) => m.command === 'selectRow')
+          .pop(),
+      ).toEqual({
+        command: 'selectRow',
+        index: 1,
+      });
+      expect(d.activate).not.toHaveBeenCalled();
+    });
+
+    it('says when the steps are no longer listed', async () => {
+      const { results } = mount();
+      await results.open(deps(), library);
+
+      expect(await results.showRow('Closed long ago', 0)).toBe(false);
+      expect(await results.showRow('Methods in Library', 9)).toBe(false);
+    });
+
+    it('tells the chart which step is picked, by its place in the whole list, filtered or not', async () => {
+      const { results, send } = mount();
+      const picked = vi.fn();
+      results.setRowPickedListener(picked);
+      await results.open(deps(), library);
+      await send({ command: 'query', value: 'lend' });
+
+      await send({ command: 'rowPicked', id: 0 });
+
+      expect(picked).toHaveBeenCalledWith('Methods in Library', 1);
+    });
+  });
 });
 
 describe('what Ask about this tells the assistant', () => {
