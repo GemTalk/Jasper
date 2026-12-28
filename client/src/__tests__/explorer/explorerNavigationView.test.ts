@@ -91,9 +91,10 @@ function mountPane() {
   const html = renderNavigationViewHtml('test-nonce');
   const scriptAt = html.indexOf('<script');
   const shell = html.slice(html.indexOf('<body>') + '<body>'.length, scriptAt);
-  // Every script on the page, in order: the shared hover tip, then the pane's own.
-  const script = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)]
-    .map((m) => m[1])
+  // Every script on the page, in order: the shared hover tip, then the pane's own. Read through a
+  // parsed page rather than a pattern, which would miss a tag spelled differently.
+  const script = Array.from(new JSDOM(html).window.document.querySelectorAll('script'))
+    .map((el) => el.textContent ?? '')
     .join('\n');
   if (!shell.includes('id="trail"') || !script.includes('drawTrail')) {
     throw new Error('renderNavigationViewHtml no longer has a body/script shape this can mount');
