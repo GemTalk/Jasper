@@ -51,9 +51,12 @@ export function chartHtml(): string {
     #tourBar #tourAll { border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); border-radius: 4px; }
     #tourText { flex: 1; }
     #tourCount { color: var(--vscode-descriptionForeground); white-space: nowrap; }
-    #plot svg.touring g.method:not(.lit), #plot svg.touring g.call:not(.lit), #plot svg.touring g.step:not(.lit), #plot svg.touring g.lane:not(.lit) { opacity: .2; }
+    #plot svg.touring g.method:not(.lit), #plot svg.touring g.call:not(.lit), #plot svg.touring g.step:not(.lit), #plot svg.touring g.lane:not(.lit) { opacity: .55; }
+    #plot svg.touring g.method:hover, #plot svg.touring g.call:hover, #plot svg.touring g.step:hover, #plot svg.touring g.lane:hover { opacity: 1; }
     #plot svg.touring g.method.lit > rect:first-of-type { stroke: var(--vscode-focusBorder, #0078d4); stroke-width: 3; }
-    #plot svg.touring:not(.all-stops) g.frame, #plot svg.touring:not(.all-stops) g.zone, #plot svg.touring:not(.all-stops) g.wait { opacity: .3; }
+    #plot svg.touring:not(.all-stops) g.frame, #plot svg.touring:not(.all-stops) g.zone, #plot svg.touring:not(.all-stops) g.wait { opacity: .6; }
+    #plot svg.touring g { transition: opacity .12s; }
+    #plot svg.touring g.frame:hover, #plot svg.touring g.zone:hover, #plot svg.touring g.wait:hover { opacity: 1; }
     #plot svg.touring g.lane.lit > .lane-rule { stroke: var(--vscode-focusBorder, #0078d4); stroke-width: 2.5; stroke-opacity: 1; }
     #plot .opens { cursor: pointer; }
     #plot .legend-item { cursor: pointer; }

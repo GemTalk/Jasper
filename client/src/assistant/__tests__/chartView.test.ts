@@ -2155,8 +2155,28 @@ describe('a diagram with a tour through the answer', () => {
       expect(onOneStep).toEqual([true, false]);
       expect(svg().classList.contains('all-stops')).toBe(true);
       expect(css).toMatch(
-        /svg\.touring:not\(\.all-stops\) g\.frame, #plot svg\.touring:not\(\.all-stops\) g\.zone[^{]*\{ opacity: \.3; \}/,
+        /svg\.touring:not\(\.all-stops\) g\.frame, #plot svg\.touring:not\(\.all-stops\) g\.zone[^{]*\{ opacity: \.6; \}/,
       );
+    });
+
+    it('fades the rest only lightly, and brings back whatever the pointer is over', () => {
+      const css = chartHtml();
+
+      const faded = /svg\.touring g\.step:not\(\.lit\)[^{]*\{ opacity: ([.\d]+); \}/.exec(css);
+
+      expect(Number(faded![1])).toBeGreaterThanOrEqual(0.5);
+      expect(css).toMatch(/svg\.touring g\.step:hover[^{]*\{ opacity: 1; \}/);
+      expect(css).toMatch(/svg\.touring g\.frame:hover[^{]*\{ opacity: 1; \}/);
+    });
+
+    it('rings the number of the step where it happens, and no other', () => {
+      mount(story);
+
+      const ringed = [...document.querySelectorAll('#plot g.step')]
+        .filter((g) => g.querySelector('.answer-mark'))
+        .map((g) => g.getAttribute('data-node'));
+
+      expect(ringed).toEqual(['2']);
     });
 
     it('moves the list of steps with it on Next and Back', () => {

@@ -2340,6 +2340,21 @@
         };
         el('path', { d: d, fill: 'none', stroke: 'transparent', 'stroke-width': 14 }, g);
         var num = el('g', { class: 'step-num' }, g);
+        if (chart.tour && chart.tour[k] && chart.tour[k].answer) {
+          el(
+            'circle',
+            {
+              class: 'answer-mark',
+              cx: x1,
+              cy: at.y,
+              r: SEQ_NUM_R + 3.5,
+              fill: 'none',
+              stroke: ink,
+              'stroke-width': 1.5,
+            },
+            num,
+          );
+        }
         el('circle', { cx: x1, cy: at.y, r: SEQ_NUM_R, fill: ink }, num);
         text(num, x1, at.y + 3.5, String(k + 1), {
           'text-anchor': 'middle',
