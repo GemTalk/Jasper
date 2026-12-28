@@ -6,7 +6,9 @@
  * `vscode`, so the failure prompt is a registered handler; see docs/explanation/auto-commit.md.
  */
 import { ActiveSession } from '../sessionManager';
+import type { NbQueryExecutor } from '../queries/types';
 import { ERR_NOT_IN_TRANSACTION } from '../queries/transactionMode';
+import { GCI_ERR_OP_IN_PROGRESS } from '../gciConstants';
 import { logInfo, logWarning } from '../gciLog';
 import { announceMethodsChanged } from '../methodsChanged';
 import {
@@ -27,7 +29,10 @@ import {
 export type AutoCommitOutcome =
   /** Auto-commit is off or already failed on this session — nothing was attempted. */
   | 'skipped'
-  /** A deferred region is open; the commit is owed and will run when it closes. */
+  /**
+   * The commit is owed: to a deferred region, which commits when it closes, or, refused for a busy
+   * session, to a retry once the session frees.
+   */
   | 'deferred'
   | 'committed'
   | 'failed';
@@ -35,7 +40,8 @@ export type AutoCommitOutcome =
 /**
  * Why a commit failed. `notInTransaction` (error 2030) means the session left Auto-Begin, so
  * no retry or abort will help and auto-commit turns off rather than going to `failed`.
- * `threw` is a commit that never got an answer: a busy or dead session, not a conflict.
+ * `threw` is a commit that never got an answer: a dead or stopped session, not a conflict, or one
+ * refused for a busy session too many times in a row.
  */
 export type AutoCommitFailureKind = 'refused' | 'notInTransaction' | 'threw';
 
@@ -123,27 +129,174 @@ function reportFailure(
 function commitNow(session: ActiveSession, what: string): AutoCommitOutcome {
   try {
     const { success, err } = session.GciTsCommit();
-    if (success) {
-      logInfo(`[autoCommit] session ${session.id}: committed (${what})`);
-      // The session now sees others' committed methods, as after a manual Commit.
-      announceMethodsChanged();
-      try {
-        committedHandler?.(session);
-      } catch {
-        /* a stale cache must not fail the edit that triggered the commit */
-      }
-      return 'committed';
-    }
-    reportFailure(
+    if (success) return commitLanded(session, what);
+    return commitFailed(
       session,
       err.message || `error ${err.number}`,
       err.number === ERR_NOT_IN_TRANSACTION ? 'notInTransaction' : 'refused',
     );
-    return 'failed';
   } catch (e: unknown) {
-    reportFailure(session, e instanceof Error ? e.message : String(e), 'threw');
-    return 'failed';
+    return commitFailed(session, e instanceof Error ? e.message : String(e), 'threw');
   }
+}
+
+/**
+ * {@link commitNow} without blocking, through `execute`. An error the commit raises comes back as
+ * its answer, so the not-in-transaction error is told from the rest as GciTsCommit's is.
+ */
+async function commitNowNb(
+  session: ActiveSession,
+  what: string,
+  execute: NbQueryExecutor,
+): Promise<AutoCommitOutcome> {
+  let answer: string;
+  try {
+    answer = await execute(`| tab |
+tab := String with: Character tab.
+[System commitTransaction ifTrue: ['committed'] ifFalse: ['refused']]
+  on: Error
+  do: [:e | 'error', tab, e number printString, tab, e messageText asString]`);
+  } catch (e: unknown) {
+    if (refusedAsBusy(e)) return oweCommit(session, what, execute);
+    return commitFailed(session, e instanceof Error ? e.message : String(e), 'threw');
+  }
+  if (answer === 'committed') return commitLanded(session, what);
+  if (answer.startsWith('error\t')) {
+    const [, number, ...message] = answer.split('\t');
+    return commitFailed(
+      session,
+      message.join('\t'),
+      Number(number) === ERR_NOT_IN_TRANSACTION ? 'notInTransaction' : 'refused',
+    );
+  }
+  return commitFailed(session, 'the stone refused the commit', 'refused');
+}
+
+/**
+ * A commit refused because another call held the session, so it never reached the stone: not a
+ * failure. It is owed, and tried again once the session frees, unless a commit lands first.
+ */
+interface OwedCommit {
+  session: ActiveSession;
+  what: string;
+  execute: NbQueryExecutor;
+  /** Refusals in a row; at {@link MAX_BUSY_REFUSALS} the commit counts as failed. */
+  refusals: number;
+  stopWaiting?: () => void;
+}
+
+const owedCommits = new Map<number, OwedCommit>();
+
+/**
+ * A session something keeps taking back as soon as it frees would otherwise owe its commit for
+ * ever, unannounced.
+ */
+const MAX_BUSY_REFUSALS = 3;
+
+/** Whether `e` is GemStone's, or the runner's, refusal of a call while another holds the session. */
+function refusedAsBusy(e: unknown): boolean {
+  if (e instanceof Error && e.name === 'NbSessionBusyError') return true;
+  return (e as { gciErrorNumber?: unknown } | null)?.gciErrorNumber === GCI_ERR_OP_IN_PROGRESS;
+}
+
+function oweCommit(
+  session: ActiveSession,
+  what: string,
+  execute: NbQueryExecutor,
+): AutoCommitOutcome {
+  const known = owedCommits.get(session.id);
+  const owed = known?.session === session ? known : { session, what, execute, refusals: 0 };
+  if (owed !== known) dropOwedCommit(session.id);
+  owed.refusals++;
+  if (owed.refusals >= MAX_BUSY_REFUSALS) {
+    dropOwedCommit(session.id);
+    return commitFailed(
+      session,
+      `the session stayed busy through ${MAX_BUSY_REFUSALS} tries, so the change is not committed`,
+      'threw',
+    );
+  }
+  owedCommits.set(session.id, owed);
+  retryWhenFree(owed);
+  return 'deferred';
+}
+
+/** Wait for the session to free, then commit what is owed. Only a free starts a try, never a timer. */
+function retryWhenFree(owed: OwedCommit): void {
+  if (owed.stopWaiting) return;
+  const { session } = owed;
+  try {
+    owed.stopWaiting = session.onFreedLater(() => {
+      owed.stopWaiting = undefined;
+      if (owedCommits.get(session.id) !== owed || session.isLoggedOut()) return;
+      // Taken again before this ran: no try, so no refusal and no notice; wait for the next free.
+      if (session.isBusy()) retryWhenFree(owed);
+      else void retryOwedCommit(owed);
+    });
+  } catch {
+    // Logged out, and the changes with it.
+    owedCommits.delete(session.id);
+  }
+}
+
+async function retryOwedCommit(owed: OwedCommit): Promise<void> {
+  const { session } = owed;
+  if (!isAutoCommitArmed(session.id)) {
+    dropOwedCommit(session.id);
+    return;
+  }
+  if (isAutoCommitSuspended(session.id)) {
+    // A halted run holds commits back: the region commits what it owes when it closes.
+    markAutoCommitPending(session.id);
+    dropOwedCommit(session.id);
+    return;
+  }
+  await commitNowNb(session, owed.what, owed.execute);
+}
+
+function dropOwedCommit(sessionId: number): void {
+  owedCommits.get(sessionId)?.stopWaiting?.();
+  owedCommits.delete(sessionId);
+}
+
+/** Forget every owed commit. Tests only. */
+export function _resetOwedCommitsForTests(): void {
+  for (const id of [...owedCommits.keys()]) dropOwedCommit(id);
+}
+
+function commitLanded(session: ActiveSession, what: string): AutoCommitOutcome {
+  // It took in whatever was owed.
+  dropOwedCommit(session.id);
+  logInfo(`[autoCommit] session ${session.id}: committed (${what})`);
+  // The session now sees others' committed methods, as after a manual Commit.
+  announceMethodsChanged();
+  try {
+    committedHandler?.(session);
+  } catch {
+    /* a stale cache must not fail the edit that triggered the commit */
+  }
+  return 'committed';
+}
+
+function commitFailed(
+  session: ActiveSession,
+  reason: string,
+  kind: AutoCommitFailureKind,
+): AutoCommitOutcome {
+  dropOwedCommit(session.id);
+  reportFailure(session, reason, kind);
+  return 'failed';
+}
+
+/** What auto-commit does about a write that has landed, short of committing it. */
+function beforeCommit(session: ActiveSession): 'skipped' | 'deferred' | 'commit' {
+  announceWriteLanded(session);
+  if (!isAutoCommitArmed(session.id)) return 'skipped';
+  if (isAutoCommitSuspended(session.id)) {
+    markAutoCommitPending(session.id);
+    return 'deferred';
+  }
+  return 'commit';
 }
 
 /**
@@ -155,13 +308,22 @@ function commitNow(session: ActiveSession, what: string): AutoCommitOutcome {
  * one map lookup and no round trip. `what` names the action in the commit's log line.
  */
 export function autoCommitAfterWrite(session: ActiveSession, what: string): AutoCommitOutcome {
-  announceWriteLanded(session);
-  if (!isAutoCommitArmed(session.id)) return 'skipped';
-  if (isAutoCommitSuspended(session.id)) {
-    markAutoCommitPending(session.id);
-    return 'deferred';
-  }
-  return commitNow(session, what);
+  const next = beforeCommit(session);
+  return next === 'commit' ? commitNow(session, what) : next;
+}
+
+/**
+ * {@link autoCommitAfterWrite} for a write made without blocking: the commit doesn't block
+ * either. `execute` runs it; bind one that refuses while a run holds the session, since a commit
+ * that waited for the run would commit the run's changes too.
+ */
+export async function autoCommitAfterWriteNb(
+  session: ActiveSession,
+  what: string,
+  execute: NbQueryExecutor,
+): Promise<AutoCommitOutcome> {
+  const next = beforeCommit(session);
+  return next === 'commit' ? await commitNowNb(session, what, execute) : next;
 }
 
 /**
