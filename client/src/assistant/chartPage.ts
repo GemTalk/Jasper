@@ -58,7 +58,7 @@ export function chartHtml(): string {
     #plot .crosshair { cursor: crosshair; }
     #plot .frame, #plot .crumb, #plot .method { cursor: pointer; }
     #report { margin: 0; padding: 10px 12px; overflow: auto; font-family: var(--vscode-editor-font-family, monospace); font-size: var(--vscode-editor-font-size, 12px); background: var(--vscode-textCodeBlock-background, transparent); border-radius: 4px; user-select: text; }
-    #growTools[hidden], #graphDir[hidden], .seg:has(> button[hidden]), #saveSvg[hidden], #savePng[hidden], #codeBox[hidden] { display: none; }
+    #growTools[hidden], #graphDir[hidden], #colourTools[hidden], .seg:has(> button[hidden]), #saveSvg[hidden], #savePng[hidden], #codeBox[hidden] { display: none; }
     #codeBox { margin: 0 0 12px; border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); border-radius: 4px; }
     #codeBox summary { display: flex; align-items: center; gap: 8px; padding: 4px 8px; cursor: pointer; color: var(--vscode-descriptionForeground); }
     #codeBox .code-head { flex: 1; }
@@ -115,6 +115,12 @@ export function chartHtml(): string {
       </span>
       <span class="seg"><button type="button" id="showUses" aria-pressed="true" hidden title="Show which classes a class's code uses, besides what it inherits from and holds">Uses</button></span>
       <span class="seg"><button type="button" id="showTests" aria-pressed="false" hidden title="Show the test classes too, and what they use">Tests</button></span>
+      <label id="colourTools" hidden title="Colour the methods by what Jasper reads from the stone">Colour by <select id="colourBy" aria-label="Colour by">
+        <option value="">Nothing</option>
+        <option value="changes">Times changed</option>
+        <option value="unsent">No senders</option>
+        <option value="length">Length in lines</option>
+      </select></label>
       <span class="seg" role="group" aria-label="Zoom">
         <button type="button" id="zoomOut" title="Zoom out (or Ctrl and the mouse wheel)">-</button>
         <button type="button" id="zoomFit" aria-pressed="false" title="Fit the whole graph in the tab">Fit</button>

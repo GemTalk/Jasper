@@ -1854,3 +1854,107 @@ describe('a diagram answering where something happens', () => {
     expect(text.indexOf('stop by stop')).toBeLessThan(text.indexOf('- `Order>>total`'));
   });
 });
+
+describe('a call graph or class diagram coloured by what the stone says', () => {
+  const graph: AnswerData = {
+    kind: 'callGraph',
+    title: 'How an order is totalled',
+    methods: [
+      { method: method('Order', 'total') },
+      { method: method('OrderLine', 'price') },
+      { method: method('Money', '*') },
+    ],
+    calls: [
+      { from: 0, to: 1, found: true },
+      { from: 1, to: 2, found: true },
+    ],
+    colourBy: 'changes',
+    measures: {
+      'Order>>total': { lines: 12, senders: 3, versions: 2 },
+      'OrderLine>>price': { lines: 4, senders: 0, versions: 7 },
+      'Money>>*': { lines: 3, senders: 40, versions: 1 },
+    },
+  };
+  const classes = (over: object = {}): AnswerData => ({
+    kind: 'classDiagram',
+    title: 'Orders',
+    classes: [
+      {
+        className: 'Order',
+        dictName: 'UserGlobals',
+        state: 'existing',
+        superclassName: 'Object',
+        instVars: [],
+        methods: ['total', 'class example'],
+        isTest: false,
+      },
+      {
+        className: 'RushOrder',
+        dictName: 'UserGlobals',
+        state: 'new',
+        superclassName: 'Order',
+        instVars: [],
+        methods: ['rush'],
+        isTest: false,
+      },
+    ],
+    links: [],
+    ...over,
+  });
+  const graphChart = (data: AnswerData, format: 'callGraph' | 'classDiagram') =>
+    answerChart(data, format) as Extract<Chart, { type: 'callGraph' }>;
+
+  it("ties each box to the methods in the stone its colour comes from, not a class's yet to be made", () => {
+    const drawn = graphChart(classes(), 'classDiagram');
+
+    expect(drawn.nodes[0].measured).toEqual([
+      { className: 'Order', dictName: 'UserGlobals', isMeta: false, selector: 'total' },
+      { className: 'Order', dictName: 'UserGlobals', isMeta: true, selector: 'example' },
+    ]);
+    expect(drawn.nodes[1].measured).toBeUndefined();
+    expect(graphChart(graph, 'callGraph').nodes[1].measured).toEqual([
+      { className: 'OrderLine', dictName: 'UserGlobals', isMeta: false, selector: 'price' },
+    ]);
+  });
+
+  it('opens coloured as asked, with what was read', () => {
+    const drawn = graphChart(graph, 'callGraph');
+
+    expect(drawn.colourBy).toBe('changes');
+    expect(drawn.measures?.['Money>>*']).toEqual({ lines: 3, senders: 40, versions: 1 });
+    expect(graphChart(classes(), 'classDiagram').colourBy).toBeUndefined();
+  });
+
+  it('lists in words the methods changed most, those never changed left out', () => {
+    expect(answerText(graph)).toContain(
+      [
+        'Coloured by times changed:',
+        '- `OrderLine>>price`: 7 versions',
+        '- `Order>>total`: 2 versions',
+        '- `Money>>*`: not changed since it was first recorded',
+      ].join('\n'),
+    );
+  });
+
+  it('lists only the methods with no senders when coloured by that', () => {
+    const unsent = { ...graph, colourBy: 'unsent' as const };
+
+    expect(answerText(unsent)).toContain(
+      ['Coloured by no senders:', '- `OrderLine>>price`: no senders found'].join('\n'),
+    );
+    expect(answerText(unsent)).not.toContain('Order>>total`: ');
+  });
+
+  it('says so when every method has a sender', () => {
+    const data = classes({
+      colourBy: 'unsent',
+      measures: { 'Order>>total': { lines: 2, senders: 1 } },
+    });
+
+    expect(answerText(data)).toContain('Coloured by no senders:\n- every method has a sender');
+  });
+
+  it('writes nothing about colouring for a graph not coloured', () => {
+    expect(answerText(classes())).not.toContain('Coloured by');
+  });
+});

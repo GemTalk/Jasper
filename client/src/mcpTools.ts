@@ -47,7 +47,14 @@ import { classesFromCode } from './assistant/queries/classesFromCode';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
 import { TABLE_ROW_LIMIT, tableFromCode } from './assistant/queries/tableFromCode';
 import { Profile, profileFromCode } from './assistant/queries/profileFromCode';
-import { hotMethods, percent } from './assistant/answerFormats';
+import type { NbQueryExecutor } from './queries/types';
+import { hotMethods, measurableMethods, percent } from './assistant/answerFormats';
+import {
+  COLOUR_BY,
+  type ColourBy,
+  type Colouring,
+  readMethodMeasures,
+} from './assistant/queries/methodMeasures';
 import type { TableRow } from './assistant/answerFormats';
 import { checkExample } from './assistant/queries/checkExample';
 import { classMethodsCode } from './assistant/queries/classMethodsCode';
@@ -208,6 +215,7 @@ export interface McpUiHooks {
     title: string,
     subtitle: string | undefined,
     graph: CallGraph & Toured,
+    colouring?: Colouring,
   ): Promise<string>;
   /** Steps between methods, in order, as a sequence diagram in a tab of its own. */
   showSequence(
@@ -220,6 +228,7 @@ export interface McpUiHooks {
     title: string,
     subtitle: string | undefined,
     diagram: ClassDiagram & Toured,
+    colouring?: Colouring,
   ): Promise<string>;
   /** The changes proposed from session `sessionId` in this window, oldest first, as they were
    *  read when they were proposed. */
@@ -1628,6 +1637,14 @@ export function registerMcpTools(
         })(),
     );
 
+    const colourBy = z
+      .enum(COLOUR_BY as [ColourBy, ...ColourBy[]])
+      .optional()
+      .describe(
+        'Colour the methods by what Jasper reads from the stone, when the question is about ' +
+          'it: changes (how many versions each has had), unsent (no senders found) or length ' +
+          '(lines of source). The values come back in the answer.',
+      );
     const methodName = z
       .string()
       .min(1)
@@ -1694,6 +1711,7 @@ export function registerMcpTools(
           .optional()
           .describe("A method's part in the chains, under 60 characters, for the ones worth one"),
         tour,
+        colourBy,
       },
       async (args) =>
         await uiTool(async () => {
@@ -1716,13 +1734,21 @@ export function registerMcpTools(
             );
           }
           const toured = args.tour ? lightTour(args.tour, callGraphPlaces(graph)) : undefined;
+          const { colouring, unread } = await readColouring(
+            classDiagramExecutor(session),
+            args.colourBy,
+            { kind: 'callGraph', ...graph },
+          );
           const said = [
-            await ui.showCallGraph(args.title, args.subtitle, {
-              ...graph,
-              tour: keptStops(toured),
-            }),
+            await ui.showCallGraph(
+              args.title,
+              args.subtitle,
+              { ...graph, tour: keptStops(toured) },
+              colouring,
+            ),
           ];
           if (toured?.missed.length) said.push(missedSentence(toured.missed).trim());
+          if (unread) said.push(unread);
           if (unknown.length)
             said.push(`Left out, since no such method exists: ${unknown.join(', ')}.`);
           if (overLimit) {
@@ -2237,6 +2263,7 @@ export function registerMcpTools(
           .optional()
           .describe("A class's part in it, under 60 characters, for the ones worth one"),
         tour,
+        colourBy,
       },
       async (args) =>
         await uiTool(async () => {
@@ -2268,14 +2295,17 @@ export function registerMcpTools(
           if (diagram.classes.length === 0) return `Nothing was drawn: no class to draw.${leftOut}`;
           const toured = args.tour ? lightTour(args.tour, classDiagramPlaces(diagram)) : undefined;
           const missed = toured ? missedSentence(toured.missed) : '';
-          return (
-            (await ui.showClassDiagram(args.title, args.subtitle, {
-              ...diagram,
-              tour: keptStops(toured),
-            })) +
-            leftOut +
-            missed
+          const { colouring, unread } = await readColouring(execute, args.colourBy, {
+            kind: 'classDiagram',
+            ...diagram,
+          });
+          const shown = await ui.showClassDiagram(
+            args.title,
+            args.subtitle,
+            { ...diagram, tour: keptStops(toured) },
+            colouring,
           );
+          return shown + leftOut + missed + (unread ? ` ${unread}` : '');
         })(),
     );
 
@@ -3392,6 +3422,23 @@ export const REFACTORING_NOT_INSTALLED =
   "Jasper's refactoring engine is not installed in this stone, so it can't refactor here. The " +
   'user can install it with the command "Install Server Support (Enhanced Inspector, ' +
   'Refactoring, Regex)", which needs a SystemUser login, and then ask again.';
+
+/** The measures `colourBy` colours a graph by, read now; when they cannot be read the graph
+ *  is shown uncoloured and `unread` says why. */
+async function readColouring(
+  execute: NbQueryExecutor,
+  colourBy: ColourBy | undefined,
+  data: Parameters<typeof measurableMethods>[0],
+): Promise<{ colouring?: Colouring; unread?: string }> {
+  if (!colourBy) return {};
+  try {
+    const measures = await readMethodMeasures(execute, measurableMethods(data));
+    return { colouring: { colourBy, measures } };
+  } catch (e: unknown) {
+    const why = e instanceof Error ? e.message : String(e);
+    return { colouring: { colourBy }, unread: `The colouring could not be read: ${why}` };
+  }
+}
 
 function executeString(session: ActiveSession, code: string): string {
   return queries.executeFetchString(session, code);
