@@ -59,7 +59,7 @@ work on `main`.
 | Class sync after a commit, an abort or a save: its check for changes and its class fetches                       | G        | #1155 |
 | An Inspector's edits wait for a run, with a notice whose Cancel takes them back (see below)                      | B        | #1166 |
 | The auto-commit after an Inspector edit                                                                          | C        | #1166 |
-| Explorer clicks in every pane, class-row expands, and Back, Forward and history jumps wait for a run (see below) | D        | TBD   |
+| Explorer clicks in every pane, class-row expands, and Back, Forward and history jumps wait for a run (see below) | D        | #1169 |
 
 The **Show References** row covers both Inspectors' menus and the Jasper Assistant: the repository scans, a
 reference graph's class click, and the Assistant's own code that finds the object. They are
@@ -162,3 +162,4 @@ From the hand-off's "Open issues from this work" list.
 | #839  | A breakpoint change made during a run, Remove All and Enable or Disable All included, reaches the gem once the run ends; the step-point marks show the gem until then, except after Remove All, which says the breakpoints stay in effect until the run ends | #1114 |
 | #840  | Both inspectors say a read refused during a run could not be made, with Try again, rather than showing or remembering it as empty                                                                                                                            | #1141 |
 | #906  | Clicking a dictionary in the Explorer reads its classes and their row details in one non-blocking round trip instead of four                                                                                                                                 | #1147 |
+| #831  | Explorer clicks in every pane, class-row expands, and Back, Forward and history jumps wait for a run, with the pane's progress bar, instead of being refused                                                                                                 | #1169 |
