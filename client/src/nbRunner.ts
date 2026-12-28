@@ -167,7 +167,11 @@ export interface NbRunOptions {
    * {@link NbRunOptions.stopWhileWaitingForSession}, which rejects at once.
    */
   waitForRun?: boolean;
-  /** With `waitForRun`: called once, when the call finds the session held and starts to wait. */
+  /**
+   * With `waitForRun`: called once, when the call finds something other than a queued read
+   * holding the session, or a queued read holding it past {@link READ_WAIT_MS}, so a wait behind
+   * one of Jasper's own short reads says nothing.
+   */
   onWaitForRun?: () => void;
 }
 
@@ -742,9 +746,22 @@ function whenSessionFreeAfterAnyRun<T>(
     if (stop?.aborted) throw new NbCancelledError();
     return start();
   }
-  return (async (): Promise<Awaited<T>> => {
+  // Not for one of Jasper's own queued reads while it is short (READ_WAIT_MS): no run the user
+  // would wait on. One going longer is long work, a repository scan say, worth a Cancel.
+  let toldWaiting = false;
+  let readSince: number | undefined;
+  const tellWaitingOnce = (): void => {
+    if (toldWaiting) return;
+    if (queuedReadHolds(session)) {
+      readSince ??= performance.now();
+      if (performance.now() - readSince < READ_WAIT_MS) return;
+    }
+    toldWaiting = true;
     onWait?.();
+  };
+  return (async (): Promise<Awaited<T>> => {
     while (held()) {
+      tellWaitingOnce();
       if (stop?.aborted) throw new NbCancelledError();
       // A stopped call's collection moves on only when asked, so look again now and then.
       await runEndsWithin(session, WAIT_FOR_RUN_RECHECK_MS, stop);

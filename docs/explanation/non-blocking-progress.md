@@ -84,7 +84,9 @@ its edits, and quietly, with no notice, for a closed panel's release. Since an e
 long after the user looked, each Inspector edit first checks its target is still what the user
 saw (a key, a dynamic variable, the element at a position) and is refused if not. The auto-commit
 after an edit is C: it runs without blocking, and a run refuses it rather than having it wait,
-since waiting would commit the run's changes too. There is still no operation-spanning lease, so
+since waiting would commit the run's changes too. A commit refused for a busy session is no
+failure: it is tried again once the session frees (never on a timer), dropped if another commit
+lands first, and counts as failed only after three refusals in a row. There is still no operation-spanning lease, so
 only edits that are one call each can use this.
 
 ## Still blocking, though it looks done

@@ -238,6 +238,57 @@
     return row.dynamic ? row.label : undefined;
   }
 
+  /**
+   * A column's changes of a row (an edit or a revert) not yet shown, by request id. Until the view
+   * has read the row again it still shows the element the change replaces, so a second change sent
+   * now would name the wrong element: the row refuses another change until then.
+   */
+  function changesOf(col) {
+    if (!col.changingRows) col.changingRows = Object.create(null);
+    return col.changingRows;
+  }
+
+  var ROW_BUSY = 'This row is still being changed. Change it again once the Inspector has updated.';
+
+  /** Which row a change is of, as kind, index, key or name, so a removal finds it too. */
+  function changeKey(col, kind, r) {
+    return col.oop + ' ' + kind + ' ' + (r.keyOop || r.name || r.index);
+  }
+
+  function noteRowChanging(col, kind, r, requestId) {
+    changesOf(col)[requestId] = { key: changeKey(col, kind, r), landed: false };
+  }
+
+  /** Whether the row is still changing, saying so when it is. */
+  function refuseIfChanging(col, kind, r) {
+    var key = changeKey(col, kind, r);
+    var changes = changesOf(col);
+    for (var id in changes) {
+      if (changes[id].key === key) {
+        showEvent(ROW_BUSY, true);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** A change's answer: refused, it changed nothing; landed, it waits for the rows read again. */
+  function settleRowChange(col, msg) {
+    var changes = changesOf(col);
+    var change = changes[msg.requestId];
+    if (!change) return;
+    if (msg.ok && col.oop === msg.oop) change.landed = true;
+    else delete changes[msg.requestId];
+  }
+
+  /** The column's rows were read again: its landed changes now show. */
+  function rowsReadAgain(col) {
+    var changes = changesOf(col);
+    for (var id in changes) {
+      if (changes[id].landed) delete changes[id];
+    }
+  }
+
   // ── Column DOM ────────────────────────────
 
   function createColumnDom(col) {
@@ -871,6 +922,10 @@
     var row = rows[rowIndex];
     var kind = rowKindFor(col.activeTab, row);
     if (!kind || !writableRow(kind, row)) return;
+    if (
+      refuseIfChanging(col, kind, { index: row.index, keyOop: row.keyOop, name: dynamicName(row) })
+    )
+      return;
 
     var cell = col.el.contentPane.querySelector('tr[data-row="' + rowIndex + '"] .cell-value');
     if (!cell) return;
@@ -914,7 +969,7 @@
     col.editError = null;
     rememberRowView(col, edit.rowIndex);
     var label = rowLabel(col, edit.rowIndex);
-    postWrite('Changed ' + label, "Couldn't change " + label, {
+    var requestId = postWrite('Changed ' + label, "Couldn't change " + label, {
       command: 'setSlot',
       columnId: col.id,
       oop: col.oop,
@@ -925,6 +980,7 @@
       valueOop: edit.valueOop,
       expression: expression,
     });
+    noteRowChanging(col, edit.kind, edit, requestId);
   }
 
   function cancelEdit(col) {
@@ -1773,6 +1829,10 @@
       if (col) beginEdit(col, t.rowIndex);
     } else if (action === 'remove') {
       if (!col || !t.removeBy) return;
+      var changing = t.selection.some(function (r) {
+        return refuseIfChanging(col, r.kind, r);
+      });
+      if (changing) return;
       var removed =
         t.selection.length === 1
           ? 'Removed ' + removeDescription(t.selection[0])
@@ -1860,16 +1920,24 @@
         // An added row that was then edited reverts the edit first; its add is
         // still offered afterwards.
         if (row.revertible) {
-          postWrite('Reverted ' + row.label, "Couldn't revert " + row.label, {
-            command: 'revertSlot',
-            columnId: col.id,
-            oop: col.oop,
-            kind: rowKindFor(col.activeTab, row),
-            index: row.index,
-            keyOop: row.keyOop,
-            name: dynamicName(row),
-            valueOop: row.oop,
-          });
+          var reverting = { index: row.index, keyOop: row.keyOop, name: dynamicName(row) };
+          var kind = rowKindFor(col.activeTab, row);
+          if (refuseIfChanging(col, kind, reverting)) return;
+          noteRowChanging(
+            col,
+            kind,
+            reverting,
+            postWrite('Reverted ' + row.label, "Couldn't revert " + row.label, {
+              command: 'revertSlot',
+              columnId: col.id,
+              oop: col.oop,
+              kind: kind,
+              index: row.index,
+              keyOop: row.keyOop,
+              name: reverting.name,
+              valueOop: row.oop,
+            }),
+          );
         } else if (row.revertsAdd) {
           postWrite(
             'Took back the added ' + row.label,
@@ -2188,11 +2256,14 @@
       case 'tabData':
         col = acceptTabReply(msg);
         if (!col) return;
+        rowsReadAgain(col);
         applyTabData(col, msg);
         return;
       case 'tabFailed':
         col = acceptTabReply(msg);
         if (!col) return;
+        // Not read again, but the failure shows: a later read, or a refused change, tells the truth.
+        rowsReadAgain(col);
         if (col.quietLoad === msg.tab) col.quietLoad = null;
         if (msg.tab === 'slots') col.evalVarsRequested = false;
         showEvent("Couldn't read the " + tabLabel(col, msg.tab) + ' tab: ' + msg.error, true);
@@ -2218,6 +2289,7 @@
         return;
       case 'setSlotResult':
         col = Columns.get(msg.columnId);
+        if (col) settleRowChange(col, msg);
         if (!col || col.oop !== msg.oop) return;
         reportResult(msg);
         // A failure changed nothing on the stone — just redraw, which closes the
@@ -2408,6 +2480,7 @@
     pendingWrites[id] = { done: done, failed: failed };
     msg.requestId = id;
     post(msg);
+    return id;
   }
 
   function takeWrite(id) {

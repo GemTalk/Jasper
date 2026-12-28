@@ -434,6 +434,74 @@ describe('editing objects from the Inspector (integration)', () => {
     expect(run(`${'(Object _objectForOop: ' + oop + ')'} size printString`)).toBe('2');
   });
 
+  describe('removing thousands of rows at once', () => {
+    const MANY = 3000;
+    const firstMany = Array.from({ length: MANY }, (_, i) => i + 1);
+    /** The OOPs of the SmallIntegers 1 to MANY, as the stone gives them. */
+    const oopsOfFirstMany = (): bigint[] =>
+      run(
+        `| s | s := WriteStream on: String new. 1 to: ${MANY} do: [:i | s print: i asOop; space]. s contents`,
+      )
+        .trim()
+        .split(' ')
+        .map(BigInt);
+    const size = (oop: bigint) => run(`(Object _objectForOop: ${oop}) size printString`);
+
+    it('removes thousands of positions, each still holding the element the user saw', async () => {
+      const oop = make(`(1 to: ${MANY + 5}) asArray asOrderedCollection`);
+
+      const result = await removeRows(nb(), oop, {
+        by: 'index',
+        indexes: firstMany,
+        expectOops: oopsOfFirstMany(),
+      });
+
+      expect(result).toEqual({ ok: true, removed: MANY });
+      expect(size(oop)).toBe('5');
+    });
+
+    it('removes thousands of positions when some carry no element to expect', async () => {
+      const oop = make(`(1 to: ${MANY + 5}) asArray asOrderedCollection`);
+      const expectOops = oopsOfFirstMany().map((o, i) => (i % 2 === 0 ? undefined : o));
+
+      const result = await removeRows(nb(), oop, { by: 'index', indexes: firstMany, expectOops });
+
+      expect(result).toEqual({ ok: true, removed: MANY });
+      expect(size(oop)).toBe('5');
+    });
+
+    it('removes none of thousands of positions when the last no longer holds the element seen', async () => {
+      const oop = make(`(1 to: ${MANY + 5}) asArray asOrderedCollection`);
+      const expectOops = oopsOfFirstMany();
+      expectOops[MANY - 1] = expectOops[0];
+
+      const result = await removeRows(nb(), oop, { by: 'index', indexes: firstMany, expectOops });
+
+      expect(result).toEqual({ ok: false, error: expect.stringMatching(/Nothing was removed/) });
+      expect(size(oop)).toBe(String(MANY + 5));
+    });
+
+    it('removes thousands of elements from a Set', async () => {
+      const oop = make(`(1 to: ${MANY + 5}) asSet`);
+
+      const result = await removeRows(nb(), oop, { by: 'element', elementOops: oopsOfFirstMany() });
+
+      expect(result).toEqual({ ok: true, removed: MANY });
+      expect(size(oop)).toBe('5');
+    });
+
+    it('removes thousands of keys from a Dictionary', async () => {
+      const oop = make(
+        `(1 to: ${MANY + 5}) inject: Dictionary new into: [:d :i | d at: i put: i; yourself]`,
+      );
+
+      const result = await removeRows(nb(), oop, { by: 'key', keyOops: oopsOfFirstMany() });
+
+      expect(result).toEqual({ ok: true, removed: MANY });
+      expect(size(oop)).toBe('5');
+    });
+  });
+
   describe('undoing an add', () => {
     it('removes the object it added from where a SortedCollection sorted it', async () => {
       const oop = make('SortedCollection withAll: #(10 30)');

@@ -69,7 +69,8 @@ const NO_WRITE_AUTHORIZATION = 2116;
 /** GemStone's error for a write to an invariant object (a Symbol, a literal). */
 const INVARIANT_OBJECT = 2031;
 
-const obj = (oop: bigint) => `(Object _objectForOop: ${oop})`;
+/** The object whose OOP is `oop`: a number, or a Smalltalk variable holding one. */
+const obj = (oop: bigint | string) => `(Object _objectForOop: ${oop})`;
 
 const evaluated = (expression: string) =>
   `(${textExpression(expression)} evaluateInContext: obj symbolList: System myUserProfile symbolList)`;
@@ -108,24 +109,27 @@ function slotRead(slot: SlotRef): string {
  * variable, or change another element than the one meant.
  */
 function slotStillThere(slot: SlotRef): string | null {
-  if (slot.kind === 'indexed') return positionStillHolds(slot.index, slot.expectOop);
+  if (slot.kind === 'indexed') return positionStillHolds(slot.index, slot.expectOop ?? 0n);
   if (slot.kind === 'entry') return keyStillThere(slot.keyOop!);
-  if (slot.kind === 'dynamic') return dynamicStillThere(slot.name!);
+  if (slot.kind === 'dynamic') return dynamicStillThere(symbolExpression(slot.name!));
   return null;
 }
 
-function positionStillHolds(index: number, expectOop: bigint | undefined): string {
-  return expectOop === undefined
-    ? `(${index} <= obj size)`
-    : `(${index} <= obj size and: [(obj at: ${index}) asOop = ${expectOop}])`;
-}
+// Each takes Smalltalk: a literal, or a variable of the loop that checks many rows at once.
+
+/** Whether `index` is still a position holding the object of OOP `expectOop`; 0 checks no object. */
+const positionStillHolds = (index: number | string, expectOop: bigint | string) =>
+  `(${index} <= obj size and: [${expectOop} = 0 or: [(obj at: ${index}) asOop = ${expectOop}]])`;
 
 // A key nothing else holds is freed once removed, and its OOP then answers nil.
-const keyStillThere = (keyOop: bigint) =>
+const keyStillThere = (keyOop: bigint | string) =>
   `([obj includesKey: ${obj(keyOop)}] on: Error do: [:e | false])`;
 
-const dynamicStillThere = (name: string) =>
-  `(([obj dynamicInstanceVariables] on: Error do: [:e | #()]) includes: ${symbolExpression(name)})`;
+const elementStillThere = (elementOop: string) =>
+  `([obj includes: ${obj(elementOop)}] on: Error do: [:e | false])`;
+
+const dynamicStillThere = (symbol: string) =>
+  `(([obj dynamicInstanceVariables] on: Error do: [:e | #()]) includes: ${symbol})`;
 
 /** Why a write found its slot gone; see {@link slotStillThere}. */
 function slotGoneMessage(slot: SlotRef): string {
@@ -329,23 +333,26 @@ const REMOVAL_GONE =
   'Some of what you chose to remove is no longer there: the object has changed since you looked at it. Nothing was removed.';
 
 /**
- * Smalltalk answering whether every row `removal` names is still there, checked before any goes,
- * so a row a run took away refuses the whole removal instead of part of it.
+ * Smalltalk answering `gone` unless every row `removal` names is still there, checked before any
+ * goes, so a row a run took away refuses the whole removal instead of part of it. A loop over
+ * literal arrays, as the removal itself is: one expression per row nests too deep to compile
+ * past about a thousand rows.
  */
-function removalStillThere(removal: Removal): string {
-  let checks: string[];
+function refuseUnlessRemovalStillThere(removal: Removal): string {
+  const gone = `ifFalse: [^'gone']`;
   if (removal.by === 'index') {
-    checks = removal.indexes.map((i, n) => positionStillHolds(i, removal.expectOops?.[n]));
-  } else if (removal.by === 'key') {
-    checks = removal.keyOops.map(keyStillThere);
-  } else if (removal.by === 'element') {
-    checks = removal.elementOops.map(
-      (o) => `([obj includes: ${obj(o)}] on: Error do: [:e | false])`,
-    );
-  } else {
-    checks = removal.names.map(dynamicStillThere);
+    // 0 is no OOP of any object: that position's element isn't checked.
+    const expected = removal.indexes.map((_, n) => removal.expectOops?.[n] ?? 0n);
+    return `#(${removal.indexes.join(' ')}) with: #(${expected.join(' ')}) do: [:i :o |
+  ${positionStillHolds('i', 'o')} ${gone}].`;
   }
-  return `(${checks.map((c) => `${c}`).join(' & ')})`;
+  if (removal.by === 'dynamic') {
+    return `{${removal.names.map(symbolExpression).join('. ')}} do: [:n |
+  ${dynamicStillThere('n')} ${gone}].`;
+  }
+  const oops = removal.by === 'key' ? removal.keyOops : removal.elementOops;
+  const stillThere = removal.by === 'key' ? keyStillThere('o') : elementStillThere('o');
+  return `#(${oops.join(' ')}) do: [:o | ${stillThere} ${gone}].`;
 }
 
 /**
@@ -381,7 +388,7 @@ export async function removeRows(
   const code = doit(
     oop,
     'done',
-    `${removalStillThere(removal)} ifFalse: [^'gone'].
+    `${refuseUnlessRemovalStillThere(removal)}
 done := 0.
 [${each}]
   on: Error

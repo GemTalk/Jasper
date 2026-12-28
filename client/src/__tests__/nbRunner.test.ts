@@ -3846,6 +3846,57 @@ describe('an edit that finds a run holding the session', () => {
     expect(onWaitForRun).toHaveBeenCalledTimes(1);
   });
 
+  it("waits for one of Jasper's own short reads without saying it waits for a run", async () => {
+    const { session, gci } = makeSession([{ result: 0 }]);
+    gci.GciTsNbPoll.mockReturnValue({ result: 0, err: noErr });
+    const read = runNbCall(
+      session,
+      () => session.GciTsNbExecute('read', OOP_ILLEGAL, OOP_ILLEGAL, OOP_NIL, 0, 0),
+      () => {
+        session.GciTsNbResult();
+        return 'read';
+      },
+      { suppressNotification: true, queuedRead: true },
+    );
+    const onWaitForRun = vi.fn();
+
+    const edit = Promise.resolve(
+      whenSessionFree(session, () => 'edited', undefined, { waitForRun: true, onWaitForRun }),
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    gci.GciTsNbPoll.mockReturnValue({ result: 1, err: noErr });
+    await vi.advanceTimersByTimeAsync(1000);
+
+    await expect(read).resolves.toBe('read');
+    await expect(edit).resolves.toBe('edited');
+    expect(onWaitForRun).not.toHaveBeenCalled();
+  });
+
+  it("says it is waiting once a read of Jasper's own holds the session past a short read's time", async () => {
+    const { session, gci } = makeSession([{ result: 0 }]);
+    gci.GciTsNbPoll.mockReturnValue({ result: 0, err: noErr });
+    const read = runNbCall(
+      session,
+      () => session.GciTsNbExecute('scan', OOP_ILLEGAL, OOP_ILLEGAL, OOP_NIL, 0, 0),
+      () => {
+        session.GciTsNbResult();
+        return 'scan';
+      },
+      { suppressNotification: true, queuedRead: true },
+    );
+    read.catch(() => {});
+    const onWaitForRun = vi.fn();
+
+    void Promise.resolve(
+      whenSessionFree(session, () => 'edited', undefined, { waitForRun: true, onWaitForRun }),
+    ).catch(() => {});
+    await vi.advanceTimersByTimeAsync(READ_WAIT_MS - 100);
+    expect(onWaitForRun).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(onWaitForRun).toHaveBeenCalledTimes(1);
+  });
+
   it('starts at once, in the same tick, and says nothing about waiting, when nothing holds the session', () => {
     const { session } = makeSession([{ result: 1 }]);
     const onWaitForRun = vi.fn();

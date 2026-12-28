@@ -16,7 +16,11 @@ import {
   getAutoCommitStatus,
   registerSessionAutoCommit,
 } from '../autoCommitState';
-import { autoCommitAfterWriteNb, setAutoCommitFailureHandler } from '../autoCommitRunner';
+import {
+  _resetOwedCommitsForTests,
+  autoCommitAfterWriteNb,
+  setAutoCommitFailureHandler,
+} from '../autoCommitRunner';
 
 /**
  * Auto-commit made without blocking, against a live stone: what the commit's own Smalltalk
@@ -38,6 +42,7 @@ describe('auto-commit without blocking (integration)', () => {
     setTransactionMode((code) => executeFetchString(session(), code), 'autoBegin');
     setAutoCommitFailureHandler(undefined);
     _resetAutoCommitStateForTests();
+    _resetOwedCommitsForTests();
   });
 
   it("reports an error the commit raises as a refusal, in GemStone's words", async () => {
@@ -68,7 +73,7 @@ describe('auto-commit without blocking (integration)', () => {
     expect(failure.mock.calls[0][2]).toBe('notInTransaction');
   });
 
-  it('is refused, not made to wait, while a run holds the session, so it never commits the run', async () => {
+  it('is not made to wait while a run holds the session, so it never commits the run, and tries again once the run ends', async () => {
     const s = session();
     registerSessionAutoCommit(s.id, true);
     const failure = vi.fn();
@@ -82,9 +87,14 @@ describe('auto-commit without blocking (integration)', () => {
     );
 
     const outcome = await autoCommitAfterWriteNb(s, 'Inspector value edit', committing(s));
+    expect(outcome).toBe('deferred');
+    expect(getAutoCommitStatus(s.id)).toBe('on');
+    expect(failure).not.toHaveBeenCalled();
     await userRun;
 
-    expect(outcome).toBe('failed');
-    expect(failure.mock.calls[0][2]).toBe('threw');
+    // The retry reaches the stone only now; the harness refuses every commit, so it says so.
+    await vi.waitFor(() => expect(failure).toHaveBeenCalled(), { timeout: 5000 });
+    expect(failure.mock.calls[0][1]).toMatch(/must not commit/);
+    expect(failure.mock.calls[0][2]).toBe('refused');
   });
 });

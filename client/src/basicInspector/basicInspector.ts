@@ -311,8 +311,6 @@ export class BasicInspector {
 
   /** Writes still holding the session; see {@link dispose}. */
   private writesInFlight = 0;
-  /** Writes and reverts still going, by slot key. */
-  private readonly slotWritesGoing = new Map<string, number>();
 
   /** The filter in force on each tab, keyed `${columnId}:${tab}`; the webview applies it. */
   private readonly filters = new Map<string, string>();
@@ -475,7 +473,8 @@ export class BasicInspector {
 
   /**
    * Auto-commit a change that has landed, without blocking. A run holding the session refuses
-   * the commit rather than having it wait, since waiting would commit the run's changes too.
+   * the commit rather than having it wait in the queue ahead of the run's own commit; it is tried
+   * again once the session frees.
    */
   private autoCommit(what: string): Promise<AutoCommitOutcome> {
     return autoCommitAfterWriteNb(
@@ -872,9 +871,9 @@ export class BasicInspector {
   }
 
   /**
-   * The slot a write names. A position also names the element the user saw there, unless a
-   * write of the same slot from this panel is still going: that write replaces the element, so
-   * the one seen can't be expected any more.
+   * The slot a write names. A position also names the element the user saw there, so the stone
+   * refuses the write if a run has moved it. The view lets a row be changed only once its last
+   * change shows, so what the user saw is what the row holds unless something else changed it.
    */
   private slotRef(
     kind: SlotKind,
@@ -882,31 +881,14 @@ export class BasicInspector {
     keyOop?: string,
     name?: string,
     valueOop?: string,
-    key?: string,
   ): SlotRef {
-    const expectOop =
-      kind === 'indexed' && valueOop !== undefined && !this.slotWritesGoing.has(key!)
-        ? BigInt(valueOop)
-        : undefined;
     return {
       kind,
       index,
       keyOop: keyOop === undefined ? undefined : BigInt(keyOop),
       ...(kind === 'dynamic' ? { name } : {}),
-      ...(expectOop === undefined ? {} : { expectOop }),
+      ...(kind === 'indexed' && valueOop !== undefined ? { expectOop: BigInt(valueOop) } : {}),
     };
-  }
-
-  /** Run `write` of the slot `key`, counted in {@link slotWritesGoing} until it settles. */
-  private async writingSlot<T>(key: string, write: () => Promise<T>): Promise<T> {
-    this.slotWritesGoing.set(key, (this.slotWritesGoing.get(key) ?? 0) + 1);
-    try {
-      return await write();
-    } finally {
-      const left = this.slotWritesGoing.get(key)! - 1;
-      if (left === 0) this.slotWritesGoing.delete(key);
-      else this.slotWritesGoing.set(key, left);
-    }
   }
 
   /**
@@ -933,9 +915,13 @@ export class BasicInspector {
     const key = this.slotKey(oop, msg.kind, msg.index, msg.keyOop, msg.name);
     const first = !this.undoOriginals.has(key);
     let commit: AutoCommitOutcome | undefined;
-    const slot = this.slotRef(msg.kind, msg.index, msg.keyOop, msg.name, msg.valueOop, key);
-    const result = await this.writingSlot(key, () =>
-      edits.writeSlot(this.editExecutor(), oop, slot, msg.expression, first ? this.holdIn : null),
+    const slot = this.slotRef(msg.kind, msg.index, msg.keyOop, msg.name, msg.valueOop);
+    const result = await edits.writeSlot(
+      this.editExecutor(),
+      oop,
+      slot,
+      msg.expression,
+      first ? this.holdIn : null,
     );
     if (result.ok) {
       this.holding = true;
@@ -975,10 +961,8 @@ export class BasicInspector {
     // The original object itself goes back — nothing is re-evaluated. It stays
     // held: the user can edit and revert the same slot again.
     let commit: AutoCommitOutcome | undefined;
-    const slot = this.slotRef(msg.kind, msg.index, msg.keyOop, msg.name, msg.valueOop, key);
-    const result = await this.writingSlot(key, () =>
-      edits.restoreSlot(this.editExecutor(), oop, slot, original),
-    );
+    const slot = this.slotRef(msg.kind, msg.index, msg.keyOop, msg.name, msg.valueOop);
+    const result = await edits.restoreSlot(this.editExecutor(), oop, slot, original);
     if (result.ok) {
       this.undoDirty.delete(key);
       commit = await this.autoCommit('Inspector value revert');
@@ -998,7 +982,7 @@ export class BasicInspector {
     result: EditResult,
     commit?: AutoCommitOutcome,
   ): Promise<void> {
-    const header = result.ok ? await fetchObjectHeaderAsync(this.editExecutor(), oop) : null;
+    const header = result.ok ? await fetchObjectHeaderAsync(this.readExecutor(), oop) : null;
     if (this.disposed) return;
     this.panel.webview.postMessage({
       command: 'setSlotResult',
@@ -1268,7 +1252,7 @@ export class BasicInspector {
       return;
     }
     const commit = await this.autoCommit(what);
-    const header = await fetchObjectHeaderAsync(this.editExecutor(), oop);
+    const header = await fetchObjectHeaderAsync(this.readExecutor(), oop);
     if (this.disposed) return;
     this.panel.webview.postMessage({
       command: 'structureResult',

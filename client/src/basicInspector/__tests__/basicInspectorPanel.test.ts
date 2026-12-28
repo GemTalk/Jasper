@@ -747,28 +747,21 @@ describe('editing a slot', () => {
     });
   });
 
-  it('expects no particular element when an earlier edit of the same position is still going, since that edit replaces it', async () => {
+  it('names the element the user saw with every edit of a position, an earlier edit of it still going or not', async () => {
     let answer!: (v: { ok: true; previousOop: bigint }) => void;
     vi.mocked(edits.writeSlot).mockReturnValueOnce(new Promise((r) => (answer = r)));
     send({ ...EDIT, kind: 'indexed', index: 3, valueOop: '901' });
     send({ ...EDIT, kind: 'indexed', index: 3, valueOop: '901', expression: '2' });
-    send({ ...EDIT, kind: 'indexed', index: 4, valueOop: '902', expression: '3' });
     answer({ ok: true, previousOop: 500n });
-    await settle();
-
-    const slots = vi.mocked(edits.writeSlot).mock.calls.map((c) => c[2]);
-    expect(slots[0].expectOop).toBe(901n);
-    expect(slots[1].expectOop).toBeUndefined();
-    expect(slots[2].expectOop).toBe(902n);
-  });
-
-  it('expects the element again once the earlier edit of the position has finished', async () => {
-    send({ ...EDIT, kind: 'indexed', index: 3, valueOop: '901' });
     await settle();
     send({ ...EDIT, kind: 'indexed', index: 3, valueOop: '903' });
     await settle();
 
-    expect(vi.mocked(edits.writeSlot).mock.calls[1][2].expectOop).toBe(903n);
+    expect(vi.mocked(edits.writeSlot).mock.calls.map((c) => c[2].expectOop)).toEqual([
+      901n,
+      901n,
+      903n,
+    ]);
   });
 
   it('expects no element for a slot that is not a position', async () => {
@@ -868,6 +861,22 @@ describe('editing a slot', () => {
       [session, 'Inspector value revert', committing],
     ]);
     expect(autoCommitAfterWrite).not.toHaveBeenCalled();
+  });
+
+  it('reads the object again after an edit or a revert as a read, which a run refuses rather than waits for', async () => {
+    const reading = vi.fn();
+    vi.mocked(browser.queuedNbQueryExecutorUsing).mockImplementation((_s, title) =>
+      title === 'GemStone: Reading the object…' ? reading : vi.fn(),
+    );
+    send(EDIT);
+    await settle();
+    send(REVERT);
+    await settle();
+
+    expect(vi.mocked(queries.fetchObjectHeaderAsync).mock.calls.map((c) => c[0])).toEqual([
+      reading,
+      reading,
+    ]);
   });
 
   it('says so rather than guessing when a slot has no recorded original', async () => {
@@ -1353,6 +1362,19 @@ describe('removing from a collection', () => {
     const [message, options] = vi.mocked(vscode.window.showWarningMessage).mock.calls[0];
     expect(message).toBe('Remove element 2 (42) from this OrderedCollection?');
     expect(options).toMatchObject({ modal: true });
+  });
+
+  it('reads the collection again after a removal as a read, which a run refuses rather than waits for', async () => {
+    const reading = vi.fn();
+    vi.mocked(browser.queuedNbQueryExecutorUsing).mockImplementation((_s, title) =>
+      title === 'GemStone: Reading the object…' ? reading : vi.fn(),
+    );
+    vi.mocked(queries.fetchObjectHeaderAsync).mockClear();
+
+    send(REMOVE);
+    await settle();
+
+    expect(vi.mocked(queries.fetchObjectHeaderAsync).mock.calls.at(-1)?.[0]).toBe(reading);
   });
 
   it('removes nothing when the user cancels', async () => {

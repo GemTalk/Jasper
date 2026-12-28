@@ -17,11 +17,14 @@ import {
   commitStateNote,
   forgetSessionAutoCommit,
   getAutoCommitStatus,
+  hasAutoCommitPending,
   heldBackNote,
   registerSessionAutoCommit,
   setAutoCommitStatus,
+  suspendAutoCommit,
 } from '../autoCommitState';
 import {
+  _resetOwedCommitsForTests,
   autoCommitAfterWrite,
   autoCommitAfterWriteNb,
   holdAutoCommit,
@@ -48,6 +51,7 @@ function makeSession(id = 1, commit = vi.fn(() => OK)): ActiveSession {
 
 beforeEach(() => {
   _resetAutoCommitStateForTests();
+  _resetOwedCommitsForTests();
   setAutoCommitFailureHandler(undefined);
   setAutoCommitCommittedHandler(undefined);
 });
@@ -453,7 +457,7 @@ describe('committing without blocking, after a write made without blocking', () 
     expect(handler.mock.calls[0].slice(1)).toEqual(['conflicts', 'refused']);
   });
 
-  it('reports a commit that got no answer (busy, stopped, logged out) as one that threw, without letting it escape', async () => {
+  it('reports a commit that got no answer (stopped, logged out) as one that threw, without letting it escape', async () => {
     registerSessionAutoCommit(1, true);
     const handler = vi.fn();
     setAutoCommitFailureHandler(handler);
@@ -462,6 +466,163 @@ describe('committing without blocking, after a write made without blocking', () 
     expect(await autoCommitAfterWriteNb(sessionThatMustNotBlock(), 'edit', execute)).toBe('failed');
     expect(getAutoCommitStatus(1)).toBe('failed');
     expect(handler.mock.calls[0].slice(1)).toEqual(['Session is busy', 'threw']);
+  });
+});
+
+describe('a commit refused because the session was busy', () => {
+  /** GemStone's refusal of a call on a session another call holds, as the queued executor raises it. */
+  const busy = () => Object.assign(new Error('The session is busy.'), { gciErrorNumber: 2203 });
+
+  /** A session whose frees the test makes happen, and whose busy state it sets. */
+  function sessionToFree() {
+    const waiting = new Set<() => void>();
+    let busyNow = false;
+    const session = fakeActiveSession({
+      id: 1,
+      gci: {
+        GciTsCommit: () => {
+          throw new Error('the blocking commit was called');
+        },
+      },
+      handle: {},
+      login: { label: 'Test' },
+      stoneVersion: '3.7.2',
+      onFreedLater: (listener: () => void) => {
+        waiting.add(listener);
+        return () => waiting.delete(listener);
+      },
+      isBusy: () => busyNow,
+      isLoggedOut: () => false,
+    });
+    return {
+      session,
+      waiting,
+      setBusy: (b: boolean) => (busyNow = b),
+      free: async () => {
+        for (const listener of [...waiting]) {
+          waiting.delete(listener);
+          listener();
+        }
+        await new Promise((r) => setTimeout(r, 0));
+      },
+    };
+  }
+
+  beforeEach(() => {
+    registerSessionAutoCommit(1, true);
+  });
+
+  it('is no failure: auto-commit stays on, nothing is shown, and the commit is owed', async () => {
+    const handler = vi.fn();
+    setAutoCommitFailureHandler(handler);
+    const { session } = sessionToFree();
+
+    const outcome = await autoCommitAfterWriteNb(session, 'edit', () => Promise.reject(busy()));
+
+    expect(outcome).toBe('deferred');
+    expect(getAutoCommitStatus(1)).toBe('on');
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('commits once the session frees', async () => {
+    const { session, free } = sessionToFree();
+    const execute = vi
+      .fn((_code: string) => Promise.resolve('committed'))
+      .mockRejectedValueOnce(busy());
+    await autoCommitAfterWriteNb(session, 'edit', execute);
+
+    await free();
+
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(logInfo).toHaveBeenLastCalledWith('[autoCommit] session 1: committed (edit)');
+  });
+
+  it('owes one retry however many commits were refused', async () => {
+    const { session, waiting, free } = sessionToFree();
+    const execute = vi
+      .fn((_code: string) => Promise.resolve('committed'))
+      .mockRejectedValueOnce(busy())
+      .mockRejectedValueOnce(busy());
+    await autoCommitAfterWriteNb(session, 'edit', execute);
+    await autoCommitAfterWriteNb(session, 'edit', execute);
+
+    expect(waiting.size).toBe(1);
+    await free();
+    expect(execute).toHaveBeenCalledTimes(3);
+  });
+
+  it("drops the retry when another commit lands first, such as an Execute It's own", async () => {
+    const { session, waiting, free } = sessionToFree();
+    const execute = vi
+      .fn((_code: string) => Promise.resolve('committed'))
+      .mockRejectedValueOnce(busy());
+    await autoCommitAfterWriteNb(session, 'edit', execute);
+    await autoCommitAfterWriteNb(session, 'next edit', execute);
+
+    expect(waiting.size).toBe(0);
+    await free();
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits again, without trying, when the session is busy again by the time it runs', async () => {
+    const { session, waiting, setBusy, free } = sessionToFree();
+    const execute = vi
+      .fn((_code: string) => Promise.resolve('committed'))
+      .mockRejectedValueOnce(busy());
+    await autoCommitAfterWriteNb(session, 'edit', execute);
+    setBusy(true);
+
+    await free();
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(waiting.size).toBe(1);
+
+    setBusy(false);
+    await free();
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it('counts as a failure after three refusals in a row, saying the session stayed busy', async () => {
+    const handler = vi.fn();
+    setAutoCommitFailureHandler(handler);
+    const { session, free } = sessionToFree();
+    const execute = vi.fn((_code: string) => Promise.reject(busy()));
+    await autoCommitAfterWriteNb(session, 'edit', execute);
+    await free();
+    expect(handler).not.toHaveBeenCalled();
+
+    await free();
+
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect(getAutoCommitStatus(1)).toBe('failed');
+    expect(handler.mock.calls[0][1]).toMatch(/busy/);
+    expect(handler.mock.calls[0][2]).toBe('threw');
+  });
+
+  it('commits nothing once the user has turned auto-commit off', async () => {
+    const { session, free } = sessionToFree();
+    const execute = vi
+      .fn((_code: string) => Promise.resolve('committed'))
+      .mockRejectedValueOnce(busy());
+    await autoCommitAfterWriteNb(session, 'edit', execute);
+    setAutoCommitStatus(1, 'off');
+
+    await free();
+
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the commit to a region that holds commits back when the session frees, such as a halted run', async () => {
+    const { session, free } = sessionToFree();
+    const execute = vi
+      .fn((_code: string) => Promise.resolve('committed'))
+      .mockRejectedValueOnce(busy());
+    await autoCommitAfterWriteNb(session, 'edit', execute);
+    suspendAutoCommit(1);
+
+    await free();
+
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(hasAutoCommitPending(1)).toBe(true);
   });
 });
 
