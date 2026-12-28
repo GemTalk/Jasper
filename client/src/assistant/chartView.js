@@ -1863,6 +1863,35 @@
         var isBreak = f.kind === 'break';
         var tint = isBreak ? c.colors[7] : c.muted;
         var g = el('g', { class: 'frame', 'data-frame': f.kind }, layer);
+        var firstStep = f.sections[0].first;
+        var lastStep = f.sections[f.sections.length - 1].last;
+        var liftInside = function (on) {
+          plotEl.querySelectorAll('g.step[data-node]').forEach(function (step) {
+            var k = Number(step.getAttribute('data-node'));
+            if (k >= firstStep && k <= lastStep) step.classList.toggle('hover-lit', on);
+          });
+        };
+        g.addEventListener('mouseenter', function () {
+          liftInside(true);
+        });
+        // The steps are drawn over the band, so moving onto one leaves the band: stay lit until
+        // the pointer is over neither.
+        var insideBox = function (target) {
+          if (!target || !target.closest) return false;
+          if (target.closest('g.frame') === g) return true;
+          var step = target.closest('g.step[data-node]');
+          var k = step ? Number(step.getAttribute('data-node')) : -1;
+          return k >= firstStep && k <= lastStep;
+        };
+        var leave = function (ev) {
+          if (insideBox(ev.relatedTarget)) {
+            var step = ev.relatedTarget.closest('g.step[data-node]');
+            if (step) step.addEventListener('mouseleave', leave, { once: true });
+            return;
+          }
+          liftInside(false);
+        };
+        g.addEventListener('mouseleave', leave);
         el(
           'rect',
           {

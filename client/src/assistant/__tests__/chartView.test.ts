@@ -2169,6 +2169,31 @@ describe('a diagram with a tour through the answer', () => {
       expect(css).toMatch(/svg\.touring g\.frame:hover[^{]*\{ opacity: 1; \}/);
     });
 
+    it('brings back every step inside a box while the pointer is over the box', () => {
+      mount({
+        ...story,
+        frames: [{ kind: 'loop', sections: [{ condition: 'each key', first: 0, last: 1 }] }],
+      } as Chart);
+      const box = document.querySelector('#plot .frame[data-frame="loop"]')!;
+      const shown = () =>
+        [...document.querySelectorAll('#plot g.step.hover-lit')].map((g) =>
+          g.getAttribute('data-node'),
+        );
+
+      const step = document.querySelector('#plot g.step[data-node="1"]')!;
+
+      box.dispatchEvent(new MouseEvent('mouseenter'));
+      const over = shown();
+      box.dispatchEvent(new MouseEvent('mouseleave', { relatedTarget: step }));
+      const onAStepInside = shown();
+      step.dispatchEvent(new MouseEvent('mouseleave', { relatedTarget: document.body }));
+
+      expect(over).toEqual(['0', '1']);
+      expect(onAStepInside).toEqual(['0', '1']);
+      expect(shown()).toEqual([]);
+      expect(chartHtml()).toMatch(/svg\.touring g\.step\.hover-lit[^{]*\{ opacity: 1; \}/);
+    });
+
     it('rings the number of the step where it happens, and no other', () => {
       mount(story);
 

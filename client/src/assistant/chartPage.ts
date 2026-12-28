@@ -53,6 +53,7 @@ export function chartHtml(): string {
     #tourCount { color: var(--vscode-descriptionForeground); white-space: nowrap; }
     #plot svg.touring g.method:not(.lit), #plot svg.touring g.call:not(.lit), #plot svg.touring g.step:not(.lit), #plot svg.touring g.lane:not(.lit) { opacity: .55; }
     #plot svg.touring g.method:hover, #plot svg.touring g.call:hover, #plot svg.touring g.step:hover, #plot svg.touring g.lane:hover { opacity: 1; }
+    #plot svg.touring g.step.hover-lit { opacity: 1; }
     #plot svg.touring g.method.lit > rect:first-of-type { stroke: var(--vscode-focusBorder, #0078d4); stroke-width: 3; }
     #plot svg.touring:not(.all-stops) g.frame, #plot svg.touring:not(.all-stops) g.zone, #plot svg.touring:not(.all-stops) g.wait { opacity: .6; }
     #plot svg.touring g { transition: opacity .12s; }
