@@ -436,6 +436,12 @@ describe("the assistant's instructions about where something happens", () => {
     );
   });
 
+  it('answer "where are the methods that…" on a coloured diagram, never by searching for them', () => {
+    expect(line()).toMatch(
+      /never sent, longest or changed most.*colourBy.*rather than searching senders or reading the methods yourself/,
+    );
+  });
+
   it('no longer send a "where" question to the trail of methods to read', () => {
     const trail = SYSTEM_PROMPT.split('\n').find((l) => l.includes('show_trail_in_search, titled'));
 
