@@ -2,10 +2,11 @@
 // which run under `tsx` outside the extension host with only a minimal
 // `vscode` stub (see `install-server-plugin.mjs`), can import it.
 
-import { GCI_ERR_OP_IN_PROGRESS, OOP_ILLEGAL, OOP_NIL } from './gciConstants';
+import { GCI_ERR_OP_IN_PROGRESS, OOP_ILLEGAL, OOP_NIL, SOFT_BREAK_ERROR } from './gciConstants';
 import type { GciError, GciLibrary } from './gciLibrary';
 import { GciLibraryError, SESSION_BUSY_MESSAGE } from './gciLibraryError';
 import type { GciOptionalFunctionName } from './gciLibrary/optionalFunctions';
+import { breakUpsetsDelayTimer, SETTLE_DELAY_TIMER } from './delayTimerAfterBreak';
 import { GemStoneLogin, gemNrsFor, stoneNrsFor } from './loginTypes';
 import { isGemAutoAbort, type TransactionMode } from './queries/transactionMode';
 
@@ -25,6 +26,15 @@ const refusedAsInProgress = (): GciError => ({
   message: SESSION_BUSY_MESSAGE,
   reason: '',
 });
+
+/** Logins sent a break whose gem's timer is still to be put right; see `settleDelayTimer`. */
+const delayTimersToSettle = new WeakSet<object>();
+
+/** GemStone errors that stop the timer correction before it runs, so it is tried again. */
+const settleDidNotRun = (errorNumber: number | undefined): boolean =>
+  errorNumber === GCI_ERR_OP_IN_PROGRESS ||
+  errorNumber === SOFT_BREAK_ERROR ||
+  isGemAutoAbort(errorNumber);
 
 /** Each login's handle, to the token its sessions answer as their `connection`. */
 const connections = new WeakMap<object, object>();
@@ -329,12 +339,14 @@ export class ActiveSession {
 
   // Each method below is a pass-through to the GciLibrary method of the same
   // name with this session's handle bound in. The contract lives there: the
-  // GciTsXxx calls return a GciError, the rest throw GciLibraryError. Three
+  // GciTsXxx calls return a GciError, the rest throw GciLibraryError. Four
   // exceptions: after a logout, all of them throw (see `handle`); the
   // non-blocking poll and collect also throw while a call on a worker thread
-  // owns the session (see `handleUnlessAWorkerOwnsIt`); and a worker call and a
+  // owns the session (see `handleUnlessAWorkerOwnsIt`); a worker call and a
   // non-blocking call that would overlap are refused here, with GemStone's own
-  // error number, without reaching the library (see `trackWorkerCall`).
+  // error number, without reaching the library (see `trackWorkerCall`); and
+  // before GemStone 3.7.5, the first execute, perform, continue or clear-stack
+  // call after a break makes one more call before it (see `settleDelayTimer`).
   // Availability guards for optional bindings (e.g. GciTsNbPoll) stay with
   // the caller.
 
@@ -350,7 +362,11 @@ export class ActiveSession {
 
   /** See {@link GciLibrary.GciTsBreak}. */
   GciTsBreak(hard: boolean) {
-    return this.gci.GciTsBreak(this.handle(), hard);
+    const sent = this.gci.GciTsBreak(this.handle(), hard);
+    if (sent.success && breakUpsetsDelayTimer(this.stoneVersion)) {
+      delayTimersToSettle.add(this.connection);
+    }
+    return sent;
   }
 
   /** See {@link GciLibrary.GciTsCallInProgress}. */
@@ -360,11 +376,13 @@ export class ActiveSession {
 
   /** See {@link GciLibrary.GciTsClearStack}. */
   GciTsClearStack(gsProcess: bigint) {
+    this.settleDelayTimer();
     return this.gci.GciTsClearStack(this.handle(), gsProcess);
   }
 
   /** See {@link GciLibrary.GciTsClearStackAsync}. */
   async GciTsClearStackAsync(gsProcess: bigint) {
+    this.settleDelayTimer();
     return await this.trackWorkerCall(
       (handle) => this.gci.GciTsClearStackAsync(handle, gsProcess),
       (err) => ({ success: false, err }),
@@ -383,6 +401,7 @@ export class ActiveSession {
     continueWithError: GciError | null,
     flags: number,
   ) {
+    this.settleDelayTimer();
     return this.gci.GciTsContinueWith(
       this.handle(),
       gsProcess,
@@ -399,6 +418,7 @@ export class ActiveSession {
     continueWithError: GciError | null,
     flags: number,
   ) {
+    this.settleDelayTimer();
     return this.trackWorkerCall(
       (handle) =>
         this.gci.GciTsContinueWithAsync(
@@ -421,6 +441,7 @@ export class ActiveSession {
     flags: number,
     environmentId: number,
   ) {
+    this.settleDelayTimer();
     return this.gci.GciTsExecute(
       this.handle(),
       sourceStr,
@@ -441,6 +462,7 @@ export class ActiveSession {
     symbolList: bigint,
     maxResultSize: number,
   ) {
+    this.settleDelayTimer();
     return this.gci.GciTsExecuteFetchBytes(
       this.handle(),
       sourceStr,
@@ -501,6 +523,7 @@ export class ActiveSession {
     flags: number,
     environmentId: number,
   ) {
+    this.settleDelayTimer();
     return this.trackNonBlockingCall((handle) =>
       this.gci.GciTsNbExecute(
         handle,
@@ -523,6 +546,7 @@ export class ActiveSession {
     flags: number,
     environmentId: number,
   ) {
+    this.settleDelayTimer();
     return this.trackNonBlockingCall((handle) =>
       this.gci.GciTsNbPerform(handle, receiver, selector, selectorStr, args, flags, environmentId),
     );
@@ -595,6 +619,7 @@ export class ActiveSession {
     flags: number,
     environmentId: number,
   ) {
+    this.settleDelayTimer();
     return this.gci.GciTsPerform(
       this.handle(),
       receiver,
@@ -615,6 +640,7 @@ export class ActiveSession {
     flags: number,
     environmentId: number,
   ) {
+    this.settleDelayTimer();
     return this.trackWorkerCall(
       (handle) =>
         this.gci.GciTsPerformAsync(
@@ -637,6 +663,7 @@ export class ActiveSession {
     args: bigint[],
     maxResultSize: number,
   ) {
+    this.settleDelayTimer();
     return this.gci.GciTsPerformFetchBytes(
       this.handle(),
       receiver,
@@ -671,6 +698,7 @@ export class ActiveSession {
 
   /** See {@link GciLibrary.executeAndFetchString}. */
   executeAndFetchString(code: string) {
+    this.settleDelayTimer();
     return this.gci.executeAndFetchString(this.handle(), code);
   }
 
@@ -736,6 +764,37 @@ export class ActiveSession {
       this.noticeIfFreed(() => {
         this.workerCallsInProgress--;
       });
+    }
+  }
+
+  /**
+   * Before GemStone 3.7.5, put the gem's timer right after a break, before the
+   * session next runs code: otherwise that code's first timed wait, or one still
+   * pending in another process, can end at once (see `breakUpsetsDelayTimer`).
+   * Not while a call is outstanding, such as the stopped call itself, whose stop
+   * may send the break again; the next call to run code tries again, as it does
+   * when GemStone refuses this one as busy or hands it a break or an automatic
+   * abort. Best-effort: any other failure is logged, and the call goes ahead.
+   * Blocking, because it must finish before the call it precedes starts; it is
+   * one round trip to an idle gem.
+   */
+  private settleDelayTimer(): void {
+    if (
+      !delayTimersToSettle.has(this.connection) ||
+      this.isLoggedOut() ||
+      this.hasCallOutstanding()
+    ) {
+      return;
+    }
+    delayTimersToSettle.delete(this.connection);
+    try {
+      this.gci.execute(this.handle(), SETTLE_DELAY_TIMER);
+    } catch (e) {
+      if (e instanceof GciLibraryError && settleDidNotRun(e.number)) {
+        delayTimersToSettle.add(this.connection);
+      } else {
+        console.error(`Could not put session ${this.id}'s timer right after a break:`, e);
+      }
     }
   }
 
