@@ -3,7 +3,7 @@
 [Non-blocking GemStone calls](non-blocking-gemstone-calls.md) is the hand-off of this work as it
 stood on 2026-11-13. Its text as written is at
 [`48f11032`](https://github.com/GemTalk/Jasper/blob/48f1103213c44a5edede4cfc7d15c60bb79df3c2/docs/explanation/non-blocking-gemstone-calls.md);
-since then it has been corrected in place where a change made it untrue.
+it is kept as written, and what has changed since is recorded on this page.
 Read it first: its design principles, contention categories and verified GCI facts still apply,
 except the fact corrected [below](#facts-corrected-since-the-hand-off).
 This page records what has moved since; read its "Where it stands" and "Remaining work" together
