@@ -653,6 +653,10 @@ export interface OmniSearchRegistration extends vscode.Disposable {
   setQuestionSource: AssistantResultsView['setQuestionSource'];
   /** Bring a list's tab to the front in Assistant Results; see AssistantResultsView. */
   selectAnswerTab: AssistantResultsView['selectByTitle'];
+  /** Show and select one row of a list's tab; see AssistantResultsView. */
+  showAnswerRow: AssistantResultsView['showRow'];
+  /** Who to tell which row of a list the user picks; see AssistantResultsView. */
+  onAnswerRowPicked: AssistantResultsView['setRowPickedListener'];
 }
 
 export function registerOmniSearch(
@@ -861,6 +865,8 @@ export function registerOmniSearch(
     openAnswerRow: (...args) => viewProvider.openAnswerRow(...args),
     setQuestionSource: (...args) => assistantResults.setQuestionSource(...args),
     selectAnswerTab: (...args) => assistantResults.selectByTitle(...args),
+    showAnswerRow: (...args) => assistantResults.showRow(...args),
+    onAnswerRowPicked: (...args) => assistantResults.setRowPickedListener(...args),
     notifySessionSynced: resync,
   };
 }

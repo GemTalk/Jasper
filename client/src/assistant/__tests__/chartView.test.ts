@@ -1022,6 +1022,163 @@ describe('a call graph in its own tab', () => {
     expect(posted.filter((m) => m.command === 'open')).toEqual([]);
   });
 
+  describe('zooming', () => {
+    const plot = () => document.getElementById('plot')!;
+    const svg = () => document.querySelector<SVGSVGElement>('#plot svg')!;
+    const levelBox = () => document.getElementById('zoomLevel') as HTMLInputElement;
+    const level = () => levelBox().value;
+    const shown = () => [parseFloat(svg().style.width), parseFloat(svg().style.height)];
+    const natural = () => [
+      Number(svg().getAttribute('width')),
+      Number(svg().getAttribute('height')),
+    ];
+    const tabOf = (width: number, height: number) => {
+      Object.defineProperty(plot(), 'clientWidth', { value: width, configurable: true });
+      Object.defineProperty(plot(), 'clientHeight', { value: height, configurable: true });
+    };
+    const wheel = (deltaY: number, ctrlKey: boolean) => {
+      const ev = new WheelEvent('wheel', { deltaY, ctrlKey, bubbles: true, cancelable: true });
+      svg().dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+
+    it('starts a graph at full size', () => {
+      expect(level()).toBe('100%');
+      expect(svg().style.width).toBe('');
+    });
+
+    it('fits the whole graph inside its tab on Fit, however large it is', () => {
+      const [w, h] = natural();
+      tabOf(w / 4, h / 2);
+
+      button('#zoomFit').click();
+
+      const [sw, sh] = shown();
+      expect(sw).toBeLessThanOrEqual(w / 4);
+      expect(sh).toBeLessThanOrEqual(h / 2);
+      expect(level()).toBe('25%');
+      expect(button('#zoomFit').getAttribute('aria-pressed')).toBe('true');
+    });
+
+    it('steps the zoom in and out, and back to where it began', () => {
+      const [w] = natural();
+
+      button('#zoomIn').click();
+      const bigger = shown()[0];
+      button('#zoomOut').click();
+      button('#zoomOut').click();
+      const smaller = shown()[0];
+      button('#zoomIn').click();
+
+      expect(bigger).toBeGreaterThan(w);
+      expect(smaller).toBeLessThan(w);
+      expect(level()).toBe('100%');
+    });
+
+    it('never zooms out past a tenth or in past four times', () => {
+      for (let i = 0; i < 40; i++) button('#zoomOut').click();
+      const least = level();
+      for (let i = 0; i < 60; i++) button('#zoomIn').click();
+
+      expect(least).toBe('10%');
+      expect(level()).toBe('400%');
+    });
+
+    it('zooms to the level typed in, with or without the percent sign', () => {
+      button('#zoomOut').click();
+      const typeIn = (text: string) => {
+        levelBox().value = text;
+        levelBox().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      };
+
+      typeIn('100');
+      const plain = [level(), svg().style.width];
+      typeIn('50%');
+
+      expect(plain).toEqual(['100%', '']);
+      expect(level()).toBe('50%');
+      expect(shown()[0]).toBe(Math.floor(natural()[0] / 2));
+    });
+
+    it('keeps typed levels within its bounds, and ignores what is not a number', () => {
+      const typeIn = (text: string) => {
+        levelBox().value = text;
+        levelBox().dispatchEvent(new Event('change'));
+      };
+
+      typeIn('1000');
+      const most = level();
+      typeIn('nonsense');
+
+      expect(most).toBe('400%');
+      expect(level()).toBe('400%');
+    });
+
+    it('keeps its zoom when the graph is drawn again another way', () => {
+      button('#zoomIn').click();
+      const before = level();
+
+      button('[data-graphdir="down"]').click();
+
+      expect(level()).toBe(before);
+      expect(shown()[0]).toBeGreaterThan(natural()[0]);
+    });
+
+    it('zooms with Ctrl and the mouse wheel, and leaves a plain wheel to scroll', () => {
+      const plain = wheel(-100, false);
+      const afterPlain = level();
+
+      const taken = wheel(-100, true);
+
+      expect(plain).toBe(false);
+      expect(afterPlain).toBe('100%');
+      expect(taken).toBe(true);
+      expect(parseInt(level())).toBeGreaterThan(100);
+    });
+
+    it('saves the picture at full size whatever the zoom', () => {
+      button('#zoomOut').click();
+
+      button('#saveSvg').click();
+
+      const saved = posted.find((m) => m.command === 'save')!.data as string;
+      expect(saved).not.toMatch(/style="[^"]*width/);
+      expect(saved).toContain(`width="${natural()[0]}"`);
+    });
+
+    it('is not redrawn while its tab is hidden, so it keeps its place for when it comes back', async () => {
+      tabOf(600, 400);
+      const drawn = svg();
+
+      tabOf(0, 0);
+      window.dispatchEvent(new Event('resize'));
+      await new Promise((resolve) => setTimeout(resolve, 80));
+
+      expect(svg()).toBe(drawn);
+    });
+
+    it('goes back to the place it was scrolled to when it is drawn again', () => {
+      tabOf(600, 400);
+      plot().scrollLeft = 120;
+      plot().scrollTop = 60;
+      plot().dispatchEvent(new Event('scroll'));
+      plot().scrollLeft = 0;
+      plot().scrollTop = 0;
+
+      api.render();
+
+      expect([plot().scrollLeft, plot().scrollTop]).toEqual([120, 60]);
+    });
+
+    it('starts the next chart at full size again', () => {
+      button('#zoomIn').click();
+
+      mount(graph);
+
+      expect(level()).toBe('100%');
+    });
+  });
+
   it("gives a method's note and its calls on hover, and a call's note on its arrow", () => {
     document
       .querySelector('#plot [data-node="0"]')!
@@ -1294,6 +1451,291 @@ describe('a call graph in its own tab', () => {
     expect(document.querySelector('[data-graphdir="across"]')!.getAttribute('aria-pressed')).toBe(
       'true',
     );
+  });
+});
+
+describe('a sequence diagram in its own tab', () => {
+  const m = (className: string, selector: string) => ({
+    dictName: 'UserGlobals',
+    className,
+    isMeta: false,
+    selector,
+    category: 'x',
+    environmentId: 0,
+  });
+  const step = (
+    from: number,
+    to: number,
+    className: string,
+    selector: string,
+    more: { note?: string; waits?: string; found?: boolean } = {},
+  ) => ({
+    from,
+    to,
+    name: `${className}>>${selector}`,
+    selector,
+    found: true,
+    method: m(className, selector),
+    ...more,
+  });
+  const story: Chart = {
+    type: 'sequence',
+    title: 'From an order to its payment',
+    lanes: [{ name: 'Customer', outside: true }, { name: 'Order' }, { name: 'Truck' }],
+    steps: [
+      step(0, 1, 'Order', 'receive', { note: 'an order comes in' }),
+      step(1, 1, 'Order', 'check'),
+      step(1, 2, 'Truck', 'load:', { waits: 'until a truck is free' }),
+      step(2, 1, 'Order', 'paid', { found: false }),
+    ],
+  };
+  const arrows = () => [...document.querySelectorAll('#plot [data-node]')];
+  const tip = () => document.getElementById('tip')!;
+
+  beforeEach(() => mount(story));
+
+  it('draws a column for each class, whatever starts the story first, and a numbered arrow for each step in order', () => {
+    const heads = [...document.querySelectorAll('#plot .lane text')].map((t) => t.textContent);
+
+    expect(heads).toEqual(['Customer', 'Order', 'Truck']);
+    expect(arrows().map((a) => a.querySelector('.step-label')!.textContent)).toEqual([
+      '1  an order comes in',
+      '2  check',
+      '3  load:',
+      '4  paid',
+    ]);
+  });
+
+  it('labels a step by its note in plain words, its selector small under it', () => {
+    expect(arrows()[0].querySelector('.step-selector')!.textContent).toBe('receive');
+    expect(arrows()[1].querySelector('.step-selector')).toBeNull();
+  });
+
+  it('breaks a long note over two lines, cutting what is left short', () => {
+    const long = 'checks the credit of the customer against every open invoice and the limit set';
+    mount({
+      ...story,
+      steps: [{ ...story.steps[2], note: long }],
+    });
+
+    const lines = [...arrows()[0].querySelectorAll('.step-label tspan')].slice(1);
+
+    expect(lines).toHaveLength(2);
+    expect(lines[1].textContent.endsWith('...')).toBe(true);
+  });
+
+  it('shades the classes of each dictionary when the story crosses more than one', () => {
+    const zones = () =>
+      [...document.querySelectorAll('#plot .zone')].map((z) => z.getAttribute('data-zone'));
+    const oneDictionary = zones();
+
+    mount({
+      ...story,
+      lanes: [
+        { name: 'Customer', outside: true },
+        { name: 'Order', group: 'Freight' },
+        { name: 'Truck', group: 'Globals' },
+      ],
+    });
+
+    expect(oneDictionary).toEqual([]);
+    expect(zones()).toEqual(['Freight', 'Globals']);
+  });
+
+  it('draws a loop round one step between two classes as a fan of arrows, not a box', () => {
+    mount({
+      ...story,
+      frames: [
+        { kind: 'loop' as const, sections: [{ condition: 'each line', first: 2, last: 2 }] },
+      ],
+    });
+
+    expect(document.querySelector('#plot .frame')).toBeNull();
+    expect(arrows()[2].querySelectorAll('.fan')).toHaveLength(4);
+    expect(arrows()[2].querySelector('.step-selector')!.textContent).toBe('repeats [each line]');
+  });
+
+  it('marks where the story waits, before the step that follows the wait', () => {
+    const wait = document.querySelector('#plot .wait')!;
+
+    expect(wait.textContent).toBe('Then, until a truck is free');
+    expect(Number(wait.querySelector('rect')!.getAttribute('y'))).toBeLessThan(
+      Number(arrows()[2].querySelector('text')!.getAttribute('y')),
+    );
+  });
+
+  it("dashes a step not found in its sender's code, and says so in the key", () => {
+    const line = (k: number) => arrows()[k].querySelector('path')!;
+
+    expect(line(0).getAttribute('stroke-dasharray')).toBeNull();
+    expect(line(3).getAttribute('stroke-dasharray')).toBe('6 4');
+    expect(document.querySelector('#plot .graph-key')!.textContent).toContain(
+      "not found in the sender's code",
+    );
+  });
+
+  it('opens the method a step runs on a click', () => {
+    arrows()[2].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+    expect(posted).toContainEqual({ command: 'open', index: 2 });
+  });
+
+  it('opens the class a column stands for on a click on its head, but not for what starts the story', () => {
+    const heads = [...document.querySelectorAll('#plot .lane')];
+
+    heads[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    heads[2].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+    expect(posted.filter((m) => m.command === 'openLane')).toEqual([
+      { command: 'openLane', index: 2 },
+    ]);
+  });
+
+  it("gives a step's method, note and sender on hover", () => {
+    arrows()[0].dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+
+    expect(tip().textContent).toContain('Order>>receive');
+    expect(tip().textContent).toContain('an order comes in');
+    expect(tip().textContent).toContain('started by Customer');
+  });
+
+  it('keeps the arrow clicked lit after the pointer leaves it, until another is picked', () => {
+    const width = (k: number) => arrows()[k].querySelector('path')!.getAttribute('stroke-width');
+
+    arrows()[1].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    arrows()[1].dispatchEvent(new MouseEvent('mouseleave'));
+    const clicked = [width(0), width(1)];
+    window.dispatchEvent(new MessageEvent('message', { data: { command: 'lightStep', index: 3 } }));
+
+    expect(clicked).toEqual(['1.6', '2.6']);
+    expect([width(1), width(3)]).toEqual(['1.6', '2.6']);
+  });
+
+  it('lights no arrow when a new diagram opens', () => {
+    window.dispatchEvent(new MessageEvent('message', { data: { command: 'lightStep', index: 0 } }));
+
+    api.onMessage({ data: { command: 'chart', chart: story, source: 'DataCurator on gs64stone' } });
+
+    expect(
+      arrows().map((a) => a.querySelector('path')!.getAttribute('stroke-width')),
+    ).not.toContain('2.6');
+  });
+
+  describe('with loops, branches and answers', () => {
+    const framed: Chart = {
+      ...story,
+      steps:
+        story.type === 'sequence'
+          ? story.steps.map((st, i) => (i === 2 || i === 1 ? { ...st, answers: 'ok' } : st))
+          : [],
+      frames: [
+        {
+          kind: 'loop',
+          sections: [{ condition: 'each line', first: 1, last: 3, codeFound: true }],
+        },
+        {
+          kind: 'alt',
+          sections: [
+            { condition: 'truck free', first: 2, last: 2 },
+            { condition: 'else', first: 3, last: 3, codeFound: false },
+          ],
+        },
+      ],
+    } as Chart;
+    const frame = (kind: string) => document.querySelector(`#plot .frame[data-frame="${kind}"]`)!;
+    const top = (kind: string) => Number(frame(kind).querySelector('rect')!.getAttribute('y'));
+    const box = (kind: string) => {
+      const r = frame(kind).querySelector('rect')!;
+      return ['x', 'y', 'width', 'height'].map((k) => Number(r.getAttribute(k)));
+    };
+
+    beforeEach(() => mount(framed));
+
+    it('boxes each frame with its kind and every condition', () => {
+      expect([...frame('loop').querySelectorAll('text')].map((t) => t.textContent)).toEqual([
+        'loop',
+        '[each line]',
+      ]);
+      expect([...frame('alt').querySelectorAll('text')].map((t) => t.textContent)).toEqual([
+        'alt',
+        '[truck free]',
+        '[else]',
+      ]);
+    });
+
+    it('sets a break apart from every other frame, and says in the key what a break skips', () => {
+      mount({
+        ...framed,
+        frames: [
+          { kind: 'opt', sections: [{ condition: 'chilled', first: 1, last: 1 }] },
+          { kind: 'break', sections: [{ condition: 'over the credit limit', first: 2, last: 2 }] },
+        ],
+      } as Chart);
+      const outline = (kind: string) => {
+        const r = frame(kind).querySelector('rect')!;
+        return [r.getAttribute('stroke'), r.getAttribute('stroke-width'), r.getAttribute('fill')];
+      };
+      const key = [...document.querySelectorAll('#plot .graph-key text')].map((t) => t.textContent);
+
+      expect(outline('break')).not.toEqual(outline('opt'));
+      expect(frame('break').querySelector('path')!.getAttribute('fill')).not.toBe(
+        frame('opt').querySelector('path')!.getAttribute('fill'),
+      );
+      expect(key).toContain('break: the rest of the enclosing fragment is skipped');
+    });
+
+    it('leaves the key without a break line when the diagram has no break', () => {
+      const key = [...document.querySelectorAll('#plot .graph-key text')].map((t) => t.textContent);
+
+      expect(key.some((k) => k.startsWith('break'))).toBe(false);
+    });
+
+    it('draws a frame inside the frame that holds it, starting above its first step', () => {
+      const [lx, ly, lw, lh] = box('loop');
+      const [ax, ay, aw, ah] = box('alt');
+      const firstStepY = Number(arrows()[1].querySelector('text')!.getAttribute('y'));
+
+      expect(top('loop')).toBeLessThan(firstStepY);
+      expect(ax).toBeGreaterThan(lx);
+      expect(ay).toBeGreaterThan(ly);
+      expect(ax + aw).toBeLessThan(lx + lw);
+      expect(ay + ah).toBeLessThan(ly + lh);
+    });
+
+    it('dashes a frame whose condition Jasper did not find in the code', () => {
+      expect(frame('loop').querySelector('rect')!.getAttribute('stroke-dasharray')).toBe('none');
+      expect(frame('alt').querySelector('rect')!.getAttribute('stroke-dasharray')).toBe('5 4');
+      expect(document.querySelector('#plot .graph-key')!.textContent).toContain(
+        'condition not found in the code',
+      );
+    });
+
+    it('draws what a step answers as an arrow back in a colour of its own, never for a message to itself', () => {
+      const answer = arrows()[2].querySelector('.answer')!;
+      const send = arrows()[2].querySelector('path')!.getAttribute('stroke');
+
+      expect(answer.textContent).toBe('ok');
+      expect(answer.querySelector('path')!.getAttribute('stroke')).not.toBe(send);
+      expect(arrows()[1].querySelector('.answer')).toBeNull();
+      expect(arrows()[0].querySelector('.answer')).toBeNull();
+    });
+  });
+
+  it('offers zoom, but not the call graph’s layouts', () => {
+    expect(document.getElementById('graphTools')!.hidden).toBe(false);
+    expect(document.getElementById('graphDir')!.hidden).toBe(true);
+    expect(document.getElementById('zoomFit')).not.toBeNull();
+  });
+
+  it('gives the call graph its layouts back after a sequence diagram', () => {
+    mount({
+      type: 'callGraph',
+      title: 'Calls',
+      nodes: [{ name: 'A>>b' }],
+      calls: [],
+    });
+
+    expect(document.getElementById('graphDir')!.hidden).toBe(false);
   });
 });
 

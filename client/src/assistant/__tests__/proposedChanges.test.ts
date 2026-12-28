@@ -297,6 +297,17 @@ describe('applying proposed changes', () => {
     expect(outcomeText(outcome)).toBe('Applied all 3 changes.');
   });
 
+  it('says which change it is on, and of how many, before trying each', async () => {
+    const deps = stone();
+    const told: string[] = [];
+
+    await applyChanges(proposal, [1, 2], deps, new Map(), (step, total, c) =>
+      told.push(`${step}/${total} ${c.kind}`),
+    );
+
+    expect(told).toEqual(['1/2 classDefinition', '2/2 deleteMethod']);
+  });
+
   it('stops at a change that fails, naming it and the ones not tried', async () => {
     const deps = stone();
     vi.mocked(deps.apply).mockImplementation(async (c) => {
