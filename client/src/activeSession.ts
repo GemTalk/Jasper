@@ -27,6 +27,13 @@ const refusedAsInProgress = (): GciError => ({
   reason: '',
 });
 
+/** A GemStone error thrown to the library, as the `err` a GciTs call answers. */
+const asGciError = (e: GciLibraryError): GciError => ({
+  ...refusedAsInProgress(),
+  number: e.number ?? 0,
+  message: e.message,
+});
+
 /** Logins sent a break whose gem's timer is still to be put right; see `settleDelayTimer`. */
 const delayTimersToSettle = new WeakSet<object>();
 
@@ -346,7 +353,9 @@ export class ActiveSession {
   // non-blocking call that would overlap are refused here, with GemStone's own
   // error number, without reaching the library (see `trackWorkerCall`); and
   // before GemStone 3.7.5, the first execute, perform, continue or clear-stack
-  // call after a break makes one more call before it (see `settleDelayTimer`).
+  // call after a break makes one more call before it, and, except for a clear,
+  // reports an automatic abort that call is handed instead of running (see
+  // `settleDelayTimer`).
   // Availability guards for optional bindings (e.g. GciTsNbPoll) stay with
   // the caller.
 
@@ -376,13 +385,16 @@ export class ActiveSession {
 
   /** See {@link GciLibrary.GciTsClearStack}. */
   GciTsClearStack(gsProcess: bigint) {
+    // Clears even after an automatic abort: it runs none of the user's code on the
+    // stale view, and refusing would leave the process and its `ensure:` blocks
+    // uncleared. `onGemAutoAbort`'s listeners still hear of the abort.
     this.settleDelayTimer();
     return this.gci.GciTsClearStack(this.handle(), gsProcess);
   }
 
   /** See {@link GciLibrary.GciTsClearStackAsync}. */
   async GciTsClearStackAsync(gsProcess: bigint) {
-    this.settleDelayTimer();
+    this.settleDelayTimer(); // clears even after an automatic abort; see GciTsClearStack
     return await this.trackWorkerCall(
       (handle) => this.gci.GciTsClearStackAsync(handle, gsProcess),
       (err) => ({ success: false, err }),
@@ -401,7 +413,8 @@ export class ActiveSession {
     continueWithError: GciError | null,
     flags: number,
   ) {
-    this.settleDelayTimer();
+    const aborted = this.settleDelayTimer();
+    if (aborted) return { result: OOP_ILLEGAL, err: asGciError(aborted) };
     return this.gci.GciTsContinueWith(
       this.handle(),
       gsProcess,
@@ -418,7 +431,8 @@ export class ActiveSession {
     continueWithError: GciError | null,
     flags: number,
   ) {
-    this.settleDelayTimer();
+    const aborted = this.settleDelayTimer();
+    if (aborted) return Promise.resolve({ result: OOP_ILLEGAL, err: asGciError(aborted) });
     return this.trackWorkerCall(
       (handle) =>
         this.gci.GciTsContinueWithAsync(
@@ -441,7 +455,8 @@ export class ActiveSession {
     flags: number,
     environmentId: number,
   ) {
-    this.settleDelayTimer();
+    const aborted = this.settleDelayTimer();
+    if (aborted) return { result: OOP_ILLEGAL, err: asGciError(aborted) };
     return this.gci.GciTsExecute(
       this.handle(),
       sourceStr,
@@ -462,7 +477,8 @@ export class ActiveSession {
     symbolList: bigint,
     maxResultSize: number,
   ) {
-    this.settleDelayTimer();
+    const aborted = this.settleDelayTimer();
+    if (aborted) return { bytesReturned: -1, data: '', err: asGciError(aborted) };
     return this.gci.GciTsExecuteFetchBytes(
       this.handle(),
       sourceStr,
@@ -523,7 +539,8 @@ export class ActiveSession {
     flags: number,
     environmentId: number,
   ) {
-    this.settleDelayTimer();
+    const aborted = this.settleDelayTimer();
+    if (aborted) return { success: false, err: asGciError(aborted) };
     return this.trackNonBlockingCall((handle) =>
       this.gci.GciTsNbExecute(
         handle,
@@ -546,7 +563,8 @@ export class ActiveSession {
     flags: number,
     environmentId: number,
   ) {
-    this.settleDelayTimer();
+    const aborted = this.settleDelayTimer();
+    if (aborted) return { success: false, err: asGciError(aborted) };
     return this.trackNonBlockingCall((handle) =>
       this.gci.GciTsNbPerform(handle, receiver, selector, selectorStr, args, flags, environmentId),
     );
@@ -619,7 +637,8 @@ export class ActiveSession {
     flags: number,
     environmentId: number,
   ) {
-    this.settleDelayTimer();
+    const aborted = this.settleDelayTimer();
+    if (aborted) return { result: OOP_ILLEGAL, err: asGciError(aborted) };
     return this.gci.GciTsPerform(
       this.handle(),
       receiver,
@@ -640,7 +659,8 @@ export class ActiveSession {
     flags: number,
     environmentId: number,
   ) {
-    this.settleDelayTimer();
+    const aborted = this.settleDelayTimer();
+    if (aborted) return Promise.resolve({ result: OOP_ILLEGAL, err: asGciError(aborted) });
     return this.trackWorkerCall(
       (handle) =>
         this.gci.GciTsPerformAsync(
@@ -663,7 +683,8 @@ export class ActiveSession {
     args: bigint[],
     maxResultSize: number,
   ) {
-    this.settleDelayTimer();
+    const aborted = this.settleDelayTimer();
+    if (aborted) return { bytesReturned: -1, data: '', err: asGciError(aborted) };
     return this.gci.GciTsPerformFetchBytes(
       this.handle(),
       receiver,
@@ -698,7 +719,8 @@ export class ActiveSession {
 
   /** See {@link GciLibrary.executeAndFetchString}. */
   executeAndFetchString(code: string) {
-    this.settleDelayTimer();
+    const aborted = this.settleDelayTimer();
+    if (aborted) throw aborted;
     return this.gci.executeAndFetchString(this.handle(), code);
   }
 
@@ -772,29 +794,47 @@ export class ActiveSession {
    * session next runs code: otherwise that code's first timed wait, or one still
    * pending in another process, can end at once (see `breakUpsetsDelayTimer`).
    * Not while a call is outstanding, such as the stopped call itself, whose stop
-   * may send the break again; the next call to run code tries again, as it does
-   * when GemStone refuses this one as busy or hands it a break or an automatic
-   * abort. Best-effort: any other failure is logged, and the call goes ahead.
-   * Blocking, because it must finish before the call it precedes starts; it is
-   * one round trip to an idle gem.
+   * may send the break again. A soft break handed to it is tried again at once,
+   * since GemStone reports one only once; a busy refusal or an automatic abort
+   * leaves it to the next call to run code. Best-effort: any other failure is
+   * logged, and the call goes ahead. Blocking, because it must finish before the
+   * call it precedes starts; it is one round trip to an idle gem.
+   *
+   * @returns GemStone's report of an automatic abort, which it makes only once,
+   *   for the preceded call to report in its place rather than run (a clear of a
+   *   stopped process goes ahead instead; see `GciTsClearStack`).
    */
-  private settleDelayTimer(): void {
+  private settleDelayTimer(): GciLibraryError | undefined {
     if (
       !delayTimersToSettle.has(this.connection) ||
       this.isLoggedOut() ||
       this.hasCallOutstanding()
     ) {
-      return;
+      return undefined;
     }
     delayTimersToSettle.delete(this.connection);
+    let failure = this.runSettleDelayTimer();
+    if (failure instanceof GciLibraryError && failure.number === SOFT_BREAK_ERROR) {
+      failure = this.runSettleDelayTimer();
+    }
+    if (failure === undefined) return undefined;
+    if (failure instanceof GciLibraryError && settleDidNotRun(failure.number)) {
+      delayTimersToSettle.add(this.connection);
+    } else {
+      console.error(`Could not put session ${this.id}'s timer right after a break:`, failure);
+    }
+    return failure instanceof GciLibraryError && isGemAutoAbort(failure.number)
+      ? failure
+      : undefined;
+  }
+
+  /** @returns What running {@link SETTLE_DELAY_TIMER} threw, if anything. */
+  private runSettleDelayTimer(): unknown {
     try {
       this.gci.execute(this.handle(), SETTLE_DELAY_TIMER);
+      return undefined;
     } catch (e) {
-      if (e instanceof GciLibraryError && settleDidNotRun(e.number)) {
-        delayTimersToSettle.add(this.connection);
-      } else {
-        console.error(`Could not put session ${this.id}'s timer right after a break:`, e);
-      }
+      return e;
     }
   }
 
