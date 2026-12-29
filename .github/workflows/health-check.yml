@@ -288,6 +288,7 @@ jobs:
       # The retry-report steps test this, not the event, so they follow it.
       VITEST_RETRY: ${{ github.event_name == 'merge_group' && '1' || '0' }}
     strategy:
+      fail-fast: false
       matrix:
         # macOS is deliberately absent from this axis — it gets a single
         # leg via the `include` below instead of the full version sweep.
@@ -472,7 +473,8 @@ jobs:
       - name: Run tests (without server plugin)
         env:
           VITEST_JSON_OUTPUT: ${{ env.SKIP_REPORT_BARE_PATH }}
-        run: npm test
+        working-directory: client
+        run: npx vitest run --project default --silent=false src/__tests__/debuggerCloseDuringStop.integration.test.ts
       - name: Relativize skip report paths (without server plugin)
         env:
           SKIP_REPORT_PATH: ${{ env.SKIP_REPORT_BARE_PATH }}
@@ -507,7 +509,8 @@ jobs:
         # Everything else, the server and mcp-server workspaces included (the
         # MCP tests mock the GCI), already ran in the step above with the
         # same result.
-        run: npm run test:stone
+        working-directory: client
+        run: npx vitest run --project default --silent=false src/__tests__/debuggerCloseDuringStop.integration.test.ts
       - name: Relativize skip report paths (with server plugin)
         env:
           SKIP_REPORT_PATH: ${{ env.SKIP_REPORT_PLUGIN_PATH }}

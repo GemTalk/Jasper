@@ -1,6 +1,17 @@
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
+// PROBE_TRACE (temporary)
+vi.mock('../gciLog', async (orig) => {
+  const real = await orig<typeof import('../gciLog')>();
+  return {
+    ...real,
+    logInfo: (m: string) => {
+      console.error(`${Date.now() % 100000} ${m}`);
+      real.logInfo(m);
+    },
+  };
+});
 
 import type { ActiveSession } from '../activeSession';
 import { OOP_CLASS_UTF8, OOP_ILLEGAL, OOP_NIL } from '../gciConstants';
@@ -145,18 +156,32 @@ describe('closing a debugger while a second run on its session is still stopping
     await markerSet(own, 'debuggerEnsure');
   }, 60_000);
 
-  it('lets a run started just as the second run finishes go ahead, and clears the process after it', async () => {
-    const { own, gsProcess, finish } = await debuggerThenSecondRun();
-    await stoppedRunLetGo(own);
-    await closeDebugger(own, gsProcess);
+  for (let k = 0; k < 8; k++)
+    it(`lets a run started just as the second run finishes go ahead, and clears the process after it #${k}`, async () => {
+      const { own, gsProcess, finish } = await debuggerThenSecondRun();
+      const probeClears = vi.spyOn(own, 'GciTsClearStackAsync');
+      await stoppedRunLetGo(own);
+      await closeDebugger(own, gsProcess);
 
-    // The next run collects the finished second run and starts, in one step, as
-    // it does once background polling has stopped.
-    finish();
-    blockFor(500);
-    await expect(nextRun(own)).resolves.toBe(OOP_SEVEN);
-    await markerSet(own, 'debuggerEnsure');
-  }, 60_000);
+      // The next run collects the finished second run and starts, in one step, as
+      // it does once background polling has stopped.
+      finish();
+      blockFor(500);
+      await expect(nextRun(own)).resolves.toBe(OOP_SEVEN);
+      try {
+        await markerSet(own, 'debuggerEnsure');
+      } finally {
+        const answers = await Promise.all(probeClears.mock.results.map((r) => r.value));
+        console.error(
+          'PROBE clear calls',
+          JSON.stringify(probeClears.mock.calls, (_k, v) =>
+            typeof v === 'bigint' ? String(v) : v,
+          ),
+          'answers',
+          JSON.stringify(answers, (_k, v) => (typeof v === 'bigint' ? String(v) : v)),
+        );
+      }
+    }, 60_000);
 
   it("sends the debugger's clear only once", async () => {
     const { own, gsProcess, finish, clearsOfDebuggerProcess } = await debuggerThenSecondRun();
