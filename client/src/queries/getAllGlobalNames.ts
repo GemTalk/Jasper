@@ -1,4 +1,4 @@
-import { QueryExecutor } from './types';
+import { NbQueryExecutor, QueryExecutor } from './types';
 
 export interface GlobalNameEntry {
   dictIndex: number;
@@ -16,7 +16,15 @@ export interface GlobalNameEntry {
  * global can jump to the class of its value.
  */
 export function getAllGlobalNames(execute: QueryExecutor): GlobalNameEntry[] {
-  const code = `| ws sl |
+  return parseGlobalNames(execute(GLOBAL_NAMES_CODE));
+}
+
+/** getAllGlobalNames, without blocking VS Code. */
+export async function getAllGlobalNamesAsync(execute: NbQueryExecutor): Promise<GlobalNameEntry[]> {
+  return parseGlobalNames(await execute(GLOBAL_NAMES_CODE));
+}
+
+const GLOBAL_NAMES_CODE = `| ws sl |
 ws := WriteStream on: Unicode7 new.
 sl := System myUserProfile symbolList.
 1 to: sl size do: [:idx |
@@ -29,7 +37,7 @@ sl := System myUserProfile symbolList.
          nextPutAll: k asString; tab; nextPutAll: v class name; lf]]].
 ws contents`;
 
-  const raw = execute(code);
+function parseGlobalNames(raw: string): GlobalNameEntry[] {
   const results: GlobalNameEntry[] = [];
   for (const line of raw.split('\n')) {
     if (line.length === 0) continue;

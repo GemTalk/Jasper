@@ -71,8 +71,8 @@ Class and the Grail stub's class prompt. Finding one class by name covers Find C
 alone), an Undo or Redo landing, the Assistant showing a class, a Hierarchy node's definition and
 comment, the class commands run on a Hierarchy node, and jumping to a class compiled into another
 dictionary. Each lands only if the same session is still selected when the answer comes.
-Hover, completion, Go to Definition, document symbols, the MCP tools and GemStone Search still load
-the class list blocking; `classListNonBlockingGuard.test.ts` lists them and fails on any other.
+Hover, completion, Go to Definition, document symbols and the MCP tools still load the class list
+blocking (GemStone Search no longer does, since issue #824); `classListNonBlockingGuard.test.ts` lists them and fails on any other.
 
 **A queued read no longer refuses other calls as if a run were going (#1139).** The hand-off's
 contention table has E reads wait only for each other, and every other call refused while one runs,

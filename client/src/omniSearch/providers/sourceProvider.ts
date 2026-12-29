@@ -1,5 +1,5 @@
 /**
- * Source provider: full-text search over method SOURCE (`searchMethodSource`) — the
+ * Source provider: full-text search over method SOURCE (`searchMethodSourceAsync`) — the
  * heavyweight one. It scans every method's source, so it is marked `explicitOnly` on its category
  * and never runs in the default "search everything" fan-out; it fires only when the user scopes
  * directly to Source (the Source button), and even then only past `methodMinQueryLength` (with the
@@ -27,17 +27,18 @@
  *                     `effectiveScanMode` in methodSearch.ts.
  */
 import { MethodSearchResult, SourceScanMode } from '../../queries/methodSearch';
-import { CATEGORY_BY_ID, OmniConfig, OmniProvider, OmniResult } from '../omniTypes';
+import { CATEGORY_BY_ID, OmniCancel, OmniConfig, OmniProvider, OmniResult } from '../omniTypes';
 import { methodRowsToResults } from '../references';
 
-/** Runs the source search against the stone. Injected so the provider is stone-free.
- *  The scan mode is applied server-side; see searchMethodSource for why it cannot usefully be
- *  done here (the rows carry no source text, and the result cap is server-side). */
+/** Runs the source search against the stone without blocking VS Code. Injected so the provider is
+ *  stone-free. The scan mode is applied server-side; see searchMethodSourceAsync for why it cannot
+ *  usefully be done here (the rows carry no source text, and the result cap is server-side). */
 export type SourceSearchRunner = (
   term: string,
   ignoreCase: boolean,
   mode: SourceScanMode,
-) => MethodSearchResult[];
+  token: OmniCancel,
+) => Promise<MethodSearchResult[]>;
 
 /** The chip's position, in terms of what the scan should do over a method body. */
 const SCAN_FOR: Record<OmniConfig['matchMode'], SourceScanMode> = {
@@ -52,11 +53,11 @@ export function createSourceProvider(
 ): OmniProvider {
   return {
     category: CATEGORY_BY_ID.source,
-    search(query: string, cfg: OmniConfig): OmniResult[] {
+    async search(query: string, cfg: OmniConfig, token: OmniCancel): Promise<OmniResult[]> {
       const term = query.trim();
       if (term.length < cfg.methodMinQueryLength) return [];
 
-      const rows = runSearch(term, !cfg.caseSensitive, SCAN_FOR[cfg.matchMode]);
+      const rows = await runSearch(term, !cfg.caseSensitive, SCAN_FOR[cfg.matchMode], token);
       return methodRowsToResults(rows, sessionId, 'source').slice(0, cfg.maxResultsPerCategory);
     },
   };

@@ -1,6 +1,6 @@
 /**
  * Class-categories provider: match the class-category names (Kernel-Objects, MyApp-Model, …) by
- * name. Building the corpus is a whole-image scan (`getAllClassCategories`), so unlike the classes
+ * name. Building the corpus is a whole-image scan (`getAllClassCategoriesAsync`), so unlike the classes
  * provider this loads LAZILY — on the first search, not in prime() — and its category is
  * `explicitOnly`, so that first load happens only when the user scopes to Categories, never on a
  * plain picker open. Activating a hit selects the category's home dictionary, then selects + reveals
@@ -20,12 +20,13 @@ import {
   OmniCorpusChange,
   OmniProvider,
   OmniResult,
+  OmniCancel,
 } from '../omniTypes';
 import { rankAndLimit } from '../rank';
 
 export function createCategoriesProvider(
   sessionId: number,
-  loadEntries: () => ClassCategoryNameEntry[],
+  loadEntries: (token?: OmniCancel) => ClassCategoryNameEntry[] | Promise<ClassCategoryNameEntry[]>,
 ): OmniProvider {
   let entries: readonly ClassCategoryNameEntry[] | null = null;
   return {
@@ -40,8 +41,8 @@ export function createCategoriesProvider(
       if (change.kind === 'class') entries = null;
       return false;
     },
-    search(query: string, cfg: OmniConfig): OmniResult[] {
-      if (entries === null) entries = loadEntries(); // lazy: pay the scan only when first used
+    async search(query: string, cfg: OmniConfig, token?: OmniCancel): Promise<OmniResult[]> {
+      entries ??= await loadEntries(token); // lazy: pay the scan only when first used
       return rankAndLimit(
         query,
         entries,

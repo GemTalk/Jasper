@@ -15,7 +15,7 @@ export interface SelectorsStartingWith {
  * make a large result, and reading one back blocks the extension host.
  *
  * The prefix test compares Characters one by one with `==`. A string `=` against the literal raises
- * 2718 (see `util.ts`), and `includesString:`, which `searchSelectors` uses, ignores case.
+ * 2718 (see `util.ts`), and `includesString:`, which `searchSelectorsAsync` uses, ignores case.
  */
 export function getSelectorsStartingWith(
   execute: QueryExecutor,

@@ -15,47 +15,60 @@ import {
   defaultQueryExecutorUsing,
   sendersOf,
   referencesToObject,
-  getMethodSource,
-  getClassDefinition,
-  executeFetchStringAsync,
   BrowserQueryError,
   isBusyRefusal,
-  quietly,
 } from '../browserQueries';
 import { RetryWhenFree } from '../retryWhenFree';
 import { dropCachedClassOrganizer } from '../classOrganizerCache';
 import { clearClassOrganizerCode } from '../queries/classOrganizer';
-import { getAllClassNames, getClassNameEntriesFor } from '../queries/getAllClassNames';
-import { getAllGlobalNames } from '../queries/getAllGlobalNames';
-import { getAllClassCategories } from '../queries/getAllClassCategories';
-import { getDictionaryNames } from '../queries/getDictionaryNames';
-import { searchSelectors } from '../queries/searchSelectors';
-import { lookupMethod } from './queries/lookupMethod';
-import { classSelectors } from './queries/classSelectors';
+import { getAllClassNamesAsync, getClassNameEntriesForAsync } from '../queries/getAllClassNames';
+import { getAllGlobalNamesAsync } from '../queries/getAllGlobalNames';
+import { getAllClassCategoriesAsync } from '../queries/getAllClassCategories';
+import { getDictionaryNamesAsync } from '../queries/getDictionaryNames';
+import { searchSelectorsAsync } from '../queries/searchSelectors';
+import { lookupMethodAsync } from './queries/lookupMethod';
+import { classSelectorsAsync } from './queries/classSelectors';
 import {
-  searchMethodSource,
-  literalSymbolReferences,
-  stringLiteralReferences,
+  searchMethodSourceAsync,
+  literalSymbolReferencesAsync,
+  stringLiteralReferencesAsync,
 } from '../queries/methodSearch';
+import { methodSource } from '../queries/getMethodSource';
+import { classDefinition } from '../queries/getClassDefinition';
 import { SystemBrowser } from '../systemBrowser';
 import { focusGemStoneExplorer } from '../explorerContainer';
 import { buildMethodUri } from '../gemstoneFileSystemProvider';
 import { readOmniConfig } from './omniConfig';
+import {
+  QueuedSearch,
+  searchQueueFor,
+  searchReadsFor,
+  searchWaitingFor,
+  takeBackable,
+} from './searchReads';
 import { OMNI_OPEN_KEY_HINT } from './omniSearchShared';
 import { AssistantResultsView, ASSISTANT_RESULTS_VIEW_ID } from './assistantResultsView';
-import { OmniProvider, OmniResult, RegexSearchOutcome, RegexSearchRunner } from './omniTypes';
+import {
+  NEVER_CANCELLED,
+  OmniCancel,
+  OmniProvider,
+  OmniResult,
+  OmniStoppedError,
+  RegexSearchOutcome,
+  RegexSearchRunner,
+} from './omniTypes';
 import { RegexPatternError, searchMethodSourceRegexAsync } from '../queries/regexSourceSearch';
-import { NbCancelledError, stoppedRunHolds } from '../nbRunner';
+import { NbCancelledError } from '../nbRunner';
 import { refreshRegexSupportAvailable } from '../regex/regexAvailability';
 import { GCI_ERR_OP_IN_PROGRESS } from '../gciConstants';
 import { SESSION_BUSY_MESSAGE } from '../gciLibraryError';
-import { QueryExecutor } from '../queries/types';
+import { NbQueryExecutor } from '../queries/types';
 import { runOmniAction, OmniActionHandlers } from './omniActions';
 import { createClassesProvider } from './providers/classesProvider';
 import { createDictionariesProvider } from './providers/dictionariesProvider';
 import { createMethodsProvider } from './providers/methodsProvider';
 import { createGlobalsProvider } from './providers/globalsProvider';
-import { createSourceProvider } from './providers/sourceProvider';
+import { createSourceProvider, SourceSearchRunner } from './providers/sourceProvider';
 import { createLiteralsProvider } from './providers/literalsProvider';
 import { createCategoriesProvider } from './providers/categoriesProvider';
 import {
@@ -222,55 +235,17 @@ export function buildOmniHandlers(openOptions?: OmniOpenOptions): OmniActionHand
   };
 }
 
-/** How long a new regex search waits for the one it replaced to let go of the session. Past it the
- *  search starts anyway, and nbRunner refuses it as busy with its usual notice (which offers Stop). */
-export const REGEX_STOP_WAIT_MS = 20_000;
-
-/** Wait, up to REGEX_STOP_WAIT_MS, for a stopped run to let go of the session, or until `cancelled`
- *  answers true: a search stopped while it waits has nothing to wait for. */
-async function stoneLetsGo(
-  session: ActiveSession,
-  cancelled: () => boolean = () => false,
-): Promise<void> {
-  for (const since = Date.now(); stoppedRunHolds(session) && !cancelled();) {
-    if (Date.now() - since > REGEX_STOP_WAIT_MS) return;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-}
-
-/** Regex search over method source, run by the server plugin's regex support without blocking
- *  VS Code. A search that runs past ~2s shows the usual progress notification with Cancel. A busy
- *  session is refused, with the notice nbRunner shows for that (it offers Stop).
- *
- *  Each search waits for the one before it to finish stopping. Replacing a search cancels it, but
- *  the stone keeps the session until it has answered the soft break, so a search started at once
- *  was refused as busy by the search it had just replaced. */
+/** Regex search over method source, run by the server plugin's regex support on the session's
+ *  search queue (searchQueueFor), which waits out a user's run first. */
 export function regexSearchUsing(session: ActiveSession): RegexSearchRunner {
-  let previous: Promise<unknown> = Promise.resolve();
   return (pattern, ignoreCase, limit) => {
+    const search = searchQueueFor(session)((execute) =>
+      searchMethodSourceRegexAsync(execute, pattern, ignoreCase, limit),
+    );
     let cancelled = false;
-    let cancelThisCall: (() => void) | undefined;
-    const prior = previous;
     const outcome = (async (): Promise<RegexSearchOutcome> => {
       try {
-        await prior.catch(() => undefined);
-        await stoneLetsGo(session, () => cancelled);
-        if (cancelled) return { kind: 'cancelled' };
-        const answer = await searchMethodSourceRegexAsync(
-          (code) =>
-            executeFetchStringAsync(
-              session,
-              code,
-              'GemStone Search: searching method source…',
-              (cancel) => {
-                cancelThisCall = cancel;
-                if (cancelled) cancel();
-              },
-            ),
-          pattern,
-          ignoreCase,
-          limit,
-        );
+        const answer = await search.result;
         if (cancelled) return { kind: 'cancelled' };
         return {
           kind: 'results',
@@ -297,16 +272,40 @@ export function regexSearchUsing(session: ActiveSession): RegexSearchRunner {
         throw e;
       }
     })();
-    previous = outcome;
     return {
       outcome,
-      cancel: async () => {
+      cancel: () => {
         cancelled = true;
-        cancelThisCall?.();
-        await outcome.catch(() => undefined);
-        await stoneLetsGo(session);
+        return search.cancel();
       },
     };
+  };
+}
+
+/** The plain Source search, on the session's search queue (searchQueueFor). A newer search stops
+ *  the one before it, so only the latest waits for a run or reaches the stone; a stopped one, or
+ *  one Search no longer wants, answers no rows, which Search discards. */
+export function sourceSearchUsing(session: ActiveSession): SourceSearchRunner {
+  let latest: QueuedSearch<unknown> | undefined;
+  return async (term, ignoreCase, mode, token) => {
+    void latest?.cancel();
+    const search = searchQueueFor(session)(
+      (execute) => searchMethodSourceAsync(execute, term, ignoreCase, mode),
+      () => !token.isCancelled,
+    );
+    latest = search;
+    // Taken back the moment Search moves on, so it neither waits on nor shows a bar for nobody.
+    const stopListening = token.onCancelled?.(() => void search.cancel());
+    try {
+      return await search.result;
+    } catch (e: unknown) {
+      if (!(e instanceof NbCancelledError)) throw e;
+      // Replaced by a newer search, or Search moved on: nobody is waiting for this answer.
+      if (token.isCancelled || latest !== search) return [];
+      throw new OmniStoppedError();
+    } finally {
+      stopListening?.();
+    }
   };
 }
 
@@ -347,56 +346,62 @@ export function resolveReferencesUsing(
 
 /** Build the enabled providers for a session, in canonical category order. */
 export function buildProviders(session: ActiveSession, enabled: readonly string[]): OmniProvider[] {
-  const exec = defaultQueryExecutorUsing(session);
-  // For the queries Search makes on its own while open (as the user types, or folding in a compiled
-  // class): a run refusing one says so in the results list, or not at all, rather than in a busy
-  // notice per keystroke. Corpus loads keep `exec`; a refused one is loaded again once the run ends.
-  const asTyped: QueryExecutor = (code) => quietly(() => exec(code));
+  const reads = (token?: OmniCancel) => searchReadsFor(session, token);
   const all: OmniProvider[] = [
     createClassesProvider(
       session.id,
-      () => getAllClassNames(exec),
-      (name) => getClassNameEntriesFor(asTyped, name),
+      (token) => getAllClassNamesAsync(reads(token)),
+      (name, token) => getClassNameEntriesForAsync(reads(token), name),
     ),
     createMethodsProvider(
       session.id,
-      (term, limit, ignoreCase) => searchSelectors(asTyped, term, { limit, ignoreCase }),
-      (className, isMeta, selector) => lookupMethod(asTyped, className, isMeta, selector),
-      (className, isMeta) => classSelectors(asTyped, className, isMeta),
+      (term, limit, ignoreCase, token) =>
+        searchSelectorsAsync(reads(token), term, { limit, ignoreCase }),
+      (className, isMeta, selector, token) =>
+        lookupMethodAsync(reads(token), className, isMeta, selector),
+      (className, isMeta, token) => classSelectorsAsync(reads(token), className, isMeta),
     ),
-    createDictionariesProvider(session.id, () => getDictionaryNames(exec)),
-    createGlobalsProvider(session.id, () => getAllGlobalNames(exec)),
-    createSourceProvider(session.id, (term, ignoreCase, mode) =>
-      searchMethodSource(asTyped, term, ignoreCase, mode),
-    ),
+    createDictionariesProvider(session.id, (token) => getDictionaryNamesAsync(reads(token))),
+    createGlobalsProvider(session.id, (token) => getAllGlobalNamesAsync(reads(token))),
+    createSourceProvider(session.id, sourceSearchUsing(session)),
     createLiteralsProvider(
       session.id,
-      (symbolExpr) => literalSymbolReferences(asTyped, symbolExpr),
-      (text, ignoreCase) => stringLiteralReferences(asTyped, text, ignoreCase),
+      (symbolExpr, token) => literalSymbolReferencesAsync(reads(token), symbolExpr),
+      (text, ignoreCase, token) => stringLiteralReferencesAsync(reads(token), text, ignoreCase),
       // Surface a real runner failure (GCI drop / aborted transaction) to the durable log instead of
       // letting it masquerade as "no results". A bare string, so the thunk is all we need.
       (msg) => logWarning(msg),
-      isBusyRefusal,
+      // A search Search moved on from is no failure; the engine drops it.
+      (e) => isBusyRefusal(e) || e instanceof NbCancelledError || e instanceof OmniStoppedError,
     ),
-    createCategoriesProvider(session.id, () => getAllClassCategories(exec)),
+    createCategoriesProvider(session.id, (token) => getAllClassCategoriesAsync(reads(token))),
     createSettingsProvider(jasperSettings),
   ];
   return all.filter((p) => enabled.includes(p.category.id));
 }
 
 /** Source text to preview for a result in the preview pane: a method's source, a class (or global's
- *  class) definition. Reveal-only actions (dictionary / category) have no source → ''. Runs
- *  synchronously against the session; the host wraps the call so a failure just shows no preview.
- *  Quiet, since moving through the results asks for each row. */
-export function buildPreviewSource(session: ActiveSession): (result: OmniResult) => string {
-  return (result) => quietly(() => previewSourceOf(session, result));
+ *  class) definition. Reveal-only actions (dictionary / category) have no source → ''. Read like
+ *  Search's other queries (searchReadsFor); the host turns a failure into no preview. */
+export function buildPreviewSource(
+  session: ActiveSession,
+): (result: OmniResult, opts?: { ifFree?: boolean }) => Promise<string> {
+  let takeBackPrevious: (() => void) | undefined;
+  return (result, opts) => {
+    if (opts?.ifFree)
+      return previewSourceOf(searchReadsFor(session, NEVER_CANCELLED, opts), result);
+    takeBackPrevious?.();
+    const { token, takeBack } = takeBackable();
+    takeBackPrevious = takeBack;
+    return previewSourceOf(searchReadsFor(session, token), result);
+  };
 }
 
-function previewSourceOf(session: ActiveSession, result: OmniResult): string {
+async function previewSourceOf(execute: NbQueryExecutor, result: OmniResult): Promise<string> {
   const a = result.action;
   if (a.kind === 'openMethod') {
-    return getMethodSource(
-      session,
+    return await methodSource(
+      execute,
       a.className,
       a.isMeta,
       a.selector,
@@ -404,13 +409,9 @@ function previewSourceOf(session: ActiveSession, result: OmniResult): string {
       a.dictIndex > 0 ? a.dictIndex : a.dictName,
     );
   }
-  if (a.kind === 'openClass') {
-    return getClassDefinition(session, a.className, a.dictIndex);
-  }
-  if (a.kind === 'revealGlobal') {
-    // Preview the class of the global's value (e.g. Transcript → its stream class definition).
-    return getClassDefinition(session, a.className);
-  }
+  if (a.kind === 'openClass') return await classDefinition(execute, a.className, a.dictIndex);
+  // Preview the class of the global's value (e.g. Transcript → its stream class definition).
+  if (a.kind === 'revealGlobal') return await classDefinition(execute, a.className);
   return '';
 }
 
@@ -447,6 +448,7 @@ export function buildViewContextResolver(
         config,
         resolveReferences: resolveReferencesUsing(session),
         regexSearch: regexSearchUsing(session),
+        watchWaitingForRun: searchWaitingFor(session),
         // Read live and re-checked on each commit or abort, so an install during the session turns .* on.
         regexAvailable: () => session.regexSupportAvailable === true,
         refreshRegexAvailable: () => refreshRegexSupportAvailable(session),
@@ -494,6 +496,7 @@ export function buildSpotterDeps(session: ActiveSession): OmniPanelDeps {
     config,
     resolveReferences: resolveReferencesUsing(session),
     regexSearch: regexSearchUsing(session),
+    watchWaitingForRun: searchWaitingFor(session),
     // Read live and re-checked on each commit or abort, so an install during the session turns .* on.
     regexAvailable: () => session.regexSupportAvailable === true,
     refreshRegexAvailable: () => refreshRegexSupportAvailable(session),
@@ -677,10 +680,8 @@ export function registerOmniSearch(
     void viewProvider.onSessionSynced(sessionId);
     OmniSearchPanel.onSessionSynced(sessionId);
   };
-  // Quiet, since nobody asked for this reload. Its loads are synchronous and start before the
-  // hosts' first await, so `quietly` covers them. On the Settings tab they wait for the next search on
-  // another tab instead, which is then the user asking, and not quiet.
-  const loads = new RetryWhenFree(sessionManager, { retry: (id) => quietly(() => resync(id)) });
+  // On the Settings tab the loads wait for the next search on another tab instead.
+  const loads = new RetryWhenFree(sessionManager, { retry: (id) => resync(id) });
   refusedLoads = loads;
 
   // Discoverability clue #1 (persistent): a status-bar button that opens GemStone Search and, via its

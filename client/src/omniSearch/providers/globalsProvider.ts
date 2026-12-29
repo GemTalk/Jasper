@@ -7,18 +7,18 @@
  * referenceable by name).
  */
 import { GlobalNameEntry } from '../../queries/getAllGlobalNames';
-import { CATEGORY_BY_ID, OmniConfig, OmniProvider, OmniResult } from '../omniTypes';
+import { CATEGORY_BY_ID, OmniConfig, OmniProvider, OmniResult, OmniCancel } from '../omniTypes';
 import { rankAndLimit } from '../rank';
 
 export function createGlobalsProvider(
   sessionId: number,
-  loadEntries: () => GlobalNameEntry[],
+  loadEntries: (token?: OmniCancel) => GlobalNameEntry[] | Promise<GlobalNameEntry[]>,
 ): OmniProvider {
   let entries: readonly GlobalNameEntry[] = [];
   return {
     category: CATEGORY_BY_ID.globals,
-    prime() {
-      entries = loadEntries();
+    async prime(token) {
+      entries = await loadEntries(token);
     },
     search(query: string, cfg: OmniConfig): OmniResult[] {
       return rankAndLimit(

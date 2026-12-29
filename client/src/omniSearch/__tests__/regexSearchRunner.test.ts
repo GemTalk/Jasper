@@ -21,7 +21,8 @@ vi.mock('../../browserQueries', async (importOriginal) => ({
   executeFetchStringAsync: mocks.executeFetchStringAsync,
 }));
 
-import { REGEX_STOP_WAIT_MS, regexSearchUsing } from '../omniSearchCommand';
+import { regexSearchUsing } from '../omniSearchCommand';
+import { REGEX_STOP_WAIT_MS } from '../searchReads';
 import { BrowserQueryError } from '../../browserQueries';
 import { NbCancelledError } from '../../nbRunner';
 import { GCI_ERR_OP_IN_PROGRESS } from '../../gciConstants';

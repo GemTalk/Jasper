@@ -1,9 +1,9 @@
 /**
  * Literals provider (explicit-only): find methods that use a value as a LITERAL — not as a message
  * send, and not merely somewhere in source text. Restricted to the two forms that are meaningful:
- *   - a **symbol** `#at:put:` → `literalSymbolReferences` = literal-frame refs MINUS senders, so only
+ *   - a **symbol** `#at:put:` → `literalSymbolReferencesAsync` = literal-frame refs MINUS senders, so only
  *     the methods that use `#at:put:` as data (a selector send is excluded);
- *   - a **string** `'error'` → `stringLiteralReferences` = source-substring candidates filtered to
+ *   - a **string** `'error'` → `stringLiteralReferencesAsync` = source-substring candidates filtered to
  *     those whose literal frame holds that String EXACTLY (so `'name'` finds the literal 'name', not
  *     every string containing "name" like 'className'; excludes comments/selectors).
  * Anything else (a bare number, a character — immediates that aren't in the literal frame) is rejected
@@ -16,13 +16,21 @@
  * methods (open + ↗ senders), grouped under the Literals scope.
  */
 import { MethodSearchResult } from '../../queries/methodSearch';
-import { CATEGORY_BY_ID, OmniConfig, OmniProvider, OmniResult } from '../omniTypes';
+import { CATEGORY_BY_ID, OmniConfig, OmniProvider, OmniResult, OmniCancel } from '../omniTypes';
 import { methodRowsToResults } from '../references';
 
-/** Reference-search for a compilable `#symbol` expression. Injected so the provider stays stone-free. */
-export type LiteralSymbolRunner = (symbolExpr: string) => MethodSearchResult[];
-/** Source substring search for a string literal's content. Injected so the provider stays stone-free. */
-export type LiteralStringRunner = (text: string, ignoreCase: boolean) => MethodSearchResult[];
+/** Reference-search for a compilable `#symbol` expression. Injected so the provider stays stone-free;
+ *  it may answer later (it waits out a user's run), and `token` says when Search has moved on. */
+export type LiteralSymbolRunner = (
+  symbolExpr: string,
+  token?: OmniCancel,
+) => MethodSearchResult[] | Promise<MethodSearchResult[]>;
+/** Source substring search for a string literal's content, injected the same way. */
+export type LiteralStringRunner = (
+  text: string,
+  ignoreCase: boolean,
+  token?: OmniCancel,
+) => MethodSearchResult[] | Promise<MethodSearchResult[]>;
 /** Reports a REAL runner failure (GCI drop, aborted transaction, ...) so it can be logged rather than
  *  masquerading as "no results". Injected so the provider stays stone-free (and UI-/logger-free). */
 export type LiteralSearchErrorSink = (message: string) => void;
@@ -61,7 +69,7 @@ export function createLiteralsProvider(
 ): OmniProvider {
   return {
     category: CATEGORY_BY_ID.literals,
-    search(query: string, cfg: OmniConfig): OmniResult[] {
+    async search(query: string, cfg: OmniConfig, token?: OmniCancel): Promise<OmniResult[]> {
       const term = query.trim();
 
       // Resolve the term to a runner call, or bail out for the "not a literal / still typing" cases.
@@ -69,26 +77,26 @@ export function createLiteralsProvider(
       // COMPLETE, well-formed literal — which means a throw from the runner is a real backend failure,
       // never "not yet compilable". Keep the `isSymbolLiteral` gate before `runSymbol`: the symbol
       // branch evaluates on the server, so only a whole `#symbol` may reach the stone.
-      let run: () => MethodSearchResult[];
+      let run: () => MethodSearchResult[] | Promise<MethodSearchResult[]>;
       if (term.startsWith('#')) {
         if (!isSymbolLiteral(term)) return []; // partial or malformed — don't eval raw input
-        run = () => runSymbol(term);
+        run = () => runSymbol(term, token);
       } else if (term.startsWith("'")) {
         const content = parseStringLiteral(term);
         if (content === null) return []; // still typing an unclosed/empty string
-        run = () => runString(content, !cfg.caseSensitive);
+        run = () => runString(content, !cfg.caseSensitive, token);
       } else {
         return []; // not a #symbol or 'string' — the placeholder instructs the user
       }
 
       let rows: MethodSearchResult[];
       try {
-        rows = run();
+        rows = await run();
       } catch (e) {
         // Literals is never in the All scope, so passing a refusal on can't cost a sibling its rows.
         if (isRefusal?.(e)) throw e;
         // A real failure from the server-side runner (GCI drop, aborted transaction, ...). Surface it
-        // so it's diagnosable instead of masquerading as "no results". Still return [] — the sync
+        // so it's diagnosable instead of masquerading as "no results". Still return [] — the
         // provider API has no error row.
         onError?.(
           `Literals search failed for ${term}: ${e instanceof Error ? e.message : String(e)}`,

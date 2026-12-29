@@ -15,6 +15,7 @@ import {
   stoppedRunHolds,
 } from '../nbRunner';
 import * as queries from '../browserQueries';
+import { searchMethodSourceAsync } from '../queries/methodSearch';
 import type { ActiveSession } from '../sessionManager';
 import { useIntegrationTest } from './useIntegrationTest';
 import { testActiveSession } from './testActiveSession';
@@ -137,9 +138,14 @@ describe('browser queries (integration)', () => {
     });
   });
 
-  describe('searchMethodSource', () => {
+  describe('searching method source', () => {
     it('finds the same methods when searched without blocking', async () => {
-      const blocking = queries.searchMethodSource(session(), 'subclassResponsibility', true);
+      const blockingRead = queries.defaultQueryExecutorUsing(session());
+      const blocking = await searchMethodSourceAsync(
+        async (code) => blockingRead(code),
+        'subclassResponsibility',
+        true,
+      );
 
       const found = queries.searchMethodSourceAsync(session(), 'subclassResponsibility', true);
 
@@ -361,7 +367,7 @@ describe('browser queries (integration)', () => {
    *
    * The class is defined inside the harness's transaction; nothing is committed.
    */
-  describe('searchMethodSource scan modes (live)', () => {
+  describe('method source scan modes (live)', () => {
     const SRC_CLASS = 'VsCodeSourceScopeProbe';
     const TERM = 'qqzfoo';
 
@@ -396,25 +402,26 @@ describe('browser queries (integration)', () => {
       // snapshot, and compileClassDefinition already drops it (clearClassOrganizerStatement).
     };
 
-    const selectorsFound = (mode: 'substring' | 'wordStart' | 'fuzzyToken'): string[] =>
-      queries
-        .searchMethodSource(session(), TERM, true, mode)
+    const selectorsFound = async (
+      mode: 'substring' | 'wordStart' | 'fuzzyToken',
+    ): Promise<string[]> =>
+      (await searchMethodSourceAsync(queries.nbQueryExecutorUsing(session()), TERM, true, mode))
         .filter((r) => r.className === SRC_CLASS)
         .map((r) => r.selector)
         .sort();
 
-    it('finds the term wherever it appears when not narrowed', () => {
+    it('finds the term wherever it appears when not narrowed', async () => {
       defineProbe();
 
       // The positive control: without it, the narrowed assertion below would pass
       // just as well if the fixtures had never compiled.
-      expect(selectorsFound('substring')).toEqual(Object.keys(BODIES).sort());
+      expect(await selectorsFound('substring')).toEqual(Object.keys(BODIES).sort());
     });
 
-    it('keeps only the matches that start a token when narrowed', () => {
+    it('keeps only the matches that start a token when narrowed', async () => {
       defineProbe();
 
-      expect(selectorsFound('wordStart')).toEqual(['afterPunctuation', 'atSpace']);
+      expect(await selectorsFound('wordStart')).toEqual(['afterPunctuation', 'atSpace']);
     });
 
     /**
@@ -422,11 +429,11 @@ describe('browser queries (integration)', () => {
      * from `omniMatch.isWordStart`: that helper counts a hump as a word start, which
      * would keep `doQqzfooling` — the mid-word noise the setting exists to remove.
      */
-    it('does not count a camelCase hump as the start of a token', () => {
+    it('does not count a camelCase hump as the start of a token', async () => {
       defineProbe();
 
-      expect(selectorsFound('substring')).toContain('afterHump');
-      expect(selectorsFound('wordStart')).not.toContain('afterHump');
+      expect(await selectorsFound('substring')).toContain('afterHump');
+      expect(await selectorsFound('wordStart')).not.toContain('afterHump');
     });
 
     /**
@@ -436,31 +443,49 @@ describe('browser queries (integration)', () => {
      * of source matches nearly anything, which is what makes the naive reading
      * useless. These assert both halves against a real stone.
      */
-    it('finds a token whose characters contain the query in order', () => {
+    it('finds a token whose characters contain the query in order', async () => {
       defineProbe();
       // 'qfo' is a subsequence of 'qqzfoo' (q…f-o) but appears in no body as a
       // contiguous run, so the engine's substring scan finds nothing. That control is
       // what proves fuzzy is a different scan and not the substring one renamed.
       expect(
-        queries.searchMethodSource(session(), 'qfo', true, 'substring').map((r) => r.className),
+        (
+          await searchMethodSourceAsync(
+            queries.nbQueryExecutorUsing(session()),
+            'qfo',
+            true,
+            'substring',
+          )
+        ).map((r) => r.className),
       ).not.toContain(SRC_CLASS);
 
-      const fuzzy = queries
-        .searchMethodSource(session(), 'qfo', true, 'fuzzyToken')
+      const fuzzy = (
+        await searchMethodSourceAsync(
+          queries.nbQueryExecutorUsing(session()),
+          'qfo',
+          true,
+          'fuzzyToken',
+        )
+      )
         .filter((r) => r.className === SRC_CLASS)
         .map((r) => r.selector);
 
       expect(fuzzy).toContain('atSpace');
     });
 
-    it('does not let a subsequence straddle two identifiers', () => {
+    it('does not let a subsequence straddle two identifiers', async () => {
       defineProbe();
 
       // 'qb' is in 'qqzfoo bar' letter-by-letter, but only by crossing the space —
       // per-identifier matching is the whole reason fuzzy over source is usable.
-      const fuzzy = queries
-        .searchMethodSource(session(), 'qzb', true, 'fuzzyToken')
-        .filter((r) => r.className === SRC_CLASS);
+      const fuzzy = (
+        await searchMethodSourceAsync(
+          queries.nbQueryExecutorUsing(session()),
+          'qzb',
+          true,
+          'fuzzyToken',
+        )
+      ).filter((r) => r.className === SRC_CLASS);
 
       expect(fuzzy).toEqual([]);
     });

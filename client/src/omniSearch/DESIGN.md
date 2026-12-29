@@ -56,7 +56,7 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
    and drive the same `omniEngine.ts`.
 
 2. **Provider-per-category model** (mirrors Spotter processors). `OmniProvider` = `{ category,
-   prime?, search(query, cfg, token) }`. Providers in the default fan-out: **Classes, Methods,
+prime?, search(query, cfg, token) }`. Providers in the default fan-out: **Classes, Methods,
    Dictionaries, Globals**; plus the **explicit-only** **Source, Literals, Class Categories, Settings**
    (see #3).
    Adding a category is a new provider — no engine change. (An Open Editors provider shipped initially
@@ -72,13 +72,13 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
      gate `onConfigChanged` uses. A visible panel still refreshes live, except on the Settings tab (below).
    - Keeping those cached corpora honest between primes — **who announces what**:
 
-     | Change in the image | Hook | Cost |
-     | --- | --- | --- |
-     | A class compiled locally | `notifyClassCompiled` → `applyChange` | re-fetch that ONE class name |
-     | A class removed (Explorer → Remove Class) | `notifyClassRemoved` → `applyChange`, fired **once per class** because the delete takes the subtree | re-fetch per name; the lookup comes back empty and the entry drops |
-     | Dictionary add / remove / rename | `onSymbolListChanged` → `notifySessionSynced` | full `resync` |
-     | Commit / abort / file-in | `notifySessionSynced` | full `resync`, deferred while hidden or on the Settings tab |
-     | The user presses ⟳ / runs `gemstone.search.refresh` | `refresh` | the session's cached `ClassOrganizer` is dropped first, then a full reload + the references list; the reload (not the drop) is deferred while the docked panel is collapsed, and on the Settings tab |
+     | Change in the image                                 | Hook                                                                                                | Cost                                                                                                                                                                                                 |
+     | --------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+     | A class compiled locally                            | `notifyClassCompiled` → `applyChange`                                                               | re-fetch that ONE class name                                                                                                                                                                         |
+     | A class removed (Explorer → Remove Class)           | `notifyClassRemoved` → `applyChange`, fired **once per class** because the delete takes the subtree | re-fetch per name; the lookup comes back empty and the entry drops                                                                                                                                   |
+     | Dictionary add / remove / rename                    | `onSymbolListChanged` → `notifySessionSynced`                                                       | full `resync`                                                                                                                                                                                        |
+     | Commit / abort / file-in                            | `notifySessionSynced`                                                                               | full `resync`, deferred while hidden or on the Settings tab                                                                                                                                          |
+     | The user presses ⟳ / runs `gemstone.search.refresh` | `refresh`                                                                                           | the session's cached `ClassOrganizer` is dropped first, then a full reload + the references list; the reload (not the drop) is deferred while the docked panel is collapsed, and on the Settings tab |
 
      Everything else — a global created by evaluating code, a class or method compiled by a workspace
      doit, a class removed by another session — announces nothing this panel can listen for, so short of
@@ -110,9 +110,10 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
      `refresh` re-asks the stone who references the row the pivot was taken from (keeping whatever
      filter is typed into it), and if that row is gone — its method or class deleted — it leaves the
      pivot rather than keep showing senders of nothing.
+
    - _Methods_: the selector space is too large to preload, so this provider queries the stone
      **per search term** (debounced, min query length `methodMinQueryLength`), reusing the
-     `searchSelectors` machinery. That scan is **bounded and ranked**: it walks every selector of every
+     `searchSelectorsAsync` machinery. That scan is **bounded and ranked**: it walks every selector of every
      class in the symbol list, sorting matches into three tiers — the selector IS the term, STARTS WITH
      it, merely CONTAINS it — and returns them in that order, capped per tier. Ranking has to happen on
      the SERVER because the cut-off does: the walk visits dictionaries in hash order, so a scan that
@@ -127,14 +128,14 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
      precise term, which never reached the old cutoff at all.
      A term that names ONE method — `Object>>printString`, a pasted GsNMethod print string or a
      debugger frame (`parseMethodReference` in `client/src/methodReference.ts`) — skips the scan and
-     `methodMinQueryLength`: `lookupMethod` asks the stone for that class's method, exact case,
+     `methodMinQueryLength`: `lookupMethodAsync` asks the stone for that class's method, exact case,
      walking up the superclass chain, so `OrderedCollection>>printString` answers the ancestor that
      defines it ([#677](https://github.com/GemTalk/Jasper/issues/677)). The row is `exact`, so it
      leads the list, and Methods runs for such a term even when it is held back from "All" (its
      provider's `runsWhenHeldBack` says so): the hold-back guards against a scan on every keystroke,
      and this is one cheap lookup.
      A term scoped to ONE class — `Object>>add`, `Object class>>`, the text after `>>` partial or
-     empty (`parseClassScope`) — also skips the scan and the minimum length: `classSelectors` lists
+     empty (`parseClassScope`) — also skips the scan and the minimum length: `classSelectorsAsync` lists
      the methods that class defines itself on that side (the Methods pane's rows), for every
      dictionary binding a class of that name, and the client
      matches the part after `>>` in the configured match mode. Inherited methods are left out. A
@@ -143,15 +144,20 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
    - **Explicit-only** categories (`OmniCategory.explicitOnly`) are **excluded from the all-scope
      fan-out** — they run only when the user scopes to them, so heavyweight work never fires on a plain
      search:
-     - _Source_ — full method-source substring (`searchMethodSource`), per-keystroke-when-scoped.
+     - _Source_ — full method-source substring (`searchMethodSourceAsync`), per-keystroke-when-scoped,
+       without blocking VS Code. It runs on the same session queue as the regex search (point 3
+       of the regex section): a newer search stops the one before it, and a search typed during a
+       user's run waits for the run instead of being refused, with a progress bar across the top of
+       the results. Search tells a search the moment it moves on (another scope, a cleared box, a new
+       term), so one still waiting is taken back at once, bar and all.
      - _Literals_ — find methods that use a value **as a literal** (not as a message send, not merely
-       as source text). Two forms: a **symbol** (`#at:put:`) via `literalSymbolReferences`, and a
-       **string** via `stringLiteralReferences`. The symbol branch is shape-gated by `isSymbolLiteral`
+       as source text). Two forms: a **symbol** (`#at:put:`) via `literalSymbolReferencesAsync`, and a
+       **string** via `stringLiteralReferencesAsync`. The symbol branch is shape-gated by `isSymbolLiteral`
        so a raw expression is never eval'd against the stone.
-     - _Class Categories_ — class-category names; a whole-image scan (`getAllClassCategories`) so it
+     - _Class Categories_ — class-category names; a whole-image scan (`getAllClassCategoriesAsync`) so it
        **lazy-loads on first search**, not on open. (Tab label "Class Categories"; scope id
        `categories`, kept because it is a value in users' `settings.json`. The in-code
-       `OMNI_CATEGORIES` array holds *all* scopes, not just this one — a known name collision left
+       `OMNI_CATEGORIES` array holds _all_ scopes, not just this one — a known name collision left
        as-is rather than renamed, since the scope id is the part that cannot safely move.)
      - _Settings_ — Jasper's own settings, read from the extension manifest, so it needs no stone and
        is cheap. It is explicit-only so settings never crowd a code search, not for its cost. See
@@ -218,52 +224,52 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
    bar the eye has already stopped scanning.
 
 6b. **The expanded source marks the SEND, not the characters.** A reference row expands to show its
-   source, and what is marked in it is where the searched symbol is actually sent. A literal
-   substring search cannot express that: a keyword selector is never one token in source (`on:do:`
-   is written `on: Error do: [...]`), a one-keyword selector is a substring of a longer one (`at:`
-   inside `at:put:`), and any selector is a substring of a longer identifier (`printString` inside
-   `printStringLimitedTo:`). So `sendRanges` (`omniSearchView.js`) lexes the source as Smalltalk and
-   groups the keyword tokens at one bracket depth — uninterrupted by a statement end or a cascade —
-   into one send, marking a run only when it spells the whole selector. Comments, strings, symbols
-   and literal arrays are single tokens and so never match, and the method's own pattern is skipped
-   so opening an implementor does not mark its signature as a call to itself. It is a scan, not a
-   parse: the vendored AST is not available in the webview, and source that will not lex degrades to
-   fewer marks rather than an error. A term that is neither a selector nor a global name falls back
-   to the plain substring highlight, which is still right for a free-text Source preview.
+source, and what is marked in it is where the searched symbol is actually sent. A literal
+substring search cannot express that: a keyword selector is never one token in source (`on:do:`
+is written `on: Error do: [...]`), a one-keyword selector is a substring of a longer one (`at:`
+inside `at:put:`), and any selector is a substring of a longer identifier (`printString` inside
+`printStringLimitedTo:`). So `sendRanges` (`omniSearchView.js`) lexes the source as Smalltalk and
+groups the keyword tokens at one bracket depth — uninterrupted by a statement end or a cascade —
+into one send, marking a run only when it spells the whole selector. Comments, strings, symbols
+and literal arrays are single tokens and so never match, and the method's own pattern is skipped
+so opening an implementor does not mark its signature as a call to itself. It is a scan, not a
+parse: the vendored AST is not available in the webview, and source that will not lex degrades to
+fewer marks rather than an error. A term that is neither a selector nor a global name falls back
+to the plain substring highlight, which is still right for a free-text Source preview.
 
-   **Both ways of looking at references go through it**, which is not one code path. In the sticky
-   list the marks are laid down by `fillReferenceSource`, using the `highlightTerm` that rides on the
-   `refPreview` message. The classic pivot has no such message — its preview pane is the ORDINARY
-   source preview (`showPreview`), which marks the typed query — so the pivot's target travels on the
-   `results` message as `pivotTarget` and `showPreview` marks the send while a pivot is up. Without
-   it the pivot marked the typed text, and in a pivot the typed text is the selector spelled as a
-   selector (`on:do:`), which no source spells that way: the pane highlighted nothing at all, in the
-   one mode where the whole list is senders. An ordinary search still highlights literally, because
-   "where does what I typed appear" is a different question with a different right answer.
+**Both ways of looking at references go through it**, which is not one code path. In the sticky
+list the marks are laid down by `fillReferenceSource`, using the `highlightTerm` that rides on the
+`refPreview` message. The classic pivot has no such message — its preview pane is the ORDINARY
+source preview (`showPreview`), which marks the typed query — so the pivot's target travels on the
+`results` message as `pivotTarget` and `showPreview` marks the send while a pivot is up. Without
+it the pivot marked the typed text, and in a pivot the typed text is the selector spelled as a
+selector (`on:do:`), which no source spells that way: the pane highlighted nothing at all, in the
+one mode where the whole list is senders. An ordinary search still highlights literally, because
+"where does what I typed appear" is a different question with a different right answer.
 
 6a. **A scope belongs to the search, not to a references view.** The pivot is not a search: it
-   is a fixed list of rows already fetched from the stone, and **every one of them is a method**
-   (`methodRowsToResults`), so a Classes/Globals/Dictionaries filter has nothing meaningful to do to
-   them. Picking a scope while pivoted therefore **leaves the pivot** and applies that scope to the
-   restored search. The rejected alternatives, for the record: *filtering the pivot rows by scope*
-   (meaningless — one category, so every tab is either a no-op or empties the list) and *making the
-   tabs inert while pivoted* (honest, but it hides a control rather than giving it a meaning, and it
-   lives in the webview rather than the engine). What must never happen again is the original
-   behaviour: the tab lit up as active while the list was left untouched, so the chrome advertised a
-   filter that was never applied — and the scope then took effect **invisibly** when the pivot was
-   dismissed, narrowing a search the user never asked to narrow.
-   **The pivot names its own exit.** Its only ways out are `Esc` and `←` (the latter only with the
-   caret at the start of the field), neither of them visible, and clearing the box does *not* escape —
-   an empty filter matches every reference row, so clearing widens the list instead. Rather than
-   overload the clear gesture, the breadcrumb carries the exit: `PIVOT_EXIT_HINT` ("Esc to go back")
-   travels as its own field, **`OmniViewData.pivotHint`**, beside the plain `pivotTitle` — *not*
-   concatenated into it. That keeps the wording and the styling a **view** decision: the webview renders
-   the hint as a quieter aside (`.crumb-hint`) next to the title, and a host whose own chrome already
-   shows a way out ignores the field instead of having to split a string on its separator. It is
-   deliberately **not** added to `ReferencePreview.title` — in `referencesInPreview` mode there is no
-   pivot and `Esc` closes the panel, so the same words there would be false. The hint is only as visible
-   as the breadcrumb, which needs the *explicit* `display: block` that `setBreadcrumb` sets — clearing
-   the inline style falls back to the stylesheet's `display: none` and the whole breadcrumb disappears.
+is a fixed list of rows already fetched from the stone, and **every one of them is a method**
+(`methodRowsToResults`), so a Classes/Globals/Dictionaries filter has nothing meaningful to do to
+them. Picking a scope while pivoted therefore **leaves the pivot** and applies that scope to the
+restored search. The rejected alternatives, for the record: _filtering the pivot rows by scope_
+(meaningless — one category, so every tab is either a no-op or empties the list) and _making the
+tabs inert while pivoted_ (honest, but it hides a control rather than giving it a meaning, and it
+lives in the webview rather than the engine). What must never happen again is the original
+behaviour: the tab lit up as active while the list was left untouched, so the chrome advertised a
+filter that was never applied — and the scope then took effect **invisibly** when the pivot was
+dismissed, narrowing a search the user never asked to narrow.
+**The pivot names its own exit.** Its only ways out are `Esc` and `←` (the latter only with the
+caret at the start of the field), neither of them visible, and clearing the box does _not_ escape —
+an empty filter matches every reference row, so clearing widens the list instead. Rather than
+overload the clear gesture, the breadcrumb carries the exit: `PIVOT_EXIT_HINT` ("Esc to go back")
+travels as its own field, **`OmniViewData.pivotHint`**, beside the plain `pivotTitle` — _not_
+concatenated into it. That keeps the wording and the styling a **view** decision: the webview renders
+the hint as a quieter aside (`.crumb-hint`) next to the title, and a host whose own chrome already
+shows a way out ignores the field instead of having to split a string on its separator. It is
+deliberately **not** added to `ReferencePreview.title` — in `referencesInPreview` mode there is no
+pivot and `Esc` closes the panel, so the same words there would be false. The hint is only as visible
+as the breadcrumb, which needs the _explicit_ `display: block` that `setBreadcrumb` sets — clearing
+the inline style falls back to the stylesheet's `display: none` and the whole breadcrumb disappears.
 
 7. **Scope filtering** ("filter buttons on top", per the issue). The webview renders one **labeled tab**
    per enabled category plus an "All" tab; picking one narrows the search to that category and re-runs
@@ -304,6 +310,28 @@ Global "search anything browsable" for the GemStone IDE — the Jasper answer to
    `ensureEngine` gate already refused to answer without one, and the Spotter now refuses the same way,
    showing the notice instead of searching. A later login rebinds both.
 
+## While a user's run holds the session
+
+Every query Search makes, on any tab, reads the stone the same way (`searchReadsFor` in
+`omniSearchCommand.ts`): it waits for a user's run to end, sending nothing meanwhile, with the progress
+bar across the top of the results (`#waitbar`); it is taken back the moment Search moves on (the
+engine's `OmniCancel.onCancelled`); then it reads without blocking VS Code. That covers the name
+searches under All, a pasted `Class>>selector`, a search inside one class, Literals, Class Categories,
+the lists loaded when Search opens, folding a compiled class in, and the preview pane. The Source and
+regex searches wait the same way, on their own queue (see the regex section). So no tab refuses a
+search during a run, and none answers differently from another.
+
+Three edges of that wait:
+
+1. Only the latest preview waits; arrowing to another row takes the earlier one back. Opening an
+   Assistant Results step doesn't wait to find its focus: that view has no bar, so during a run the
+   method opens without it.
+2. Search's own Source or regex search holds the session like a run, but isn't one: Search's other
+   reads wait for it to finish (or for the stone to let go of one just stopped), with no bar.
+3. Cancel on a slow read's or search's progress notice ends it with "Search stopped. Press Enter to
+   search again." (`STOPPED_NOTICE`), as for a regex search, never an empty list or an error; a
+   stopped load reports nothing, and Refresh loads it again.
+
 ## Settings search ([#754](https://github.com/GemTalk/Jasper/issues/754))
 
 The **Settings** scope finds Jasper's own settings, for the user who knows what a setting does but not
@@ -331,7 +359,7 @@ another extension's settings or VS Code's, and needs no stone. The manifest is r
   `data-vscode-context` and `webview/context` menu entries; every other row still suppresses the
   webview's Cut/Copy/Paste menu.
 - **Before login**: the docked panel's `when` clause is `gemstone.hasActiveSession ||
-  gemstone.settingsSearchShown`, and only the Databases gear sets the second key, so the panel never
+gemstone.settingsSearchShown`, and only the Databases gear sets the second key, so the panel never
   appears on its own before a login (a window reload clears the key again). With no session it builds a settings-only engine (`buildLoggedOutContext`, session id `LOGGED_OUT_SESSION_ID`)
   and tells the webview `settingsOnly`, which hides All, the code-only buttons and their key hints. A
   login rebuilds it as an ordinary session engine through the same `onSessionSelectionChanged` path as a
@@ -343,28 +371,28 @@ another extension's settings or VS Code's, and needs no stone. The manifest is r
 
 ## Module map (`client/src/omniSearch/`)
 
-| File                         | Responsibility                                                        | Stone?    | Tested                 |
-| ---------------------------- | -------------------------------------------------------------------- | --------- | ---------------------- |
-| `omniTypes.ts`               | `OmniProvider`, `OmniResult`, `OmniCategory`, config types            | no        | —                      |
-| `omniConfig.ts`              | read `gemstone.omniSearch.*` → typed `OmniConfig`                     | no        | ✅                     |
-| `omniMatch.ts`               | pure matcher/ranker (modes, score, ranges)                           | no        | ✅                     |
-| `rank.ts`                    | shared provider helpers: match → sort → cap; method-row order        | no        | ✅ (via providers)     |
-| `omniActions.ts`             | dispatch an `OmniAction` to injected handlers (open / reveal)        | no        | ✅                     |
-| `references.ts`              | pure glue: `OmniResult` → reference/senders query request           | no        | ✅                     |
-| `omniEngine.ts`              | the search engine: scope, case, load-more/all, count, ref pivot → `OmniViewData` | no | ✅            |
-| `omniSearchShared.ts`        | shared webview chrome (HTML, tabs, placeholder) + engine-message pump | no       | ✅                     |
-| `omniSearchView.js`          | webview DOM (tabs, ranked rows, `<mark>` highlights, preview pane)   | no        | ✅ (jsdom)             |
-| `omniSearchViewProvider.ts`  | host for `ui: "panel"` — the docked bottom-panel view                | no        | ✅                     |
-| `omniSearchPanel.ts`         | host for `ui: "spotter"` — the editor-tab webview                    | no        | thin                   |
-| `omniSearchCommand.ts`       | entry: read config, resolve session, wire providers, open the chosen UI | no     | ✅                     |
-| `providers/classesProvider.ts`      | classes (load-once + match)                                  | preload   | ✅                     |
-| `providers/dictionariesProvider.ts` | dictionaries (load-once + match)                             | preload   | ✅                     |
-| `providers/globalsProvider.ts`      | non-class globals (load-once + match)                        | preload   | ✅                     |
-| `providers/methodsProvider.ts`      | selector search (per-query); direct `Class>>selector` lookup | per-query | ✅                     |
-| `providers/sourceProvider.ts`       | method-source substring (explicit-only, per-query)          | per-query | ✅                     |
-| `providers/literalsProvider.ts`     | symbol/string literal references (explicit-only)            | per-query | ✅                     |
-| `providers/categoriesProvider.ts`   | class-category names (explicit-only, lazy-loaded)           | lazy      | ✅                     |
-| `providers/settingsProvider.ts`     | Jasper's settings by name or description (explicit-only, from the manifest)| none      | ✅                     |
+| File                                | Responsibility                                                                   | Stone?    | Tested             |
+| ----------------------------------- | -------------------------------------------------------------------------------- | --------- | ------------------ |
+| `omniTypes.ts`                      | `OmniProvider`, `OmniResult`, `OmniCategory`, config types                       | no        | —                  |
+| `omniConfig.ts`                     | read `gemstone.omniSearch.*` → typed `OmniConfig`                                | no        | ✅                 |
+| `omniMatch.ts`                      | pure matcher/ranker (modes, score, ranges)                                       | no        | ✅                 |
+| `rank.ts`                           | shared provider helpers: match → sort → cap; method-row order                    | no        | ✅ (via providers) |
+| `omniActions.ts`                    | dispatch an `OmniAction` to injected handlers (open / reveal)                    | no        | ✅                 |
+| `references.ts`                     | pure glue: `OmniResult` → reference/senders query request                        | no        | ✅                 |
+| `omniEngine.ts`                     | the search engine: scope, case, load-more/all, count, ref pivot → `OmniViewData` | no        | ✅                 |
+| `omniSearchShared.ts`               | shared webview chrome (HTML, tabs, placeholder) + engine-message pump            | no        | ✅                 |
+| `omniSearchView.js`                 | webview DOM (tabs, ranked rows, `<mark>` highlights, preview pane)               | no        | ✅ (jsdom)         |
+| `omniSearchViewProvider.ts`         | host for `ui: "panel"` — the docked bottom-panel view                            | no        | ✅                 |
+| `omniSearchPanel.ts`                | host for `ui: "spotter"` — the editor-tab webview                                | no        | thin               |
+| `omniSearchCommand.ts`              | entry: read config, resolve session, wire providers, open the chosen UI          | no        | ✅                 |
+| `providers/classesProvider.ts`      | classes (load-once + match)                                                      | preload   | ✅                 |
+| `providers/dictionariesProvider.ts` | dictionaries (load-once + match)                                                 | preload   | ✅                 |
+| `providers/globalsProvider.ts`      | non-class globals (load-once + match)                                            | preload   | ✅                 |
+| `providers/methodsProvider.ts`      | selector search (per-query); direct `Class>>selector` lookup                     | per-query | ✅                 |
+| `providers/sourceProvider.ts`       | method-source substring (explicit-only, per-query)                               | per-query | ✅                 |
+| `providers/literalsProvider.ts`     | symbol/string literal references (explicit-only)                                 | per-query | ✅                 |
+| `providers/categoriesProvider.ts`   | class-category names (explicit-only, lazy-loaded)                                | lazy      | ✅                 |
+| `providers/settingsProvider.ts`     | Jasper's settings by name or description (explicit-only, from the manifest)      | none      | ✅                 |
 
 New shared query (if needed) lives under `client/src/queries/` per repo convention.
 
@@ -449,9 +477,11 @@ plugin, on a session without it. Availability is read from the session each time
    over a pattern not yet searched it only changes the case Enter will use.
 3. **One search at a time, stopped on the stone.** Editing the pattern, pressing Enter again, `Aa`, or
    turning `.*` off cancels a running search through that call's own canceller (never `cancelRunOn`,
-   which would stop someone else's run). The runner (`regexSearchUsing`) starts each search only after
-   the one it replaced has let go of the session: the stone keeps the session until it has answered
-   the soft break, and a search started at once was refused as busy by the search it had just replaced.
+   which would stop someone else's run). The runner (`regexSearchUsing`, on the session's search queue
+   shared with the plain Source search) starts each search only after the one it replaced has let go
+   of the session: the stone keeps the session until it has answered the soft break, and a search
+   started at once was refused as busy by the search it had just replaced. A search made while a
+   user's run holds the session then waits for the run, sending nothing meanwhile.
    Turning `.*` off waits the same way (the runner's `cancel` settles once the session is free)
    before the plain search it runs, which would otherwise be refused as busy too. A search waiting
    for another run's stopped search to let go stops waiting as soon as it is cancelled. Anything
@@ -503,7 +533,7 @@ Methods pane and runs `list.closeFind`, which acts on the last-focused list. A `
 ## Two different limits bound a result set
 
 The display cap (`maxResultsPerCategory`, raised by Load-more/Load-all) is not the only bound — the
-**Methods** scope also has a server-side one. `searchSelectors` yields at most `limit` rows, and
+**Methods** scope also has a server-side one. `searchSelectorsAsync` yields at most `limit` rows, and
 `methodsProvider` clamps that limit to `maxServerScan` (default 200) however high the display cap goes.
 So with the default a broad selector term can never yield more than 200 rows, Load-all included. That
 ceiling is a **setting** rather than a constant precisely because the honest answer to "I want more than
@@ -520,10 +550,10 @@ report). The engine collects those into `OmniViewData.truncations`:
 
 - **display cap reached** → `hasMore`; more rows are one Load-more away → `N+ shown` + the Load buttons.
 - **fetch ceiling reached** → a `truncations` entry; that scope's rows are a floor and raising the cap
-  cannot reveal more *of it* → `N+ shown` **and a visible note beside the count** naming the scope and
+  cannot reveal more _of it_ → `N+ shown` **and a visible note beside the count** naming the scope and
   its limit: `⚠ Methods scan capped at 200 — narrow the search for the rest`. The Load buttons are
   **not** hidden — `updateFooter` keys them off `hasMore && !exact` alone, deliberately: they raise the
-  display cap for the whole view, which still widens any *other* in-scope provider that has more to
+  display cap for the whole view, which still widens any _other_ in-scope provider that has more to
   show; only the capped scope can't grow, and the note (not a vanished button) is what says so.
 - **neither** → `exact`; `shownCount` is the real total → `N results`.
 
@@ -597,8 +627,8 @@ that persisted itself would pay a stone round-trip for a cosmetic change.
   ⚠️ **The chip is global, so a scope that ignores it tells the user something untrue.** Every
   name-based scope takes it through `rankAndLimit`, and Methods applies it to the selector. **Source**
   applies it too, but cannot take the name-oriented meanings literally: its target is a whole method
-  body, so `Prefix` means *the match starts at a word boundary* rather than "the body starts with the
-  query", and it is narrowed server-side (`searchMethodSource`) because the rows carry no source text
+  body, so `Prefix` means _the match starts at a word boundary_ rather than "the body starts with the
+  query", and it is narrowed server-side (`searchMethodSourceAsync`) because the rows carry no source text
   to test on the client and the result cap is server-side. That boundary is a strict `\b` — NOT
   `omniMatch`'s `isWordStart`, which counts a camelCase hump and so would keep `doFooling` as a hit
   for `foo`, the mid-word noise the setting exists to remove. `Fuzzy` over Source is letters-in-order **within one
@@ -614,7 +644,7 @@ that persisted itself would pay a stone round-trip for a cosmetic change.
 
   ⚠️ **A term that cannot be an identifier falls back to substring** (`effectiveScanMode`). The
   fuzzy scan advances its needle only across identifier characters and resets at anything else, so
-  `printOn:`, `at:put:` or a phrase like `no such element` would match *no method at all* — silently,
+  `printOn:`, `at:put:` or a phrase like `no such element` would match _no method at all_ — silently,
   which reads as "the text is not in the image" rather than "that mode cannot express this". Nor
   does stripping the term rescue it: the source token is broken at the colon too, so `atput` cannot
   span `at:put:`. The per-identifier reading simply does not apply, so those terms run as substring

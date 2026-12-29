@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { buildClassSelectorsCode, classSelectors } from '../classSelectors';
+import { buildClassSelectorsCode, classSelectorsAsync } from '../classSelectors';
 import { homeDictionaryNameExpr } from '../../../queries/util';
 
 describe("the query that lists one class's own methods", () => {
@@ -27,21 +27,23 @@ describe("the query that lists one class's own methods", () => {
 });
 
 describe("listing one class's own methods", () => {
-  it('asks the stone nothing for a name that is not a class', () => {
-    const execute = vi.fn(() => '');
+  it('asks the stone nothing for a name that is not a class', async () => {
+    const execute = vi.fn(async (_code: string) => '');
 
-    const quoted = classSelectors(execute, "Ob'ject", false);
-    const twoWords = classSelectors(execute, 'Foo Bar', false);
+    const quoted = await classSelectorsAsync(execute, "Ob'ject", false);
+    const twoWords = await classSelectorsAsync(execute, 'Foo Bar', false);
 
     expect(quoted).toEqual([]);
     expect(twoWords).toEqual([]);
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it('reads one row per method', () => {
-    const execute = vi.fn(() => 'Globals\tObject\t0\taddDependent:\tdependents\n');
+  it('reads one row per method', async () => {
+    const execute = vi.fn(
+      async (_code: string) => 'Globals\tObject\t0\taddDependent:\tdependents\n',
+    );
 
-    const rows = classSelectors(execute, 'Object', false);
+    const rows = await classSelectorsAsync(execute, 'Object', false);
 
     expect(rows).toEqual([
       {

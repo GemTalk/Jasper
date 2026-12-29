@@ -68,7 +68,13 @@ function mount() {
       tabs: { id: number; label: string; title: string; question?: string }[];
       active: number;
     };
-  return { results, view, html: webview.html, send: (m: Msg) => handler(m), posted, rows, tabs };
+  // The view hands each message on without waiting (VS Code ignores the answer), and a preview reads
+  // the stone, so a message is done once the reads it started have answered.
+  const send = async (m: Msg) => {
+    await handler(m);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  return { results, view, html: webview.html, send, posted, rows, tabs };
 }
 
 const library = { title: 'Methods in Library', results: [method('addBook:'), method('lend:to:')] };
@@ -472,6 +478,16 @@ describe('a trail step that points at its code', () => {
       }),
       expect.anything(),
     );
+  });
+
+  it('opens the method without waiting for a run to read its code, since this view shows no wait', async () => {
+    const d = { ...deps(), previewSource: vi.fn(() => source) };
+    const { results, send } = mount();
+    await results.open(d, { title: 'T', results: [step] });
+
+    await send({ command: 'activate', id: 0 });
+
+    expect(d.previewSource).toHaveBeenCalledWith(expect.anything(), { ifFree: true });
   });
 
   it('opens the method as usual when the code is not in it', async () => {

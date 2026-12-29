@@ -4,7 +4,12 @@ import { OmniResult } from './omniTypes';
 import { findFocus } from '../assistant/queries/trail';
 import { createOmniEngine, OmniEngine, OmniViewData, ReferenceView } from './omniEngine';
 import { OmniPanelDeps } from './omniSearchPanel';
-import { configMessage, renderOmniHtml, resultsMessage } from './omniSearchShared';
+import {
+  configMessage,
+  renderOmniHtml,
+  resultsMessage,
+  readPreviewSource,
+} from './omniSearchShared';
 import { ASSISTANT_RESULTS_MIN_HEIGHT, ViewGrower } from './viewGrower';
 
 export const ASSISTANT_RESULTS_VIEW_ID = 'jasperAssistantResultsView';
@@ -282,12 +287,12 @@ export class AssistantResultsView implements vscode.WebviewViewProvider {
       case 'activate': {
         const result = engine.resultFor(m.id ?? -1);
         if (result)
-          await deps.activate(atFocus(result, deps), { beside: false, preserveFocus: false });
+          await deps.activate(await atFocus(result, deps), { beside: false, preserveFocus: false });
         return;
       }
       case 'preview': {
         const result = engine.resultFor(m.id ?? -1);
-        if (result) this.post(previewMessage(m.id, result, deps));
+        if (result) this.post(await previewMessage(m.id, result, deps));
         return;
       }
       case 'referencesInline': {
@@ -305,7 +310,7 @@ export class AssistantResultsView implements vscode.WebviewViewProvider {
       }
       case 'previewReference': {
         const result = engine.referenceResultFor(m.refId ?? -1);
-        const source = result ? previewSource(deps, result) : '';
+        const source = result ? await readPreviewSource(deps, result) : '';
         this.post({ command: 'referenceSource', refId: m.refId, source });
         return;
       }
@@ -413,10 +418,12 @@ export function askAboutContext(
 }
 
 /** `result`, opening with the cursor on its focus (a trail step's code of interest) when its method's
- *  source holds it. Opening selects a result's first match, counted as the stone counts characters. */
-function atFocus(result: OmniResult, deps: OmniPanelDeps): OmniResult {
+ *  source holds it. Opening selects a result's first match, counted as the stone counts characters.
+ *  While a user's run holds the session it opens without the focus rather than waiting, since this
+ *  view has no bar to show the wait. */
+async function atFocus(result: OmniResult, deps: OmniPanelDeps): Promise<OmniResult> {
   if (!result.focus || result.action.kind !== 'openMethod') return result;
-  const source = previewSource(deps, result);
+  const source = await readPreviewSource(deps, result, { ifFree: true });
   const found = findFocus(source, result.focus);
   if (!found) return result;
   const codePoints = (end: number) => [...source.slice(0, end)].length;
@@ -424,21 +431,12 @@ function atFocus(result: OmniResult, deps: OmniPanelDeps): OmniResult {
   return { ...result, action: { ...result.action, matches } };
 }
 
-/** The source to preview, or none when it cannot be read: a preview is not worth an error. */
-function previewSource(deps: OmniPanelDeps, result: OmniResult): string {
-  try {
-    return deps.previewSource(result);
-  } catch {
-    return '';
-  }
-}
-
-function previewMessage(
+async function previewMessage(
   id: number | undefined,
   result: OmniResult,
   deps: OmniPanelDeps,
-): Record<string, unknown> {
-  const source = previewSource(deps, result);
+): Promise<Record<string, unknown>> {
+  const source = await readPreviewSource(deps, result);
   return {
     command: 'preview',
     id,

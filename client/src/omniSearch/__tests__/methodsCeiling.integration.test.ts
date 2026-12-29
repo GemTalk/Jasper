@@ -3,7 +3,7 @@
 // passes.
 //
 // Two halves, both previously untested:
-//   1. the generated selector scan really is BOUNDED — `searchSelectors` hands back at most `limit`
+//   1. the generated selector scan really is BOUNDED — `searchSelectorsAsync` hands back at most `limit`
 //      rows, so a full slice genuinely means "there are more we never saw";
 //   2. `methodsProvider` turns that into the truncation signal the engine needs, so the footer stops
 //      presenting a cut-off slice as an exact total.
@@ -20,8 +20,7 @@ vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 import { useIntegrationTest } from '../../__tests__/useIntegrationTest';
 import { GciLibrary } from '../../gciLibrary';
 import * as q from '../../browserQueries';
-import { searchSelectors } from '../../queries/searchSelectors';
-import { defaultQueryExecutorUsing } from '../../browserQueries';
+import { searchSelectorsAsync } from '../../queries/searchSelectors';
 import { createMethodsProvider, SERVER_OVERFETCH } from '../providers/methodsProvider';
 import { OMNI_DEFAULTS } from '../omniConfig';
 import { NEVER_CANCELLED, OmniConfig } from '../omniTypes';
@@ -58,35 +57,35 @@ describe('methods fetch ceiling (integration)', () => {
 
   const cfg = (over: Partial<OmniConfig> = {}): OmniConfig => ({ ...OMNI_DEFAULTS, ...over });
 
-  it('stops the scan at `limit` matches, so a full slice means more exist', () => {
+  it('stops the scan at `limit` matches, so a full slice means more exist', async () => {
     defineFixture();
-    const exec = defaultQueryExecutorUsing(session());
+    const exec = q.nbQueryExecutorUsing(session());
 
     // Asking for fewer than the fixture holds must come back exactly full — the cut-off.
-    const bounded = searchSelectors(exec, TERM, { limit: 4, ignoreCase: true });
+    const bounded = await searchSelectorsAsync(exec, TERM, { limit: 4, ignoreCase: true });
     expect(bounded).toHaveLength(4);
 
     // Room to spare: the scan runs out of matches before the limit, so the slice is under-full — this
     // is what distinguishes "complete" from "cut off", and it's the whole basis of the signal.
-    const complete = searchSelectors(exec, TERM, { limit: 50, ignoreCase: true });
+    const complete = await searchSelectorsAsync(exec, TERM, { limit: 50, ignoreCase: true });
     expect(complete).toHaveLength(FIXTURE_METHODS);
     expect(complete.every((r) => r.className === CLS && r.selector.includes(TERM))).toBe(true);
   });
 
-  it('reports truncation through the provider when the real scan is cut off', () => {
+  it('reports truncation through the provider when the real scan is cut off', async () => {
     defineFixture();
     const runner = (term: string, limit: number, ignoreCase: boolean) =>
-      searchSelectors(defaultQueryExecutorUsing(session()), term, { limit, ignoreCase });
+      searchSelectorsAsync(q.nbQueryExecutorUsing(session()), term, { limit, ignoreCase });
     const provider = createMethodsProvider(1, runner);
 
     // Cap 1 => server slice of 1 × SERVER_OVERFETCH = 4, under the fixture's 6 rows: truncated.
     const cutOff = vi.fn();
-    const shown = provider.search(
+    const shown = await provider.search(
       TERM,
       cfg({ methodMinQueryLength: 3, maxResultsPerCategory: 1 }),
       NEVER_CANCELLED,
       cutOff,
-    ) as unknown[];
+    );
     expect(SERVER_OVERFETCH).toBeLessThan(FIXTURE_METHODS); // the slice really is the binding limit
     // The over-fetch (1 × SERVER_OVERFETCH) bound this scan, not the configured ceiling — so the run
     // is incomplete but Load-more would still widen it, and the ceiling reported is the SETTING.
@@ -100,12 +99,12 @@ describe('methods fetch ceiling (integration)', () => {
 
     // Cap high enough that the clamped slice (the maxServerScan ceiling) exceeds the population.
     const complete = vi.fn();
-    const all = provider.search(
+    const all = await provider.search(
       TERM,
       cfg({ methodMinQueryLength: 3, maxResultsPerCategory: 100_000 }),
       NEVER_CANCELLED,
       complete,
-    ) as unknown[];
+    );
     expect(FIXTURE_METHODS).toBeLessThan(OMNI_DEFAULTS.maxServerScan);
     expect(complete).not.toHaveBeenCalled(); // no report at all = nothing was cut off
     expect(all).toHaveLength(FIXTURE_METHODS);

@@ -3,18 +3,18 @@
  * Activating a result reveals the Dictionaries pane of the GemStone Explorer (there is no
  * `gemstone:` document for a dictionary; a richer reveal is a follow-up).
  */
-import { CATEGORY_BY_ID, OmniConfig, OmniProvider, OmniResult } from '../omniTypes';
+import { CATEGORY_BY_ID, OmniConfig, OmniProvider, OmniResult, OmniCancel } from '../omniTypes';
 import { rankAndLimit } from '../rank';
 
 export function createDictionariesProvider(
   sessionId: number,
-  loadNames: () => string[],
+  loadNames: (token?: OmniCancel) => string[] | Promise<string[]>,
 ): OmniProvider {
   let names: readonly string[] = [];
   return {
     category: CATEGORY_BY_ID.dictionaries,
-    prime() {
-      names = loadNames();
+    async prime(token) {
+      names = await loadNames(token);
     },
     search(query: string, cfg: OmniConfig): OmniResult[] {
       return rankAndLimit(

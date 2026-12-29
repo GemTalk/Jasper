@@ -316,7 +316,6 @@ import {
   implementorsOf as sharedImplementorsOf,
   referencesToClassInDict as sharedReferencesToClassInDict,
   referencesToObject as sharedReferencesToObject,
-  searchMethodSource as sharedSearchMethodSource,
   searchMethodSourceAsync as sharedSearchMethodSourceAsync,
   sendersOf as sharedSendersOf,
   sendersOfAsync as sharedSendersOfAsync,
@@ -809,6 +808,26 @@ export async function waitForRunToEnd(
     });
   } finally {
     withdraw.dispose();
+  }
+}
+
+/**
+ * Waits, up to `ms`, for a run holding the session to end, sending nothing meanwhile. Answers false
+ * when a run still holds it then. For a caller that can't press Stop, such as an agent's tool call,
+ * which then reports the session busy rather than waiting on a run that may never end.
+ */
+export async function waitForRunUpTo(activeSession: ActiveSession, ms: number): Promise<boolean> {
+  const giveUp = new vscode.CancellationTokenSource();
+  const timer = setTimeout(() => giveUp.cancel(), ms);
+  try {
+    await waitForRunToEnd(activeSession, { withdraw: giveUp.token, onWaitForRun: () => {} });
+    return true;
+  } catch (e) {
+    if (e instanceof NbCancelledError) return false;
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    giveUp.dispose();
   }
 }
 
@@ -2933,15 +2952,6 @@ export function getStepPointSelectorRanges(
     environmentId,
     dict,
   );
-}
-
-export function searchMethodSource(
-  session: ActiveSession,
-  term: string,
-  ignoreCase: boolean,
-  mode: SourceScanMode = 'substring',
-) {
-  return sharedSearchMethodSource(defaultQueryExecutorUsing(session), term, ignoreCase, mode);
 }
 
 export function searchMethodSourceAsync(

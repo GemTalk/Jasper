@@ -5,11 +5,18 @@ import {
   providersInScope,
   PIVOT_EXIT_HINT,
   ReferenceView,
+  STOPPED_NOTICE,
 } from '../omniEngine';
 import { createMethodsProvider, SERVER_OVERFETCH } from '../providers/methodsProvider';
 import { SelectorSearchResult } from '../../queries/searchSelectors';
 import { OMNI_DEFAULTS } from '../omniConfig';
-import { CATEGORY_BY_ID, OmniConfig, OmniProvider, OmniResult } from '../omniTypes';
+import {
+  CATEGORY_BY_ID,
+  OmniConfig,
+  OmniProvider,
+  OmniResult,
+  OmniStoppedError,
+} from '../omniTypes';
 
 const cfg = (over: Partial<OmniConfig> = {}): OmniConfig => ({ ...OMNI_DEFAULTS, ...over });
 
@@ -524,7 +531,7 @@ describe('createOmniEngine', () => {
         // Load All raises the display cap to LOAD_ALL_LIMIT, whose over-fetch dwarfs the ceiling — so
         // the ceiling is provably the binding limit here, and the stone is asked for exactly it.
         expect(LOAD_ALL_LIMIT * SERVER_OVERFETCH).toBeGreaterThan(SCAN);
-        expect(runSearch).toHaveBeenLastCalledWith('add', SCAN, true);
+        expect(runSearch).toHaveBeenLastCalledWith('add', SCAN, true, expect.anything());
 
         // ...and the view carries what the footer needs to SHOW the message: the scope, the configured
         // number, and atCeiling (Load-more cannot get past it).
@@ -1539,5 +1546,113 @@ describe('refreshing while GemStone Search shows its Settings tab', () => {
 
     expect(await leaving).toBeNull();
     expect((await typed)!.rows.map((r) => r.label)).toEqual(['Fob', 'Foo']);
+  });
+});
+
+describe('telling a search it has been superseded', () => {
+  /** A Source provider whose search hangs until told it is no longer wanted. */
+  function hangingSource() {
+    const heard: string[] = [];
+    const provider: OmniProvider = {
+      category: CATEGORY_BY_ID.source,
+      search: (query, _cfg, token) =>
+        new Promise((resolve) => {
+          token.onCancelled?.(() => {
+            heard.push(query);
+            resolve([]);
+          });
+        }),
+    };
+    return { provider, heard };
+  }
+
+  it.each([
+    ['moves to another scope', (e: ReturnType<typeof createOmniEngine>) => e.setScope(null)],
+    ['clears the search box', (e: ReturnType<typeof createOmniEngine>) => e.search('')],
+    ['searches for something else', (e: ReturnType<typeof createOmniEngine>) => e.search('def')],
+  ])('tells the search still out the moment Search %s', async (_what, moveOn) => {
+    const { provider, heard } = hangingSource();
+    const engine = createOmniEngine({ providers: [provider], config: cfg() });
+    await engine.setScope('source');
+
+    const first = engine.search('abc');
+    void moveOn(engine);
+
+    expect(heard).toEqual(['abc']);
+    await expect(first).resolves.toBeNull();
+  });
+
+  it('tells a search that starts listening after Search has already moved on, at once', async () => {
+    let gone = false;
+    const provider: OmniProvider = {
+      category: CATEGORY_BY_ID.source,
+      search: async (_q, _c, token) => {
+        await Promise.resolve();
+        token.onCancelled?.(() => (gone = true));
+        return [];
+      },
+    };
+    const engine = createOmniEngine({ providers: [provider], config: cfg() });
+    await engine.setScope('source');
+
+    const first = engine.search('abc');
+    void engine.search('');
+    await first;
+
+    expect(gone).toBe(true);
+  });
+});
+
+describe('a search or load that does not finish', () => {
+  const failing = (fail: () => Promise<never>): OmniProvider => ({
+    category: CATEGORY_BY_ID.methods,
+    search: fail,
+    prime: fail,
+  });
+
+  it('says a search the user stopped has stopped, rather than failing or showing no matches', async () => {
+    const engine = createOmniEngine({
+      providers: [failing(() => Promise.reject(new OmniStoppedError()))],
+      config: cfg(),
+    });
+
+    const view = await engine.search('printOn:');
+
+    expect(view?.rows).toEqual([]);
+    expect(view?.notice).toBe(STOPPED_NOTICE);
+  });
+
+  it('reports no error for a load the user stopped', async () => {
+    const engine = createOmniEngine({
+      providers: [failing(() => Promise.reject(new OmniStoppedError()))],
+      config: cfg(),
+    });
+    const onError = vi.fn();
+
+    await engine.prime(onError);
+
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('drops the failure of a search Search has moved on from', async () => {
+    let fail!: (e: unknown) => void;
+    const engine = createOmniEngine({
+      providers: [
+        {
+          category: CATEGORY_BY_ID.methods,
+          search: (term: string) =>
+            term === 'old'
+              ? new Promise<never>((_resolve, reject) => (fail = reject))
+              : Promise.resolve([]),
+        },
+      ],
+      config: cfg(),
+    });
+
+    const older = engine.search('old');
+    await engine.search('new');
+    fail(new Error('refused: Search moved on'));
+
+    await expect(older).resolves.toBeNull();
   });
 });

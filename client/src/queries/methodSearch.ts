@@ -259,15 +259,6 @@ export function effectiveScanMode(term: string, mode: SourceScanMode): SourceSca
   return mode === 'fuzzyToken' && !IDENTIFIER_ONLY.test(term) ? 'substring' : mode;
 }
 
-export function searchMethodSource(
-  execute: QueryExecutor,
-  term: string,
-  ignoreCase: boolean,
-  requestedMode: SourceScanMode = 'substring',
-): MethodSearchResult[] {
-  return parseMethodSearchResults(execute(methodSourceSearchCode(term, ignoreCase, requestedMode)));
-}
-
 export async function searchMethodSourceAsync(
   execute: NbQueryExecutor,
   term: string,
@@ -563,20 +554,22 @@ ${methodSerialization(environmentId)}`;
 // methodSerialization stamped every row with the environment that was asked for. Verified on a live
 // 3.7.5 stone: a method compiled into environment 1 whose source holds `#sym` and `'text'` is found
 // by both queries at `environmentId: 1` and by neither at 0.
-export function literalSymbolReferences(
-  execute: QueryExecutor,
+export async function literalSymbolReferencesAsync(
+  execute: NbQueryExecutor,
   symbolExpr: string,
   environmentId: number = 0,
-): MethodSearchResult[] {
+): Promise<MethodSearchResult[]> {
+  return parseMethodSearchResults(await execute(literalSymbolCode(symbolExpr, environmentId)));
+}
+
+function literalSymbolCode(symbolExpr: string, environmentId: number): string {
   const needle = escapeString(symbolExpr);
-  const code = `| symLit lit candidates methods stream limit classDict sl |
+  return `| symLit lit candidates methods stream limit classDict sl |
 symLit := ${symbolExpr}.
 lit := (${classOrganizerExpr(environmentId)} referencesToLiteral: symLit) at: 1.
 candidates := (${classOrganizerExpr(environmentId)} substringSearch: '${needle}' ignoreCase: false) at: 1.
 methods := candidates select: [:m | lit includes: m].
 ${methodSerialization(environmentId)}`;
-
-  return parseMethodSearchResults(execute(code));
 }
 
 // Methods that contain the text as an actual STRING LITERAL (not merely somewhere in source — a
@@ -584,19 +577,25 @@ ${methodSerialization(environmentId)}`;
 // only those whose literal frame holds a matching String (excluding Symbols). `text` is the raw
 // content (already unquoted by the caller).
 //
-// The organizer takes `environmentId` for the reason given on literalSymbolReferences.
-export function stringLiteralReferences(
-  execute: QueryExecutor,
+// The organizer takes `environmentId` for the reason given on literalSymbolReferencesAsync.
+export async function stringLiteralReferencesAsync(
+  execute: NbQueryExecutor,
   text: string,
   ignoreCase: boolean,
   environmentId: number = 0,
-): MethodSearchResult[] {
+): Promise<MethodSearchResult[]> {
+  return parseMethodSearchResults(
+    await execute(stringLiteralCode(text, ignoreCase, environmentId)),
+  );
+}
+
+function stringLiteralCode(text: string, ignoreCase: boolean, environmentId: number): string {
   const esc = escapeString(text);
   // substringSearch is only a fast candidate pre-filter (methods whose source text contains the
   // characters); the literal-frame test is EXACT so `'name'` finds methods that use the literal
   // 'name' itself — not every string that merely CONTAINS "name" (className, filename, rename…),
   // which flooded the results and left nothing for the preview highlight to match.
-  const code = `| ic needle candidates methods stream limit classDict sl |
+  return `| ic needle candidates methods stream limit classDict sl |
 ic := ${ignoreCase}.
 needle := ic ifTrue: ['${esc}' asLowercase] ifFalse: ['${esc}'].
 candidates := (${classOrganizerExpr(environmentId)} substringSearch: '${esc}' ignoreCase: ic) at: 1.
@@ -606,6 +605,4 @@ methods := candidates select: [:m |
       (ic ifTrue: [l asString asLowercase] ifFalse: [l asString]) = needle]]]
     ifNone: [nil]) notNil].
 ${methodSerialization(environmentId)}`;
-
-  return parseMethodSearchResults(execute(code));
 }

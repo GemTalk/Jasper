@@ -293,6 +293,9 @@
 
     function scopeTo(id) {
       scrollResetPending = true;
+      // Highlighted now, not when its search answers: a search waiting for a run would otherwise
+      // show its progress bar under the tab it is leaving.
+      renderTabs(lastCategories, id);
       post('setScope', { scopeId: id });
       inputEl.focus();
     }
@@ -1327,6 +1330,10 @@
           break;
         case 'reset':
           resetView();
+          setWaiting(false);
+          break;
+        case 'waiting':
+          setWaiting(!!msg.on);
           break;
         case 'preview':
           // Ignore a stale preview for a row that's no longer active, or one that arrives while the
@@ -2195,6 +2202,12 @@
         pivot: false,
       });
       setBusy(false);
+    }
+
+    // A search waiting for a user's run shows a progress bar across the top of the results.
+    function setWaiting(on) {
+      const bar = doc.getElementById('waitbar');
+      if (bar) bar.hidden = !on;
     }
 
     function setBusy(on) {
