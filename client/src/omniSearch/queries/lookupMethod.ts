@@ -1,4 +1,4 @@
-import { QueryExecutor } from '../../queries/types';
+import { NbQueryExecutor } from '../../queries/types';
 import { escapeString, homeDictionaryNameExpr, splitLines } from '../../queries/util';
 import { SelectorSearchResult, parseSelectorSearchResults } from '../../queries/searchSelectors';
 
@@ -69,13 +69,15 @@ export function parseMethodLookupResults(raw: string): MethodLookupResult[] {
  * metaclass chain ends in `Class`, so `Foo class>>new` may be `Behavior>>new`. A defining class no
  * dictionary binds gives no row, since there would be nothing to open it in.
  */
-export function lookupMethod(
-  execute: QueryExecutor,
+export async function lookupMethodAsync(
+  execute: NbQueryExecutor,
   className: string,
   isMeta: boolean,
   selector: string,
-): MethodLookupResult[] {
+): Promise<MethodLookupResult[]> {
   // The selector needs no check: it reaches the stone only inside an escaped string literal.
   if (!CLASS_NAME.test(className)) return [];
-  return parseMethodLookupResults(execute(buildMethodLookupCode(className, isMeta, selector)));
+  return parseMethodLookupResults(
+    await execute(buildMethodLookupCode(className, isMeta, selector)),
+  );
 }

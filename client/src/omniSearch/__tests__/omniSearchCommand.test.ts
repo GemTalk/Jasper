@@ -1,7 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
-// Records whether each reload ran through `quietly`, which refuses without the busy notice.
-const quiet = vi.hoisted(() => ({ now: false }));
 // When set, collects the code sent through `defaultQueryExecutorUsing` instead of running it, or
 // throws as a stone that cannot be reached would.
 const stone = vi.hoisted(() => ({ sent: null as string[] | null, fails: false }));
@@ -17,15 +15,6 @@ vi.mock('../../browserQueries', async (orig) => {
             return 'ok';
           }
         : actual.defaultQueryExecutorUsing(session),
-    quietly: <T>(query: () => T): T => {
-      const was = quiet.now;
-      quiet.now = true;
-      try {
-        return query();
-      } finally {
-        quiet.now = was;
-      }
-    },
   };
 });
 vi.mock('../../gciLog', async () => {
@@ -804,7 +793,7 @@ describe('registerOmniSearch: a corpus load a run refused', () => {
   let freed: EventEmitter<number>;
   let session: ActiveSession;
   let manager: SessionManager;
-  let reloads: { host: string; sessionId: number; quiet: boolean }[];
+  let reloads: { host: string; sessionId: number }[];
   let registration: ReturnType<typeof registerOmniSearch>;
 
   beforeEach(() => {
@@ -826,10 +815,10 @@ describe('registerOmniSearch: a corpus load a run refused', () => {
     } as unknown as SessionManager;
     reloads = [];
     vi.spyOn(OmniSearchViewProvider.prototype, 'onSessionSynced').mockImplementation(
-      async (sessionId) => void reloads.push({ host: 'docked view', sessionId, quiet: quiet.now }),
+      async (sessionId) => void reloads.push({ host: 'docked view', sessionId }),
     );
     vi.spyOn(OmniSearchPanel, 'onSessionSynced').mockImplementation(
-      (sessionId) => void reloads.push({ host: 'Spotter', sessionId, quiet: quiet.now }),
+      (sessionId) => void reloads.push({ host: 'Spotter', sessionId }),
     );
     registration = registerOmniSearch(manager);
   });
@@ -861,14 +850,14 @@ describe('registerOmniSearch: a corpus load a run refused', () => {
       expect(deps.loadRefused?.(new BrowserQueryError('no such class'))).toBe(false);
     });
 
-    it('is reloaded in both hosts, without the busy notice, once the session is free', async () => {
+    it('is reloaded in both hosts once the session is free', async () => {
       (await depsFor()).loadRefused?.(busy());
 
       await freeUp();
 
       expect(reloads).toEqual([
-        { host: 'docked view', sessionId: 4, quiet: true },
-        { host: 'Spotter', sessionId: 4, quiet: true },
+        { host: 'docked view', sessionId: 4 },
+        { host: 'Spotter', sessionId: 4 },
       ]);
     });
   });

@@ -97,3 +97,23 @@ describe('sweepEnvironmentsAsync', () => {
     ).rejects.toThrow('session busy');
   });
 });
+
+describe('sweepEnvironmentsAsync over a chosen list of environments', () => {
+  beforeEach(() => {
+    __resetConfig();
+  });
+
+  it('asks only the environments it is given, whatever the setting', async () => {
+    __setConfig('gemstone', 'maxEnvironment', 3);
+    const asked: number[] = [];
+    await sweepEnvironmentsAsync(
+      (env) => {
+        asked.push(env);
+        return Promise.resolve([]);
+      },
+      undefined,
+      [0],
+    );
+    expect(asked).toEqual([0]);
+  });
+});

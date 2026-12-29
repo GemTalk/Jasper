@@ -5,6 +5,7 @@ import { pollReadable } from './socketPoll';
 import { logError, logInfo } from './gciLog';
 import { GciLibraryError } from './gciLibraryError';
 import { OOP_ILLEGAL, OOP_NIL, SOFT_BREAK_ERROR } from './gciConstants';
+import { pinCount } from './exportSetPinCounts';
 import { SYMBOLS } from './symbolGuide/symbolGuide';
 
 /**
@@ -682,7 +683,7 @@ function stillBusy(session: ActiveSession): boolean {
  * other's call. With nothing to wait for, `start` runs before this returns, so a
  * call with nothing before it still begins in the same tick (see
  * {@link runNbCall}). The wait is bounded by the drain's own budget, or by
- * ABANDONED_READ_WAIT_MS, and for queued reads by READ_WAIT_MS.
+ * ABANDONED_READ_WAIT_MS, and for queued reads by READ_WAIT_MS, or not at all with `wait.waitOutReads`.
  *
  * Once `stop` has fired, `start` never runs: when the session is free, this
  * rejects with {@link NbCancelledError} instead (see {@link NbRunOptions.stopWhileWaitingForSession}).
@@ -694,7 +695,7 @@ export function whenSessionFree<T>(
   session: ActiveSession,
   start: () => T,
   stop?: AbortSignal,
-  wait: Pick<NbRunOptions, 'waitForRun' | 'onWaitForRun'> = {},
+  wait: Pick<NbRunOptions, 'waitForRun' | 'onWaitForRun'> & { waitOutReads?: boolean } = {},
 ): T | Promise<Awaited<T>> {
   if (wait.waitForRun) return whenSessionFreeAfterAnyRun(session, start, stop, wait.onWaitForRun);
   // Clean-up takes as long as the user's ensure: blocks do, too long to wait out
@@ -711,6 +712,7 @@ export function whenSessionFree<T>(
     // doesn't use up the read's wait.
     let readDeadline: number | undefined;
     for (;;) {
+      if (stop?.aborted) throw new NbCancelledError();
       // A drain's collected hook can start a clear: refused, as above.
       const pending = drainToWaitFor();
       if (pending) {
@@ -718,16 +720,40 @@ export function whenSessionFree<T>(
         continue;
       }
       if (!queuedReadHolds(session)) break;
-      readDeadline ??= performance.now() + READ_WAIT_MS;
+      readDeadline ??= performance.now() + (wait.waitOutReads ? Infinity : READ_WAIT_MS);
       const readTimeLeft = readDeadline - performance.now();
       if (readTimeLeft <= 0) break;
       // Another read queued behind this one may start first; the loop waits for it too.
-      await runEndsWithin(session, readTimeLeft);
+      await runEndsWithin(session, Math.min(readTimeLeft, READ_WAIT_MS));
     }
     ensureSessionFree(session);
     if (stop?.aborted) throw new NbCancelledError();
     return await start();
   })();
+}
+
+/**
+ * {@link whenSessionFree} for a caller that gives up quietly when refused, and that waits out
+ * Jasper's own queued reads however long they take: a step the user has confirmed, or one whose
+ * wait is shown with Cancel. The wait is an await, so VS Code stays responsive. `started` is false
+ * when anything else holds the session, and the refusal has already told the user what. `stop`
+ * ends the wait between polls with {@link NbCancelledError}. Any other failure, the call's own
+ * included, still rejects.
+ */
+export async function whenSessionFreeOrRefused<T>(
+  session: ActiveSession,
+  start: () => T,
+  stop?: AbortSignal,
+): Promise<{ started: true; value: Awaited<T> } | { started: false }> {
+  try {
+    return {
+      started: true,
+      value: await whenSessionFree(session, start, stop, { waitOutReads: true }),
+    };
+  } catch (e: unknown) {
+    if (e instanceof NbSessionBusyError) return { started: false };
+    throw e;
+  }
 }
 
 /**
@@ -741,7 +767,7 @@ function whenSessionFreeAfterAnyRun<T>(
   stop: AbortSignal | undefined,
   onWait: (() => void) | undefined,
 ): T | Promise<Awaited<T>> {
-  const held = (): boolean => isRunning(session) || abandonedRunHolds(session);
+  const held = (): boolean => runHolds(session);
   if (!held()) {
     if (stop?.aborted) throw new NbCancelledError();
     return start();
@@ -770,6 +796,11 @@ function whenSessionFreeAfterAnyRun<T>(
     ensureSessionFree(session);
     return await start();
   })();
+}
+
+/** Whether a call holds the session: one still being polled, or a stopped one still finishing. */
+export function runHolds(session: ActiveSession): boolean {
+  return isRunning(session) || abandonedRunHolds(session);
 }
 
 /** Whether a call is still being polled on the session. */
@@ -1128,12 +1159,14 @@ function isProcess(context: unknown): context is bigint | number {
  * ignores the stop. `then` runs once the
  * session is free. Best-effort: a failure is logged, never thrown.
  *
- * `release` names oops to unexport once the clear is back, or at once when
- * there is no process to clear, such as the stopped run's process, exception
- * and result. Never by default: the PureExportSet
- * doesn't count exports, so releasing a process the debugger still shows would
- * unexport it for the debugger too. Not before the clear is back either: the
- * main thread can't call into the session while the worker has it.
+ * A clear that succeeds unexports what failed runs stopped in the process left
+ * behind, the process included (see `keepLeftBehind` in activeSession.ts).
+ * `release` names more oops to unexport once the clear is back, or at once when
+ * there is no process to clear, such as the stopped run's result. Nothing else
+ * by default: the PureExportSet doesn't count exports, so releasing an object
+ * the debugger still shows would unexport it for the debugger too. Not before
+ * the clear is back either: the main thread can't call into the session while
+ * the worker has it.
  *
  * GemStone refuses a clear while a run holds the session, such as an Execute It
  * in another editor when a debugger is closed. With `waitForRun`, the clear waits
@@ -1228,7 +1261,7 @@ function clearOnceRunEnds(
 
 /** Unexport what a stopped run left behind. Best-effort: a failure is logged, never thrown. */
 function releaseExports(session: ActiveSession, oops: readonly unknown[]): void {
-  const exported = exportedOops(oops);
+  const exported = exportedOops(session, oops);
   if (exported.length === 0) return;
   try {
     const { success, err } = session.GciTsReleaseObjs(exported);
@@ -1247,7 +1280,7 @@ export async function releaseExportsAsync(
   session: ActiveSession,
   oops: readonly unknown[],
 ): Promise<void> {
-  const exported = exportedOops(oops);
+  const exported = exportedOops(session, oops);
   if (exported.length === 0) return;
   try {
     const { success, err } = await session.GciTsReleaseObjsAsync(exported);
@@ -1257,11 +1290,13 @@ export async function releaseExportsAsync(
   }
 }
 
-function exportedOops(oops: readonly unknown[]): bigint[] {
+/** The real objects in `oops`, less any an Inspector or the Debugger has pinned. */
+function exportedOops(session: ActiveSession, oops: readonly unknown[]): bigint[] {
   return oops
     .filter((oop): oop is bigint | number => typeof oop === 'bigint' || typeof oop === 'number')
     .map(BigInt)
-    .filter((oop) => oop !== OOP_NIL && oop !== OOP_ILLEGAL && oop !== 0n);
+    .filter((oop) => oop !== OOP_NIL && oop !== OOP_ILLEGAL && oop !== 0n)
+    .filter((oop) => pinCount(session.id, oop) === 0);
 }
 
 function logReleaseFailure(session: ActiveSession, e: unknown): void {
@@ -1289,8 +1324,9 @@ export function answersStopRequest(session: ActiveSession, errorNumber: number):
  * up on it.
  *
  * The break leaves the process suspended and, with the Break, in the export set
- * until logout. Clearing terminates it but doesn't unexport it, so both are
- * released once it is cleared. Not awaited: the clear holds the session until it
+ * until logout. GemStone's clear terminates it but doesn't unexport it; the
+ * session's clear does, and both are also named here, so they go even if the
+ * clear fails. Not awaited: the clear holds the session until it
  * is done, and awaiting it would keep the runner's stop-waiting timer armed
  * through it.
  */

@@ -1,10 +1,10 @@
-import { QueryExecutor } from './types';
+import { NbQueryExecutor } from './types';
 import { escapeString } from './util';
 
 /**
  * Find compiled methods whose SELECTOR matches a substring, across every class in the user's
  * symbol list (instance and class side). This is the backend for GemStone Search's "Methods" category
- * (issue #378). A search inside one class (`Object>>add`) uses `classSelectors` instead.
+ * (issue #378). A search inside one class (`Object>>add`) uses `classSelectorsAsync` instead.
  *
  * Result rows are tab-separated `dictName<TAB>className<TAB>isMeta(0|1)<TAB>selector<TAB>category`,
  * matching the shape `methodSearch.ts` already uses, so the client parse is identical.
@@ -27,7 +27,7 @@ import { escapeString } from './util';
  * equal the term, every row we would return is already an exact match and nothing later can displace
  * one, so the scan returns right there.
  *
- * Memory is bounded to 3 × `limit` rows on the server; `searchSelectors` then hands the caller at
+ * Memory is bounded to 3 × `limit` rows on the server; `searchSelectorsAsync` then hands the caller at
  * most `limit` of them, best tier first — so `limit` still means what it always did (the most rows a
  * scan yields), and a caller that gets exactly `limit` still cannot tell a complete answer from a cut
  * off one, which is why `methodsProvider` reports truncation at that point.
@@ -54,7 +54,7 @@ export interface SelectorSearchResult {
 }
 
 export interface SelectorSearchOptions {
-  /** Max rows to collect per tier on the server, and the most rows `searchSelectors` returns. */
+  /** Max rows to collect per tier on the server, and the most rows `searchSelectorsAsync` returns. */
   limit: number;
   /** When true (the default for omni), fold case on both sides before comparing. */
   ignoreCase: boolean;
@@ -130,14 +130,20 @@ export function parseSelectorSearchResults(raw: string): SelectorSearchResult[] 
   return results;
 }
 
-export function searchSelectors(
-  execute: QueryExecutor,
+export async function searchSelectorsAsync(
+  execute: NbQueryExecutor,
   term: string,
   opts: SelectorSearchOptions,
-): SelectorSearchResult[] {
-  // The server caps each TIER at `limit`, so up to 3 × `limit` rows can come back. Keep the first
-  // `limit` of them: the rows arrive best tier first, so this drops the least relevant matches rather
-  // than the last-visited ones, and `limit` keeps its documented meaning for every caller.
-  const limit = Math.max(1, Math.trunc(opts.limit));
-  return parseSelectorSearchResults(execute(buildSelectorSearchCode(term, opts))).slice(0, limit);
+): Promise<SelectorSearchResult[]> {
+  return firstOfTiers(
+    parseSelectorSearchResults(await execute(buildSelectorSearchCode(term, opts))),
+    opts,
+  );
+}
+
+// The server caps each TIER at `limit`, so up to 3 × `limit` rows can come back. Keep the first
+// `limit` of them: the rows arrive best tier first, so this drops the least relevant matches rather
+// than the last-visited ones, and `limit` keeps its documented meaning for every caller.
+function firstOfTiers(rows: SelectorSearchResult[], opts: SelectorSearchOptions) {
+  return rows.slice(0, Math.max(1, Math.trunc(opts.limit)));
 }

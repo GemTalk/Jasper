@@ -6,6 +6,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { ActiveSession } from './sessionManager';
 import * as queries from './browserQueries';
+import { NbCancelledError } from './nbRunner';
 import { announceMethodsChanged } from './methodsChanged';
 import {
   assistantCodeExecutor,
@@ -31,6 +32,7 @@ import {
 import { drainTranscript } from './transcriptSink';
 import { appendTranscriptOutput } from './transcriptChannel';
 import { VIEW_REFRESH_CODE } from './queries/transactionMode';
+import { searchMethodSourceAsync } from './queries/methodSearch';
 import { compareMethods } from './methodOrder';
 import { createSessionTransactions, type SessionTransactions } from './sessionTransactions';
 import { transactionFailure } from './sessionCommitAbort';
@@ -420,6 +422,9 @@ function guardedForAssistant(
 }
 
 type ToolReply = { content: Array<{ type: 'text'; text: string }>; isError?: boolean };
+
+/** How long an agent's search waits for a user's run already holding the session. */
+const AGENT_RUN_WAIT_MS = 30_000;
 const reply = (text: string): ToolReply => ({ content: [{ type: 'text', text }] });
 const errorReply = (text: string): ToolReply => ({
   content: [{ type: 'text', text }],
@@ -496,16 +501,15 @@ export function registerMcpTools(
   }
 
   function wrap<T extends Record<string, unknown>>(
-    fn: (session: ActiveSession, args: T) => string,
-  ): (args: T) => { content: Array<{ type: 'text'; text: string }>; isError?: boolean } {
-    return (args: T) => {
+    fn: (session: ActiveSession, args: T) => string | Promise<string>,
+  ): (args: T) => Promise<ToolReply> {
+    return async (args: T) => {
       const s = requireSession();
       if ('errorText' in s) {
         return errorReply(s.errorText);
       }
       try {
-        const text = fn(s, args);
-        return { content: [{ type: 'text', text }] };
+        return reply(await fn(s, args));
       } catch (err) {
         return thrownReply(err);
       }
@@ -522,11 +526,11 @@ export function registerMcpTools(
    */
   function wrapMoving<T extends Record<string, unknown>>(
     fn: (session: ActiveSession, args: T) => string,
-  ): (args: T) => { content: Array<{ type: 'text'; text: string }>; isError?: boolean } {
+  ): (args: T) => Promise<ToolReply> {
     const inner = wrap(fn);
-    return (args: T) => {
+    return async (args: T) => {
       try {
-        return inner(args);
+        return await inner(args);
       } finally {
         const session = getSession();
         if (session) onTransactionStateMayHaveMoved(session.id);
@@ -611,7 +615,7 @@ export function registerMcpTools(
       'Not committed unless the session has auto-commit on — otherwise call commit to persist or abort to undo.',
     { dictionaryName: z.string().describe('Name of the new dictionary') },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         return queries.addDictionary(session, a.dictionaryName);
       })(args),
   );
@@ -639,7 +643,7 @@ export function registerMcpTools(
         ),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const saved = queries.saveClassDefinition(session, a.source);
         // The hover and Go to Definition find a class in the list autocomplete keeps.
         onCodeChanged(session.id);
@@ -666,7 +670,7 @@ export function registerMcpTools(
         ),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const answer = queries.compileMethod(
           session,
           a.className,
@@ -692,7 +696,7 @@ export function registerMcpTools(
       source: z.string().describe('Python source string to transpile'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         return python.compilePython(session, a.source);
       })(args),
   );
@@ -707,7 +711,7 @@ export function registerMcpTools(
       dictionaryName: z.string().describe('Name of the dictionary that contains the class'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const answer = queries.deleteClass(session, a.dictionaryName, a.className);
         if (answer.startsWith('Deleted')) onCodeChanged(session.id);
         return answer;
@@ -729,7 +733,7 @@ export function registerMcpTools(
         .describe('Optional dictionary to scope the class lookup.'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const answer = queries.deleteMethod(
           session,
           a.className,
@@ -759,7 +763,7 @@ export function registerMcpTools(
         ),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         return queries.describeClass(session, a.className, a.dictionaryName);
       })(args),
   );
@@ -776,7 +780,7 @@ export function registerMcpTools(
       selector: z.string().describe('Test method selector, e.g. "testAdd"'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const details = sunit.describeTestFailure(session, a.className, a.selector);
         return formatTestFailureDetails(details);
       })(args),
@@ -794,7 +798,7 @@ export function registerMcpTools(
       source: z.string().describe('Python source string to evaluate'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         try {
           return python.evalPython(session, a.source);
         } finally {
@@ -820,7 +824,7 @@ export function registerMcpTools(
         : ''),
     { code: z.string().describe('Smalltalk expression or statement sequence to execute') },
     async (args) =>
-      wrapMoving<typeof args>((session, a) => {
+      await wrapMoving<typeof args>((session, a) => {
         // See queries/executeCode.ts. Block-wraps multi-statement bodies and
         // guards against AlmostOutOfStack / AbstractException so a runaway
         // block returns a clean error string instead of taking the gem down.
@@ -855,7 +859,7 @@ export function registerMcpTools(
         .describe('Optional dictionary to scope the lookup. Omit for first-match resolution.'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         return queries.fileOutClass(session, a.className, a.dictionaryName);
       })(args),
   );
@@ -875,7 +879,7 @@ export function registerMcpTools(
         .describe('Environment ID. Omit for env 0 with auto-fallback to env 1.'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const results = searchWithEnvFallback(a.environmentId, (envId) =>
           queries.implementorsOf(session, a.selector, envId),
         );
@@ -897,7 +901,7 @@ export function registerMcpTools(
         .describe('Environment ID. Omit for env 0 with auto-fallback to env 1.'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const results = searchWithEnvFallback(a.environmentId, (envId) =>
           queries.referencesToObject(session, a.objectName, envId),
         );
@@ -918,7 +922,7 @@ export function registerMcpTools(
         .describe('Environment ID. Omit for env 0 with auto-fallback to env 1.'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const results = searchWithEnvFallback(a.environmentId, (envId) =>
           queries.sendersOf(session, a.selector, envId),
         );
@@ -940,7 +944,7 @@ export function registerMcpTools(
         .describe('Its symbol dictionary, when the name may be defined in more than one'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const found = startingPoints(
           (code) => executeString(session, code),
           a.className,
@@ -963,7 +967,7 @@ export function registerMcpTools(
     'Get the class definition (superclass, instance variables, etc.) for a class.',
     { className: z.string().describe('Class name, e.g. "Array"') },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         return queries.getClassDefinition(session, a.className);
       })(args),
   );
@@ -973,7 +977,7 @@ export function registerMcpTools(
     'Get the superclass chain and direct subclasses of a class.',
     { className: z.string().describe('Class name') },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const entries = queries.getClassHierarchy(session, a.className);
         return entries.map((e) => `${e.dictName}\t${e.className}\t${e.kind}`).join('\n');
       })(args),
@@ -989,7 +993,7 @@ export function registerMcpTools(
       environmentId: z.number().optional().describe('Environment ID (default 0)'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const source = queries.getMethodSource(
           session,
           a.className,
@@ -1023,7 +1027,7 @@ export function registerMcpTools(
       'Returns tab-separated rows: dictIndex, dictName, className. May be large on big schemas.',
     {},
     async () =>
-      wrap<Record<string, unknown>>((session) => {
+      await wrap<Record<string, unknown>>((session) => {
         const entries = queries.getAllClassNames(session);
         return entries.map((e) => `${e.dictIndex}\t${e.dictName}\t${e.className}`).join('\n');
       })({}),
@@ -1034,7 +1038,7 @@ export function registerMcpTools(
     'List all classes in a given symbol dictionary.',
     { dictionaryName: z.string().describe('Dictionary name, e.g. "Globals"') },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const names = queries.getClassNames(session, a.dictionaryName);
         if (names.length === 0) return `Dictionary not found or empty: ${a.dictionaryName}`;
         return names.join('\n');
@@ -1046,7 +1050,7 @@ export function registerMcpTools(
     "List all symbol dictionaries in the current user's symbol list.",
     {},
     async () =>
-      wrap<Record<string, unknown>>((session) => {
+      await wrap<Record<string, unknown>>((session) => {
         return queries.getDictionaryNames(session).join('\n');
       })({}),
   );
@@ -1058,7 +1062,7 @@ export function registerMcpTools(
       'Returns tab-separated rows: kind (class|global), category, name.',
     { dictionaryName: z.string().describe('Dictionary name, e.g. "Globals"') },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const entries = queries.getDictionaryEntries(session, a.dictionaryName);
         if (entries.length === 0) return `Dictionary not found or empty: ${a.dictionaryName}`;
         return entries
@@ -1100,7 +1104,7 @@ export function registerMcpTools(
         ),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         refreshIfClean(session);
         const results = sunit.runFailingTests(session, a.classNames, a.classNamePattern);
         if (results.length === 0) return 'All tests passed.';
@@ -1118,7 +1122,7 @@ export function registerMcpTools(
     'List all methods of a class, grouped by category. Returns tab-separated lines: side (instance|class), category, selector.',
     { className: z.string().describe('Class name') },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const methods = queries.getMethodList(session, a.className);
         if (methods.length === 0) return 'No methods found.';
         return methods
@@ -1134,17 +1138,21 @@ export function registerMcpTools(
       'filtered subset to list_failing_tests.',
     {},
     async () =>
-      wrap<Record<string, unknown>>((session) => {
+      await wrap<Record<string, unknown>>((session) => {
         const classes = sunit.discoverTestClasses(session);
         if (classes.length === 0) return 'No TestCase subclasses found.';
         return classes.map((c) => `${c.dictName}\t${c.className}`).join('\n');
       })({}),
   );
 
-  server.tool('refresh', REFRESH_TOOL_DESCRIPTION, {}, async () =>
-    wrap<Record<string, unknown>>((session) => {
-      return executeString(session, VIEW_REFRESH_CODE);
-    })({}),
+  server.tool(
+    'refresh',
+    REFRESH_TOOL_DESCRIPTION,
+    {},
+    async () =>
+      await wrap<Record<string, unknown>>((session) => {
+        return executeString(session, VIEW_REFRESH_CODE);
+      })({}),
   );
 
   server.tool(
@@ -1153,7 +1161,7 @@ export function registerMcpTools(
       'Not committed unless the session has auto-commit on.',
     { dictionaryName: z.string().describe('Name of the dictionary to remove') },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const answer = queries.removeDictionary(session, a.dictionaryName);
         if (answer.startsWith('Removed dictionary')) onCodeChanged(session.id);
         return answer;
@@ -1178,7 +1186,7 @@ export function registerMcpTools(
         ),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         refreshIfClean(session);
         try {
           return withResolvedDict(session, a.className, a.dictionary, (dictName) =>
@@ -1209,7 +1217,7 @@ export function registerMcpTools(
         ),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         refreshIfClean(session);
         try {
           return withResolvedDict(session, a.className, a.dictionary, (dictName) =>
@@ -1223,15 +1231,38 @@ export function registerMcpTools(
 
   server.tool(
     'search_method_source',
-    'Search method source for a substring. Returns up to 500 matches with class, selector, and category.',
+    'Search method source for a substring. Returns up to 500 matches with class, selector, and ' +
+      'category. If a run already holds the session, waits up to 30 seconds for it, then reports ' +
+      'the session busy. The user can cancel a long search.',
     {
       term: z.string().describe('Text to search for in method source'),
       ignoreCase: z.boolean().optional().describe('Case-insensitive search (default true)'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
-        const results = queries.searchMethodSource(session, a.term, a.ignoreCase ?? true);
-        return formatMethodResults(results, 'No matches found.');
+      await wrap<typeof args>(async (session, a) => {
+        // An agent can't press Stop, so a run already going is waited out only so long.
+        if (!(await queries.waitForRunUpTo(session, AGENT_RUN_WAIT_MS)))
+          throw new Error(
+            `The session stayed busy with another run for ${AGENT_RUN_WAIT_MS / 1000} seconds. ` +
+              'Try again once it ends.',
+          );
+        try {
+          // Behind Jasper's own reads, which a run's wait does not cover.
+          const results = await searchMethodSourceAsync(
+            queries.queuedNbQueryExecutorUsing(
+              session,
+              `GemStone: Searching methods for "${a.term}" for an agent…`,
+            ),
+            a.term,
+            a.ignoreCase ?? true,
+            'substring',
+          );
+          return formatMethodResults(results, 'No matches found.');
+        } catch (e) {
+          if (e instanceof NbCancelledError)
+            throw new Error('The user cancelled the search.', { cause: e });
+          throw e;
+        }
       })(args),
   );
 
@@ -1249,7 +1280,7 @@ export function registerMcpTools(
         .describe('Optional dictionary to scope the class lookup.'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         return queries.setClassComment(session, a.className, a.comment, a.dictionaryName);
       })(args),
   );
@@ -3353,7 +3384,7 @@ export function registerMcpTools(
       'process committed.',
     {},
     async () =>
-      wrap<Record<string, unknown>>((session) => {
+      await wrap<Record<string, unknown>>((session) => {
         // Every value put into the stream must be a CharacterCollection; otherwise
         // nextPutAll: sends do: to it and GemStone complains (e.g. SmallInteger
         // DNU do:). Coerce with asString / printString to keep it robust across

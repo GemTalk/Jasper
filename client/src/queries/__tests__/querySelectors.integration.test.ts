@@ -158,7 +158,7 @@ const claims: SelectorClaim[] = [
     selector: 'gemConfigurationAt:',
   },
 
-  // lookupMethod: resolving a pasted `Class>>selector` up the superclass chain, on either side.
+  // lookupMethodAsync: resolving a pasted `Class>>selector` up the superclass chain, on either side.
   {
     label: 'Behavior understands whichClassIncludesSelector:environmentId:',
     className: 'Behavior',

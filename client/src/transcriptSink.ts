@@ -1,8 +1,7 @@
 import type { GciError } from './gciLibrary';
 import { clearInBackground, releaseExportsAsync } from './nbRunner';
-import { pinCount } from './exportSetPins';
 import type { ActiveSession } from './sessionManager';
-import { OOP_ILLEGAL, toBigInt } from './gciConstants';
+import { CLIENT_FORWARDER_SEND_ERR, OOP_ILLEGAL, toBigInt } from './gciConstants';
 import { logError, logInfo } from './gciLog';
 import { GciLibraryError } from './gciLibraryError';
 import { isGemAutoAbort } from './queries/transactionMode';
@@ -62,8 +61,7 @@ import { escapeString } from './queries/util';
  * so clientForwarder mode works even inside error-trapping wrappers.
  */
 
-/** GemStone error number for a ClientForwarder send (#clientForwarderSend). */
-export const CLIENT_FORWARDER_SEND_ERR = 2336;
+export { CLIENT_FORWARDER_SEND_ERR } from './gciConstants';
 
 /**
  * The `clientObject` id our forwarder signals with. Jade reserves 2 for the
@@ -486,15 +484,8 @@ export async function continueThroughForwarderSends(
   let sent: unknown[] = [];
   let writes = 0;
   let forTheDebugger: bigint | undefined;
-  const release = (oops: readonly unknown[]) =>
-    releaseExportsAsync(
-      session,
-      oops.filter(
-        (oop) =>
-          (typeof oop !== 'bigint' && typeof oop !== 'number') ||
-          pinCount(session.id, BigInt(oop)) === 0,
-      ),
-    );
+  // Leaves pinned objects exported: an Inspector or a debugger may hold what a write sent.
+  const release = (oops: readonly unknown[]) => releaseExportsAsync(session, oops);
   try {
     while (isForwarderSendError(err)) {
       const suspended = toBigInt(err.context);

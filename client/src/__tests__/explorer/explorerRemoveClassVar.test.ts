@@ -5,18 +5,26 @@ vi.mock('../../browserQueries', () => ({
   canClassBeWritten: vi.fn(() => true),
   classRowContents: vi.fn(),
   isBusyRefusal: vi.fn(() => false),
-  methodsAccessingClassVar: vi.fn(() => []),
+  BrowserQueryError: class BrowserQueryError extends Error {},
+  methodsAccessingClassVarAsync: vi.fn(() => []),
   deleteClassVariable: vi.fn(() => 'ok'),
   getClassesWithCategory: vi.fn(() => []),
   getClassEnvironments: vi.fn(() => []),
 }));
+vi.mock('../../nbRunner', async (orig) => {
+  const real = await orig<typeof import('../../nbRunner')>();
+  return { ...real, whenSessionFreeOrRefused: vi.fn(real.whenSessionFreeOrRefused) };
+});
 vi.mock('../../methodResultsPicker', () => ({
   showMethodResults: vi.fn(),
   describeMethodResult: (r: { className: string; isMeta: boolean; selector: string }) =>
     `${r.className}${r.isMeta ? ' class' : ''} >> #${r.selector}`,
 }));
 
-import { window } from '../../__mocks__/vscode';
+import { window, __resetConfig, __setConfig } from '../../__mocks__/vscode';
+import { BrowserQueryError } from '../../browserQueries';
+import { cancelDuringScan, turnComesFree, whileScanning } from './safeDeleteScanControl';
+import { whenSessionFreeOrRefused } from '../../nbRunner';
 import { ExplorerController } from '../../gemstoneExplorer';
 import * as queries from '../../browserQueries';
 import type { SessionManager, ActiveSession } from '../../sessionManager';
@@ -74,11 +82,12 @@ const info = window.showInformationMessage as ReturnType<typeof vi.fn>;
 const error = window.showErrorMessage as ReturnType<typeof vi.fn>;
 const writable = queries.canClassBeWritten as ReturnType<typeof vi.fn>;
 const declared = queries.classRowContents as ReturnType<typeof vi.fn>;
-const accessors = queries.methodsAccessingClassVar as ReturnType<typeof vi.fn>;
+const accessors = queries.methodsAccessingClassVarAsync as ReturnType<typeof vi.fn>;
 const remove = queries.deleteClassVariable as ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  __resetConfig();
   writable.mockReturnValue(true);
   declared.mockResolvedValue({
     instVarNames: [],
@@ -307,5 +316,275 @@ describe('ExplorerController.removeClassVar — reporting a scan that came back 
     expect(detail).toContain('1 method still references it:');
     expect(detail).not.toContain('At least');
     expect(detail).not.toContain('not complete');
+  });
+});
+
+// The scan runs without blocking the editor, so the user can cancel it, and can go on working
+// in the Explorer while it runs.
+describe('ExplorerController.removeClassVar — while the access scan runs', () => {
+  it('shows the scan under a notification the user can cancel', async () => {
+    const { ctl } = makeController();
+
+    await ctl.removeClassVar(varRow);
+
+    expect(window.withProgress).toHaveBeenCalledWith(
+      expect.objectContaining({ cancellable: true }),
+      expect.any(Function),
+    );
+  });
+
+  it('removes nothing and asks nothing when the scan is cancelled', async () => {
+    cancelDuringScan(accessors);
+    const { ctl, refresh } = makeController();
+
+    await ctl.removeClassVar(varRow);
+
+    expect(remove).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(info).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('asks each environment in turn, and no more once the scan is cancelled', async () => {
+    __setConfig('gemstone', 'maxEnvironment', 2);
+    cancelDuringScan(accessors);
+    const { ctl } = makeController();
+
+    await ctl.removeClassVar(varRow);
+
+    expect(accessors).toHaveBeenCalledTimes(1);
+    expect(accessors.mock.calls[0][4]).toBe(0);
+  });
+
+  it('finds what every environment reports, each keeping its environment', async () => {
+    __setConfig('gemstone', 'maxEnvironment', 1);
+    vi.mocked(queries.methodsAccessingClassVarAsync).mockImplementation((_s, _c, _v, _d, env = 0) =>
+      Promise.resolve([accessor({ selector: `inEnv${env}`, environmentId: env })]),
+    );
+    warn.mockResolvedValue(undefined);
+    const { ctl } = makeController();
+
+    await ctl.removeClassVar(varRow);
+
+    const detail = warn.mock.calls[0][1].detail as string;
+    expect(detail).toContain('inEnv0');
+    expect(detail).toContain('inEnv1');
+  });
+
+  it("hands the notification's Cancel to the query, so Cancel stops the one running", async () => {
+    const progressToken = { isCancellationRequested: false, onCancellationRequested: vi.fn() };
+    vi.mocked(window.withProgress).mockImplementationOnce((_opts, task) =>
+      task({ report: vi.fn() }, progressToken),
+    );
+    const { ctl } = makeController();
+
+    await ctl.removeClassVar(varRow);
+
+    expect(accessors.mock.calls[0][5]).toBe(progressToken);
+  });
+
+  it('says which environment it is searching when there is more than one', async () => {
+    __setConfig('gemstone', 'maxEnvironment', 1);
+    const report = vi.fn();
+    vi.mocked(window.withProgress).mockImplementationOnce((_opts, task) =>
+      task(
+        { report },
+        {
+          isCancellationRequested: false,
+          onCancellationRequested: vi.fn(),
+        },
+      ),
+    );
+    const { ctl } = makeController();
+
+    await ctl.removeClassVar(varRow);
+
+    expect(report.mock.calls.map(([r]) => (r as { message: string }).message)).toEqual([
+      'environment 0',
+      'environment 1',
+    ]);
+  });
+
+  it('asks rather than removing unasked when the session refuses the scan as busy', async () => {
+    accessors.mockRejectedValue(new BrowserQueryError('The session is busy.'));
+    warn.mockResolvedValue(undefined);
+    const { ctl } = makeController();
+
+    await ctl.removeClassVar(varRow);
+
+    expect(warn).toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('removes the variable from the dictionary it scanned, even if the Explorer moved on', async () => {
+    const { ctl } = makeController();
+    whileScanning(accessors, () => {
+      ctl.state.dictIndex = 7;
+      ctl.state.className = 'Other';
+    });
+
+    await ctl.removeClassVar(varRow);
+
+    expect(remove).toHaveBeenCalledWith(SESSION, 'Account', 'Registry', 1);
+  });
+});
+
+// While the search runs the user can go on working: click elsewhere, or click the trash again.
+describe('ExplorerController.removeClassVar — what the user did during the search', () => {
+  it('leaves the Explorer on the class the user moved to, instead of jumping back', async () => {
+    const { ctl, refresh, reveal } = makeController();
+    whileScanning(accessors, () => {
+      ctl.state.className = 'Order';
+    });
+
+    await ctl.removeClassVar(varRow);
+
+    expect(remove).toHaveBeenCalledWith(SESSION, 'Account', 'Registry', 1);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(reveal).not.toHaveBeenCalled();
+  });
+
+  it('starts removing a second class variable only once the first removal is done', async () => {
+    declared.mockResolvedValue({
+      instVarNames: [],
+      classVarNames: ['Registry', 'Count'],
+      ivarsCanMoveDown: false,
+    });
+    const { ctl } = makeController();
+    let finish: (rows: MethodSearchResult[]) => void = () => {};
+    vi.mocked(queries.methodsAccessingClassVarAsync).mockImplementationOnce(
+      () => new Promise((resolve) => (finish = resolve)),
+    );
+
+    const first = ctl.removeClassVar(varRow);
+    await vi.waitFor(() => expect(accessors).toHaveBeenCalledTimes(1));
+    const second = ctl.removeClassVar({ className: 'Account', classVarName: 'Count' });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(accessors).toHaveBeenCalledTimes(1);
+    finish([]);
+    await Promise.all([first, second]);
+
+    expect(remove).toHaveBeenCalledTimes(2);
+  });
+
+  it('removes a waiting variable on the session it was clicked in, even if the user switched session while it waited', async () => {
+    // The other session's Account declares neither, so a check made there would refuse.
+    vi.mocked(queries.classRowContents).mockImplementation((s) =>
+      Promise.resolve({
+        instVarNames: [],
+        classVarNames: s === SESSION ? ['Registry', 'Count'] : [],
+        ivarsCanMoveDown: false,
+      }),
+    );
+    let selected: ActiveSession = SESSION;
+    const ctl = new ExplorerController({
+      getSelectedSession: () => selected,
+    } as unknown as SessionManager);
+    ctl.state.className = 'Account';
+    ctl.state.dictName = 'UserGlobals';
+    ctl.state.dictIndex = 1;
+    vi.spyOn(
+      ctl as unknown as { refreshAfterClassReshape: () => Promise<void> },
+      'refreshAfterClassReshape',
+    ).mockResolvedValue();
+    let finish: (rows: MethodSearchResult[]) => void = () => {};
+    vi.mocked(queries.methodsAccessingClassVarAsync).mockImplementationOnce(
+      () => new Promise((resolve) => (finish = resolve)),
+    );
+
+    const first = ctl.removeClassVar(varRow);
+    await vi.waitFor(() => expect(accessors).toHaveBeenCalledTimes(1));
+    const second = ctl.removeClassVar({ className: 'Account', classVarName: 'Count' });
+    selected = { id: 2 } as ActiveSession;
+    ctl.reset();
+    ctl.state.className = 'Account';
+    ctl.state.dictIndex = 4;
+    finish([]);
+    await Promise.all([first, second]);
+
+    expect(remove).toHaveBeenLastCalledWith(SESSION, 'Account', 'Count', 1);
+    expect(window.showWarningMessage).not.toHaveBeenCalledWith(
+      expect.stringContaining('is not declared'),
+    );
+  });
+
+  it('removes the variable once, however often its trash is clicked during the search', async () => {
+    const { ctl } = makeController();
+    let finish: (rows: MethodSearchResult[]) => void = () => {};
+    vi.mocked(queries.methodsAccessingClassVarAsync).mockImplementationOnce(
+      () => new Promise((resolve) => (finish = resolve)),
+    );
+
+    const first = ctl.removeClassVar(varRow);
+    await vi.waitFor(() => expect(accessors).toHaveBeenCalled());
+    await ctl.removeClassVar(varRow);
+    finish([]);
+    await first;
+
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for the reads queued during the search before removing', async () => {
+    let letWrite: () => void = () => {};
+    turnComesFree();
+    vi.mocked(whenSessionFreeOrRefused).mockImplementationOnce(
+      (_session, write) =>
+        new Promise((resolve) => (letWrite = () => resolve({ started: true, value: write() }))),
+    );
+    const { ctl } = makeController();
+
+    const removal = ctl.removeClassVar(varRow);
+    await vi.waitFor(() => expect(whenSessionFreeOrRefused).toHaveBeenCalled());
+    expect(remove).not.toHaveBeenCalled();
+    letWrite();
+    await removal;
+
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks and removes nothing, and says so, when a run holds the session as its turn comes', async () => {
+    vi.mocked(whenSessionFreeOrRefused).mockResolvedValueOnce({ started: false });
+    const { ctl } = makeController();
+
+    await ctl.removeClassVar(varRow);
+
+    expect(writable).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    expect(window.showWarningMessage).toHaveBeenCalledWith(
+      'The class variable Registry from Account was not removed: a run is still going on this session. Try again once it ends.',
+    );
+  });
+
+  it('removes nothing, and says so, when those reads keep the session busy', async () => {
+    turnComesFree();
+    vi.mocked(whenSessionFreeOrRefused).mockResolvedValueOnce({ started: false });
+    const { ctl, refresh } = makeController();
+
+    await ctl.removeClassVar(varRow);
+
+    expect(remove).not.toHaveBeenCalled();
+    expect(info).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(window.showWarningMessage).toHaveBeenCalledWith(
+      expect.stringContaining('was not removed'),
+    );
+  });
+
+  it('checks and removes in the dictionary it started on, even if the Explorer moved while the class row loaded', async () => {
+    const { ctl } = makeController();
+    vi.mocked(queries.classRowContents).mockImplementationOnce(() => {
+      ctl.state.dictIndex = 7;
+      return Promise.resolve({
+        instVarNames: [],
+        classVarNames: ['Registry'],
+        ivarsCanMoveDown: false,
+      });
+    });
+
+    await ctl.removeClassVar(varRow);
+
+    expect(writable).toHaveBeenCalledWith(SESSION, 'Account', 1);
+    expect(accessors.mock.calls[0][3]).toBe(1);
+    expect(remove).toHaveBeenCalledWith(SESSION, 'Account', 'Registry', 1);
   });
 });

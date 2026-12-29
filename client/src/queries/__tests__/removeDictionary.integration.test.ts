@@ -13,7 +13,7 @@ import { useIntegrationTest } from '../../__tests__/useIntegrationTest';
 import { GciLibrary } from '../../gciLibrary';
 import { removeDictionary } from '../removeDictionary';
 import { getClassHierarchy } from '../getClassHierarchy';
-import { searchMethodSource } from '../methodSearch';
+import { searchMethodSourceAsync } from '../methodSearch';
 import { clearClassOrganizerStatement } from '../classOrganizer';
 import { captureDictionary, reinsertDictionary } from '../../undo/queries/dictionaryQueries';
 
@@ -62,12 +62,12 @@ root := ${subclass('Object', ROOT, 'staying')}.
       .filter((e) => e.kind === 'subclass')
       .map((e) => ({ className: e.className, dictName: e.dictName, binding: e.binding }));
 
-  const markerHits = () =>
-    searchMethodSource(exec, MARKER, false).map(
+  const markerHits = async () =>
+    (await searchMethodSourceAsync(async (code) => exec(code), MARKER, false)).map(
       (r) => `${r.dictName} ${r.className}>>${r.selector}`,
     );
 
-  it('lists both twins before the removal, with the cached list built', () => {
+  it('lists both twins before the removal, with the cached list built', async () => {
     install();
 
     expect(
@@ -75,7 +75,7 @@ root := ${subclass('Object', ROOT, 'staying')}.
         .map((r) => r.dictName)
         .sort(),
     ).toEqual([REMOVED, KEPT].sort());
-    expect(markerHits().sort()).toEqual(
+    expect((await markerHits()).sort()).toEqual(
       [`${REMOVED} ${TWIN}>>marker`, `${KEPT} ${TWIN}>>marker`].sort(),
     );
   });
@@ -89,13 +89,13 @@ root := ${subclass('Object', ROOT, 'staying')}.
     expect(twinRows()).toEqual([{ className: TWIN, dictName: KEPT, binding: 'bound' }]);
   });
 
-  it('takes the removed dictionary’s class out of a Source search and keeps the other', () => {
+  it('takes the removed dictionary’s class out of a Source search and keeps the other', async () => {
     install();
-    markerHits(); // builds the cached list, as an earlier search would have
+    await markerHits(); // builds the cached list, as an earlier search would have
 
     removeDictionary(exec, REMOVED);
 
-    expect(markerHits()).toEqual([`${KEPT} ${TWIN}>>marker`]);
+    expect(await markerHits()).toEqual([`${KEPT} ${TWIN}>>marker`]);
   });
 
   it('brings the class back into the Class Hierarchy when the removal is undone', () => {

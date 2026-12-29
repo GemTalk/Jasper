@@ -13,7 +13,7 @@ import {
   OmniEngineDeps,
   REGEX_PENDING_NOTICE,
   REGEX_SEARCHING_NOTICE,
-  REGEX_STOPPED_NOTICE,
+  STOPPED_NOTICE,
   regexOutcomeNotice,
 } from '../omniEngine';
 import { OMNI_DEFAULTS, readOmniConfig } from '../omniConfig';
@@ -406,7 +406,7 @@ describe('searching with regex on', () => {
     runs[0].resolve({ kind: 'cancelled' });
     const view = await pending;
 
-    expect(view).toMatchObject({ rows: [], notice: REGEX_STOPPED_NOTICE, regexPending: true });
+    expect(view).toMatchObject({ rows: [], notice: STOPPED_NOTICE, regexPending: true });
   });
 
   it('stops a search still running on the stone when the pattern is edited', async () => {

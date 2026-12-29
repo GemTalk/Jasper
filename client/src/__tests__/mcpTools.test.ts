@@ -18,7 +18,8 @@ vi.mock('../browserQueries', () => ({
   getClassNames: vi.fn(() => [] as string[]),
   getDictionaryEntries: vi.fn(() => [] as unknown[]),
   getAllClassNames: vi.fn(() => [] as unknown[]),
-  searchMethodSource: vi.fn(() => [] as unknown[]),
+  queuedNbQueryExecutorUsing: vi.fn(() => vi.fn(async () => '')),
+  waitForRunUpTo: vi.fn(async () => true),
   describeClass: vi.fn(() => ''),
   fileOutClass: vi.fn(() => ''),
   compileMethod: vi.fn(() => ''),
@@ -63,6 +64,7 @@ vi.mock('../pythonQueries', () => ({
 }));
 
 import * as queries from '../browserQueries';
+import { NbCancelledError } from '../nbRunner';
 import * as sunit from '../sunitQueries';
 import * as python from '../pythonQueries';
 import { registerMcpTools } from '../mcpTools';
@@ -992,6 +994,60 @@ describe('registerMcpTools', () => {
    * sessions, no auto-commit at all — which is why its tool descriptions still say
    * "NOT committed automatically" and these no longer do.
    */
+  describe("an agent's search of method source", () => {
+    const search = (args: Record<string, unknown> = { term: 'printOn:' }) =>
+      server.getTool('search_method_source')!.handler(args);
+    const ROW = 'Globals\tObject\t0\tprintOn:\tprinting\t0';
+    /** The read the search makes, through Jasper's read queue. */
+    function readAnswering(answer: () => Promise<string>) {
+      const read = vi.fn(answer);
+      vi.mocked(queries.queuedNbQueryExecutorUsing).mockReset().mockReturnValue(read);
+      return read;
+    }
+
+    it('runs without a call that blocks VS Code, and lists what it finds', async () => {
+      readAnswering(async () => ROW);
+
+      const result = await search();
+
+      expect(result.isError).toBeUndefined();
+      expect(result.content[0].text).toContain('Globals\tObject\tinstance\tprintOn:');
+    });
+
+    it('names the search in the progress notification, which offers Cancel once it runs long', async () => {
+      const read = readAnswering(async () => '');
+
+      await search({ term: 'printOn:', ignoreCase: false });
+
+      expect(queries.queuedNbQueryExecutorUsing).toHaveBeenCalledWith(
+        session,
+        expect.stringContaining('printOn:'),
+      );
+      expect(read).toHaveBeenCalledWith(expect.stringContaining("'printOn:'"));
+    });
+
+    it('waits up to 30 seconds for a run already going, then answers that the session is busy', async () => {
+      vi.mocked(queries.waitForRunUpTo).mockResolvedValueOnce(false);
+      const read = readAnswering(async () => ROW);
+
+      const result = await search();
+
+      expect(queries.waitForRunUpTo).toHaveBeenCalledWith(session, 30_000);
+      expect(read).not.toHaveBeenCalled();
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toMatch(/busy/i);
+    });
+
+    it('tells the agent when the user cancelled the search', async () => {
+      readAnswering(() => Promise.reject(new NbCancelledError()));
+
+      const result = await search();
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toMatch(/cancelled/i);
+    });
+  });
+
   describe('auto-commit', () => {
     it('commits after execute_code on an armed session', async () => {
       registerSessionAutoCommit(1, true);

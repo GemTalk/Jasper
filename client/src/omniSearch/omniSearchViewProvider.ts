@@ -61,8 +61,10 @@ import {
   dispatchEngineMessage,
   NO_SESSION_MESSAGE,
   previewMessageFor,
+  readPreviewSource,
   renderOmniHtml,
   resultsMessage,
+  WaitingForRunFollower,
 } from './omniSearchShared';
 import { OmniCategoryId } from './omniTypes';
 
@@ -130,6 +132,7 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
   // what is shown on another's behalf waits in `replayOnReady` until it is.
   private webviewReady = false;
   private replayOnReady: { pattern?: string; view: OmniViewData } | undefined;
+  private readonly waitingForRun = new WaitingForRunFollower();
   // The view last put on screen. Closing the panel disposes the webview, though retainContextWhenHidden
   // keeps it across tab switches, and the one built on reopen starts blank: without this, a list the
   // assistant showed would be gone when its banner's Show GemStone Search button reopens the panel.
@@ -203,6 +206,7 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
     const ctx = (await this.resolveContext()) ?? this.loggedOutContext?.() ?? null;
     if (this.builtForSession !== undefined && this.builtForSession !== ctx?.sessionId) {
       this.engine?.dispose();
+      this.waitingForRun.dispose();
       this.carryOver = undefined;
       this.rerunAfterRebuild = undefined;
       this.engine = undefined;
@@ -471,6 +475,7 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
     const ctx = (await this.resolveContext()) ?? this.loggedOutContext?.() ?? null;
     if (!ctx) {
       this.engine?.dispose();
+      this.waitingForRun.dispose();
       this.carryOver = undefined;
       this.rerunAfterRebuild = undefined;
       this.engine = undefined;
@@ -485,6 +490,7 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
     this.deps = ctx.deps;
     this.engine?.dispose();
     this.engine = createOmniEngine({ ...ctx.deps, carryOver: this.carryOver });
+    this.waitingForRun.follow(ctx.deps, (m) => this.post(m));
     this.carryOver = undefined;
     this.builtForSession = ctx.sessionId;
     this.syncPending = false; // a brand-new engine primes below, so there is no stale corpus to catch up
@@ -604,7 +610,7 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
         }
         case 'preview': {
           const result = engine.resultFor(m.id ?? -1);
-          if (result) this.post(previewMessageFor(result, m.id, this.deps!));
+          if (result) this.post(await previewMessageFor(result, m.id, this.deps!));
           return;
         }
         case 'referencesInline': {
@@ -625,14 +631,7 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
         case 'previewReference': {
           // Source of a single reference row, for the inline (EI Meta-tab style) expand in the list.
           const result = engine.referenceResultFor(m.refId ?? -1);
-          let source = '';
-          if (result) {
-            try {
-              source = this.deps!.previewSource(result);
-            } catch {
-              source = '';
-            }
-          }
+          const source = result ? await readPreviewSource(this.deps!, result) : '';
           this.post({ command: 'referenceSource', refId: m.refId, source });
           return;
         }

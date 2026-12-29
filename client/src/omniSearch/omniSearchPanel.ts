@@ -23,8 +23,11 @@ import {
   dispatchEngineMessage,
   NO_SESSION_MESSAGE,
   previewMessageFor,
+  readPreviewSource,
   renderOmniHtml,
   resultsMessage,
+  WaitingForRunFollower,
+  type PreviewOptions,
 } from './omniSearchShared';
 
 /** Everything the panel needs, injected by the command layer (keeps this file stone-free). */
@@ -39,7 +42,7 @@ export interface OmniPanelDeps extends OmniEngineDeps {
     opts: { beside: boolean; preserveFocus: boolean },
   ) => void | Promise<void>;
   /** Source text to preview for a result (method source / class definition); '' for none. */
-  previewSource: (result: OmniResult) => string;
+  previewSource: (result: OmniResult, opts?: PreviewOptions) => string | Promise<string>;
   /** What the preview pane shows for a Settings row; undefined for a key Jasper doesn't contribute. */
   settingDetails?: (key: string) => SettingDetails | undefined;
   onError?: (message: string) => void;
@@ -79,6 +82,7 @@ export class OmniSearchPanel {
   // stops `onMessage` answering out of a session that no longer exists — the Spotter's equivalent of
   // the docked provider's `ensureEngine` check.
   private engine: ReturnType<typeof createOmniEngine> | undefined;
+  private readonly waitingForRun = new WaitingForRunFollower();
   private disposables: vscode.Disposable[] = [];
   private readonly title: SessionPanelTitle;
   // Dialog vs. pinned. Unpinned (default) makes the Spotter behave like the Phase-1 QuickPick: it
@@ -189,6 +193,7 @@ export class OmniSearchPanel {
     this.title = new SessionPanelTitle(panel, deps.sessionId, 'GemStone Search');
     this.disposables.push(this.title);
     this.engine = createOmniEngine(deps);
+    this.followWaitingForRun(deps);
     this.panel.webview.html = this.getHtml();
 
     this.panel.onDidDispose(() => this.dispose(), null, this.disposables);
@@ -246,6 +251,7 @@ export class OmniSearchPanel {
     this.engine?.dispose();
     this.engine = createOmniEngine(deps);
     this.reset();
+    this.followWaitingForRun(deps);
     this.panel.webview.postMessage(configMessage(deps.config, this.pinned, this.engine.state()));
     void this.engine.prime(deps.onError);
   }
@@ -263,6 +269,7 @@ export class OmniSearchPanel {
    *  engine goes too, and `onMessage` shows the notice until a login rebinds us. */
   private clearSession(): void {
     this.engine?.dispose();
+    this.waitingForRun.dispose();
     this.engine = undefined;
     this.reset();
     this.panel.webview.postMessage({ command: 'error', message: NO_SESSION_MESSAGE });
@@ -369,7 +376,8 @@ export class OmniSearchPanel {
         }
         case 'preview': {
           const result = engine.resultFor(m.id);
-          if (result) this.panel.webview.postMessage(previewMessageFor(result, m.id, this.deps));
+          if (result)
+            this.panel.webview.postMessage(await previewMessageFor(result, m.id, this.deps));
           return;
         }
         case 'referencesInline': {
@@ -390,14 +398,9 @@ export class OmniSearchPanel {
         case 'previewReference': {
           // Source of a single reference row, for the inline (EI Meta-tab style) expand in the list.
           const result = engine.referenceResultFor(m.refId);
-          let source = '';
-          if (result) {
-            try {
-              source = this.deps.previewSource(result);
-            } catch {
-              source = '';
-            }
-          }
+          const source = result
+            ? await readPreviewSource(this.deps, result, { reference: true })
+            : '';
           this.panel.webview.postMessage({ command: 'referenceSource', refId: m.refId, source });
           return;
         }
@@ -441,11 +444,16 @@ export class OmniSearchPanel {
   private dispose(): void {
     if (OmniSearchPanel.current === this) OmniSearchPanel.current = undefined;
     this.engine?.dispose();
+    this.waitingForRun.dispose();
     this.panel.dispose();
     for (const d of this.disposables) d.dispose();
   }
 
   private getHtml(): string {
     return renderOmniHtml({ showPin: true });
+  }
+
+  private followWaitingForRun(deps: OmniPanelDeps): void {
+    this.waitingForRun.follow(deps, (m) => void this.panel.webview.postMessage(m));
   }
 }

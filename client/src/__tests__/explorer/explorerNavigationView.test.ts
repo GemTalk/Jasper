@@ -91,7 +91,11 @@ function mountPane() {
   const html = renderNavigationViewHtml('test-nonce');
   const scriptAt = html.indexOf('<script');
   const shell = html.slice(html.indexOf('<body>') + '<body>'.length, scriptAt);
-  const script = html.slice(html.indexOf('>', scriptAt) + 1, html.indexOf('</script>'));
+  // Every script on the page, in order: the shared hover tip, then the pane's own. Read through a
+  // parsed page rather than a pattern, which would miss a tag spelled differently.
+  const script = Array.from(new JSDOM(html).window.document.querySelectorAll('script'))
+    .map((el) => el.textContent ?? '')
+    .join('\n');
   if (!shell.includes('id="trail"') || !script.includes('drawTrail')) {
     throw new Error('renderNavigationViewHtml no longer has a body/script shape this can mount');
   }
@@ -117,6 +121,10 @@ function mountPane() {
     rows: () => Array.from(doc.querySelectorAll('#trail .row')),
     trail: () => doc.getElementById('trail')!,
     button: (cmd: string) => doc.querySelector(`[data-cmd="${cmd}"]`) as HTMLButtonElement,
+    /** Move the pointer onto `el`, as the browser reports it. */
+    hover: (el: Element) =>
+      el.dispatchEvent(new dom.window.Event('pointerover', { bubbles: true })),
+    tip: () => doc.querySelector('[role="tooltip"]'),
   };
 }
 
@@ -379,7 +387,7 @@ describe('the Actions & Navigation pane', () => {
     const body = /function setTooltip\(cmd, text\) \{([\s\S]*?)\n {4}\}/.exec(html)?.[1];
 
     expect(body).toBeDefined();
-    expect(body).toContain('button.title = text;');
+    expect(body).toContain('button.dataset.tip = text;');
     expect(body).toContain("button.setAttribute('aria-label', text)");
     expect(body).not.toContain('innerHTML');
   });
@@ -409,7 +417,7 @@ describe('the Actions & Navigation pane', () => {
     expect(pane.location().classList.contains('shown')).toBe(true);
     expect(pane.location().textContent).toBe('In Globals \u203a Account');
     // The whole name is on the line's own tooltip, since the line itself elides.
-    expect(pane.location().title).toBe('Globals \u203a Account');
+    expect(pane.location().dataset.tip).toBe('Globals \u203a Account');
   });
 
   it('draws one row per trail entry, newest first, with the accent on where you are', () => {
@@ -432,6 +440,79 @@ describe('the Actions & Navigation pane', () => {
     expect(rows.map((r) => r.className)).toEqual(['row current', 'row']);
     // Where you are says so in the dimmed slot rather than repeating its dictionary.
     expect(rows.map((r) => r.querySelector('.dict')?.textContent)).toEqual(['current', 'Globals']);
+  });
+
+  it("explains a row, a button and the location line in a tip of its own, not the browser's black tooltip", () => {
+    const pane = mountPane();
+
+    pane.push({
+      location: 'Globals \u203a Account',
+      trail: [
+        { index: 0, label: 'Array>>at:', context: 'Globals', current: false },
+        { index: 1, label: 'Set>>add:', context: 'Globals', current: true },
+      ],
+    });
+
+    const [current, other] = pane.rows() as HTMLElement[];
+    expect(current.dataset.tip).toBe('Set>>add: — where you are now');
+    expect(other.dataset.tip).toBe('Go to Array>>at: in Globals');
+    expect(pane.button('gemstone.navigateBack').dataset.tip).toBe('Go Back');
+    const titled = [...pane.rows(), pane.location(), pane.button('gemstone.navigateBack')];
+    expect(titled.filter((el) => el.hasAttribute('title'))).toEqual([]);
+  });
+
+  it('shows the tip a moment after the pointer stops on a row, and drops it when the pointer moves off', async () => {
+    const pane = mountPane();
+    pane.push({ trail: [{ index: 0, label: 'Array>>at:', context: 'Globals', current: false }] });
+    const [row] = pane.rows();
+
+    pane.hover(row);
+    expect(pane.tip()).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(pane.tip()?.textContent).toBe('Go to Array>>at: in Globals');
+    pane.hover(pane.trail());
+
+    expect(pane.tip()).toBeNull();
+  });
+
+  it('drops the tip when the trail is redrawn under it', async () => {
+    const pane = mountPane();
+    const one = { index: 0, label: 'Array>>at:', context: 'Globals', current: false };
+    pane.push({ trail: [one] });
+    pane.hover(pane.rows()[0]);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(pane.tip()).not.toBeNull();
+
+    pane.push({ trail: [{ ...one, current: true }] });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(pane.tip()).toBeNull();
+  });
+
+  it('drops a tip whose text the next state push changes, rather than showing the old text', async () => {
+    const pane = mountPane();
+    pane.push({ location: 'Globals \u203a Account' });
+    pane.hover(pane.location());
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(pane.tip()?.textContent).toBe('Globals \u203a Account');
+
+    pane.push({ location: 'UserGlobals \u203a Foo' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(pane.tip()).toBeNull();
+  });
+
+  it("drops the Undo button's tip when the change it names is replaced", async () => {
+    const pane = mountPane();
+    pane.push({ undoLabel: 'Undo: compile Account>>balance' });
+    pane.hover(pane.button('gemstone.undoLast'));
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(pane.tip()?.textContent).toBe('Undo: compile Account>>balance');
+
+    pane.push({ undoLabel: 'Undo: rename Account' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(pane.tip()).toBeNull();
   });
 
   it('says the trail is empty rather than drawing nothing at all', () => {

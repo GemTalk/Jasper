@@ -11,14 +11,17 @@ import {
   pollNbResultReady,
   runNbCall,
   setRunInProgressHandler,
+  setStillRunningHandler,
   stoppedRunHolds,
 } from '../nbRunner';
 import * as queries from '../browserQueries';
+import { searchMethodSourceAsync } from '../queries/methodSearch';
 import type { ActiveSession } from '../sessionManager';
 import { useIntegrationTest } from './useIntegrationTest';
 import { testActiveSession } from './testActiveSession';
 import { countPureExportSetMembersSatisfying } from './support/gemstone';
 import { READ_BUSY_MESSAGE, SESSION_BUSY_MESSAGE } from '../gciLibraryError';
+import { expectEventLoopToRemainResponsiveDuring } from './support/timers';
 
 /**
  * The System Browser's queries against a real stone. browserQueries.test.ts
@@ -135,9 +138,14 @@ describe('browser queries (integration)', () => {
     });
   });
 
-  describe('searchMethodSource', () => {
+  describe('searching method source', () => {
     it('finds the same methods when searched without blocking', async () => {
-      const blocking = queries.searchMethodSource(session(), 'subclassResponsibility', true);
+      const blockingRead = queries.defaultQueryExecutorUsing(session());
+      const blocking = await searchMethodSourceAsync(
+        async (code) => blockingRead(code),
+        'subclassResponsibility',
+        true,
+      );
 
       const found = queries.searchMethodSourceAsync(session(), 'subclassResponsibility', true);
 
@@ -359,7 +367,7 @@ describe('browser queries (integration)', () => {
    *
    * The class is defined inside the harness's transaction; nothing is committed.
    */
-  describe('searchMethodSource scan modes (live)', () => {
+  describe('method source scan modes (live)', () => {
     const SRC_CLASS = 'VsCodeSourceScopeProbe';
     const TERM = 'qqzfoo';
 
@@ -394,25 +402,26 @@ describe('browser queries (integration)', () => {
       // snapshot, and compileClassDefinition already drops it (clearClassOrganizerStatement).
     };
 
-    const selectorsFound = (mode: 'substring' | 'wordStart' | 'fuzzyToken'): string[] =>
-      queries
-        .searchMethodSource(session(), TERM, true, mode)
+    const selectorsFound = async (
+      mode: 'substring' | 'wordStart' | 'fuzzyToken',
+    ): Promise<string[]> =>
+      (await searchMethodSourceAsync(queries.nbQueryExecutorUsing(session()), TERM, true, mode))
         .filter((r) => r.className === SRC_CLASS)
         .map((r) => r.selector)
         .sort();
 
-    it('finds the term wherever it appears when not narrowed', () => {
+    it('finds the term wherever it appears when not narrowed', async () => {
       defineProbe();
 
       // The positive control: without it, the narrowed assertion below would pass
       // just as well if the fixtures had never compiled.
-      expect(selectorsFound('substring')).toEqual(Object.keys(BODIES).sort());
+      expect(await selectorsFound('substring')).toEqual(Object.keys(BODIES).sort());
     });
 
-    it('keeps only the matches that start a token when narrowed', () => {
+    it('keeps only the matches that start a token when narrowed', async () => {
       defineProbe();
 
-      expect(selectorsFound('wordStart')).toEqual(['afterPunctuation', 'atSpace']);
+      expect(await selectorsFound('wordStart')).toEqual(['afterPunctuation', 'atSpace']);
     });
 
     /**
@@ -420,11 +429,11 @@ describe('browser queries (integration)', () => {
      * from `omniMatch.isWordStart`: that helper counts a hump as a word start, which
      * would keep `doQqzfooling` — the mid-word noise the setting exists to remove.
      */
-    it('does not count a camelCase hump as the start of a token', () => {
+    it('does not count a camelCase hump as the start of a token', async () => {
       defineProbe();
 
-      expect(selectorsFound('substring')).toContain('afterHump');
-      expect(selectorsFound('wordStart')).not.toContain('afterHump');
+      expect(await selectorsFound('substring')).toContain('afterHump');
+      expect(await selectorsFound('wordStart')).not.toContain('afterHump');
     });
 
     /**
@@ -434,31 +443,49 @@ describe('browser queries (integration)', () => {
      * of source matches nearly anything, which is what makes the naive reading
      * useless. These assert both halves against a real stone.
      */
-    it('finds a token whose characters contain the query in order', () => {
+    it('finds a token whose characters contain the query in order', async () => {
       defineProbe();
       // 'qfo' is a subsequence of 'qqzfoo' (q…f-o) but appears in no body as a
       // contiguous run, so the engine's substring scan finds nothing. That control is
       // what proves fuzzy is a different scan and not the substring one renamed.
       expect(
-        queries.searchMethodSource(session(), 'qfo', true, 'substring').map((r) => r.className),
+        (
+          await searchMethodSourceAsync(
+            queries.nbQueryExecutorUsing(session()),
+            'qfo',
+            true,
+            'substring',
+          )
+        ).map((r) => r.className),
       ).not.toContain(SRC_CLASS);
 
-      const fuzzy = queries
-        .searchMethodSource(session(), 'qfo', true, 'fuzzyToken')
+      const fuzzy = (
+        await searchMethodSourceAsync(
+          queries.nbQueryExecutorUsing(session()),
+          'qfo',
+          true,
+          'fuzzyToken',
+        )
+      )
         .filter((r) => r.className === SRC_CLASS)
         .map((r) => r.selector);
 
       expect(fuzzy).toContain('atSpace');
     });
 
-    it('does not let a subsequence straddle two identifiers', () => {
+    it('does not let a subsequence straddle two identifiers', async () => {
       defineProbe();
 
       // 'qb' is in 'qqzfoo bar' letter-by-letter, but only by crossing the space —
       // per-identifier matching is the whole reason fuzzy over source is usable.
-      const fuzzy = queries
-        .searchMethodSource(session(), 'qzb', true, 'fuzzyToken')
-        .filter((r) => r.className === SRC_CLASS);
+      const fuzzy = (
+        await searchMethodSourceAsync(
+          queries.nbQueryExecutorUsing(session()),
+          'qzb',
+          true,
+          'fuzzyToken',
+        )
+      ).filter((r) => r.className === SRC_CLASS);
 
       expect(fuzzy).toEqual([]);
     });
@@ -790,6 +817,262 @@ describe('browser queries (integration)', () => {
         constructor: queries.BrowserQueryError,
         gciErrorNumber: GCI_ERR_OP_IN_PROGRESS,
       });
+    });
+  });
+
+  describe('an Explorer click made while a run holds the session', () => {
+    /** A run through the executor Search Method Source uses. */
+    const startSearch = (on: ActiveSession, ms = 1000) =>
+      queries.nbQueryExecutorUsing(
+        on,
+        'GemStone: Searching…',
+      )(`(Delay forMilliseconds: ${ms}) wait. 'searched'`);
+    const globalsIndex = (on: ActiveSession) =>
+      queries.getDictionaryNames(on).indexOf('Globals') + 1;
+    function notices() {
+      const runInProgress = vi.fn();
+      const stillRunning = vi.fn();
+      setRunInProgressHandler(runInProgress);
+      setStillRunningHandler(stillRunning);
+      onTestFinished(() => {
+        setRunInProgressHandler(undefined);
+        setStillRunningHandler(undefined);
+      });
+      return { runInProgress, stillRunning };
+    }
+    function clickWait(withdraw = new vscode.CancellationTokenSource().token) {
+      return { withdraw, onWaitForRun: vi.fn() };
+    }
+
+    it('loads once the run ends, with no notice, without freezing VS Code', async () => {
+      const on = loggedInSession();
+      const dict = globalsIndex(on);
+      const idle = await queries.getDictionaryListingAsync(on, dict);
+      const said = notices();
+      const wait = clickWait();
+      const order: string[] = [];
+      const search = startSearch(on).then(() => order.push('search'));
+
+      await expectEventLoopToRemainResponsiveDuring(100, 800, async () => {
+        const listing = await queries.getDictionaryListingAsync(on, dict, wait);
+        order.push('click');
+        expect(listing.entries).toEqual(idle.entries);
+      });
+      await search;
+
+      expect(order).toEqual(['search', 'click']);
+      expect(wait.onWaitForRun).toHaveBeenCalledTimes(1);
+      expect(said.runInProgress).not.toHaveBeenCalled();
+      expect(said.stillRunning).not.toHaveBeenCalled();
+    });
+
+    it('loads a class and its hierarchy once the run ends', async () => {
+      const on = loggedInSession();
+      const dict = globalsIndex(on);
+      notices();
+      const search = startSearch(on, 500);
+
+      const envs = queries.getClassEnvironmentsAsync(on, dict, 'Object', 0, clickWait());
+      const hierarchy = queries.getClassHierarchyAsync(on, 'Object', dict, clickWait());
+      const row = queries.classRowContents(on, 'Object', dict, clickWait());
+
+      await expect(search).resolves.toBe('searched');
+      expect((await envs).length).toBeGreaterThan(0);
+      expect((await hierarchy).length).toBeGreaterThan(0);
+      expect(await row).toMatchObject({ instVarNames: [], classVarNames: [] });
+    });
+
+    it('waits for a stopped run to clean up, says Force Stop while it does, then loads', async () => {
+      const on = loggedInSession();
+      const dict = globalsIndex(on);
+      const said = notices();
+      const wait = clickWait();
+      // The ensure: block keeps the gem busy after the stop, as a slow clean-up would.
+      const search = queries
+        .nbQueryExecutorUsing(on)(
+          `[(Delay forSeconds: 5) wait] ensure: [(Delay forMilliseconds: 700) wait]. 'searched'`,
+        )
+        .catch((e: unknown) => e);
+      await vi.waitFor(() => expect(isRunning(on)).toBe(true));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      cancelRunOn(on);
+
+      const listing = await queries.getDictionaryListingAsync(on, dict, wait);
+
+      expect(listing.entries.length).toBeGreaterThan(0);
+      expect(wait.onWaitForRun).toHaveBeenCalledTimes(1);
+      expect(said.stillRunning).toHaveBeenCalledWith(on);
+      expect(said.runInProgress).not.toHaveBeenCalled();
+      expect(await search).toBeInstanceOf(Error);
+    });
+
+    it('is never sent once withdrawn while it waits, and the run goes on', async () => {
+      const on = loggedInSession();
+      const dict = globalsIndex(on);
+      notices();
+      const withdraw = new vscode.CancellationTokenSource();
+      const search = startSearch(on, 600);
+
+      const click = queries.getDictionaryListingAsync(on, dict, clickWait(withdraw.token));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      withdraw.cancel();
+
+      await expect(click).rejects.toBeInstanceOf(NbCancelledError);
+      await expect(search).resolves.toBe('searched');
+    });
+
+    it('still answers when withdrawn after it was sent, instead of stopping a short read', async () => {
+      const on = loggedInSession();
+      const dict = globalsIndex(on);
+      const withdraw = new vscode.CancellationTokenSource();
+      const wait = clickWait(withdraw.token);
+
+      const click = queries.getDictionaryListingAsync(on, dict, wait);
+      withdraw.cancel();
+
+      await expect(click).resolves.toMatchObject({ entries: expect.any(Array) });
+      expect(wait.onWaitForRun).not.toHaveBeenCalled();
+    });
+
+    it('lets a method tab wait for the run to end before it opens, sending nothing meanwhile', async () => {
+      const on = loggedInSession();
+      const said = notices();
+      const wait = clickWait();
+      const order: string[] = [];
+      const search = startSearch(on, 600).then(() => order.push('search'));
+      const sent = vi.spyOn(on, 'GciTsNbExecute');
+
+      await queries.waitForRunToEnd(on, wait);
+      order.push('open');
+      await search;
+
+      expect(order).toEqual(['search', 'open']);
+      expect(sent).not.toHaveBeenCalled();
+      expect(wait.onWaitForRun).toHaveBeenCalledTimes(1);
+      expect(said.runInProgress).not.toHaveBeenCalled();
+    });
+
+    it("queues a click behind Jasper's own short read without a progress bar, as any read", async () => {
+      const on = loggedInSession();
+      const said = notices();
+      const wait = clickWait();
+      const read = queries.queuedNbQueryExecutorUsing(on)(
+        `(Delay forMilliseconds: 200) wait. 'read'`,
+      );
+
+      const click = queries.clickNbQueryExecutorUsing(
+        on,
+        'GemStone: Loading classes…',
+        wait,
+      )(`'click'`);
+
+      await expect(Promise.all([read, click])).resolves.toEqual(['read', 'click']);
+      expect(wait.onWaitForRun).not.toHaveBeenCalled();
+      expect(said.runInProgress).not.toHaveBeenCalled();
+    });
+
+    it("waits for Jasper's own short reads too when asked to wait until the session is free", async () => {
+      const on = loggedInSession();
+      const read = queries.queuedNbQueryExecutorUsing(on)(
+        `(Delay forMilliseconds: 300) wait. 'read'`,
+      );
+      const order: string[] = [];
+      void read.then(() => order.push('read'));
+
+      await queries.waitForRunToEnd(on, clickWait(), { untilFree: true });
+      order.push('waited');
+
+      expect(order).toEqual(['read', 'waited']);
+    });
+
+    it('stops waiting for a method tab once withdrawn, and the run goes on', async () => {
+      const on = loggedInSession();
+      notices();
+      const withdraw = new vscode.CancellationTokenSource();
+      const search = startSearch(on, 600);
+
+      const open = queries.waitForRunToEnd(on, clickWait(withdraw.token));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      withdraw.cancel();
+
+      await expect(open).rejects.toBeInstanceOf(NbCancelledError);
+      await expect(search).resolves.toBe('searched');
+    });
+
+    it('says Force Stop when a method tab waits for a stopped run to clean up', async () => {
+      const on = loggedInSession();
+      const said = notices();
+      const search = queries
+        .nbQueryExecutorUsing(on)(
+          `[(Delay forSeconds: 5) wait] ensure: [(Delay forMilliseconds: 700) wait]. 'searched'`,
+        )
+        .catch((e: unknown) => e);
+      await vi.waitFor(() => expect(isRunning(on)).toBe(true));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      cancelRunOn(on);
+
+      await queries.waitForRunToEnd(on, clickWait());
+
+      expect(said.stillRunning).toHaveBeenCalledWith(on);
+      expect(await search).toBeInstanceOf(Error);
+    });
+
+    it("lets a read made while a click's read runs wait its turn, however long the click's read takes", async () => {
+      const on = loggedInSession();
+      notices();
+
+      const click = queries.clickNbQueryExecutorUsing(
+        on,
+        'GemStone: Loading classes…',
+        clickWait(),
+      )(`(Delay forMilliseconds: 800) wait. 'click'`);
+      const next = queries.queuedNbQueryExecutorUsing(on)(`'next'`);
+
+      await expect(Promise.all([click, next])).resolves.toEqual(['click', 'next']);
+    });
+
+    it('still waits when a run takes the session while it waits its turn behind a short read', async () => {
+      const on = loggedInSession();
+      const said = notices();
+      const wait = clickWait();
+      const order: string[] = [];
+      const read = queries.queuedNbQueryExecutorUsing(on)(
+        `(Delay forMilliseconds: 300) wait. 'read'`,
+      );
+      // Started the moment the short read ends, before the click's turn comes.
+      const search = read.then(() => startSearch(on, 300).then(() => order.push('search')));
+
+      const click = queries
+        .clickNbQueryExecutorUsing(
+          on,
+          'GemStone: Loading classes…',
+          wait,
+        )(`'click'`)
+        .then((answer) => {
+          order.push('click');
+          return answer;
+        });
+
+      await expect(click).resolves.toBe('click');
+      await search;
+      expect(order).toEqual(['search', 'click']);
+      expect(wait.onWaitForRun).toHaveBeenCalledTimes(1);
+      expect(said.runInProgress).not.toHaveBeenCalled();
+    });
+
+    it("leaves other queued reads to today's refusal instead of making them wait behind it", async () => {
+      const on = loggedInSession();
+      const dict = globalsIndex(on);
+      notices();
+      const search = startSearch(on, 600);
+      const click = queries.getDictionaryListingAsync(on, dict, clickWait());
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      await expect(queries.getDictionaryListingAsync(on, dict)).rejects.toMatchObject({
+        gciErrorNumber: GCI_ERR_OP_IN_PROGRESS,
+      });
+      await search;
+      await expect(click).resolves.toMatchObject({ entries: expect.any(Array) });
     });
   });
 

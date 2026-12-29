@@ -1,11 +1,11 @@
-import { QueryExecutor } from '../../queries/types';
+import { NbQueryExecutor } from '../../queries/types';
 import { escapeString, homeDictionaryNameExpr } from '../../queries/util';
 import { SelectorSearchResult, parseSelectorSearchResults } from '../../queries/searchSelectors';
 
 const CLASS_NAME = /^[A-Za-z_]\w*$/;
 
 export function buildClassSelectorsCode(className: string, isMeta: boolean): string {
-  // An existing symbol only, as in lookupMethod: a half-typed class name must not be interned.
+  // An existing symbol only, as in lookupMethodAsync: a half-typed class name must not be interned.
   return `| ws name seen |
 name := Symbol _existingWithAll: '${escapeString(className)}'.
 name == nil ifTrue: [^ ''].
@@ -33,11 +33,11 @@ ws contents`;
  * for it. The backend for a class-scoped GemStone Search (`Object>>add`, issue #377), which matches
  * the selectors client-side. Rows from every dictionary binding a class of that name, exact case.
  */
-export function classSelectors(
-  execute: QueryExecutor,
+export async function classSelectorsAsync(
+  execute: NbQueryExecutor,
   className: string,
   isMeta: boolean,
-): SelectorSearchResult[] {
+): Promise<SelectorSearchResult[]> {
   if (!CLASS_NAME.test(className)) return [];
-  return parseSelectorSearchResults(execute(buildClassSelectorsCode(className, isMeta)));
+  return parseSelectorSearchResults(await execute(buildClassSelectorsCode(className, isMeta)));
 }
