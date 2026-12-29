@@ -39,9 +39,19 @@ describe('closing a debugger while a second run on its session is still stopping
   const marker = (own: ActiveSession, key: string) =>
     own.executeAndFetchString(`(SessionTemps current at: #${key} otherwise: nil) printString`);
 
-  /** Waits until `key` is set in `own`'s SessionTemps; reads refused while a clear runs are retried. */
+  /**
+   * Waits until `key` is set in `own`'s SessionTemps. Reads only while the session
+   * is free: a read reaching GemStone just as a clear starts on its worker thread
+   * gets that clear refused ("call in progress by another C thread").
+   */
   const markerSet = (own: ActiveSession, key: string) =>
-    vi.waitFor(() => expect(marker(own, key)).toBe('true'), { timeout: 20_000, interval: 200 });
+    vi.waitFor(
+      () => {
+        expect(own.isBusy()).toBe(false);
+        expect(marker(own, key)).toBe('true');
+      },
+      { timeout: 20_000, interval: 200 },
+    );
 
   /**
    * A login with a paused process, as a debugger holds one, whose clean-up sets
