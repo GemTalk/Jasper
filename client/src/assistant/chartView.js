@@ -2026,14 +2026,17 @@
       });
     }
 
-    /** The step where the method holding a frame's section runs: the last one before the section's
-     *  first step, or else any; -1 when none does. */
+    /** The step where the method holding a frame's section starts: the last run of its steps before
+     *  the section's first step, from that run's start; or else any; -1 when none does. */
     function holderStep(sec) {
       if (!sec.in) return -1;
       var any = -1;
       for (var k = chart.steps.length - 1; k >= 0; k--) {
         if (chart.steps[k].name !== sec.in) continue;
-        if (k < sec.first) return k;
+        if (k < sec.first) {
+          while (k > 0 && chart.steps[k - 1].name === sec.in) k--;
+          return k;
+        }
         any = k;
       }
       return any;

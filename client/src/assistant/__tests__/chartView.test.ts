@@ -1791,6 +1791,26 @@ describe('a sequence diagram in its own tab', () => {
         expect(posted).not.toContainEqual(expect.objectContaining({ command: 'openHolder' }));
       });
 
+      it('goes to the step where the holding method starts, when it runs over several steps in a row', () => {
+        const steps = story.type === 'sequence' ? story.steps : [];
+        mount({
+          ...story,
+          steps: [steps[0], { ...steps[1], name: steps[0].name }, steps[2], steps[3]],
+          frames: [
+            {
+              kind: 'loop',
+              sections: [{ condition: 'each line', first: 2, last: 3, in: steps[0].name }],
+            },
+          ],
+        } as Chart);
+
+        (frame('loop').querySelector('.frame-tag') as SVGElement).dispatchEvent(
+          new MouseEvent('click', { bubbles: true }),
+        );
+
+        expect(posted.filter((p) => p.command === 'open')).toEqual([{ command: 'open', index: 0 }]);
+      });
+
       it('names the method once for a choice made in one method, and per branch otherwise', () => {
         mount(held('Order>>load'));
         const once = holders('alt');
