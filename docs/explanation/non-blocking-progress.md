@@ -58,7 +58,7 @@ work on `main`.
 | The **Breakpoints** view's read of the gem (see below)                                                           | E        | #1139 |
 | Class sync after a commit, an abort or a save: its check for changes and its class fetches                       | G        | #1155 |
 | An Inspector's edits wait for a run, with a notice whose Cancel takes them back (see below)                      | B        | #1166 |
-| The Explorer's dictionary listing, read again after Refresh, a dictionary command, a class jump or a class edit  | D        | #1145 |
+| The Explorer's dictionary listing, read again after Refresh, a dictionary command, a class jump or a class edit  | D        | #1180 |
 | The auto-commit after an Inspector edit                                                                          | C        | #1166 |
 | Explorer clicks in every pane, class-row expands, and Back, Forward and history jumps wait for a run (see below) | D        | #1169 |
 | The search for what still uses something the Explorer removes (see below)                                        | E        | #1168 |
