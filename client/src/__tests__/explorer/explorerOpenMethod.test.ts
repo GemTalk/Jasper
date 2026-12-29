@@ -2,11 +2,15 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 // The controller pulls in browserQueries (→ native GCI). Stub it; these tests only
-// exercise openMethod and the syncToEditor guards, which never reach a query.
-vi.mock('../../browserQueries', () => ({ isBusyRefusal: () => false }));
+// exercise openMethod and the syncToEditor guards, which never reach a query. A click's
+// wait for a run ends at once, as if the run had just ended.
+vi.mock('../../browserQueries', () => ({
+  isBusyRefusal: () => false,
+  waitForRunToEnd: vi.fn(async () => {}),
+}));
 vi.mock('../../nbRunner', async (orig) => ({
   ...(await orig<typeof import('../../nbRunner')>()),
-  isRunning: vi.fn(() => false),
+  runHolds: vi.fn(() => false),
 }));
 vi.mock('../../gciLog', async (orig) => ({
   ...(await orig()),
@@ -22,7 +26,7 @@ import type { SessionManager, ActiveSession } from '../../sessionManager';
 import { METHOD_LANGUAGE } from '../../languageIds';
 import { isExplorerRowUri } from '../../activeEditorDecoration';
 import { logInfo, logWarning } from '../../gciLog';
-import { isRunning, RUN_IN_PROGRESS_MESSAGE } from '../../nbRunner';
+import { runHolds, RUN_IN_PROGRESS_MESSAGE } from '../../nbRunner';
 import { refusedOpen, settle, unhandledRejections } from '../helpers/explorerClicks';
 
 // Structural mirror of the (unexported) SelectorInfo the tree items carry.
@@ -302,12 +306,12 @@ describe('ExplorerController.handleMethodClick', () => {
   });
 });
 
-describe('a method clicked while a run holds the session', () => {
+describe('a method open refused because a run took the session as the click stopped waiting', () => {
   let rejections: ReturnType<typeof unhandledRejections>;
   beforeEach(() => (rejections = unhandledRejections()));
   afterEach(() => {
     rejections.stop();
-    vi.mocked(isRunning).mockReturnValue(false);
+    vi.mocked(runHolds).mockReturnValue(false);
   });
 
   const clicks = {
@@ -324,7 +328,7 @@ describe('a method clicked while a run holds the session', () => {
 
   for (const [gesture, click] of Object.entries(clicks)) {
     it(`drops the refused open from ${gesture} without an error nothing handles, or a log line`, async () => {
-      vi.mocked(isRunning).mockReturnValue(true);
+      vi.mocked(runHolds).mockReturnValue(true);
       openTextDocument.mockRejectedValueOnce(refusedOpen(RUN_IN_PROGRESS_MESSAGE));
 
       void click(makeController(), methodItem());
@@ -337,7 +341,7 @@ describe('a method clicked while a run holds the session', () => {
     });
 
     it(`still notes, without a warning, an unexplained failure from ${gesture} while a run holds the session`, async () => {
-      vi.mocked(isRunning).mockReturnValue(true);
+      vi.mocked(runHolds).mockReturnValue(true);
       openTextDocument.mockRejectedValueOnce(new Error('no such class'));
 
       void click(makeController(), methodItem());

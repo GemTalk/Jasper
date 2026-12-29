@@ -5,6 +5,7 @@ import { pollReadable } from './socketPoll';
 import { logError, logInfo } from './gciLog';
 import { GciLibraryError } from './gciLibraryError';
 import { OOP_ILLEGAL, OOP_NIL, SOFT_BREAK_ERROR } from './gciConstants';
+import { pinCount } from './exportSetPinCounts';
 import { SYMBOLS } from './symbolGuide/symbolGuide';
 
 /**
@@ -766,7 +767,7 @@ function whenSessionFreeAfterAnyRun<T>(
   stop: AbortSignal | undefined,
   onWait: (() => void) | undefined,
 ): T | Promise<Awaited<T>> {
-  const held = (): boolean => isRunning(session) || abandonedRunHolds(session);
+  const held = (): boolean => runHolds(session);
   if (!held()) {
     if (stop?.aborted) throw new NbCancelledError();
     return start();
@@ -795,6 +796,11 @@ function whenSessionFreeAfterAnyRun<T>(
     ensureSessionFree(session);
     return await start();
   })();
+}
+
+/** Whether a call holds the session: one still being polled, or a stopped one still finishing. */
+export function runHolds(session: ActiveSession): boolean {
+  return isRunning(session) || abandonedRunHolds(session);
 }
 
 /** Whether a call is still being polled on the session. */
@@ -1153,12 +1159,14 @@ function isProcess(context: unknown): context is bigint | number {
  * ignores the stop. `then` runs once the
  * session is free. Best-effort: a failure is logged, never thrown.
  *
- * `release` names oops to unexport once the clear is back, or at once when
- * there is no process to clear, such as the stopped run's process, exception
- * and result. Never by default: the PureExportSet
- * doesn't count exports, so releasing a process the debugger still shows would
- * unexport it for the debugger too. Not before the clear is back either: the
- * main thread can't call into the session while the worker has it.
+ * A clear that succeeds unexports what failed runs stopped in the process left
+ * behind, the process included (see `keepLeftBehind` in activeSession.ts).
+ * `release` names more oops to unexport once the clear is back, or at once when
+ * there is no process to clear, such as the stopped run's result. Nothing else
+ * by default: the PureExportSet doesn't count exports, so releasing an object
+ * the debugger still shows would unexport it for the debugger too. Not before
+ * the clear is back either: the main thread can't call into the session while
+ * the worker has it.
  *
  * GemStone refuses a clear while a run holds the session, such as an Execute It
  * in another editor when a debugger is closed. With `waitForRun`, the clear waits
@@ -1253,7 +1261,7 @@ function clearOnceRunEnds(
 
 /** Unexport what a stopped run left behind. Best-effort: a failure is logged, never thrown. */
 function releaseExports(session: ActiveSession, oops: readonly unknown[]): void {
-  const exported = exportedOops(oops);
+  const exported = exportedOops(session, oops);
   if (exported.length === 0) return;
   try {
     const { success, err } = session.GciTsReleaseObjs(exported);
@@ -1272,7 +1280,7 @@ export async function releaseExportsAsync(
   session: ActiveSession,
   oops: readonly unknown[],
 ): Promise<void> {
-  const exported = exportedOops(oops);
+  const exported = exportedOops(session, oops);
   if (exported.length === 0) return;
   try {
     const { success, err } = await session.GciTsReleaseObjsAsync(exported);
@@ -1282,11 +1290,13 @@ export async function releaseExportsAsync(
   }
 }
 
-function exportedOops(oops: readonly unknown[]): bigint[] {
+/** The real objects in `oops`, less any an Inspector or the Debugger has pinned. */
+function exportedOops(session: ActiveSession, oops: readonly unknown[]): bigint[] {
   return oops
     .filter((oop): oop is bigint | number => typeof oop === 'bigint' || typeof oop === 'number')
     .map(BigInt)
-    .filter((oop) => oop !== OOP_NIL && oop !== OOP_ILLEGAL && oop !== 0n);
+    .filter((oop) => oop !== OOP_NIL && oop !== OOP_ILLEGAL && oop !== 0n)
+    .filter((oop) => pinCount(session.id, oop) === 0);
 }
 
 function logReleaseFailure(session: ActiveSession, e: unknown): void {
@@ -1314,8 +1324,9 @@ export function answersStopRequest(session: ActiveSession, errorNumber: number):
  * up on it.
  *
  * The break leaves the process suspended and, with the Break, in the export set
- * until logout. Clearing terminates it but doesn't unexport it, so both are
- * released once it is cleared. Not awaited: the clear holds the session until it
+ * until logout. GemStone's clear terminates it but doesn't unexport it; the
+ * session's clear does, and both are also named here, so they go even if the
+ * clear fails. Not awaited: the clear holds the session until it
  * is done, and awaiting it would keep the runner's stop-waiting timer armed
  * through it.
  */
