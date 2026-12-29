@@ -9,9 +9,11 @@ import {
   OOP_ILLEGAL,
   OOP_NIL,
   OOP_TRUE,
+  isObjectOop,
   toBigInt,
 } from './gciConstants';
 import { GciLibraryError } from './gciLibraryError';
+import { objectsErrorExported } from './gciErrorObjects';
 import { escapeString } from './queries/util';
 import type { NotPromise } from './syncTypes';
 import type { GciOptionalFunctionName } from './gciLibrary/optionalFunctions';
@@ -2405,7 +2407,7 @@ export class GciLibrary {
       0,
     );
 
-    this.throwOnIllegalOop(result, err);
+    this.throwOnFailedRun(session, result, err);
 
     return result;
   }
@@ -2594,18 +2596,19 @@ export class GciLibrary {
    * the right policy; today's only caller is tests.
    *
    * @param session - The GemStone session to operate in.
+   * @param receiverOop - A perform's receiver, kept exported if its error names it.
    * @returns The OOP of the result object.
    * @throws {GciLibraryError} If the in-flight call's result is an error,
    *   or if the underlying GCI call fails.
    */
-  private async fetchNbResult(session: unknown) {
+  private async fetchNbResult(session: unknown, receiverOop?: bigint) {
     while (!this.isNbResultReady(session)) {
       await this.waitBeforeNextNbResultCheck();
     }
 
     const { result, err } = this.GciTsNbResult(session);
 
-    this.throwOnIllegalOop(result, err);
+    await this.throwOnFailedRunAsync(session, result, err, receiverOop);
 
     return result;
   }
@@ -2742,7 +2745,7 @@ export class GciLibrary {
       0,
     );
 
-    this.throwOnIllegalOop(result, err);
+    this.throwOnFailedRun(session, result, err, receiverOop);
 
     return result;
   }
@@ -2770,7 +2773,7 @@ export class GciLibrary {
   ): Promise<bigint> {
     this.performNb(session, receiverOop, selector);
 
-    return await this.fetchNbResult(session);
+    return await this.fetchNbResult(session, receiverOop);
   }
 
   /**
@@ -3464,6 +3467,53 @@ export class GciLibrary {
     if (this.isIllegalOop(result)) {
       throw GciLibraryError.fromGciError(err);
     }
+  }
+
+  /**
+   * {@link throwOnIllegalOop} for a run (an execute or a perform), first
+   * dropping what its error left in the PureExportSet: the suspended process,
+   * the exception and its args. The thrown error carries none of them, so
+   * nothing could debug or inspect them. A process that fails to clear may still
+   * be suspended, so then nothing is released. `keep` is what the caller passed in
+   * and still holds: the set doesn't count holders, so releasing a perform's
+   * receiver (a doesNotUnderstand's arg) would unexport it for the caller too.
+   */
+  private throwOnFailedRun(session: unknown, result: bigint, err: GciError, keep?: bigint) {
+    if (!this.isIllegalOop(result)) return;
+    const { process, objects } = this.errorObjects(err, keep);
+    try {
+      const cleared = process === undefined || this.GciTsClearStack(session, process).success;
+      if (cleared && objects.length > 0) this.GciTsReleaseObjs(session, objects);
+    } catch {
+      // Best-effort: the run's own error is the one to report.
+    }
+    throw GciLibraryError.fromGciError(err);
+  }
+
+  /** {@link throwOnFailedRun} off the main thread: clearing runs the process's `ensure:` blocks. */
+  private async throwOnFailedRunAsync(
+    session: unknown,
+    result: bigint,
+    err: GciError,
+    keep?: bigint,
+  ) {
+    if (!this.isIllegalOop(result)) return;
+    const { process, objects } = this.errorObjects(err, keep);
+    try {
+      const cleared =
+        process === undefined || (await this.GciTsClearStackAsync(session, process)).success;
+      if (cleared && objects.length > 0) await this.GciTsReleaseObjsAsync(session, objects);
+    } catch {
+      // Best-effort: the run's own error is the one to report.
+    }
+    throw GciLibraryError.fromGciError(err);
+  }
+
+  /** What a failed run's error exported, and the process it stopped in, if any. */
+  private errorObjects(err: GciError, keep?: bigint) {
+    const context = toBigInt(err.context ?? 0n);
+    const process = isObjectOop(context) ? context : undefined;
+    return { process, objects: objectsErrorExported(err, keep === undefined ? [] : [keep]) };
   }
 
   // ---------------------------------------------------------------------
