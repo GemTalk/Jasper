@@ -388,7 +388,11 @@ describe('a class command on a Hierarchy node', () => {
 
     await ctl.openHierarchyComment(unplacedNode('Ledger'));
 
-    expect(getClassNameEntriesForAsync).toHaveBeenCalledWith(expect.anything(), 'Ledger');
+    expect(getClassNameEntriesForAsync).toHaveBeenCalledWith(
+      expect.anything(),
+      'Ledger',
+      undefined,
+    );
     expect(openedUris().some((u) => u.includes('/UserGlobals/Ledger/'))).toBe(true);
   });
 

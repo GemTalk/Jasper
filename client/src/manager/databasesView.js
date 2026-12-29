@@ -206,10 +206,8 @@
     return `<i class="codicon codicon-${name} mark ${tone}"${tipAttr(title)} aria-hidden="true"></i>`;
   }
 
-  // Every hover explanation in this panel is a `data-tip`, never a `title`: the
-  // browser's own tooltip waits about a second and a half before it appears,
-  // which on a row of unlabelled icons reads as "no tooltip at all". The panel
-  // draws its own after a short beat instead (see showTip).
+  // Every hover explanation in this panel is a `data-tip`, never a `title`; the
+  // shared hover tip (webview/hoverTip.js) says why and draws it.
   function tipAttr(text) {
     const t = String(text == null ? '' : text);
     return t ? ` data-tip="${esc(t)}"` : '';
@@ -1705,7 +1703,7 @@
     windowsHost = !!state.windows;
     lastState = state;
     // The redraw replaces the element a tip is anchored to, so drop the tip.
-    hideTip();
+    GsHoverTip.hide();
 
     // Asked for the form with nothing to make a database from. Show the lists —
     // Versions leads them in exactly this case — and say why, rather than a form
@@ -2039,7 +2037,7 @@
   function onClick(e) {
     // Whatever the click does, the tip belongs to the element under the pointer
     // a moment ago — and most clicks here redraw, which takes that element away.
-    hideTip();
+    GsHoverTip.hide();
     revealedRow = null;
     const el = e.target.closest('[data-action]');
     if (!el) return;
@@ -2086,88 +2084,10 @@
     refreshCreateProblems();
   }
 
-  // ── Tooltips ────────────────────────────────────────────────────────────────
-  // The panel draws its own rather than leaving the explanations in `title`.
-  // A native tooltip waits roughly a second and a half, which on a toolbar of
-  // unlabelled icons — the pair beside the Extent dropdown especially — reads as
-  // no tooltip at all; and it cannot be styled to match the editor. This one
-  // appears after a short beat, is a plain fixed-position div on document.body,
-  // and so is not clipped by the `overflow: hidden` every section carries.
-  const TIP_DELAY_MS = 150;
-  let tipEl = null;
-  let tipAnchor = null;
-  let tipTimer = null;
-
-  function hideTip() {
-    if (tipTimer) clearTimeout(tipTimer);
-    tipTimer = null;
-    if (tipEl) tipEl.remove();
-    tipEl = null;
-    tipAnchor = null;
-    window.removeEventListener('scroll', hideTip, true);
-    window.removeEventListener('resize', hideTip);
-  }
-
-  function showTip(anchor) {
-    const text = anchor.dataset.tip || '';
-    if (!text) return;
-    const tip = document.createElement('div');
-    tip.className = 'gm-tip';
-    tip.setAttribute('role', 'tooltip');
-    // textContent (not innerHTML) — the tip is plain text, and some of it is a
-    // file system path the user chose the name of.
-    tip.textContent = text;
-    document.body.appendChild(tip);
-    const r = anchor.getBoundingClientRect();
-    // Centred under the anchor, then pulled back inside the viewport; a tip near
-    // the bottom flips above rather than hanging off the edge.
-    const left = Math.max(
-      6,
-      Math.min(r.left + r.width / 2 - tip.offsetWidth / 2, window.innerWidth - tip.offsetWidth - 6),
-    );
-    const below = r.bottom + 6;
-    const top =
-      below + tip.offsetHeight > window.innerHeight - 6 ? r.top - tip.offsetHeight - 6 : below;
-    tip.style.left = `${left}px`;
-    tip.style.top = `${Math.max(6, top)}px`;
-    tipEl = tip;
-    tipAnchor = anchor;
-    // Fixed-positioned from where the anchor is right now, so a scroll or a
-    // resize would strand it. Capture phase catches inner scrollers too.
-    window.addEventListener('scroll', hideTip, true);
-    window.addEventListener('resize', hideTip);
-  }
-
-  // Hover arms the beat; moving onto something else (or nothing) drops it. The
-  // guard on the same anchor keeps a tip steady while the pointer travels across
-  // the glyph inside the button it is already showing for.
-  function onPointerOver(e) {
-    const anchor = e.target.closest && e.target.closest('[data-tip]');
-    if (anchor && anchor === tipAnchor) return;
-    hideTip();
-    if (!anchor) return;
-    tipAnchor = anchor;
-    tipTimer = setTimeout(() => {
-      tipTimer = null;
-      const target = tipAnchor;
-      tipAnchor = null;
-      if (target && target.isConnected) showTip(target);
-    }, TIP_DELAY_MS);
-  }
-
-  // Keyboard focus shows the tip at once: a reader who tabbed here has already
-  // waited, and there is no pointer drifting across rows to protect them from.
-  function onFocusIn(e) {
-    const anchor = e.target.closest && e.target.closest('[data-tip]');
-    hideTip();
-    if (anchor) showTip(anchor);
-  }
-
-  // Escape drops a tip that is up, then abandons the New Database form — the
-  // keyboard equivalent of its Cancel button.
+  // Escape abandons the New Database form — the keyboard equivalent of its
+  // Cancel button. (The shared hover tip drops itself on Escape.)
   function onKeydown(e) {
     if (e.key !== 'Escape') return;
-    hideTip();
     if (registering) {
       e.preventDefault();
       const cancel = els.root.querySelector('[data-action="cancelRegister"]');
@@ -2224,13 +2144,8 @@
     els.root.addEventListener('change', onChange);
     els.root.addEventListener('input', onInput);
     els.root.addEventListener('keydown', onKeydown);
-    // The panel's own tooltips: armed on hover, shown at once on keyboard focus,
-    // and dropped when the pointer leaves the panel altogether (no `pointerover`
-    // fires for the space outside it).
-    els.root.addEventListener('pointerover', onPointerOver);
-    els.root.addEventListener('pointerleave', hideTip);
-    els.root.addEventListener('focusin', onFocusIn);
-    els.root.addEventListener('focusout', hideTip);
+    // The panel's tooltips: every data-tip under root (webview/hoverTip.js).
+    GsHoverTip.install(els.root);
     els.root.innerHTML = '<div class="skeleton">Loading GemStone environment…</div>';
     window.addEventListener('message', onHostMessage);
   }
@@ -2267,7 +2182,7 @@
       // Nothing drawn yet, so nothing to draw it onto: the failure becomes the
       // screen rather than being dropped behind the skeleton.
       else {
-        hideTip();
+        GsHoverTip.hide();
         els.root.innerHTML = renderFailureOnly();
       }
     } else if (msg.command === 'revealStoneSession') {

@@ -40,7 +40,12 @@ describe('handleClassClick re-selects a shadowed class after a dictionary switch
     ctl.handleClassClick('Issue328Shadow');
 
     await vi.waitFor(() => expect(ctl.state.className).toBe('Issue328Shadow'));
-    expect(getClassHierarchyAsync).toHaveBeenCalledWith(expect.anything(), 'Issue328Shadow', 2);
+    expect(getClassHierarchyAsync).toHaveBeenCalledWith(
+      expect.anything(),
+      'Issue328Shadow',
+      2,
+      expect.anything(),
+    );
   });
 
   it('does not re-select when the class is already the selected one (no double reload)', async () => {

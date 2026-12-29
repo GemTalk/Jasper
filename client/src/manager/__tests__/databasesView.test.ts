@@ -7,6 +7,8 @@ import * as path from 'path';
 // GemstoneDatabases, exactly as the panel does when it injects the file as a
 // <script> tag.
 beforeAll(() => {
+  // The panel loads the shared hover tip ahead of its own script.
+  new Function(fs.readFileSync(path.resolve(__dirname, '../../webview/hoverTip.js'), 'utf8'))();
   const source = fs.readFileSync(path.resolve(__dirname, '../databasesView.js'), 'utf8');
   new Function(source)();
 });
@@ -1905,9 +1907,11 @@ describe('hover explanations', () => {
       withDatabase();
       const button = root.querySelector('[data-action="refresh"]') as HTMLElement;
       hover(button);
-      expect(document.querySelector('.gm-tip')).toBeNull();
+      expect(document.querySelector('.gs-hover-tip')).toBeNull();
       vi.advanceTimersByTime(200);
-      expect(document.querySelector('.gm-tip')?.textContent).toContain('Read this machine again');
+      expect(document.querySelector('.gs-hover-tip')?.textContent).toContain(
+        'Read this machine again',
+      );
     } finally {
       vi.useRealTimers();
     }
@@ -1919,9 +1923,9 @@ describe('hover explanations', () => {
       withDatabase();
       hover(root.querySelector('[data-action="refresh"]') as HTMLElement);
       vi.advanceTimersByTime(200);
-      expect(document.querySelector('.gm-tip')).not.toBeNull();
+      expect(document.querySelector('.gs-hover-tip')).not.toBeNull();
       root.dispatchEvent(new Event('pointerleave'));
-      expect(document.querySelector('.gm-tip')).toBeNull();
+      expect(document.querySelector('.gs-hover-tip')).toBeNull();
     } finally {
       vi.useRealTimers();
     }
@@ -1936,7 +1940,7 @@ describe('hover explanations', () => {
       hover(root.querySelector('[data-action="refresh"]') as HTMLElement);
       vi.advanceTimersByTime(200);
       api().render(state({ databases: [database()] }));
-      expect(document.querySelector('.gm-tip')).toBeNull();
+      expect(document.querySelector('.gs-hover-tip')).toBeNull();
     } finally {
       vi.useRealTimers();
     }
@@ -1949,7 +1953,7 @@ describe('hover explanations', () => {
     (root.querySelector('[data-action="refresh"]') as HTMLElement).dispatchEvent(
       new Event('focusin', { bubbles: true }),
     );
-    expect(document.querySelector('.gm-tip')).not.toBeNull();
+    expect(document.querySelector('.gs-hover-tip')).not.toBeNull();
   });
 });
 

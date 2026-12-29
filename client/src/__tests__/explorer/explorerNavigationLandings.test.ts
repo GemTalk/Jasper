@@ -26,6 +26,7 @@ vi.mock('../../browserQueries', () => ({
   getMethodInstVarAccess: vi.fn(() => []),
   isKernelClass: vi.fn(() => false),
   getClassVersions: vi.fn(() => new Map()),
+  isBusyRefusal: vi.fn(() => false),
 }));
 vi.mock('../../gciLog', () => ({
   logInfo: vi.fn(),

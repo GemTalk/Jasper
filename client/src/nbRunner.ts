@@ -742,7 +742,7 @@ function whenSessionFreeAfterAnyRun<T>(
   stop: AbortSignal | undefined,
   onWait: (() => void) | undefined,
 ): T | Promise<Awaited<T>> {
-  const held = (): boolean => isRunning(session) || abandonedRunHolds(session);
+  const held = (): boolean => runHolds(session);
   if (!held()) {
     if (stop?.aborted) throw new NbCancelledError();
     return start();
@@ -771,6 +771,11 @@ function whenSessionFreeAfterAnyRun<T>(
     ensureSessionFree(session);
     return await start();
   })();
+}
+
+/** Whether a call holds the session: one still being polled, or a stopped one still finishing. */
+export function runHolds(session: ActiveSession): boolean {
+  return isRunning(session) || abandonedRunHolds(session);
 }
 
 /** Whether a call is still being polled on the session. */
