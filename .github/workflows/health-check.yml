@@ -468,6 +468,8 @@ jobs:
         # env var instead of interpolating ${{ }} directly into the script
         env:
           GEMSTONE_VERSION: ${{ matrix.gemstone-version }}
+          # Unzip only what the test stone uses (see gs-install.sh).
+          GS_INSTALL_SLIM: '1'
         run: npm run test:server:start -- "$GEMSTONE_VERSION"
       - name: Run tests (without server plugin)
         env:

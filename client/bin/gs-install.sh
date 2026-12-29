@@ -34,7 +34,18 @@ else
   echo "Extracting..."
   case "$OS" in
     Linux)
-      unzip -q "${ARCHIVE}" -d "$INSTALL_DIR"
+      # GS_INSTALL_SLIM=1 (set by CI) skips about half the archive's bytes:
+      # the extents other than extent0.dbf, the slow and noop builds, static
+      # libraries, VSD, examples and upgrade scripts. On a Windows runner the
+      # unzip writes into WSL and took ~26 s in full. Left off locally, where
+      # `--extent extent0.rowan3.dbf` needs the other extents.
+      slim_excludes=()
+      if [[ "${GS_INSTALL_SLIM:-}" == 1 ]]; then
+        slim_excludes=(-x '*/bin/extent0.?*.dbf' '*_slow*' '*_noop*' '*/sys/slow/*'
+          '*/sys/noop/*' '*/sys/pgsvrslow' '*/lib/*.a' '*/bin/vsd*'
+          '*/bin/statmonitor' '*/examples/*' '*/upgrade/*')
+      fi
+      unzip -q "${ARCHIVE}" -d "$INSTALL_DIR" "${slim_excludes[@]}"
       ;;
     Darwin)
       mount_point="$(mktemp -d)"
