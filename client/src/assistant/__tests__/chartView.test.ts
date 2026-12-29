@@ -1561,6 +1561,20 @@ describe('a sequence diagram in its own tab', () => {
     expect(arrows()[2].querySelector('.step-selector')!.textContent).toBe('repeats [each line]');
   });
 
+  it('fans the arrow of every step inside a loop of several steps, sends to itself included, keeping the box', () => {
+    mount({
+      ...story,
+      frames: [
+        { kind: 'loop' as const, sections: [{ condition: 'each line', first: 1, last: 3 }] },
+      ],
+    });
+
+    const fanned = arrows().map((a) => a.querySelectorAll('.fan').length);
+
+    expect(document.querySelector('#plot .frame[data-frame="loop"]')).not.toBeNull();
+    expect(fanned).toEqual([0, 4, 4, 4]);
+  });
+
   it('marks where the story waits, before the step that follows the wait', () => {
     const wait = document.querySelector('#plot .wait')!;
 

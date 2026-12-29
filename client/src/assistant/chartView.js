@@ -2097,7 +2097,7 @@
       return lines;
     }
 
-    /** The loops of one step from one class to another, drawn as a fan of arrows, not a box. */
+    /** The loops of one step from one class to another, drawn as a fan alone, without their box. */
     function fanSteps(frames, steps) {
       var fans = {};
       frames.forEach(function (f) {
@@ -2110,6 +2110,16 @@
         if (!shared) fans[sec.first] = sec;
       });
       return fans;
+    }
+
+    /** Each step inside a loop box, to its innermost loop, so its arrow fans to show it repeats. */
+    function loopedSteps(frames) {
+      var looped = {};
+      frames.forEach(function (f) {
+        if (f.kind !== 'loop') return;
+        for (var k = f.first; k <= f.last; k++) looped[k] = f.sections[0];
+      });
+      return looped;
     }
 
     /** Text attributes that keep words readable where a lifeline or rule runs behind them: an
@@ -2273,6 +2283,7 @@
       var frames = allFrames.filter(function (f) {
         return !(fans[f.first] && fans[f.first] === f.sections[0]);
       });
+      var looped = loopedSteps(frames);
       // Each step's words get room of their own above and below its arrow, and each frame's
       // tag a row of its own, so no label is crossed by a frame or crowded by the next step.
       var y = headTop + SEQ_HEAD + 6;
@@ -2297,10 +2308,11 @@
         var lines = worded[k].words.length;
         var self = s.from === s.to;
         var above = self ? SEQ_NUM_R + 1 : 18 + (lines - 1) * SEQ_LINE;
+        var echo = fans[k] || looped[k];
         var below = self
-          ? 4 + (lines - 1) * SEQ_LINE + (s.note ? 15 : 0) + 6
-          : (s.note || fans[k] ? 19 : SEQ_NUM_R + 2) + (fans[k] ? 24 : 0);
-        var at = { y: y + SEQ_GAP + above, waitAt: waitAt, fan: fans[k] };
+          ? 4 + (lines - 1) * SEQ_LINE + (s.note ? 15 : 0) + 6 + (echo ? 16 : 0)
+          : (s.note || fans[k] ? 19 : SEQ_NUM_R + 2) + (echo ? 24 : 0);
+        var at = { y: y + SEQ_GAP + above, waitAt: waitAt, fan: fans[k], echo: echo };
         y = at.y + below;
         if (s.answers && !self) {
           at.back = y + 22;
@@ -2432,24 +2444,32 @@
         var toward = x2 > x1 ? 1 : -1;
         var path = function (dy) {
           return self
-            ? 'M' + (x1 + SEQ_NUM_R) + ',' + at.y + ' H' + (x1 + SEQ_SELF) + ' v16 H' + (x1 + 3)
+            ? 'M' +
+                (x1 + SEQ_NUM_R) +
+                ',' +
+                (at.y + dy) +
+                ' H' +
+                (x1 + SEQ_SELF) +
+                ' v16 H' +
+                (x1 + 3)
             : 'M' + (x1 + toward * SEQ_NUM_R) + ',' + (at.y + dy) + ' H' + (x2 - toward * 2);
         };
         var d = path(0);
         var ink = s.found ? sendInk : c.colors[1];
         var head = 'url(#' + (s.found ? 'sq-arrow' : 'sq-arrow-unfound') + ')';
-        if (at.fan) {
+        if (at.echo) {
           for (var f = 1; f <= 4; f++) {
             el(
               'path',
               {
                 class: 'fan',
-                d: path(f * 6),
+                d: path(f * (self ? 4 : 6)),
                 fill: 'none',
                 stroke: ink,
                 'stroke-width': 1,
                 opacity: 0.7 - f * 0.12,
-                'marker-end': head,
+                // On a send to itself the echoes' heads would pile up on the lifeline.
+                'marker-end': self ? 'none' : head,
               },
               g,
             );
@@ -2508,7 +2528,7 @@
         }
         var under = self
           ? topY + (words.length - 1) * SEQ_LINE + 15
-          : at.y + 15 + (at.fan ? 24 : 0);
+          : at.y + 15 + (at.echo ? 24 : 0);
         var sub = s.note ? s.selector : '';
         if (at.fan) sub = (sub ? sub + ' · ' : '') + 'repeats [' + at.fan.condition + ']';
         if (sub) {
@@ -2564,7 +2584,7 @@
               ? 'Step ' + (k + 1) + ', started by ' + lanes[s.from].name
               : 'Step ' + (k + 1) + ', sent by ' + lanes[s.from].name,
           );
-          if (at.fan) lines.push('Repeats: ' + at.fan.condition);
+          if (at.echo) lines.push('Repeats: ' + at.echo.condition);
           if (s.waits) lines.push('After waiting ' + s.waits);
           if (s.answers) lines.push('Answers ' + s.answers);
           if (!s.found) lines.push("Jasper did not find this send in the sender's code.");
