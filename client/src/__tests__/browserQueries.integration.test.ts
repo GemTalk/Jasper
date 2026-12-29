@@ -1006,6 +1006,35 @@ describe('browser queries (integration)', () => {
       await expect(Promise.all([click, next])).resolves.toEqual(['click', 'next']);
     });
 
+    it('still waits when a run takes the session while it waits its turn behind a short read', async () => {
+      const on = loggedInSession();
+      const said = notices();
+      const wait = clickWait();
+      const order: string[] = [];
+      const read = queries.queuedNbQueryExecutorUsing(on)(
+        `(Delay forMilliseconds: 300) wait. 'read'`,
+      );
+      // Started the moment the short read ends, before the click's turn comes.
+      const search = read.then(() => startSearch(on, 300).then(() => order.push('search')));
+
+      const click = queries
+        .clickNbQueryExecutorUsing(
+          on,
+          'GemStone: Loading classes…',
+          wait,
+        )(`'click'`)
+        .then((answer) => {
+          order.push('click');
+          return answer;
+        });
+
+      await expect(click).resolves.toBe('click');
+      await search;
+      expect(order).toEqual(['search', 'click']);
+      expect(wait.onWaitForRun).toHaveBeenCalledTimes(1);
+      expect(said.runInProgress).not.toHaveBeenCalled();
+    });
+
     it("leaves other queued reads to today's refusal instead of making them wait behind it", async () => {
       const on = loggedInSession();
       const dict = globalsIndex(on);

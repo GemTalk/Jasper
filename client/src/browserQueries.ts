@@ -773,18 +773,21 @@ export interface ClickWait {
  * "Navigation reads", in the Contention categories of `docs/explanation/non-blocking-gemstone-calls.md`).
  * A click waits out a run holding the session instead of being refused, with no "run in progress"
  * notice (see {@link startWaiting}), then goes through the read queue like any other read, so the
- * reads made meanwhile wait behind it. Nothing is sent while it waits, so taking it back stops
- * nothing on the stone.
+ * reads made meanwhile wait behind it. A run that takes the session before its turn comes is
+ * waited out too, though no longer taken back. Nothing is sent while it waits, so taking it back
+ * stops nothing on the stone.
  */
 export function clickNbQueryExecutorUsing(
   activeSession: ActiveSession,
   title: string,
   wait: ClickWait,
 ): NbQueryExecutor {
-  const read = queuedNbQueryExecutorUsing(activeSession, title);
   return async (code) => {
     await waitForRunToEnd(activeSession, wait);
-    return await read(code);
+    return await queuedQuery(queryTails, activeSession, code, title, undefined, {
+      waitForRun: true,
+      onWaitForRun: () => startWaiting(activeSession, wait),
+    });
   };
 }
 

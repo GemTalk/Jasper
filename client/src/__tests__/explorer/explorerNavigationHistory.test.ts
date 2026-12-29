@@ -722,6 +722,108 @@ describe('ExplorerNavigationHistory, one chain per session', () => {
   });
 });
 
+// A jump waits while a run holds its session. Going anywhere else in the Explorer takes it back,
+// switching sessions included, and each session's trail stays where its own panes are.
+describe('a jump waiting in one session never touches another session’s trail', () => {
+  type Ending = boolean | ExplorerLanding | 'refused';
+  let finish: (ending: Ending) => void;
+  let history: ExplorerNavigationHistory;
+
+  beforeEach(() => {
+    history = new ExplorerNavigationHistory({
+      go: () => new Promise<Ending>((resolve) => (finish = resolve)),
+    });
+    history.record(inSession(method('Bag', 'do:'), 2));
+    for (const selector of ['a', 'b', 'c', 'd']) history.record(method('Array', selector));
+  });
+
+  const labels = (): string[] => history.entries().map((l) => landingLabel(l));
+
+  it('keeps recording in the session switched to, and leaves the first session where its panes are', async () => {
+    const jump = history.goToIndex(0);
+    history.setActiveSession(2);
+    expect(landingLabel(history.shown()!)).toBe('Bag>>do:');
+    history.record(inSession(method('Set', 'add:'), 2));
+    finish('refused');
+    await jump;
+
+    expect(labels()).toEqual(['Bag>>do:', 'Set>>add:']);
+    expect(history.currentIndex()).toBe(1);
+    history.setActiveSession(1);
+    expect(labels()).toEqual(['Array>>a', 'Array>>b', 'Array>>c', 'Array>>d']);
+    expect(history.currentIndex()).toBe(3);
+  });
+
+  it('leaves the session switched to alone when a click there takes back the waiting jump', async () => {
+    const jump = history.goToIndex(0);
+    history.setActiveSession(2);
+    history.abandonWaitingJump();
+    finish(true);
+    await jump;
+
+    expect(labels()).toEqual(['Bag>>do:']);
+    expect(history.currentIndex()).toBe(0);
+    history.setActiveSession(1);
+    expect(history.currentIndex()).toBe(3);
+  });
+
+  it('takes back the jump when its session logs out', async () => {
+    const jump = history.goToIndex(0);
+    history.dropSession(1);
+    history.record(inSession(method('Set', 'add:'), 2));
+    finish(true);
+    await jump;
+
+    expect(labels()).toEqual(['Bag>>do:', 'Set>>add:']);
+    expect(history.currentIndex()).toBe(1);
+  });
+
+  it('leaves the jump waiting when a session in the background logs out', async () => {
+    const jump = history.goToIndex(0);
+    history.dropSession(2);
+    finish(true);
+    await jump;
+
+    expect(history.currentIndex()).toBe(0);
+  });
+
+  it('stops the jump from landing whenever it is taken back', async () => {
+    const takeBack = vi.fn();
+    const stopped = new ExplorerNavigationHistory({
+      go: () => new Promise(() => {}),
+      takeBack,
+    });
+    stopped.record(method('Array', 'a'));
+    stopped.record(method('Array', 'b'));
+
+    void stopped.goToIndex(0);
+    stopped.setActiveSession(2);
+
+    expect(takeBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays put when the place the panes are on is picked while the jump waits', async () => {
+    const jump = history.goToIndex(0);
+    await history.goToIndex(3);
+    finish(true);
+    await jump;
+
+    expect(history.currentIndex()).toBe(3);
+    expect(landingLabel(history.shown()!)).toBe('Array>>d');
+  });
+
+  it('takes back the jump when its trail is cleared, so the next place starts a new trail', async () => {
+    const jump = history.goToIndex(0);
+    history.clear();
+    history.record(method('Set', 'add:'));
+    finish(false);
+    await jump;
+
+    expect(labels()).toEqual(['Set>>add:']);
+    expect(history.currentIndex()).toBe(0);
+  });
+});
+
 // A class has exactly one class category, and Back pins the category pane to it
 // (revealClass) on the way to a method. So the same method carries a category when
 // you walked back to it and none when you clicked it under "all classes" — and if
@@ -907,5 +1009,86 @@ describe('a class the stone no longer has', () => {
     expect(history.entries()).toEqual([]);
     expect(history.currentIndex()).toBe(-1);
     expect(history.isEmpty()).toBe(true);
+  });
+
+  describe('while a jump waits for a run', () => {
+    type Ending = boolean | ExplorerLanding | 'refused';
+    let finish: (ending: Ending) => void;
+    let waiting: ExplorerNavigationHistory;
+
+    beforeEach(() => {
+      waiting = new ExplorerNavigationHistory({
+        go: () => new Promise<Ending>((resolve) => (finish = resolve)),
+      });
+    });
+
+    const labels = (): string[] => waiting.entries().map((l) => landingLabel(l));
+
+    it('goes back to where the panes are when the jump is refused, after an earlier entry went', async () => {
+      waiting.record(method('Gone', 'g'));
+      for (const selector of ['a', 'b', 'c']) waiting.record(method('Array', selector));
+
+      const jump = waiting.goToIndex(1);
+      waiting.forgetClass(1, 'Gone');
+      expect(landingLabel(waiting.shown()!)).toBe('Array>>c');
+      finish('refused');
+      await jump;
+
+      expect(labels()).toEqual(['Array>>a', 'Array>>b', 'Array>>c']);
+      expect(landingLabel(waiting.current()!)).toBe('Array>>c');
+    });
+
+    it('rewrites the entry it jumped to, not whatever moved into its place, when it lands somewhere coarser', async () => {
+      waiting.record(method('Gone', 'g'));
+      for (const selector of ['a', 'b', 'c']) waiting.record(method('Array', selector));
+
+      const jump = waiting.goToIndex(2);
+      waiting.forgetClass(1, 'Gone');
+      finish(klass('Array'));
+      await jump;
+
+      expect(labels()).toEqual(['Array>>a', 'Array', 'Array>>c']);
+      expect(landingLabel(waiting.current()!)).toBe('Array');
+    });
+
+    it('falls back to the jump’s target when the place the panes were on went while it waited', async () => {
+      waiting.record(method('Array', 'a'));
+      waiting.record(method('Gone', 'g'));
+
+      const jump = waiting.goToIndex(0);
+      waiting.forgetClass(1, 'Gone');
+      finish('refused');
+      await jump;
+
+      expect(labels()).toEqual(['Array>>a']);
+      expect(waiting.currentIndex()).toBe(0);
+    });
+
+    it('records the place as a new visit when it got there though its entry went while it waited', async () => {
+      waiting.record(method('Gone', 'g'));
+      waiting.record(method('Array', 'a'));
+
+      const jump = waiting.goToIndex(0);
+      waiting.forgetClass(1, 'Gone');
+      finish(true);
+      await jump;
+
+      expect(labels()).toEqual(['Array>>a', 'Gone>>g']);
+      expect(landingLabel(waiting.current()!)).toBe('Gone>>g');
+    });
+
+    it('drops nothing else when the place it jumped to went while it waited', async () => {
+      waiting.record(method('Array', 'a'));
+      waiting.record(method('Gone', 'g'));
+      waiting.record(method('Set', 's'));
+
+      const jump = waiting.goToIndex(1);
+      waiting.forgetClass(1, 'Gone');
+      finish(false);
+      await jump;
+
+      expect(labels()).toEqual(['Array>>a', 'Set>>s']);
+      expect(landingLabel(waiting.current()!)).toBe('Set>>s');
+    });
   });
 });

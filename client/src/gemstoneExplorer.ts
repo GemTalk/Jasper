@@ -38,7 +38,7 @@ import {
 } from './explorerInspect/inspectTarget';
 import * as queries from './browserQueries';
 import { unboundHierarchyMarker, unboundHierarchyTooltip } from './hierarchyBinding';
-import { NbCancelledError, RUN_IN_PROGRESS_MESSAGE, runHolds } from './nbRunner';
+import { NbCancelledError, RUN_IN_PROGRESS_MESSAGE, queuedReadHolds, runHolds } from './nbRunner';
 import { SESSION_BUSY_MESSAGE } from './gciLibraryError';
 import { RetryWhenFree } from './retryWhenFree';
 import { messageOf } from './messageOf';
@@ -1177,7 +1177,7 @@ function clickWait(
   };
   // A click can wait behind another click before it reaches the session; it is waiting for
   // the run all the same.
-  if (session && runHolds(session)) onWaitForRun();
+  if (session && runHolds(session) && !queuedReadHolds(session)) onWaitForRun();
   return { wait: { withdraw, onWaitForRun }, done };
 }
 
@@ -1363,9 +1363,9 @@ export class ExplorerController {
   private classRowsWithdraw = new vscode.CancellationTokenSource();
   // Takes back a Back, Forward or history jump still waiting for a run.
   private landingWithdraw = new vscode.CancellationTokenSource();
-  // True while a jump, its wait over, drives the panes: the clicks it makes are its own,
-  // and must not take it back.
-  private jumpLanding = false;
+  // How many jumps, their wait over, drive the panes: the clicks they make are their own,
+  // and must not take the newest back. A count, since an older jump can still be landing.
+  private jumpsLanding = 0;
   // Settles once the last read queued by inReadOrder has; never rejects.
   private readsTail: Promise<void> = Promise.resolve();
   // The row click still waiting for its reads. Only this one may commit: a newer click
@@ -1601,6 +1601,7 @@ export class ExplorerController {
   readonly history = new ExplorerNavigationHistory({
     go: (landing) => this.goToLanding(landing),
     onChange: () => this.syncNavigationState(),
+    takeBack: () => this.withdrawWaitingLanding(),
     // Our Back/Forward take over VS Code's keybindings wherever the Explorer or a
     // gemstone:// editor has focus, so with no GemStone landing left that way the
     // press has to reach VS Code's own history rather than doing nothing.
@@ -3666,7 +3667,11 @@ export class ExplorerController {
   private withdrawWaitingClicks(): void {
     this.methodOpening?.withdraw.cancel();
     this.withdrawWaitingLanding();
-    if (!this.jumpLanding) this.history.abandonWaitingJump();
+    this.takeBackWaitingJump();
+  }
+
+  private takeBackWaitingJump(): void {
+    if (this.jumpsLanding === 0) this.history.abandonWaitingJump();
   }
 
   private forgetClassRows(): void {
@@ -7366,7 +7371,7 @@ export class ExplorerController {
       );
       return;
     }
-    const here = this.history.current();
+    const here = this.history.shown();
     const hereKey = here && landingKey(here);
     // Oldest first in the chain, newest first in the picker. One row per place, so
     // it can hold no repeats.
@@ -7483,11 +7488,11 @@ export class ExplorerController {
     }
     // The user may have switched sessions while it waited.
     if (this.session()?.id !== landing.sessionId) return 'refused';
-    this.jumpLanding = true;
+    this.jumpsLanding++;
     try {
       return await this.landOn(landing, session);
     } finally {
-      this.jumpLanding = false;
+      this.jumpsLanding--;
     }
   }
 
@@ -7780,6 +7785,8 @@ export class ExplorerController {
       return;
     }
     if (parsed.kind !== 'method' && parsed.kind !== 'definition') return;
+    // Going to another tab is going somewhere else, so a jump still waiting gives way.
+    this.takeBackWaitingJump();
     const { dictName, className } = parsed;
 
     const revealMethod =
