@@ -2142,7 +2142,7 @@ export class ExplorerController {
     // it here, not through the dictionary pane's selection handler: the reveal at the end
     // does fire that handler, but only after a round trip to the window, by which time
     // the dictionary is already selected and the handler skips it.
-    void this.autoSelectDefaultDict();
+    this.selectDefaultDictInBackground();
   }
 
   // Select a sensible default dictionary (UserGlobals if present, else the first)
@@ -2152,6 +2152,13 @@ export class ExplorerController {
   // which does NOT call this). Lets a freshly-connected session land on a populated
   // dictionary instead of empty class/category panes. No-op without a session or
   // dictionaries. A run refusing it selects one once the run ends, unless the user has.
+  // Nothing awaits it, so a failure is logged rather than left unhandled.
+  private selectDefaultDictInBackground(): void {
+    this.autoSelectDefaultDict().catch((e: unknown) =>
+      logWarning(`Explorer could not select a default dictionary: ${messageOf(e)}`),
+    );
+  }
+
   // Reads without blocking VS Code, so a selection the user makes meanwhile wins.
   private async autoSelectDefaultDict(): Promise<void> {
     const session = this.session();
@@ -3974,7 +3981,7 @@ export class ExplorerController {
       queries.quietly(() => {
         // Not awaited: it reads in this same order.
         if (reads.has('defaultDictionary') && this.state.dictName === undefined)
-          void this.autoSelectDefaultDict();
+          this.selectDefaultDictInBackground();
         if (reads.has('hierarchy')) {
           this.loadHierarchy();
           this.hierarchyProvider.refresh();
@@ -11745,13 +11752,9 @@ export function registerGemStoneExplorer(
     onMethodCompiled: (sessionId, className, selector) =>
       ctl.onExternalMethodCompiled(sessionId, className, selector),
     onClassCompiled: (sessionId, className, dictName, dictIndex, fromNewClassTemplate) => {
-      void ctl.onExternalClassCompiled(
-        sessionId,
-        className,
-        dictName,
-        dictIndex,
-        fromNewClassTemplate,
-      );
+      ctl
+        .onExternalClassCompiled(sessionId, className, dictName, dictIndex, fromNewClassTemplate)
+        .catch((e: unknown) => logWarning(`Explorer reload after a save failed: ${messageOf(e)}`));
     },
     onClassCommentSaved: (sessionId, dictName, className, hasComment) =>
       ctl.onClassCommentSaved(sessionId, dictName, className, hasComment),

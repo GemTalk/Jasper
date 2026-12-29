@@ -460,6 +460,22 @@ describe('connecting to a session', () => {
     );
     expect(ctl.state.dictName).toBeUndefined();
   });
+
+  it('logs a failure while it picks the dictionary, since nothing waits on it', async () => {
+    const ctl = explorer({ onUserGlobals: false });
+    getDictionaryNamesAsync.mockRejectedValueOnce(new Error('connection lost'));
+    vi.mocked(window.showWarningMessage).mockImplementationOnce(() => {
+      throw new Error('the notice could not be shown');
+    });
+
+    ctl.reset();
+
+    await vi.waitFor(() =>
+      expect(logWarning).toHaveBeenCalledWith(
+        expect.stringContaining('the notice could not be shown'),
+      ),
+    );
+  });
 });
 
 describe('opening a class in another dictionary', () => {
