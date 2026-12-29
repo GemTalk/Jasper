@@ -76,6 +76,13 @@ export default defineConfig({
     // A file waiting longer at the session gate fails, naming who holds the
     // sessions. useIntegrationTest's beforeAll timeout is this plus 10 s.
     provide: { sessionGateWaitLimitMs: 60_000 },
+    // health-check.yml sets this above vitest's default (CPUs - 1): the
+    // integration files spend most of their time waiting on the stone, so on a
+    // 4-CPU runner extra workers overlap that waiting instead of idling. Past
+    // ~6 the stone's 9 test sessions become the limit and files only queue.
+    ...(process.env.VITEST_MAX_WORKERS
+      ? { maxWorkers: Number(process.env.VITEST_MAX_WORKERS) }
+      : {}),
     // CI sets VITEST_JSON_OUTPUT (an absolute path — workspaces run in their
     // own cwd, so a relative outputFile resolved against the config dir would
     // be fragile) to also emit a machine-readable JSON report alongside the

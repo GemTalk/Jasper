@@ -474,6 +474,9 @@ jobs:
       - name: Run tests (without server plugin)
         env:
           VITEST_JSON_OUTPUT: ${{ env.SKIP_REPORT_BARE_PATH }}
+          # Measured on 4 CPUs (#1179): 6 workers cut this run by ~30%, while
+          # unit files fill the slots the integration files leave waiting.
+          VITEST_MAX_WORKERS: '6'
         run: npm test
       - name: Relativize skip report paths (without server plugin)
         env:
@@ -504,6 +507,9 @@ jobs:
       - name: Run tests (with server plugin)
         env:
           VITEST_JSON_OUTPUT: ${{ env.SKIP_REPORT_PLUGIN_PATH }}
+          # Integration files only: 5 workers ran as fast as 6 with half the
+          # waiting for the stone's sessions (#1179).
+          VITEST_MAX_WORKERS: '5'
         # The plugin lives in the stone, so it can change only the results of
         # tests that log into it: the client's *.integration.test.ts files.
         # Everything else, the server and mcp-server workspaces included (the
