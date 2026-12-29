@@ -20,8 +20,12 @@ import {
   sayStillRunningUnlessItEnds,
   queuedReadHolds,
   sayWhatHolds,
+  sayStillRunning,
   stopOnCancel,
+  stoppedRunHolds,
   stoppedRunLetGo,
+  runHolds,
+  whenSessionFree,
 } from './nbRunner';
 import { autoCommitAfterWrite } from './autoCommit/autoCommitRunner';
 
@@ -312,7 +316,7 @@ import { gemNrsFor } from './loginTypes';
 import {
   hierarchyImplementorsOf as sharedHierarchyImplementorsOf,
   implementorsOf as sharedImplementorsOf,
-  referencesToClassInDict as sharedReferencesToClassInDict,
+  referencesToClassInDictAsync as sharedReferencesToClassInDictAsync,
   referencesToObject as sharedReferencesToObject,
   searchMethodSource as sharedSearchMethodSource,
   searchMethodSourceAsync as sharedSearchMethodSourceAsync,
@@ -322,8 +326,8 @@ import {
   MethodSearchResult,
   SourceScanMode,
 } from './queries/methodSearch';
-import { methodsAccessingInstVar as sharedMethodsAccessingInstVar } from './refactoring/queries/methodsAccessingInstVar';
-import { methodsAccessingClassVar as sharedMethodsAccessingClassVar } from './refactoring/queries/methodsAccessingClassVar';
+import { methodsAccessingInstVarAsync as sharedMethodsAccessingInstVarAsync } from './refactoring/queries/methodsAccessingInstVar';
+import { methodsAccessingClassVarAsync as sharedMethodsAccessingClassVarAsync } from './refactoring/queries/methodsAccessingClassVar';
 
 // Write-path shared queries.
 import { compileMethod as sharedCompileMethod } from './queries/compileMethod';
@@ -698,6 +702,8 @@ const queryTails = new Map<number, Promise<unknown>>();
  * @param activeSession - The active GCI session to execute against.
  * @param title - What the notification of a query that runs long says.
  * @param token - Stops the executor's queries when cancelled.
+ * @param quiet - No notification of the query's own, for a caller that shows its progress and
+ * cancels through `token`.
  * @returns An {@link NbQueryExecutor} that runs `code` in `session` after the
  * session's earlier queued queries and resolves to its String result.
  */
@@ -705,8 +711,10 @@ export function queuedNbQueryExecutorUsing(
   activeSession: ActiveSession,
   title?: string,
   token?: CancellationToken,
+  { quiet = false }: { quiet?: boolean } = {},
 ): NbQueryExecutor {
-  return (code) => queuedQuery(queryTails, activeSession, code, title, token);
+  return (code) =>
+    queuedQuery(queryTails, activeSession, code, title, token, { suppressNotification: quiet });
 }
 
 // Each session's last ordered edit, kept apart from queryTails: an edit waiting for a run must
@@ -760,6 +768,70 @@ export function orderedEditNbQueryExecutorUsing(
   };
 }
 
+/** How an Explorer click waits for a run that holds its session. */
+export interface ClickWait {
+  /** Takes the click back while it waits. Once sent, it answers as usual. */
+  withdraw: CancellationToken;
+  /** Called once, when the click finds the session held and starts to wait. */
+  onWaitForRun: () => void;
+}
+
+/**
+ * Binds a session to the {@link NbQueryExecutor} shape for an Explorer click (category D,
+ * "Navigation reads", in the Contention categories of `docs/explanation/non-blocking-gemstone-calls.md`).
+ * A click waits out a run holding the session instead of being refused, with no "run in progress"
+ * notice (see {@link startWaiting}), then goes through the read queue like any other read, so the
+ * reads made meanwhile wait behind it. A run that takes the session before its turn comes is
+ * waited out too, though no longer taken back. Nothing is sent while it waits, so taking it back
+ * stops nothing on the stone.
+ */
+export function clickNbQueryExecutorUsing(
+  activeSession: ActiveSession,
+  title: string,
+  wait: ClickWait,
+): NbQueryExecutor {
+  return async (code) => {
+    await waitForRunToEnd(activeSession, wait);
+    return await queuedQuery(queryTails, activeSession, code, title, undefined, {
+      waitForRun: true,
+      onWaitForRun: () => startWaiting(activeSession, wait),
+    });
+  };
+}
+
+/**
+ * Settles once no run holds the session, waiting as {@link clickNbQueryExecutorUsing}'s clicks do,
+ * for a click whose read VS Code makes, such as opening a method's tab. Sends nothing.
+ */
+export async function waitForRunToEnd(
+  activeSession: ActiveSession,
+  click: ClickWait,
+  { untilFree = false }: { untilFree?: boolean } = {},
+): Promise<void> {
+  if (click.withdraw.isCancellationRequested) throw new NbCancelledError();
+  // A queued read is Jasper's own short read, which the read queue orders behind; only a run is
+  // waited out here, unless the caller's next call blocks and so needs the session free.
+  if (!runHolds(activeSession) || (!untilFree && queuedReadHolds(activeSession))) return;
+  const withdraw = stopOnCancel(click.withdraw);
+  try {
+    await whenSessionFree(activeSession, () => undefined, withdraw.stopWhileWaitingForSession, {
+      waitForRun: true,
+      onWaitForRun: () => startWaiting(activeSession, click),
+    });
+  } finally {
+    withdraw.dispose();
+  }
+}
+
+/**
+ * A click starting to wait: a stopped run still cleaning up gets the Force Stop notice it would
+ * on a refusal, so a clean-up that never ends can still be stopped.
+ */
+function startWaiting(activeSession: ActiveSession, click: ClickWait): void {
+  if (stoppedRunHolds(activeSession)) sayStillRunning(activeSession);
+  click.onWaitForRun();
+}
+
 /**
  * One query of a queued executor: it waits for the last one in `tails` for its session to settle,
  * and for a cancelled one's clean-up, then runs. See {@link queuedNbQueryExecutorUsing}.
@@ -770,7 +842,9 @@ function queuedQuery(
   code: string,
   title: string | undefined,
   token: CancellationToken | undefined,
-  edit?: Pick<NbRunOptions, 'waitForRun' | 'onWaitForRun'> & { onStarted?: () => void },
+  opts?: Pick<NbRunOptions, 'waitForRun' | 'onWaitForRun' | 'suppressNotification'> & {
+    onStarted?: () => void;
+  },
 ): Promise<string> {
   const id = activeSession.id;
   const stop = token && stopOnCancel(token);
@@ -784,14 +858,15 @@ function queuedQuery(
       {
         title: title ?? 'GemStone: Running query…',
         label: codeLabel(code),
+        suppressNotification: opts?.suppressNotification,
         onStart: (cancel, stopRequested) => {
-          edit?.onStarted?.();
+          opts?.onStarted?.();
           stop?.onStart(cancel, stopRequested);
         },
         stopWhileWaitingForSession: stop?.stopWhileWaitingForSession,
         queuedRead: true,
-        waitForRun: edit?.waitForRun,
-        onWaitForRun: edit?.onWaitForRun,
+        waitForRun: opts?.waitForRun,
+        onWaitForRun: opts?.onWaitForRun,
       },
     );
   };
@@ -1038,13 +1113,23 @@ export function defaultQueryExecutorUsing(activeSession: ActiveSession): QueryEx
 
 // ── Read-only queries (thin delegates to client/src/queries/) ─────────────
 
+/** A click's executor, which waits for a run, or a queued read's, which is refused during one. */
+function readExecutor(session: ActiveSession, title: string, click?: ClickWait): NbQueryExecutor {
+  return click
+    ? clickNbQueryExecutorUsing(session, title, click)
+    : queuedNbQueryExecutorUsing(session, title);
+}
+
 export function getDictionaryNames(session: ActiveSession): string[] {
   return sharedGetDictionaryNames(defaultQueryExecutorUsing(session));
 }
 
-export function getDictionaryNamesAsync(session: ActiveSession): Promise<string[]> {
+export function getDictionaryNamesAsync(
+  session: ActiveSession,
+  click?: ClickWait,
+): Promise<string[]> {
   return sharedGetDictionaryNamesAsync(
-    queuedNbQueryExecutorUsing(session, 'GemStone: Loading dictionaries…'),
+    readExecutor(session, 'GemStone: Loading dictionaries…', click),
   );
 }
 
@@ -1125,9 +1210,13 @@ export function getClassesWithCategory(
   return sharedGetClassesWithCategory(defaultQueryExecutorUsing(session), dict);
 }
 
-export function getDictionaryListingAsync(session: ActiveSession, dict: number | string) {
+export function getDictionaryListingAsync(
+  session: ActiveSession,
+  dict: number | string,
+  click?: ClickWait,
+) {
   return sharedGetDictionaryListingAsync(
-    queuedNbQueryExecutorUsing(session, 'GemStone: Loading classes…'),
+    readExecutor(session, 'GemStone: Loading classes…', click),
     dict,
   );
 }
@@ -1183,9 +1272,10 @@ export function getClassEnvironmentsAsync(
   dictIndex: number,
   className: string,
   maxEnv: number,
+  click?: ClickWait,
 ) {
   return sharedGetClassEnvironmentsAsync(
-    queuedNbQueryExecutorUsing(session, 'GemStone: Loading methods…'),
+    readExecutor(session, 'GemStone: Loading methods…', click),
     dictIndex,
     className,
     maxEnv,
@@ -1352,9 +1442,13 @@ export function getAllClassNamesAsync(session: ActiveSession) {
 }
 
 /** Every dictionary that binds `className` to a class, in symbol-list order. */
-export function getClassNameEntriesForAsync(session: ActiveSession, className: string) {
+export function getClassNameEntriesForAsync(
+  session: ActiveSession,
+  className: string,
+  click?: ClickWait,
+) {
   return sharedGetClassNameEntriesForAsync(
-    queuedNbQueryExecutorUsing(session, 'GemStone: Finding class…'),
+    readExecutor(session, 'GemStone: Finding class…', click),
     className,
   );
 }
@@ -1371,9 +1465,10 @@ export function getClassHierarchyAsync(
   session: ActiveSession,
   className: string,
   dict?: number | string,
+  click?: ClickWait,
 ) {
   return sharedGetClassHierarchyAsync(
-    queuedNbQueryExecutorUsing(session, 'GemStone: Loading class hierarchy…'),
+    readExecutor(session, 'GemStone: Loading class hierarchy…', click),
     className,
     dict,
   );
@@ -1519,9 +1614,10 @@ export function classRowContents(
   session: ActiveSession,
   className: string,
   dict?: number | string,
+  click?: ClickWait,
 ): Promise<ClassRowContents> {
   return sharedClassRowContents(
-    queuedNbQueryExecutorUsing(session, 'GemStone: Loading class contents…'),
+    readExecutor(session, 'GemStone: Loading class contents…', click),
     className,
     dict,
   );
@@ -2891,12 +2987,9 @@ export function sendersOfAsync(
   session: ActiveSession,
   selector: string | readonly string[],
   environmentId: number,
+  token?: CancellationToken,
 ) {
-  return sharedSendersOfAsync(
-    queuedNbQueryExecutorUsing(session, 'GemStone: Finding references…'),
-    selector,
-    environmentId,
-  );
+  return sharedSendersOfAsync(referenceScanExecutorUsing(session, token), selector, environmentId);
 }
 
 export function sendSitesOfAsync(
@@ -2948,29 +3041,38 @@ export function referencesToObject(
   return sharedReferencesToObject(defaultQueryExecutorUsing(session), objectName, environmentId);
 }
 
-export function referencesToClassInDict(
+// The reference scans behind a guarded delete (see `scanReferences` in gemstoneExplorer.ts). They
+// run quietly: the caller shows one notification for the whole scan, with its own Cancel, which
+// cancels `token`.
+function referenceScanExecutorUsing(session: ActiveSession, token?: CancellationToken) {
+  return queuedNbQueryExecutorUsing(session, undefined, token, { quiet: true });
+}
+
+export function referencesToClassInDictAsync(
   session: ActiveSession,
   className: string,
   dict?: number | string,
   environmentId: number = 0,
-): MethodSearchResult[] {
-  return sharedReferencesToClassInDict(
-    defaultQueryExecutorUsing(session),
+  token?: CancellationToken,
+): Promise<MethodSearchResult[]> {
+  return sharedReferencesToClassInDictAsync(
+    referenceScanExecutorUsing(session, token),
     className,
     dict,
     environmentId,
   );
 }
 
-export function methodsAccessingInstVar(
+export function methodsAccessingInstVarAsync(
   session: ActiveSession,
   className: string,
   ivarName: string,
   dict?: number | string,
   environmentId: number = 0,
-): MethodSearchResult[] {
-  return sharedMethodsAccessingInstVar(
-    defaultQueryExecutorUsing(session),
+  token?: CancellationToken,
+): Promise<MethodSearchResult[]> {
+  return sharedMethodsAccessingInstVarAsync(
+    referenceScanExecutorUsing(session, token),
     className,
     ivarName,
     dict,
@@ -2978,15 +3080,16 @@ export function methodsAccessingInstVar(
   );
 }
 
-export function methodsAccessingClassVar(
+export function methodsAccessingClassVarAsync(
   session: ActiveSession,
   className: string,
   classVarName: string,
   dict?: number | string,
   environmentId: number = 0,
-): MethodSearchResult[] {
-  return sharedMethodsAccessingClassVar(
-    defaultQueryExecutorUsing(session),
+  token?: CancellationToken,
+): Promise<MethodSearchResult[]> {
+  return sharedMethodsAccessingClassVarAsync(
+    referenceScanExecutorUsing(session, token),
     className,
     classVarName,
     dict,

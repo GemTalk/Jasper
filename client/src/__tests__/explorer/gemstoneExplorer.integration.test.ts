@@ -5,7 +5,7 @@ import { GciLibrary } from '../../gciLibrary';
 import { OOP_CLASS_UTF8, OOP_ILLEGAL, OOP_NIL } from '../../gciConstants';
 import { isRunning, runNbCall } from '../../nbRunner';
 import * as queries from '../../browserQueries';
-import { ClassItem, ExplorerController } from '../../gemstoneExplorer';
+import { ClassItem, ExplorerController, HierarchyItem } from '../../gemstoneExplorer';
 import type { SessionManager, ActiveSession } from '../../sessionManager';
 import { useIntegrationTest } from '../useIntegrationTest';
 import { testActiveSession } from '../testActiveSession';
@@ -113,16 +113,17 @@ describe("the Classes pane's lookups (integration)", () => {
     return ctl;
   }
 
-  it("shows a class row's contents once the run that refused them ends", async () => {
+  it('shows a class row expanded during a run once the run ends, without expanding it again', async () => {
     const transient = transientSession();
     defineFixture(transient);
     const ctl = controllerOn(transient);
-    const run = runFor(transient, 1);
-    expect((await ctl.classRow(PARENT)).instVarNames).toEqual([]);
-    await run;
+    const order: string[] = [];
+    void runFor(transient, 1).then(() => order.push('run'));
 
     const row = await ctl.classRow(PARENT);
+    order.push('row');
 
+    expect(order).toEqual(['run', 'row']);
     expect(row).toEqual({
       instVarNames: ['vsCodeIvar'],
       classVarNames: ['VsCodeClassVar'],
@@ -175,16 +176,34 @@ describe("the Classes pane's lookups (integration)", () => {
     expect(ctl.hierarchyChildren()).not.toEqual([]);
   });
 
-  it('keeps the selected class when a click is refused during a run', async () => {
+  it('selects a class clicked during a run once the run ends, without clicking it again', async () => {
     const transient = transientSession();
     defineFixture(transient);
     const ctl = controllerOn(transient);
     ctl.selectClass(new ClassItem(PARENT), false);
-    void runFor(transient, 1);
+    const order: string[] = [];
+    void runFor(transient, 1).then(() => order.push('run'));
 
     await ctl.selectClassFromTree(new ClassItem(CHILD));
+    order.push('click');
 
-    expect(ctl.state.className).toBe(PARENT);
+    expect(order).toEqual(['run', 'click']);
+    expect(ctl.state.className).toBe(CHILD);
+  });
+
+  it('selects a class clicked in the Hierarchy pane during a run once the run ends', async () => {
+    const transient = transientSession();
+    defineFixture(transient);
+    const ctl = controllerOn(transient);
+    ctl.selectClass(new ClassItem(PARENT), false);
+    const order: string[] = [];
+    void runFor(transient, 1).then(() => order.push('run'));
+
+    await ctl.selectHierarchyNode(new HierarchyItem(CHILD, 'UserGlobals', 'subclass', -1, false));
+    order.push('click');
+
+    expect(order).toEqual(['run', 'click']);
+    expect(ctl.state.className).toBe(CHILD);
   });
 
   it('selects a clicked dictionary without a call that blocks until GemStone answers', async () => {
@@ -203,15 +222,18 @@ describe("the Classes pane's lookups (integration)", () => {
     expect(ctl.filteredCategoryPaths()).not.toEqual([]);
   });
 
-  it('keeps the selected dictionary when a click is refused during a run', async () => {
+  it('selects a dictionary clicked during a run once the run ends, without clicking it again', async () => {
     const transient = transientSession();
     const ctl = controllerOn(transient);
     const globals = queries.getDictionaryNames(transient).indexOf('Globals') + 1;
-    void runFor(transient, 1);
+    const order: string[] = [];
+    void runFor(transient, 1).then(() => order.push('run'));
 
     await ctl.selectDictFromTree({ dictName: 'Globals', dictIndex: globals });
+    order.push('click');
 
-    expect(ctl.state.dictName).toBe('UserGlobals');
+    expect(order).toEqual(['run', 'click']);
+    expect(ctl.state.dictName).toBe('Globals');
   });
 
   it('selects a class clicked while a document is still loading', async () => {
@@ -238,19 +260,6 @@ describe("the Classes pane's lookups (integration)", () => {
     await ctl.selectDictFromTree({ dictName: 'Globals', dictIndex: globals });
 
     await documentRead;
-    expect(ctl.state.dictName).toBe('Globals');
-  });
-
-  it('selects a dictionary clicked again once the run that refused it ends', async () => {
-    const transient = transientSession();
-    const ctl = controllerOn(transient);
-    const globals = queries.getDictionaryNames(transient).indexOf('Globals') + 1;
-    const run = runFor(transient, 1);
-    await ctl.selectDictFromTree({ dictName: 'Globals', dictIndex: globals });
-    await run;
-
-    await ctl.selectDictFromTree({ dictName: 'Globals', dictIndex: globals });
-
     expect(ctl.state.dictName).toBe('Globals');
   });
 

@@ -3,7 +3,7 @@
 [Non-blocking GemStone calls](non-blocking-gemstone-calls.md) is the hand-off of this work as it
 stood on 2026-11-13. Its text as written is at
 [`48f11032`](https://github.com/GemTalk/Jasper/blob/48f1103213c44a5edede4cfc7d15c60bb79df3c2/docs/explanation/non-blocking-gemstone-calls.md);
-since then it has been corrected in place where a change made it untrue.
+it is frozen from here on, and what changes is recorded on this page.
 Read it first: its design principles, contention categories and verified GCI facts still apply,
 except the fact corrected [below](#facts-corrected-since-the-hand-off).
 This page records what has moved since; read its "Where it stands" and "Remaining work" together
@@ -42,23 +42,25 @@ work on `main`.
 
 ## Made non-blocking since the hand-off
 
-| Feature                                                                                          | Category | PR    |
-| ------------------------------------------------------------------------------------------------ | -------- | ----- |
-| VS Code's Find All References on a selector in a Smalltalk editor                                | E        | #940  |
-| The **Class Hierarchy** command, once a class is picked                                          | E        | #940  |
-| An Inspector's **Print** tab, and the Enhanced Inspector's **Show all…**                         | D        | #957  |
-| Clicking a class in the GemStone Explorer's **Hierarchy** pane                                   | D        | #1007 |
-| The **Globals** tab: Show Globals on a dictionary, and its re-read after an abort                | E        | #1016 |
-| An Inspector's **Edit Value**, revert, **Add…** and **Remove…** (a run refused them until #1166) | B (part) | #1023 |
-| An Inspector's header, read again after an abort (its tab's rows still block)                    | E        | #1023 |
-| **Show References** and **Show Path to Root** (see below)                                        | E        | #1077 |
-| The Jasper Assistant's class diagram, and a proposal tab's **Class Diagram** button              | E        | #1113 |
-| Loading the class list for a class picker (see below)                                            | E        | #1125 |
-| Finding one class by name in the Explorer (see below)                                            | E        | #1125 |
-| The **Breakpoints** view's read of the gem (see below)                                           | E        | #1139 |
-| Class sync after a commit, an abort or a save: its check for changes and its class fetches       | G        | #1155 |
-| An Inspector's edits wait for a run, with a notice whose Cancel takes them back (see below)      | B        | #1166 |
-| The auto-commit after an Inspector edit                                                          | C        | #1166 |
+| Feature                                                                                                          | Category | PR    |
+| ---------------------------------------------------------------------------------------------------------------- | -------- | ----- |
+| VS Code's Find All References on a selector in a Smalltalk editor                                                | E        | #940  |
+| The **Class Hierarchy** command, once a class is picked                                                          | E        | #940  |
+| An Inspector's **Print** tab, and the Enhanced Inspector's **Show all…**                                         | D        | #957  |
+| Clicking a class in the GemStone Explorer's **Hierarchy** pane                                                   | D        | #1007 |
+| The **Globals** tab: Show Globals on a dictionary, and its re-read after an abort                                | E        | #1016 |
+| An Inspector's **Edit Value**, revert, **Add…** and **Remove…** (a run refused them until #1166)                 | B (part) | #1023 |
+| An Inspector's header, read again after an abort (its tab's rows still block)                                    | E        | #1023 |
+| **Show References** and **Show Path to Root** (see below)                                                        | E        | #1077 |
+| The Jasper Assistant's class diagram, and a proposal tab's **Class Diagram** button                              | E        | #1113 |
+| Loading the class list for a class picker (see below)                                                            | E        | #1125 |
+| Finding one class by name in the Explorer (see below)                                                            | E        | #1125 |
+| The **Breakpoints** view's read of the gem (see below)                                                           | E        | #1139 |
+| Class sync after a commit, an abort or a save: its check for changes and its class fetches                       | G        | #1155 |
+| An Inspector's edits wait for a run, with a notice whose Cancel takes them back (see below)                      | B        | #1166 |
+| The auto-commit after an Inspector edit                                                                          | C        | #1166 |
+| Explorer clicks in every pane, class-row expands, and Back, Forward and history jumps wait for a run (see below) | D        | #1169 |
+| The search for what still uses something the Explorer removes (see below)                                        | E        | #1168 |
 
 The **Show References** row covers both Inspectors' menus and the Jasper Assistant: the repository scans, a
 reference graph's class click, and the Assistant's own code that finds the object. They are
@@ -72,6 +74,16 @@ comment, the class commands run on a Hierarchy node, and jumping to a class comp
 dictionary. Each lands only if the same session is still selected when the answer comes.
 Hover, completion, Go to Definition, document symbols, the MCP tools and GemStone Search still load
 the class list blocking; `classListNonBlockingGuard.test.ts` lists them and fails on any other.
+
+The Explorer's removals (a method, several methods, a class, an instance or class variable) search
+for what still uses the item as a quiet queued read, with Cancel on the removal's own notification.
+The delete after it still blocks. A confirmed delete waits out Jasper's own queued reads for as long
+as they take, with no time limit (`whenSessionFreeOrRefused` in `nbRunner.ts`); only a run refuses
+it. Method, class and class-variable removals run one at a time, since each checks and deletes with
+blocking calls that another removal's search would refuse. Each takes its class and session at the
+click, and its turn starts once Jasper's queued reads end, with no time limit, as the confirmed delete
+does. Unlike that delete, nothing is confirmed yet, so while a read holds the session the wait is shown
+under a notification with Cancel, which removes nothing.
 
 **A queued read no longer refuses other calls as if a run were going (#1139).** The hand-off's
 contention table has E reads wait only for each other, and every other call refused while one runs,
@@ -97,6 +109,23 @@ since waiting would commit the run's changes too. A commit refused for a busy se
 failure: it is tried again once the session frees (never on a timer), dropped if another commit
 lands first, and counts as failed only after three refusals in a row. There is still no operation-spanning lease, so
 only edits that are one call each can use this.
+
+**Explorer clicks wait for a run instead of being refused (#831).** A dictionary, class,
+Hierarchy-pane or method click, a class-row expand, and Back, Forward or a click in the Actions &
+Navigation pane's history, made while a run holds the session (a method search, say) now wait
+for it, with that pane's progress bar and no notice, then go ahead. A class-category click reads
+nothing from GemStone, so it never waited. Every one waits in `waitForRunToEnd` in
+`browserQueries.ts`, built on #1166's `waitForRun`, sending nothing while it waits; a click's
+reads then go through the ordinary read queue (`clickNbQueryExecutorUsing`), so reads made
+meanwhile wait behind them, and a run that takes the session before their turn is waited out too. A method click waits before opening its tab, since VS Code reads the
+source through the document provider every method tab shares, and other ways of opening a method
+still get the short queued wait. A history jump waits until the session is free, Jasper's own
+short reads included, because its reads still block (#1145). Any newer click, or a click back to
+where the panes are, takes back whatever still waits, and a class-list reload does the same for
+waiting row expands. Switching sessions, going to another method tab and Clear History take back
+a waiting jump too. A stopped run still cleaning up gets the Force Stop notice as before. A jump
+refused for a busy session no longer deletes its history entry: `go` answers `'refused'`, and the
+pane keeps marking where the panes are until a jump lands.
 
 ## Still blocking, though it looks done
 
@@ -145,4 +174,5 @@ From the hand-off's "Open issues from this work" list.
 | #839  | A breakpoint change made during a run, Remove All and Enable or Disable All included, reaches the gem once the run ends; the step-point marks show the gem until then, except after Remove All, which says the breakpoints stay in effect until the run ends | #1114 |
 | #840  | Both inspectors say a read refused during a run could not be made, with Try again, rather than showing or remembering it as empty                                                                                                                            | #1141 |
 | #906  | Clicking a dictionary in the Explorer reads its classes and their row details in one non-blocking round trip instead of four                                                                                                                                 | #1147 |
+| #831  | Explorer clicks in every pane, class-row expands, and Back, Forward and history jumps wait for a run, with the pane's progress bar, instead of being refused                                                                                                 | #1169 |
 | #826  | A failed run's error, stopped process and the objects the error named are let go once nothing can use them, instead of staying in the session until logout                                                                                                   | #1170 |

@@ -416,13 +416,15 @@ export default tseslint.config(
     // injected as its own <script> tag ahead of the scripts that use it, so they
     // are globals to them in exactly the same way. `GsEnterToApply` (the preview
     // panels' held-Enter guard, webview/enterToApply.js) is prepended to its
-    // panel's script for the same effect.
+    // panel's script for the same effect, and `GsHoverTip` (the hover tip,
+    // webview/hoverTip.js) is injected ahead of its host's script.
     languageOptions: {
       globals: {
         ...globals.browser,
         acquireVsCodeApi: 'readonly',
         EvaluatePane: 'readonly',
         GsEnterToApply: 'readonly',
+        GsHoverTip: 'readonly',
         JasperIcons: 'readonly',
         JasperSymbols: 'readonly',
         MillerColumns: 'readonly',

@@ -1,6 +1,9 @@
 import * as vscode from 'vscode';
 import * as crypto from 'crypto';
 import { TrailLabelMode } from './explorerNavigationHistory';
+import { readWebviewScript } from './webviewAssets';
+
+const hoverTipJs = readWebviewScript('hoverTip.js', 'webview');
 
 /**
  * The GemStone Explorer's Actions & Navigation pane: a row of the controls you
@@ -292,7 +295,7 @@ function renderButton(button: ToolbarButton): string {
   const separator = button.startsGroup ? `<span class="sep"${mode}></span>` : '';
   const disabled = button.gated ? ' disabled' : '';
   return (
-    `${separator}<button type="button" data-cmd="${button.command}"${mode} title="${button.label}" ` +
+    `${separator}<button type="button" data-cmd="${button.command}"${mode} data-tip="${button.label}" ` +
     `aria-label="${button.label}"${disabled}>` +
     `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">${button.glyph}</svg>` +
     `</button>`
@@ -389,6 +392,7 @@ export function renderNavigationViewHtml(nonce = crypto.randomBytes(16).toString
   </div>
   <div class="location" id="location" aria-live="polite"></div>
   <div class="trail" id="trail" role="list" aria-label="Methods visited"></div>
+  <script nonce="${nonce}">${hoverTipJs}</script>
   <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
 
@@ -414,7 +418,7 @@ export function renderNavigationViewHtml(nonce = crypto.randomBytes(16).toString
     function setTooltip(cmd, text) {
       const button = document.querySelector('[data-cmd="' + cmd + '"]');
       if (!button || !text) return;
-      button.title = text;
+      button.dataset.tip = text;
       button.setAttribute('aria-label', text);
     }
 
@@ -433,7 +437,7 @@ export function renderNavigationViewHtml(nonce = crypto.randomBytes(16).toString
       const where = document.createElement('span');
       where.className = 'where';
       where.textContent = location;
-      host.title = location;
+      host.dataset.tip = location;
       host.append(lead, where);
     }
 
@@ -453,9 +457,10 @@ export function renderNavigationViewHtml(nonce = crypto.randomBytes(16).toString
         row.className = entry.current ? 'row current' : 'row';
         row.dataset.index = String(entry.index);
         row.setAttribute('role', 'listitem');
-        row.title = entry.current
+        row.dataset.tip = entry.current
           ? entry.label + ' — where you are now'
           : 'Go to ' + entry.label + ' in ' + entry.context;
+        row.setAttribute('aria-label', row.dataset.tip);
         const label = document.createElement('span');
         label.className = 'label';
         label.textContent = entry.label;
@@ -466,6 +471,8 @@ export function renderNavigationViewHtml(nonce = crypto.randomBytes(16).toString
         host.append(row);
       }
     }
+
+    GsHoverTip.install(document.body);
 
     window.addEventListener('message', (e) => {
       const state = e.data;
