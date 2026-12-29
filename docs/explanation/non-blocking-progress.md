@@ -60,6 +60,7 @@ work on `main`.
 | An Inspector's edits wait for a run, with a notice whose Cancel takes them back (see below)                      | B        | #1166 |
 | The auto-commit after an Inspector edit                                                                          | C        | #1166 |
 | Explorer clicks in every pane, class-row expands, and Back, Forward and history jumps wait for a run (see below) | D        | #1169 |
+| The search for what still uses something the Explorer removes (see below)                                        | E        | #1168 |
 | Every GemStone Search tab, its opening loads and preview, and an agent's source search wait for a run            | D        | #1171 |
 
 The **Show References** row covers both Inspectors' menus and the Jasper Assistant: the repository scans, a
@@ -74,6 +75,16 @@ comment, the class commands run on a Hierarchy node, and jumping to a class comp
 dictionary. Each lands only if the same session is still selected when the answer comes.
 Hover, completion, Go to Definition, document symbols and the MCP tools still load the class list
 blocking (GemStone Search no longer does, since issue #824); `classListNonBlockingGuard.test.ts` lists them and fails on any other.
+
+The Explorer's removals (a method, several methods, a class, an instance or class variable) search
+for what still uses the item as a quiet queued read, with Cancel on the removal's own notification.
+The delete after it still blocks. A confirmed delete waits out Jasper's own queued reads for as long
+as they take, with no time limit (`whenSessionFreeOrRefused` in `nbRunner.ts`); only a run refuses
+it. Method, class and class-variable removals run one at a time, since each checks and deletes with
+blocking calls that another removal's search would refuse. Each takes its class and session at the
+click, and its turn starts once Jasper's queued reads end, with no time limit, as the confirmed delete
+does. Unlike that delete, nothing is confirmed yet, so while a read holds the session the wait is shown
+under a notification with Cancel, which removes nothing.
 
 **A queued read no longer refuses other calls as if a run were going (#1139).** The hand-off's
 contention table has E reads wait only for each other, and every other call refused while one runs,

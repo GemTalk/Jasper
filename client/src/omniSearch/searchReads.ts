@@ -103,11 +103,8 @@ export function searchReadsFor(
       if (token.isCancelled) throw new NbCancelledError();
       // A run can take the session before the read's turn comes: that is waited out too, unless
       // the read only wanted a free session.
-      const read = queuedNbQueryExecutorUsing(
-        session,
-        'GemStone Search: reading…',
-        undefined,
-        ifFree
+      const read = queuedNbQueryExecutorUsing(session, 'GemStone Search: reading…', undefined, {
+        runWait: ifFree
           ? undefined
           : {
               withdraw: withdraw.token,
@@ -116,7 +113,7 @@ export function searchReadsFor(
                 sayWaiting(session, true);
               },
             },
-      );
+      });
       return await read(code);
     } catch (e: unknown) {
       // Cancel on the read's own progress notice, rather than Search moving on.

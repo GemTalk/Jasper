@@ -38,8 +38,9 @@ vi.mock('../../browserQueries', async (importOriginal) => {
     getMethodSource: blocking,
     getClassDefinition: blocking,
     queuedNbQueryExecutorUsing:
-      (_s: unknown, _t: unknown, _c: unknown, runWait: unknown) => async (code: string) => {
-        fake.runWaits.push(runWait);
+      (_s: unknown, _t: unknown, _c: unknown, opts?: { runWait?: unknown }) =>
+      async (code: string) => {
+        fake.runWaits.push(opts?.runWait);
         fake.reads.push(code);
         if (fake.readFails) throw fake.readFails;
         return fake.reply;
