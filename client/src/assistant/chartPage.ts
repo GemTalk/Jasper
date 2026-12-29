@@ -54,6 +54,7 @@ export function chartHtml(): string {
     #plot svg.touring g.method:not(.lit), #plot svg.touring g.call:not(.lit), #plot svg.touring g.step:not(.lit), #plot svg.touring g.lane:not(.lit) { opacity: .55; }
     #plot svg.touring g.method:hover, #plot svg.touring g.call:hover, #plot svg.touring g.step:hover, #plot svg.touring g.lane:hover { opacity: 1; }
     #plot svg.touring g.step.hover-lit { opacity: 1; }
+    #plot text.frame-holder:hover { text-decoration: underline; fill: var(--vscode-textLink-foreground, #0078d4); }
     #plot g.frame.hover-lit .frame-tag text, #plot g.frame.hover-lit text.condition { font-weight: bold; }
     #plot g.frame.hover-lit:not([data-frame="break"]) .frame-tag text, #plot g.frame.hover-lit text.condition:not(.unchecked) { fill: var(--vscode-foreground); }
     #plot svg.touring g.method.lit > rect:first-of-type { stroke: var(--vscode-focusBorder, #0078d4); stroke-width: 3; }

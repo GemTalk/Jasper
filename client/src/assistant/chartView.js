@@ -1931,26 +1931,66 @@
         });
         tag.style.cursor = 'help';
         tag.addEventListener('mousemove', function (ev) {
-          var lines = [FRAME_MEANING[f.kind] || f.kind].concat(
-            f.sections.map(function (sec) {
-              return (
-                '[' +
+          var lines = [FRAME_MEANING[f.kind] || f.kind];
+          f.sections.forEach(function (sec) {
+            lines.push(
+              '[' +
                 sec.condition +
                 ']' +
-                (sec.codeFound === false ? ' (not found in the code, so drawn dashed)' : '')
-              );
-            }),
-          );
+                (sec.codeFound === false ? ' (not found in the code, so drawn dashed)' : ''),
+            );
+            if (sec.in) lines.push('In ' + sec.in);
+          });
           tipLines(f.kind, lines);
           placeTip(ev);
         });
         tag.addEventListener('mouseleave', hideTip);
-        var cond = function (x, yAt, sec) {
-          text(
+        // A choice made in one method names it once, on the header; otherwise each branch does.
+        var oneHolder = f.sections.every(function (sec) {
+          return sec.in === f.sections[0].in;
+        });
+        var holder = function (x, yAt, sec, n) {
+          if (!sec.in || (n > 0 && oneHolder)) return;
+          var room = right - x - 8;
+          var link = text(
             g,
             x,
             yAt,
-            '[' + sec.condition + ']',
+            '',
+            halo(c, {
+              class: 'frame-holder',
+              fill: c.muted,
+              'font-size': 11.5,
+              'stroke-opacity': 0.7,
+            }),
+          );
+          var selector = sec.in.slice(sec.in.lastIndexOf('>>') + 2);
+          if (!fitWords(link, ['in ' + sec.in, 'in ' + selector], room)) {
+            link.remove();
+            return;
+          }
+          link.style.cursor = 'pointer';
+          link.addEventListener('mousemove', function (ev) {
+            tipLines(
+              sec.in,
+              ['Where this ' + f.kind + (f.kind === 'loop' ? ' runs' : ' is decided')],
+              sec.code ? 'Click to open it at the condition' : 'Click to open it',
+            );
+            placeTip(ev);
+          });
+          link.addEventListener('mouseleave', hideTip);
+          link.addEventListener('click', function () {
+            if (dragged) return;
+            vscode.postMessage({ command: 'openHolder', frame: f.index, section: n });
+          });
+        };
+        var cond = function (x, yAt, sec, n) {
+          var words = '[' + sec.condition + ']';
+          var said = text(
+            g,
+            x,
+            yAt,
+            words,
             halo(c, {
               class: sec.codeFound === false ? 'condition unchecked' : 'condition',
               fill: sec.codeFound === false ? c.colors[1] : c.muted,
@@ -1958,8 +1998,9 @@
               'stroke-opacity': 0.7,
             }),
           );
+          holder(x + textWidth(said, words) + 10, yAt, sec, n);
         };
-        cond(left + 8 + tagW, f.top + 15, f.sections[0]);
+        cond(left + 8 + tagW, f.top + 15, f.sections[0], 0);
         f.dividers.forEach(function (div) {
           el(
             'path',
@@ -1970,7 +2011,7 @@
             },
             g,
           );
-          cond(left + 8, div.y + 15, div.section);
+          cond(left + 8, div.y + 15, div.section, f.sections.indexOf(div.section));
         });
       });
     }
@@ -1983,6 +2024,29 @@
       break:
         'break: when its condition holds, these steps run and the rest of the enclosing fragment is skipped.',
     };
+    // Width of a character of a frame's 11.5px header text, for when the page cannot measure it.
+    var FRAME_CHAR = 6.3;
+
+    function textWidth(node, words) {
+      var measured = node.getComputedTextLength ? node.getComputedTextLength() : 0;
+      return measured > 0 ? measured : words.length * FRAME_CHAR;
+    }
+
+    /** Put in `node` the first of `choices` that fits `room`, else the last cut short with "...";
+     *  false when not even a few characters fit. */
+    function fitWords(node, choices, room) {
+      for (var i = 0; i < choices.length; i++) {
+        node.textContent = choices[i];
+        if (textWidth(node, choices[i]) <= room) return true;
+      }
+      var words = choices[choices.length - 1];
+      while (words.length > 6) {
+        words = words.slice(0, -1);
+        node.textContent = words + '...';
+        if (textWidth(node, words + '...') <= room) return true;
+      }
+      return false;
+    }
     var SEQ_WAIT = 36;
     var SEQ_HEAD = 30;
     // Room right of a lane for a message a class sends itself, and the step's words beside it.
@@ -2098,6 +2162,8 @@
         'font-family': c.font,
         'font-size': 12,
       });
+      // In the page before anything is drawn, so a frame's header can measure its words.
+      plotEl.appendChild(svg);
       el('rect', { x: 0, y: 0, width: '100%', height: '100%', fill: c.surface }, svg);
       text(svg, 0, 24, chart.title, {
         class: 'chart-title',
@@ -2165,6 +2231,7 @@
       // Outermost first, so a frame's tag comes above those of the frames inside it.
       var allFrames = outermostFirst(chart.frames || []).map(function (f) {
         return {
+          index: chart.frames.indexOf(f),
           kind: f.kind,
           sections: f.sections,
           first: f.sections[0].first,

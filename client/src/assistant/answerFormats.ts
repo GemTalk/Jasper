@@ -152,10 +152,13 @@ export type InspectWhat = { oop: string } | { classOop: string; targetOop: strin
 /** The most referring classes a reference graph draws; Table and Text in Chat list them all. */
 export const REFERENCE_GRAPH_LIMIT = 40;
 
-/** A row of a table, and the class or method it opens, when it stands for one. */
+/** A row of a table, and the class or method it opens, when it stands for one; a method opens
+ *  with `focus`, code copied from its source, selected when it is there. */
 export interface TableRow {
   cells: readonly string[];
-  opens?: { kind: 'class'; entry: ClassNameEntry } | { kind: 'method'; method: MethodSearchResult };
+  opens?:
+    | { kind: 'class'; entry: ClassNameEntry }
+    | { kind: 'method'; method: MethodSearchResult; focus?: string };
 }
 
 export type AnswerFormat =
@@ -945,6 +948,11 @@ export interface CallGraphChart {
 
 /** A sequence diagram: a column for each class, and an arrow for each step, in order, from the
  *  class that sends the message to the class whose method runs. */
+export interface ChartFrame {
+  kind: SequenceFrame['kind'];
+  sections: (SequenceFrame['sections'][number] & { in?: string; inMethod?: MethodSearchResult })[];
+}
+
 export interface SequenceChart {
   type: 'sequence';
   title: string;
@@ -965,8 +973,9 @@ export interface SequenceChart {
     found: boolean;
     method: MethodSearchResult;
   }[];
-  /** Boxes around steps that loop, branch, happen only sometimes or exit early. */
-  frames?: SequenceFrame[];
+  /** Boxes around steps that loop, branch, happen only sometimes or exit early, each section
+   *  naming the method that holds its loop or choice (`in`), to open at its `code`. */
+  frames?: ChartFrame[];
   /** One stop per step, lighting its arrow, when some step answers the user's question:
    *  the tab opens on the first of those, `tourStart`. */
   tour?: ChartTourStep[];
@@ -1374,8 +1383,18 @@ function sequenceChart(data: Extract<AnswerData, { kind: 'sequence' }>): Sequenc
     subtitle: data.subtitle,
     lanes,
     steps,
-    ...(data.frames?.length ? { frames: data.frames } : {}),
+    ...(data.frames?.length ? { frames: data.frames.map((f) => chartFrame(data, f)) } : {}),
     ...sequenceTour(data),
+  };
+}
+
+function chartFrame(data: Extract<AnswerData, { kind: 'sequence' }>, f: SequenceFrame): ChartFrame {
+  return {
+    kind: f.kind,
+    sections: f.sections.map((sec) => {
+      const m = sec.holder === undefined ? undefined : data.methods[sec.holder]?.method;
+      return m ? { ...sec, in: plainMethodName(m), inMethod: m } : { ...sec };
+    }),
   };
 }
 
@@ -1715,7 +1734,11 @@ export function answerText(data: AnswerData): string {
         f.sections.forEach((sec, n) => {
           if (sec.first !== i) return;
           if (n > 0 && /^else$/i.test(sec.condition.trim())) lines.push('   _else:_');
-          else lines.push(`   _${n === 0 ? f.kind : 'else'} [${sec.condition}]:_`);
+          else {
+            const holder = sec.holder === undefined ? undefined : data.methods[sec.holder]?.method;
+            const where = holder ? ` in ${methodName(holder)}` : '';
+            lines.push(`   _${n === 0 ? f.kind : 'else'} [${sec.condition}]${where}:_`);
+          }
         });
       }
       if (st.waits) lines.push(`   _Then, ${st.waits}:_`);

@@ -1016,6 +1016,39 @@ describe('a sequence of steps', () => {
       ]);
       expect(chart?.type === 'sequence' && chart.steps[2].answers).toBe('whether it is valid');
     });
+
+    describe('naming the method that holds each loop or choice', () => {
+      const held: AnswerData = {
+        ...framed,
+        frames: [
+          {
+            kind: 'alt',
+            sections: [
+              { condition: 'valid', first: 2, last: 2, holder: 0, code: 'self isValid' },
+              { condition: 'else', first: 3, last: 3, holder: 0 },
+            ],
+          },
+          { kind: 'loop', sections: [{ condition: 'each line', first: 1, last: 3, holder: 3 }] },
+        ],
+      };
+
+      it('gives the diagram the method and the code to open it at', () => {
+        const chart = answerChart(held, 'sequenceDiagram');
+        const sections = chart?.type === 'sequence' ? chart.frames![0].sections : [];
+
+        expect(sections.map((sec) => [sec.in, sec.inMethod?.selector, sec.code])).toEqual([
+          ['Order>>receive', 'receive', 'self isValid'],
+          ['Order>>receive', 'receive', undefined],
+        ]);
+      });
+
+      it('says in the text where each frame is', () => {
+        const text = answerText(held).split('\n');
+
+        expect(text).toContain('   _loop [each line] in `Order class>>new`:_');
+        expect(text).toContain('   _alt [valid] in `Order>>receive`:_');
+      });
+    });
   });
 
   it('writes a numbered line per step, with the waits between them', () => {

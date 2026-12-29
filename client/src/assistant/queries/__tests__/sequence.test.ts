@@ -135,7 +135,7 @@ describe('the loops, branches and exits around steps', () => {
     ]);
 
     expect(sequence.frames).toEqual([
-      { kind: 'loop', sections: [{ condition: 'each line', first: 1, last: 2 }] },
+      { kind: 'loop', sections: [{ condition: 'each line', first: 1, last: 2, holder: 0 }] },
     ]);
     expect(sequence.steps[3].answers).toBe('the invoice');
   });
@@ -225,5 +225,27 @@ describe('the loops, branches and exits around steps', () => {
     ]);
 
     expect(sequence.frames!.map((f) => f.sections[0].codeFound)).toEqual([true, false, undefined]);
+  });
+
+  it('names the method that holds each loop or choice, with the code quoted for it', () => {
+    const execute = stone(known, '1111', 'ship\n  lines do: [:l | self pack: l]');
+
+    const { sequence } = sequenceFromSteps(execute, steps, [
+      {
+        kind: 'loop',
+        sections: [{ condition: 'each line', code: 'lines do:', firstStep: 2, lastStep: 2 }],
+      },
+      { kind: 'break', sections: [{ condition: 'no code', firstStep: 5, lastStep: 5 }] },
+    ]);
+    const holders = sequence.frames!.map((f) => {
+      const sec = f.sections[0];
+      const m = sec.holder === undefined ? undefined : sequence.methods[sec.holder].method;
+      return [m && `${m.className}>>${m.selector}`, sec.code];
+    });
+
+    expect(holders).toEqual([
+      ['Order>>ship', 'lines do:'],
+      ['Order>>ship', undefined],
+    ]);
   });
 });

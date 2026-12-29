@@ -1724,6 +1724,81 @@ describe('a sequence diagram in its own tab', () => {
       kinds.forEach((kind, i) => expect(tips[i]).toContain(`${kind}: `));
     });
 
+    describe('naming the method that holds each loop or choice', () => {
+      const meth = (selector: string) => ({
+        dictName: 'UserGlobals',
+        className: 'Order',
+        isMeta: false,
+        selector,
+        category: 'x',
+        environmentId: 0,
+      });
+      const held = (elseIn: string) =>
+        ({
+          ...framed,
+          frames: [
+            {
+              kind: 'loop',
+              sections: [
+                {
+                  condition: 'each line',
+                  first: 1,
+                  last: 3,
+                  in: 'Order>>ship',
+                  inMethod: meth('ship'),
+                  code: 'lines do:',
+                },
+              ],
+            },
+            {
+              kind: 'alt',
+              sections: [
+                {
+                  condition: 'truck free',
+                  first: 2,
+                  last: 2,
+                  in: 'Order>>load',
+                  inMethod: meth('load'),
+                },
+                { condition: 'else', first: 3, last: 3, in: elseIn, inMethod: meth('x') },
+              ],
+            },
+          ],
+        }) as Chart;
+      const holders = (kind: string) =>
+        [...frame(kind).querySelectorAll('.frame-holder')].map((t) => t.textContent);
+
+      it('says after the condition which method holds it, and opens that method when clicked', () => {
+        mount(held('Order>>load'));
+
+        (frame('loop').querySelector('.frame-holder') as SVGElement).dispatchEvent(
+          new MouseEvent('click', { bubbles: true }),
+        );
+
+        expect(holders('loop')).toEqual(['in Order>>ship']);
+        expect(posted).toContainEqual({ command: 'openHolder', frame: 0, section: 0 });
+      });
+
+      it('names the method once for a choice made in one method, and per branch otherwise', () => {
+        mount(held('Order>>load'));
+        const once = holders('alt');
+        mount(held('Order>>reroute'));
+
+        expect(once).toEqual(['in Order>>load']);
+        expect(holders('alt')).toEqual(['in Order>>load', 'in Order>>reroute']);
+      });
+
+      it('names the method in the hover over the tag', () => {
+        mount(held('Order>>load'));
+
+        frame('loop')
+          .querySelector('.frame-tag')!
+          .dispatchEvent(new MouseEvent('mousemove', { clientX: 5, clientY: 5 }));
+
+        expect(document.getElementById('tip')!.textContent).toContain('In Order>>ship');
+      });
+    });
+
     it('leaves the key without a break line when the diagram has no break', () => {
       const key = [...document.querySelectorAll('#plot .graph-key text')].map((t) => t.textContent);
 

@@ -39,7 +39,7 @@ import {
   defaultFormat,
   TableRow,
 } from '../assistant/answerFormats';
-import { AssistantResultsView } from './assistantResultsView';
+import { AssistantResultsView, atFocus } from './assistantResultsView';
 import { ASSISTANT_RESULTS_MIN_HEIGHT, ViewGrower } from './viewGrower';
 import * as vscode from 'vscode';
 import {
@@ -442,7 +442,7 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
     const ctx = await this.resolveContext();
     if (!ctx) throw new Error(NO_SESSION_MESSAGE);
     const [result] = tableResults([row], ctx.sessionId);
-    await ctx.deps.activate(result, { beside: false, preserveFocus: false });
+    await ctx.deps.activate(atFocus(result, ctx.deps), { beside: false, preserveFocus: false });
   }
 
   /** Put a view up now, or once the webview is ready to take it; `pattern` also goes in the box. */
@@ -744,6 +744,7 @@ export function tableResults(rows: readonly TableRow[], sessionId: number): Omni
       cells: [...r.cells],
       score: 0,
       ranges: [],
+      ...(r.opens?.kind === 'method' && r.opens.focus ? { focus: r.opens.focus } : {}),
     };
   });
 }
