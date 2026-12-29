@@ -259,6 +259,16 @@ export function effectiveScanMode(term: string, mode: SourceScanMode): SourceSca
   return mode === 'fuzzyToken' && !IDENTIFIER_ONLY.test(term) ? 'substring' : mode;
 }
 
+/** searchMethodSourceAsync for a blocking executor: the standalone MCP server's (`mcp-server`). */
+export function searchMethodSource(
+  execute: QueryExecutor,
+  term: string,
+  ignoreCase: boolean,
+  requestedMode: SourceScanMode = 'substring',
+): MethodSearchResult[] {
+  return parseMethodSearchResults(execute(methodSourceSearchCode(term, ignoreCase, requestedMode)));
+}
+
 export async function searchMethodSourceAsync(
   execute: NbQueryExecutor,
   term: string,

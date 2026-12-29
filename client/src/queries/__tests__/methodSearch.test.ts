@@ -13,6 +13,7 @@ import {
   hierarchyImplementorsOf,
   dedupeMethodResults,
   effectiveScanMode,
+  searchMethodSource,
   type MethodSearchResult,
 } from '../methodSearch';
 import { getClassHierarchy } from '../getClassHierarchy';
@@ -729,5 +730,23 @@ describe('folding repeated scan results together', () => {
 
   it('answers nothing for nothing', () => {
     expect(dedupeMethodResults([])).toEqual([]);
+  });
+});
+
+describe('searching method source with a blocking executor, as the standalone MCP server does', () => {
+  it('sends the same scan, and reads the same rows, as the non-blocking search', async () => {
+    const row = 'Globals\tObject\t0\tprintOn:\tprinting\t0\n';
+    const sent: string[] = [];
+
+    const blocking = searchMethodSource((code) => (sent.push(code), row), 'printOn:', true);
+    const nonBlocking = await searchMethodSourceAsync(
+      async (code) => (sent.push(code), row),
+      'printOn:',
+      true,
+    );
+
+    expect(sent[0]).toBe(sent[1]);
+    expect(blocking).toEqual(nonBlocking);
+    expect(blocking).toHaveLength(1);
   });
 });
