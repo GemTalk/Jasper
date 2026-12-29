@@ -647,6 +647,7 @@ describe("the assistant's tools that show answers in Jasper", () => {
     expect(colouring).toEqual({
       colourBy: 'changes',
       measures: { 'Order>>total': { lines: 12, senders: 3, versions: 2 } },
+      sessionId: 1,
     });
   });
 
@@ -667,11 +668,14 @@ describe("the assistant's tools that show answers in Jasper", () => {
       colourBy: 'length',
     });
 
-    expect(vi.mocked(ui.showCallGraph).mock.calls[0][3]).toEqual({ colourBy: 'length' });
+    expect(vi.mocked(ui.showCallGraph).mock.calls[0][3]).toEqual({
+      colourBy: 'length',
+      sessionId: 1,
+    });
     expect(result.content[0].text).toContain('The colouring could not be read: the stone is busy');
   });
 
-  it('read nothing more for a call graph not asked to be coloured', async () => {
+  it('read nothing more for a call graph not asked to be coloured, naming the session to read from later', async () => {
     stoneAnswers([
       [/_selectorPool/, '1'],
       [TRAIL, [`${method('Order', 'total')}\t1`, `${method('OrderLine', 'price')}\t2`].join('\n')],
@@ -684,7 +688,7 @@ describe("the assistant's tools that show answers in Jasper", () => {
 
     const codes = vi.mocked(queries.executeFetchString).mock.calls.map(([, code]) => code);
     expect(codes.some((code) => /h keyFor: b selector:/.test(code))).toBe(false);
-    expect(vi.mocked(ui.showCallGraph).mock.calls[0][3]).toBeUndefined();
+    expect(vi.mocked(ui.showCallGraph).mock.calls[0][3]).toEqual({ sessionId: 1 });
   });
 
   it('show a sequence diagram of the steps in their order, naming dashed steps and missing methods', async () => {
@@ -1043,7 +1047,42 @@ describe("the assistant's tools that show answers in Jasper", () => {
     expect(vi.mocked(ui.showClassDiagram).mock.calls[0][3]).toEqual({
       colourBy: 'unsent',
       measures: {},
+      sessionId: 1,
     });
+  });
+
+  it('passes on only the tour stops on the class diagram, naming the ones left out', async () => {
+    vi.mocked(ui.proposals).mockReturnValueOnce([
+      {
+        title: 'Orders',
+        changes: [
+          {
+            kind: 'classDefinition',
+            className: 'Order',
+            dictName: 'UserGlobals',
+            oldSource: '',
+            newSource: "Object subclass: 'Order' instVarNames: #()",
+          },
+        ],
+      },
+    ]);
+    stoneAnswers([[/./, '']]);
+    const tour = [
+      { at: 'Order', note: 'what is bought' },
+      { at: 'Ghost', note: 'not drawn' },
+    ];
+
+    const result = await tools.get('show_class_diagram_in_jasper')!({
+      title: 'Where an order lives',
+      proposals: ['Orders'],
+      tour,
+    });
+
+    const [, , diagram] = vi.mocked(ui.showClassDiagram).mock.calls[0];
+    expect(diagram.tour).toEqual([tour[0]]);
+    expect(result.content[0].text).toBe(
+      'diagram shown. Tour stops left out, since nothing on the diagram is that class or method: Ghost.',
+    );
   });
 
   it('name the proposals there are when asked to draw one that was not made', async () => {

@@ -931,7 +931,7 @@ export interface CallGraphChart {
   edgeWord?: string;
   /** What the graph holds, under its title, in place of its count of methods and calls. */
   counts?: string;
-  /** The session its boxes' objects are in. */
+  /** The session it was read from: its boxes' objects are there, and Colour by reads from it. */
   sessionId?: number;
   /** What its boxes are coloured by at first, and the measures already read for it. */
   colourBy?: ColourBy;
@@ -943,13 +943,14 @@ export interface CallGraphChart {
   tour?: ChartTourStep[];
 }
 
-/** A sequence diagram: a column for each class, and an arrow for each step, in order, from the
- *  class that sends the message to the class whose method runs. */
+/** A box of a sequence diagram, each section naming the method that holds it (`in`). */
 export interface ChartFrame {
   kind: SequenceFrame['kind'];
   sections: (SequenceFrame['sections'][number] & { in?: string })[];
 }
 
+/** A sequence diagram: a column for each class, and an arrow for each step, in order, from the
+ *  class that sends the message to the class whose method runs. */
 export interface SequenceChart {
   type: 'sequence';
   title: string;
@@ -1518,8 +1519,12 @@ function classMethodsMeasured(c: DiagramClass): MeasuredMethod[] {
   });
 }
 
-function colouring({ colourBy, measures }: Colouring): Colouring {
-  return { ...(colourBy ? { colourBy } : {}), ...(measures ? { measures } : {}) };
+function colouring({ colourBy, measures, sessionId }: Colouring): Colouring {
+  return {
+    ...(colourBy ? { colourBy } : {}),
+    ...(measures ? { measures } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
+  };
 }
 
 /** The methods of a call graph or class diagram that can be coloured, as they are in the stone. */
@@ -1535,7 +1540,7 @@ export function measurableMethods(
 const MEASURE_LINES_LIMIT = 20;
 
 /** The methods a colouring picks out, as Markdown lines, the most picked out first: for no
- *  senders only those with none. Nothing when it is not coloured or nothing was read. */
+ *  senders only those with none. Nothing when it is not coloured. */
 export function measureLines(
   data: Extract<AnswerData, { kind: 'callGraph' | 'classDiagram' }>,
 ): string[] {
@@ -1552,7 +1557,10 @@ export function measureLines(
     .sort((a, b) => b.value - a.value || a.key.localeCompare(b.key));
   const head = `Coloured by ${COLOUR_BY_WORDS[colourBy].toLowerCase()}:`;
   if (picked.length === 0) {
-    return [head, colourBy === 'unsent' ? '- every method has a sender' : '- nothing was read'];
+    const anyRead = measurableMethods(data).some((m) => measures[measureKey(m)]);
+    if (!anyRead) return [head, '- nothing was read'];
+    if (colourBy === 'changes') return [head, '- the method history could not be read'];
+    return [head, '- every method has a sender'];
   }
   const lines = picked
     .slice(0, MEASURE_LINES_LIMIT)

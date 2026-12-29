@@ -41,11 +41,6 @@
   var MEASURE_LIGHT = ['#84b9f3', '#519ced', '#257de0', '#1b64be', '#0f4a96'];
   var MEASURE_DARK = ['#1757ac', '#2370cd', '#338ced', '#6aabf1', '#b6d5f8'];
   var UNSENT_COLOR = 7;
-  var COLOUR_BY_WORDS = {
-    changes: 'Times changed',
-    unsent: 'No senders',
-    length: 'Length in lines',
-  };
   // A class diagram's box: the height of a line in it, and the most variables, or methods, listed.
   var ROW = 15;
   var MOST_ROWS = 15;
@@ -1650,8 +1645,8 @@
         g.classList.toggle('lit', on);
         if (on && seq) {
           var step = chart.steps[Number(g.getAttribute('data-node'))];
-          lanes[chart.lanes[step.from].name] = true;
-          lanes[chart.lanes[step.to].name] = true;
+          lanes[step.from] = true;
+          lanes[step.to] = true;
         }
       });
       plotEl.querySelectorAll('g.call').forEach(function (g) {
@@ -1661,7 +1656,7 @@
         );
       });
       plotEl.querySelectorAll('g.lane').forEach(function (g) {
-        g.classList.toggle('lit', !!lanes[g.getAttribute('data-lane-name')]);
+        g.classList.toggle('lit', !!lanes[g.getAttribute('data-lane-index')]);
       });
       var n = chart.tour.length;
       var all = tourAt === ALL_STOPS;
@@ -1729,10 +1724,29 @@
       }
     }
 
+    /** Unfold the boxes, and show the test classes, that the tour lights now, so it never lights
+     *  a box that is not drawn. Answers whether anything changed. */
+    function revealTour() {
+      var changed = false;
+      Object.keys(tourLit()).forEach(function (i) {
+        if (foldedNodes[i]) {
+          delete foldedNodes[i];
+          changed = true;
+        }
+        if (chart.nodes[i] && chart.nodes[i].test && !showTests && !allTests()) {
+          showTests = true;
+          testsEl.setAttribute('aria-pressed', 'true');
+          changed = true;
+        }
+      });
+      return changed;
+    }
+
     /** Go to stop `k`. A sequence diagram's stops are its steps: it scrolls only, keeping the
      *  user's zoom, and tells the list of steps to follow. */
     function goToStop(k) {
       tourAt = k;
+      if (chart.type !== 'sequence' && revealTour()) refold();
       lightTour();
       if (chart.type !== 'sequence') return frameTour();
       if (k === ALL_STOPS) return;
@@ -1755,7 +1769,7 @@
      *  wide it is. */
     function drawMeasureKey(svg, y, scale, c) {
       var key = el('g', { class: 'measure-key' }, svg);
-      var head = COLOUR_BY_WORDS[colourBy] + ':';
+      var head = colourWords() + ':';
       text(key, 0, y + 4, head, { fill: c.ink, 'font-size': 11 });
       var x = 8 + 6.2 * head.length;
       var say = function (words) {
@@ -1765,6 +1779,8 @@
       if (measuring) return say('reading from the stone…');
       if (measureError) return say('could not be read: ' + measureError);
       if (!scale) return x;
+      if (!anyMeasured()) return say('nothing was read');
+      if (scale.most === 0) return say('the method history could not be read');
       var swatch = function (color) {
         el('rect', { x: x, y: y - 5, width: 14, height: 10, rx: 2, fill: color }, key);
         x += 16;
@@ -2368,7 +2384,11 @@
           },
           lifelines,
         );
-        var g = el('g', { class: 'lane', 'data-lane-name': l.name }, lifelines);
+        var g = el(
+          'g',
+          { class: 'lane', 'data-lane-name': l.name, 'data-lane-index': i },
+          lifelines,
+        );
         var headW = laneW - 24;
         el(
           'rect',
@@ -2933,6 +2953,15 @@
         : read.senders + (read.senders === 1 ? ' sender' : ' senders');
     }
 
+    /** Whether anything was read for any of the graph's methods. */
+    function anyMeasured() {
+      return chart.nodes.some(function (n) {
+        return (n.measured || []).some(function (m) {
+          return !!(measures && measures[measureKey(m)]);
+        });
+      });
+    }
+
     /** The colour scale now: its colours, and the largest measure among the graph's methods. A
      *  method changed never, or one line long, is the scale's floor and takes no colour. */
     function measureScale(c) {
@@ -2979,9 +3008,9 @@
     /** What hovering a box says of its measure. */
     function measureTipLines(n) {
       if (!colourBy || !n.measured || !n.measured.length) return [];
-      if (measuring) return [COLOUR_BY_WORDS[colourBy] + ': reading…'];
+      if (measuring) return [colourWords() + ': reading…'];
       if (!measures) return [];
-      if (!n.box) return [COLOUR_BY_WORDS[colourBy] + ': ' + measureWords(n.measured[0])];
+      if (!n.box) return [colourWords() + ': ' + measureWords(n.measured[0])];
       var b = boxMeasure(n);
       if (colourBy === 'unsent') {
         return [
@@ -4156,6 +4185,11 @@
       refold();
     });
     var colourByEl = doc.getElementById('colourBy');
+    /** The colouring's name, as its choice in the tab says it. */
+    function colourWords() {
+      var choice = colourByEl.querySelector('option[value="' + colourBy + '"]');
+      return choice ? choice.textContent : colourBy;
+    }
     colourByEl.addEventListener('change', function () {
       colourBy = colourByEl.value;
       needMeasures();

@@ -3842,9 +3842,9 @@ export function activate(context: vscode.ExtensionContext) {
     editPrompt: (prompt) => draftAssistantPrompt?.(prompt),
     canAsk: () => draftAssistantPrompt !== undefined,
     showStep: (title, index) => omniSearch.showAnswerRow(title, index),
-    measure: async (methods) => {
-      const session = sessionManager.getSelectedSession();
-      if (!session) throw new Error('log in to GemStone to read them');
+    measure: async (sessionId, methods) => {
+      const session = sessionManager.getSession(sessionId);
+      if (!session) throw new Error('the session that graph came from has logged out');
       return await readMethodMeasures(classDiagramExecutor(session), methods);
     },
     openProposal: async (title, className) => {

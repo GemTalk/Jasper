@@ -1735,6 +1735,7 @@ export function registerMcpTools(
           }
           const toured = args.tour ? lightTour(args.tour, callGraphPlaces(graph)) : undefined;
           const { colouring, unread } = await readColouring(
+            session,
             classDiagramExecutor(session),
             args.colourBy,
             { kind: 'callGraph', ...graph },
@@ -2295,7 +2296,7 @@ export function registerMcpTools(
           if (diagram.classes.length === 0) return `Nothing was drawn: no class to draw.${leftOut}`;
           const toured = args.tour ? lightTour(args.tour, classDiagramPlaces(diagram)) : undefined;
           const missed = toured ? missedSentence(toured.missed) : '';
-          const { colouring, unread } = await readColouring(execute, args.colourBy, {
+          const { colouring, unread } = await readColouring(session, execute, args.colourBy, {
             kind: 'classDiagram',
             ...diagram,
           });
@@ -3423,20 +3424,26 @@ export const REFACTORING_NOT_INSTALLED =
   'user can install it with the command "Install Server Support (Enhanced Inspector, ' +
   'Refactoring, Regex)", which needs a SystemUser login, and then ask again.';
 
-/** The measures `colourBy` colours a graph by, read now; when they cannot be read the graph
- *  is shown uncoloured and `unread` says why. */
+/** The measures `colourBy` colours a graph by, read now from `session`, which a colouring the
+ *  user picks later reads from too; when they cannot be read the graph is shown uncoloured and
+ *  `unread` says why. */
 async function readColouring(
+  session: ActiveSession,
   execute: NbQueryExecutor,
   colourBy: ColourBy | undefined,
   data: Parameters<typeof measurableMethods>[0],
-): Promise<{ colouring?: Colouring; unread?: string }> {
-  if (!colourBy) return {};
+): Promise<{ colouring: Colouring; unread?: string }> {
+  const sessionId = session.id;
+  if (!colourBy) return { colouring: { sessionId } };
   try {
     const measures = await readMethodMeasures(execute, measurableMethods(data));
-    return { colouring: { colourBy, measures } };
+    return { colouring: { colourBy, measures, sessionId } };
   } catch (e: unknown) {
     const why = e instanceof Error ? e.message : String(e);
-    return { colouring: { colourBy }, unread: `The colouring could not be read: ${why}` };
+    return {
+      colouring: { colourBy, sessionId },
+      unread: `The colouring could not be read: ${why}`,
+    };
   }
 }
 

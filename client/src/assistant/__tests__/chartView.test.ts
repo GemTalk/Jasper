@@ -1575,6 +1575,34 @@ describe('a sequence diagram in its own tab', () => {
     expect(fanned).toEqual([0, 4, 4, 4]);
   });
 
+  it('says on hover over a step inside a loop that it repeats, and on what', () => {
+    mount({
+      ...story,
+      frames: [
+        { kind: 'loop' as const, sections: [{ condition: 'each line', first: 1, last: 3 }] },
+      ],
+    });
+
+    arrows()[2].dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+
+    expect(tip().textContent).toContain('Repeats: each line');
+  });
+
+  it('draws the repeats of a message to itself inside a loop without arrowheads', () => {
+    mount({
+      ...story,
+      frames: [
+        { kind: 'loop' as const, sections: [{ condition: 'each line', first: 1, last: 3 }] },
+      ],
+    });
+
+    const heads = (k: number) =>
+      [...arrows()[k].querySelectorAll('.fan')].map((p) => p.getAttribute('marker-end'));
+
+    expect(heads(1).every((h) => h === 'none')).toBe(true);
+    expect(heads(2).some((h) => h !== 'none')).toBe(true);
+  });
+
   it('marks where the story waits, before the step that follows the wait', () => {
     const wait = document.querySelector('#plot .wait')!;
 
@@ -1809,6 +1837,59 @@ describe('a sequence diagram in its own tab', () => {
         );
 
         expect(posted.filter((p) => p.command === 'open')).toEqual([{ command: 'open', index: 0 }]);
+      });
+
+      it('goes to the step of a holding method that runs only after the box starts', () => {
+        mount({
+          ...framed,
+          frames: [
+            {
+              kind: 'loop',
+              sections: [{ condition: 'each line', first: 1, last: 1, in: 'Truck>>load:' }],
+            },
+          ],
+        } as Chart);
+
+        (frame('loop').querySelector('.frame-tag') as SVGElement).dispatchEvent(
+          new MouseEvent('click', { bubbles: true }),
+        );
+
+        expect(posted.filter((p) => p.command === 'open')).toEqual([{ command: 'open', index: 2 }]);
+      });
+
+      it('goes nowhere on a click when no step runs the holding method', () => {
+        mount({
+          ...framed,
+          frames: [
+            {
+              kind: 'loop',
+              sections: [{ condition: 'each line', first: 1, last: 3, in: 'Nobody>>here' }],
+            },
+          ],
+        } as Chart);
+
+        (frame('loop').querySelector('.frame-tag') as SVGElement).dispatchEvent(
+          new MouseEvent('click', { bubbles: true }),
+        );
+
+        expect(posted.filter((p) => p.command === 'open')).toEqual([]);
+      });
+
+      it('moves the tour, and the list of steps with it, when a holder is clicked during a tour', () => {
+        const steps = story.type === 'sequence' ? story.steps : [];
+        mount({
+          ...held('Order>>load'),
+          tour: steps.map((st, k) => ({ at: st.name, note: '', lit: [k] })),
+          tourStart: 3,
+        } as Chart);
+        posted = [];
+
+        (frame('loop').querySelector('.frame-tag') as SVGElement).dispatchEvent(
+          new MouseEvent('click', { bubbles: true }),
+        );
+
+        expect(document.getElementById('tourCount')!.textContent).toBe('Step 1 of 4');
+        expect(posted).toEqual([{ command: 'stepPicked', index: 0 }]);
       });
 
       it('names the method once for a choice made in one method, and per branch otherwise', () => {
@@ -2159,6 +2240,96 @@ describe('a diagram with a tour through the answer', () => {
     api.render();
 
     expect(lit()).toEqual(['2']);
+  });
+
+  it('unfolds a folded box a stop lights, so the stop is seen', () => {
+    mount({ ...graph, foldable: { folded: [1] } });
+
+    expect(lit()).toEqual(['1']);
+  });
+
+  it('shows the test classes when a stop lights one, so the stop is seen', () => {
+    const cls = (name: string, test = false) => ({
+      name,
+      lines: ['subclass of Object', name],
+      box: { vars: [], methods: [], state: 'existing' },
+      ...(test ? { test: true } : {}),
+    });
+    mount({
+      type: 'callGraph',
+      classes: true,
+      title: 'Where an order is checked',
+      nodes: [cls('Order'), cls('OrderTest', true)],
+      calls: [{ from: 1, to: 0, found: true, link: 'uses' }],
+      tour: [
+        { at: 'Order', note: 'the order', lit: [0] },
+        { at: 'OrderTest', note: 'checked here', lit: [1] },
+      ],
+    } as unknown as Chart);
+
+    click('tourNext');
+
+    expect(lit()).toEqual(['1']);
+    expect(document.getElementById('showTests')!.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('zooms each stop of a call graph to fill the tab, never past full size', () => {
+    const many = {
+      ...graph,
+      nodes: Array.from({ length: 12 }, (_, i) => m('Order', `step${i}`)),
+      calls: Array.from({ length: 11 }, (_, i) => ({ from: i, to: i + 1, found: true })),
+      tour: [
+        { at: 'Order>>step0', note: '', lit: [0] },
+        { at: 'Order>>step11', note: '', lit: [11] },
+      ],
+    } as Chart;
+    mount(many);
+    const plot = document.getElementById('plot')!;
+    Object.defineProperty(plot, 'clientWidth', { value: 800, configurable: true });
+    Object.defineProperty(plot, 'clientHeight', { value: 600, configurable: true });
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element,
+    ) {
+      return (
+        this.id === 'plot'
+          ? { left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 }
+          : { left: 0, top: 0, right: 2000, bottom: 100, width: 2000, height: 100 }
+      ) as DOMRect;
+    });
+    const level = () => (document.getElementById('zoomLevel') as HTMLInputElement).value;
+    const before = level();
+
+    click('tourNext');
+    rect.mockRestore();
+
+    expect(level()).not.toBe(before);
+    expect(parseFloat(level())).toBeLessThanOrEqual(100);
+  });
+
+  it('lights only the column a step joins, when two columns share a class name', () => {
+    mount({
+      type: 'sequence',
+      title: 'Where an order is saved',
+      lanes: [{ name: 'Order' }, { name: 'Order' }, { name: 'Shop' }],
+      steps: [
+        {
+          from: 2,
+          to: 1,
+          name: 'Order>>save',
+          selector: 'save',
+          found: true,
+          method: m('Order', 'save').method,
+        },
+      ],
+      tour: [{ at: 'Order>>save', note: '', lit: [0], answer: true }],
+      tourStart: 0,
+    });
+
+    const litLanes = [...document.querySelectorAll('#plot g.lane')].map((g) =>
+      g.classList.contains('lit'),
+    );
+
+    expect(litLanes).toEqual([false, true, true]);
   });
 
   it('lights the arrows of a sequence diagram and the columns they join', () => {
@@ -2544,10 +2715,30 @@ describe('a call graph or class diagram coloured by what the stone says', () => 
     mount(graph);
     colourBy('length');
 
-    send({ command: 'measures', error: 'log in to GemStone to read them' });
+    send({ command: 'measures', error: 'the session that graph came from has logged out' });
 
-    expect(texts().join(' ')).toContain('could not be read: log in to GemStone to read them');
+    expect(texts().join(' ')).toContain(
+      'could not be read: the session that graph came from has logged out',
+    );
     expect(shaded()).toEqual([]);
+  });
+
+  it('keys the method history as unread, not every method as changed once, when it could not be read', () => {
+    const noHistory = Object.fromEntries(
+      Object.entries(measures).map(([k, m]) => [k, { lines: m.lines, senders: m.senders }]),
+    );
+
+    mount({ ...graph, colourBy: 'changes', measures: noHistory } as Chart);
+
+    const key = texts().join(' ');
+    expect(key).toContain('the method history could not be read');
+    expect(key).not.toContain('every method has 1');
+  });
+
+  it('keys nothing as read when no method of the graph was found in the stone', () => {
+    mount({ ...graph, colourBy: 'length', measures: {} } as Chart);
+
+    expect(texts().join(' ')).toContain('nothing was read');
   });
 
   it('starts uncoloured when another graph replaces a coloured one', () => {

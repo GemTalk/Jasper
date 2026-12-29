@@ -43,6 +43,21 @@ describe('the measures a diagram is coloured by (integration)', () => {
       'jasperMeasureNeverSent: n\n  "Calls only itself"\n  ^n < 1 ifTrue: [0] ifFalse: [self jasperMeasureNeverSent: n - 1]',
     );
     compile('jasperMeasureMaker\n  ^self new', true);
+    compile('jasperMeasureTotal\n  ^3');
+    q.compileClassDefinition(
+      session(),
+      "Object subclass: 'JasperMeasureOther' instVarNames: #() classVars: #() " +
+        'classInstVars: #() poolDictionaries: #() inDictionary: UserGlobals',
+    );
+    q.compileMethod(
+      session(),
+      'JasperMeasureOther',
+      false,
+      'demo',
+      'jasperMeasureTotal\n  ^(Array with: JasperMeasureDemo new) inject: 0 into: [:s :d | s + d jasperMeasureTotal]',
+      0,
+      'UserGlobals',
+    );
   }
 
   it('counts the senders of each method, and its lines, leaving out a method calling itself', async () => {
@@ -84,5 +99,46 @@ describe('the measures a diagram is coloured by (integration)', () => {
     const measures = await readMethodMeasures(read, [method('jasperMeasureCaller')]);
 
     expect(measures['JasperMeasureDemo>>jasperMeasureCaller'].versions).toBe(1);
+  });
+
+  it('counts each version a Jasper edit recorded, the one in use among them', async () => {
+    demo();
+    installMethodHistory(session());
+
+    q.compileMethod(
+      session(),
+      'JasperMeasureDemo',
+      false,
+      'demo',
+      'jasperMeasureCaller\n  ^self jasperMeasureSent + 2',
+      0,
+      'UserGlobals',
+    );
+    const measures = await readMethodMeasures(read, [method('jasperMeasureCaller')]);
+
+    expect(measures['JasperMeasureDemo>>jasperMeasureCaller'].versions).toBe(2);
+  });
+
+  it('counts a method of another class that sends the same selector as a sender', async () => {
+    demo();
+
+    const measures = await readMethodMeasures(read, [
+      method('jasperMeasureTotal'),
+      { ...method('jasperMeasureTotal'), className: 'JasperMeasureOther' },
+    ]);
+
+    expect(measures['JasperMeasureDemo>>jasperMeasureTotal'].senders).toBe(1);
+    expect(measures['JasperMeasureOther>>jasperMeasureTotal'].senders).toBe(0);
+  });
+
+  it('reads the measures of thousands of methods at once', async () => {
+    demo();
+
+    const measures = await readMethodMeasures(
+      read,
+      Array.from({ length: 3000 }, () => method('jasperMeasureSent')),
+    );
+
+    expect(measures['JasperMeasureDemo>>jasperMeasureSent']).toMatchObject({ senders: 1 });
   });
 });

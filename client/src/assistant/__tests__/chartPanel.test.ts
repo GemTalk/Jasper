@@ -559,6 +559,7 @@ describe('colouring a graph by what the stone says', () => {
   const graph: Chart = {
     type: 'callGraph',
     title: 'How an order is totalled',
+    sessionId: 7,
     nodes: [
       {
         name: 'Order>>total',
@@ -593,6 +594,7 @@ describe('colouring a graph by what the stone says', () => {
 
     expect(measure).toHaveBeenCalledTimes(1);
     expect(vi.mocked(measure).mock.calls[0]).toEqual([
+      7,
       [
         { className: 'Order', dictName: 'UserGlobals', isMeta: false, selector: 'total' },
         { className: 'Invoice', dictName: 'UserGlobals', isMeta: false, selector: 'total' },
@@ -615,5 +617,104 @@ describe('colouring a graph by what the stone says', () => {
     await send({ command: 'measure' });
 
     expect(sentMeasures(panel)).toEqual([{ command: 'measures', error: 'the session is busy' }]);
+  });
+
+  it('reads the measures from the session the graph was drawn from', async () => {
+    const measure = vi.fn(async () => measures);
+    const panels = new ChartPanels({ ...noHost(), measure });
+    panels.show({ ...graph, sessionId: 3 }, 'DataCurator on gs64stone');
+    const { send } = lastPanel();
+
+    await send({ command: 'measure' });
+
+    expect(measure).toHaveBeenCalledWith(3, expect.anything());
+  });
+
+  it('reads nothing, and says why, for a graph that names no session', async () => {
+    const measure = vi.fn(async () => measures);
+    const panels = new ChartPanels({ ...noHost(), measure });
+    panels.show({ ...graph, sessionId: undefined }, 'DataCurator on gs64stone');
+    const { panel, send } = lastPanel();
+
+    await send({ command: 'measure' });
+
+    expect(measure).not.toHaveBeenCalled();
+    expect(sentMeasures(panel)).toEqual([
+      { command: 'measures', error: 'there is no session to read them from' },
+    ]);
+  });
+
+  it('says why, when Jasper has no way to read measures at all', async () => {
+    const panels = new ChartPanels(noHost());
+    panels.show({ ...graph }, 'DataCurator on gs64stone');
+    const { panel, send } = lastPanel();
+
+    await send({ command: 'measure' });
+
+    expect(sentMeasures(panel)).toEqual([
+      { command: 'measures', error: 'there is no session to read them from' },
+    ]);
+  });
+
+  it('drops measures that arrive after the tab was redrawn with another graph', async () => {
+    let finish: (m: typeof measures) => void = () => {};
+    const measure = vi.fn(() => new Promise<typeof measures>((done) => (finish = done)));
+    const panels = new ChartPanels({ ...noHost(), measure });
+    panels.show({ ...graph }, 'DataCurator on gs64stone');
+    const { panel, send } = lastPanel();
+
+    const reading = send({ command: 'measure' });
+    panels.show({ ...graph, nodes: graph.nodes.slice(0, 1) }, 'DataCurator on gs64stone');
+    finish(measures);
+    await reading;
+
+    expect(sentMeasures(panel)).toEqual([]);
+  });
+});
+
+describe('stepping through a sequence diagram from its tab', () => {
+  const sequence: Chart = {
+    type: 'sequence',
+    title: 'Where an order is saved',
+    lanes: [{ name: 'Order' }, { name: 'OrderStore' }],
+    steps: [
+      { from: 0, to: 1, name: 'save', found: true },
+      { from: 1, to: 1, name: 'write', found: true },
+    ],
+  } as Chart;
+
+  it('moves the list of steps to the step the tab picked', async () => {
+    const showStep = vi.fn(async () => true);
+    const panels = new ChartPanels({
+      openRow: vi.fn(),
+      openWorkspace: vi.fn(),
+      editPrompt: vi.fn(),
+      showStep,
+    });
+    panels.show(sequence, 'DataCurator on gs64stone');
+    const { send } = lastPanel();
+
+    await send({ command: 'stepPicked', index: 1 });
+
+    expect(showStep).toHaveBeenCalledWith('Where an order is saved', 1);
+  });
+
+  it('moves no list for a graph that is not a sequence', async () => {
+    const showStep = vi.fn(async () => true);
+    const panels = new ChartPanels({
+      openRow: vi.fn(),
+      openWorkspace: vi.fn(),
+      editPrompt: vi.fn(),
+      showStep,
+    });
+    panels.show(
+      { type: 'callGraph', title: 'G', nodes: [{ name: 'A>>a' }], calls: [] },
+      'DataCurator on gs64stone',
+    );
+    const { send } = lastPanel();
+
+    await send({ command: 'stepPicked', index: 0 });
+
+    expect(showStep).not.toHaveBeenCalled();
   });
 });

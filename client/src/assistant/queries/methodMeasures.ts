@@ -28,8 +28,7 @@ export interface MethodMeasure {
   /** Its versions in Jasper's method history, the one in use counted; absent where the
    *  history could not be read. */
   versions?: number;
-  /** Methods that send its selector, those of the same selector left out: a recursive call or
-   *  a send to super keeps no method alive. */
+  /** Methods that send its selector, itself left out: a recursive call keeps no method alive. */
   senders: number;
   lines: number;
 }
@@ -37,10 +36,13 @@ export interface MethodMeasure {
 /** By method, as `methodNoteKey` names it. A method not in the stone has no entry. */
 export type MethodMeasures = Record<string, MethodMeasure>;
 
-/** What a call graph or class diagram is coloured by, and what was read from the stone for it. */
+/** What a call graph or class diagram is coloured by, what was read from the stone for it, and
+ *  from which session. */
 export interface Colouring {
   colourBy?: ColourBy;
   measures?: MethodMeasures;
+  /** The session its methods were read from, which a colouring chosen later reads from too. */
+  sessionId?: number;
 }
 
 export function measureKey(m: MeasuredMethod): string {
@@ -55,6 +57,8 @@ const RECORD = '\u0002';
  * versions, or an empty record for a method not in the stone. One walk of the image counts the
  * senders of every selector at once, as `sendersOfCode` in queries/methodSearch.ts finds them;
  * that one answers the senders and not which selector each sends, so it cannot be reused here.
+ * Each method is added in a statement of its own: one brace array of them all fails to compile
+ * ("expression nesting too deep") at around 2,500 methods.
  */
 export function methodMeasuresCode(methods: readonly MeasuredMethod[]): string {
   const selectors = [...new Set(methods.map((m) => m.selector))];
@@ -63,16 +67,19 @@ export function methodMeasuresCode(methods: readonly MeasuredMethod[]): string {
     (m) =>
       `{ ${classLookupExpr(m.className, m.dictName || undefined)}. ${m.isMeta}. #'${escapeString(m.selector)}' }`,
   );
-  return `| f r out h organizer optimized wanted counts |
+  return `| f r out h organizer optimized optimizedSenders wanted counts measured |
 f := Character withValue: 1. r := Character withValue: 2.
 h := SessionTemps current at: #JasperMethodHistory otherwise: nil.
 organizer := ${classOrganizerExpr(0)}.
 optimized := IdentitySet withAll: GsNMethod optimizedSelectors.
 counts := IdentityDictionary new.
+optimizedSenders := IdentityDictionary new.
 wanted := IdentitySet new.
 #(${symbols}) do: [:s |
   (optimized includes: s)
-    ifTrue: [counts at: s put: (((organizer sendersOf: s) at: 1) select: [:m | m selector ~~ s]) size]
+    ifTrue: [
+      optimizedSenders at: s put: ((organizer sendersOf: s) at: 1).
+      counts at: s put: (optimizedSenders at: s) size]
     ifFalse: [counts at: s put: 0. wanted add: s]].
 wanted isEmpty ifFalse: [
   organizer classes do: [:cls |
@@ -80,18 +87,22 @@ wanted isEmpty ifFalse: [
       (side _fullMethodDictEnv: 0) valuesDo: [:m | | pool |
         pool := [m _selectorPool] on: MessageNotUnderstood do: [:e | e return: nil].
         (pool ifNil: [wanted]) do: [:s |
-          ((wanted includes: s) and: [s ~~ m selector
-              and: [(m _sourceOffsetOfFirstSendOf: s) notNil]])
+          ((wanted includes: s) and: [(m _sourceOffsetOfFirstSendOf: s) notNil])
             ifTrue: [counts at: s put: (counts at: s) + 1]]]]]].
+measured := OrderedCollection new.
+${each.map((e) => `measured add: ${e}.`).join('\n')}
 out := WriteStream on: String new.
-{ ${each.join('.\n  ')} } do: [:each | | c b m list |
+measured do: [:each | | c b m list sendsItself |
   c := each at: 1.
   b := (c notNil and: [c isBehavior])
     ifTrue: [(each at: 2) ifTrue: [c class] ifFalse: [c]] ifFalse: [nil].
   m := b ifNotNil: [b compiledMethodAt: (each at: 3) environmentId: 0 otherwise: nil].
   m ifNotNil: [
+    sendsItself := (optimizedSenders at: (each at: 3) otherwise: nil)
+      ifNil: [(m _sourceOffsetOfFirstSendOf: (each at: 3)) notNil]
+      ifNotNil: [:senders | senders includesIdentical: m].
     out print: (m sourceString occurrencesOf: Character lf) + 1; nextPut: f;
-      print: (counts at: (each at: 3)); nextPut: f.
+      print: ((counts at: (each at: 3)) - (sendsItself ifTrue: [1] ifFalse: [0]) max: 0); nextPut: f.
     h ifNotNil: [
       list := h store at: (h keyFor: b selector: (each at: 3)) ifAbsent: [#()].
       out print: list size + ((list anySatisfy: [:v | h source: (v at: 4) matches: m sourceString])

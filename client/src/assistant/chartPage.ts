@@ -1,5 +1,6 @@
 import * as crypto from 'crypto';
 import { readWebviewScript } from '../webviewAssets';
+import { COLOUR_BY, COLOUR_BY_WORDS } from './queries/methodMeasures';
 
 const chartViewJs = readWebviewScript('chartView.js', 'assistant');
 
@@ -126,9 +127,7 @@ export function chartHtml(): string {
       <span class="seg"><button type="button" id="showTests" aria-pressed="false" hidden title="Show the test classes too, and what they use">Tests</button></span>
       <label id="colourTools" hidden title="Colour the methods by what Jasper reads from the stone">Colour by <select id="colourBy" aria-label="Colour by">
         <option value="">Nothing</option>
-        <option value="changes">Times changed</option>
-        <option value="unsent">No senders</option>
-        <option value="length">Length in lines</option>
+        ${COLOUR_BY.map((by) => `<option value="${by}">${COLOUR_BY_WORDS[by]}</option>`).join('\n        ')}
       </select></label>
       <span class="seg" role="group" aria-label="Zoom">
         <button type="button" id="zoomOut" title="Zoom out (or Ctrl and the mouse wheel)">-</button>

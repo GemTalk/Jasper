@@ -1990,4 +1990,42 @@ describe('a call graph or class diagram coloured by what the stone says', () => 
   it('writes nothing about colouring for a graph not coloured', () => {
     expect(answerText(classes())).not.toContain('Coloured by');
   });
+
+  it('keeps the session a graph was read from, for a colouring picked later', () => {
+    expect(graphChart({ ...graph, sessionId: 4 }, 'callGraph').sessionId).toBe(4);
+    expect(graphChart(classes({ sessionId: 4 }), 'classDiagram').sessionId).toBe(4);
+  });
+
+  it('says nothing was read, not that every method has a sender, when no method was measured', () => {
+    const data = classes({ colourBy: 'unsent', measures: {} });
+
+    expect(answerText(data)).toContain('Coloured by no senders:\n- nothing was read');
+  });
+
+  it('says the method history could not be read when no method has a count of versions', () => {
+    const data = classes({
+      colourBy: 'changes',
+      measures: { 'Order>>total': { lines: 2, senders: 1 } },
+    });
+
+    expect(answerText(data)).toContain(
+      'Coloured by times changed:\n- the method history could not be read',
+    );
+  });
+
+  it('lists at most twenty methods, saying how many more there are', () => {
+    const names = Array.from({ length: 25 }, (_, i) => `m${String(i).padStart(2, '0')}`);
+    const data = classes({
+      classes: [{ ...(classes() as { classes: object[] }).classes[0], methods: names }],
+      colourBy: 'length',
+      measures: Object.fromEntries(
+        names.map((n, i) => [`Order>>${n}`, { lines: 100 - i, senders: 1 }]),
+      ),
+    });
+
+    const text = answerText(data);
+
+    expect(text).toContain('- `Order>>m19`: 81 lines\n- and 5 more');
+    expect(text).not.toContain('Order>>m20`');
+  });
 });

@@ -22,8 +22,8 @@ export interface ChartPanelDeps {
   /** Whether the Jasper Assistant is there to ask about a mark; without it the menu leaves
    *  Ask about this out. Absent means it is. */
   canAsk?(): boolean;
-  /** Read from the stone what a graph's boxes are coloured by, for `methods`. */
-  measure?(methods: MeasuredMethod[]): Promise<MethodMeasures>;
+  /** Read what a graph's boxes are coloured by, for `methods`, in session `sessionId`. */
+  measure?(sessionId: number, methods: MeasuredMethod[]): Promise<MethodMeasures>;
 }
 
 type Inbound =
@@ -141,11 +141,14 @@ export class ChartPanels {
     const reply = (m: { measures?: MethodMeasures; error?: string }) =>
       void entry.panel.webview.postMessage({ command: 'measures', ...m });
     if (chart.measures) return reply({ measures: chart.measures });
-    if (!this.deps.measure) return reply({ error: 'there is no session to read them from' });
+    const { sessionId } = chart;
+    if (!this.deps.measure || sessionId === undefined) {
+      return reply({ error: 'there is no session to read them from' });
+    }
     const methods = new Map<string, MeasuredMethod>();
     for (const n of chart.nodes) for (const m of n.measured ?? []) methods.set(measureKey(m), m);
     try {
-      chart.measures = await this.deps.measure([...methods.values()]);
+      chart.measures = await this.deps.measure(sessionId, [...methods.values()]);
       if (entry.chart === chart) reply({ measures: chart.measures });
     } catch (e: unknown) {
       if (entry.chart === chart) reply({ error: e instanceof Error ? e.message : String(e) });
