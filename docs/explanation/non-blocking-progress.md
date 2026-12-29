@@ -18,6 +18,15 @@ that instant crashes or fails with error 2203, depending on the GemStone version
 and a non-blocking call must never overlap, not even to be refused. `ActiveSession` refuses the
 second one itself, without calling GemStone (#1091). Don't remove that check.
 
+## Facts found since the hand-off
+
+**Before GemStone 3.7.5, a break can put the gem's clock wrong.** A soft break that lands while a
+run waits, with a timed wait pending, makes the gem take its next wake-up time as "now" 500 ms
+later. If the session is idle by then, every timed wait due by that time ends at once, in any
+process: a `Delay` returns early, and a `Semaphore` or socket wait with a timeout fails. It happens
+once per break; measured on 3.6.2 to 3.7.4.3, not on 3.7.5 or later. `ActiveSession` puts the clock
+right before the next execute, perform, continue or clear-stack call (`settleDelayTimer`, #1102).
+
 ## Already non-blocking at the hand-off
 
 Copied from the hand-off's
@@ -33,21 +42,23 @@ work on `main`.
 
 ## Made non-blocking since the hand-off
 
-| Feature                                                                                    | Category | PR    |
-| ------------------------------------------------------------------------------------------ | -------- | ----- |
-| VS Code's Find All References on a selector in a Smalltalk editor                          | E        | #940  |
-| The **Class Hierarchy** command, once a class is picked                                    | E        | #940  |
-| An Inspector's **Print** tab, and the Enhanced Inspector's **Show all…**                   | D        | #957  |
-| Clicking a class in the GemStone Explorer's **Hierarchy** pane                             | D        | #1007 |
-| The **Globals** tab: Show Globals on a dictionary, and its re-read after an abort          | E        | #1016 |
-| An Inspector's **Edit Value**, revert, **Add…** and **Remove…** (a run still refuses them) | B (part) | #1023 |
-| An Inspector's header, read again after an abort (its tab's rows still block)              | E        | #1023 |
-| **Show References** and **Show Path to Root** (see below)                                  | E        | #1077 |
-| The Jasper Assistant's class diagram, and a proposal tab's **Class Diagram** button        | E        | #1113 |
-| Loading the class list for a class picker (see below)                                      | E        | #1125 |
-| Finding one class by name in the Explorer (see below)                                      | E        | #1125 |
-| The **Breakpoints** view's read of the gem (see below)                                     | E        | #1139 |
-| Class sync after a commit, an abort or a save: its check for changes and its class fetches | G        | #1155 |
+| Feature                                                                                          | Category | PR    |
+| ------------------------------------------------------------------------------------------------ | -------- | ----- |
+| VS Code's Find All References on a selector in a Smalltalk editor                                | E        | #940  |
+| The **Class Hierarchy** command, once a class is picked                                          | E        | #940  |
+| An Inspector's **Print** tab, and the Enhanced Inspector's **Show all…**                         | D        | #957  |
+| Clicking a class in the GemStone Explorer's **Hierarchy** pane                                   | D        | #1007 |
+| The **Globals** tab: Show Globals on a dictionary, and its re-read after an abort                | E        | #1016 |
+| An Inspector's **Edit Value**, revert, **Add…** and **Remove…** (a run refused them until #1166) | B (part) | #1023 |
+| An Inspector's header, read again after an abort (its tab's rows still block)                    | E        | #1023 |
+| **Show References** and **Show Path to Root** (see below)                                        | E        | #1077 |
+| The Jasper Assistant's class diagram, and a proposal tab's **Class Diagram** button              | E        | #1113 |
+| Loading the class list for a class picker (see below)                                            | E        | #1125 |
+| Finding one class by name in the Explorer (see below)                                            | E        | #1125 |
+| The **Breakpoints** view's read of the gem (see below)                                           | E        | #1139 |
+| Class sync after a commit, an abort or a save: its check for changes and its class fetches       | G        | #1155 |
+| An Inspector's edits wait for a run, with a notice whose Cancel takes them back (see below)      | B        | #1166 |
+| The auto-commit after an Inspector edit                                                          | C        | #1166 |
 
 The **Show References** row covers both Inspectors' menus and the Jasper Assistant: the repository scans, a
 reference graph's class click, and the Assistant's own code that finds the object. They are
@@ -72,6 +83,20 @@ the call is refused with the usual notice and Stop. A blocking call can't wait: 
 queued read says Jasper was still reading and to try again (`READ_BUSY_MESSAGE`), with no Stop,
 and still counts as busy, so a view that reads again once the session is free still does. The
 Breakpoints view's redraws fire while documents open, which is why moving its read to E needed this.
+
+**Edits wait for a run instead of being refused (#1166).** This builds two of the hand-off's missing
+primitives for B. `NbRunOptions.waitForRun` lets a call wait out any run, stopped or not, however
+long it takes. `orderedEditNbQueryExecutorUsing` in `browserQueries.ts` puts edits in their own
+first-in-first-out queue, apart from the reads' queue so reads aren't held up behind a waiting
+edit, and shows a notice whose Cancel takes the edit out of the queue. The Inspector uses it for
+its edits, and quietly, with no notice, for a closed panel's release. Since an edit may now run
+long after the user looked, each Inspector edit first checks its target is still what the user
+saw (a key, a dynamic variable, the element at a position) and is refused if not. The auto-commit
+after an edit is C: it runs without blocking, and a run refuses it rather than having it wait,
+since waiting would commit the run's changes too. A commit refused for a busy session is no
+failure: it is tried again once the session frees (never on a timer), dropped if another commit
+lands first, and counts as failed only after three refusals in a row. There is still no operation-spanning lease, so
+only edits that are one call each can use this.
 
 ## Still blocking, though it looks done
 
