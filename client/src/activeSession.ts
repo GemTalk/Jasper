@@ -980,9 +980,11 @@ function keepLeftBehind<T extends { err: GciError }>(
 /**
  * {@link keepLeftBehind} for a resumed process. One that ran to the end has
  * nothing left to debug, so what its earlier stops left is released now, all
- * but the process itself, which is released when it is cleared.
+ * but the process itself, which is released when it is cleared, and the run's
+ * answer, which may be one of them: the export set doesn't count holders, so
+ * releasing it would take away the caller's export too.
  */
-function afterResuming<T extends { err: GciError }>(
+function afterResuming<T extends { result: bigint; err: GciError }>(
   session: ActiveSession,
   gsProcess: bigint,
   answer: T,
@@ -991,6 +993,7 @@ function afterResuming<T extends { err: GciError }>(
   if (answer.err.number === 0 && objects) {
     // The process stays until it is cleared: a Debugger still holds it, and clears it on closing.
     objects.delete(gsProcess);
+    objects.delete(toBigInt(answer.result));
     releaseLeftBehind(session, [...objects]);
     objects.clear();
     objects.add(gsProcess);
