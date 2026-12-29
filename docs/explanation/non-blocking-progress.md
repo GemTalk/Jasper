@@ -58,6 +58,7 @@ work on `main`.
 | The **Breakpoints** view's read of the gem (see below)                                                           | E        | #1139 |
 | Class sync after a commit, an abort or a save: its check for changes and its class fetches                       | G        | #1155 |
 | An Inspector's edits wait for a run, with a notice whose Cancel takes them back (see below)                      | B        | #1166 |
+| The Explorer's dictionary listing, read again after Refresh, a dictionary command, a class jump or a class edit  | D        | #1145 |
 | The auto-commit after an Inspector edit                                                                          | C        | #1166 |
 | Explorer clicks in every pane, class-row expands, and Back, Forward and history jumps wait for a run (see below) | D        | #1169 |
 
@@ -109,7 +110,7 @@ reads then go through the ordinary read queue (`clickNbQueryExecutorUsing`), so 
 meanwhile wait behind them, and a run that takes the session before their turn is waited out too. A method click waits before opening its tab, since VS Code reads the
 source through the document provider every method tab shares, and other ways of opening a method
 still get the short queued wait. A history jump waits until the session is free, Jasper's own
-short reads included, because its reads still block (#1145). Any newer click, or a click back to
+short reads included, because its first read, of the dictionary names, still blocks. Any newer click, or a click back to
 where the panes are, takes back whatever still waits, and a class-list reload does the same for
 waiting row expands. Switching sessions, going to another method tab and Clear History take back
 a waiting jump too. A stopped run still cleaning up gets the Force Stop notice as before. A jump

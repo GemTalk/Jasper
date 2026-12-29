@@ -3,10 +3,14 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 vi.mock('../../browserQueries', async (orig) => ({
   ...(await orig()),
+  ...(await import('./nonBlockingClassReads.js')).nonBlockingClassSelectionReads(),
   getClassesWithCategory: vi.fn(() => []),
   getDictionaryNames: vi.fn(() => ['Globals']),
   getAllClassNames: vi.fn(() => []),
   ...(await import('./nonBlockingClassReads.js')).nonBlockingClassReads(),
+  getDictionaryListingAsync: vi.fn((s: never, dict: number) =>
+    import('./nonBlockingClassReads.js').then((m) => m.listingOfClassesWithCategory(s, dict)),
+  ),
 }));
 
 import { ExplorerController } from '../../gemstoneExplorer';
@@ -38,14 +42,18 @@ beforeEach(() => {
 // class was actually created in (e.g. a new class whose inDictionary: named a
 // different dictionary than the selected one).
 describe('onExternalClassCompiled reveals the compiled class in the right dictionary', () => {
-  it('reveals in the current dictionary when the class lives there', () => {
+  it('reveals in the current dictionary when the class lives there', async () => {
     const ctl = makeController();
     classesInDict.mockReturnValue([{ className: 'Foo', category: '' }]);
     const reveal = vi.spyOn(ctl as unknown as { revealClass: () => void }, 'revealClass');
 
-    ctl.onExternalClassCompiled(1, 'Foo');
+    await ctl.onExternalClassCompiled(1, 'Foo');
 
-    expect(reveal).toHaveBeenCalledWith('Globals', 1, 'Foo', { selectOwnCategory: false });
+    // With the listing just read, so the reveal doesn't read the dictionary a second time.
+    expect(reveal).toHaveBeenCalledWith('Globals', 1, 'Foo', {
+      selectOwnCategory: false,
+      listing: expect.objectContaining({ entries: [{ className: 'Foo', category: '' }] }),
+    });
   });
 
   it('jumps to the dictionary the class was created in when it is not in the current one', async () => {
@@ -56,7 +64,7 @@ describe('onExternalClassCompiled reveals the compiled class in the right dictio
       .spyOn(ctl as unknown as { revealClass: () => void }, 'revealClass')
       .mockImplementation(() => {});
 
-    ctl.onExternalClassCompiled(1, 'Foo', 'OtherDict');
+    await ctl.onExternalClassCompiled(1, 'Foo', 'OtherDict');
 
     // Finding the other dictionary doesn't block, so the jump lands a moment later.
     await vi.waitFor(() =>
@@ -72,7 +80,7 @@ describe('onExternalClassCompiled reveals the compiled class in the right dictio
     const reveal = vi.spyOn(ctl as unknown as { revealClass: () => void }, 'revealClass');
     const titles = vi.spyOn(ctl as unknown as { syncTitles: () => void }, 'syncTitles');
 
-    ctl.onExternalClassCompiled(1, 'Foo', 'Nope');
+    await ctl.onExternalClassCompiled(1, 'Foo', 'Nope');
 
     // The lookup has finished once the titles are put back.
     await vi.waitFor(() => expect(titles).toHaveBeenCalled());

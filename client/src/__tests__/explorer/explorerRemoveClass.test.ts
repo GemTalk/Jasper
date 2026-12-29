@@ -6,6 +6,12 @@ vi.mock('../../browserQueries', async (orig) => ({
   canClassBeWritten: vi.fn(() => true),
   getClassDescendantNames: vi.fn(() => []),
   getClassesWithCategory: vi.fn(() => []),
+  getDictionaryListingAsync: vi.fn(async () => ({
+    entries: [],
+    definedIvarCounts: new Map(),
+    definedClassVarCounts: new Map(),
+    classVersions: new Map(),
+  })),
   deleteClass: vi.fn(() => 'Deleted class: X'),
   defaultQueryExecutorUsing: vi.fn(() => () => ''),
   referencesToClassInDict: vi.fn(() => []),
@@ -30,6 +36,8 @@ import { ExplorerController } from '../../gemstoneExplorer';
 import {
   canClassBeWritten,
   getClassDescendantNames,
+  getClassesWithCategory,
+  getDictionaryListingAsync,
   deleteClass,
   referencesToClassInDict,
 } from '../../browserQueries';
@@ -106,6 +114,25 @@ beforeEach(() => {
   // clearAllMocks keeps implementations, so an undo capture stubbed by one describe would
   // otherwise leak into another and put a button on a notice that test asserts is plain.
   vi.mocked(captureClassSlots).mockReset();
+});
+
+describe('the Classes pane after a class is removed', () => {
+  it('lists what the dictionary still holds, read without blocking VS Code', async () => {
+    const ctl = makeController();
+    vi.mocked(getDictionaryListingAsync).mockResolvedValueOnce({
+      entries: [{ className: 'Survivor', category: 'Kernel', hasComment: false }],
+      definedIvarCounts: new Map([['Survivor', 1]]),
+      definedClassVarCounts: new Map(),
+      classVersions: new Map(),
+    });
+
+    await ctl.removeClass();
+
+    expect(getDictionaryListingAsync).toHaveBeenCalledWith(expect.anything(), 1, expect.anything());
+    expect(getClassesWithCategory).not.toHaveBeenCalled();
+    expect(ctl.classNames()).toEqual(['Survivor']);
+    expect(ctl.classHasDefinedVars('Survivor')).toBe(true);
+  });
 });
 
 describe('ExplorerController.removeClass — nothing references the class', () => {

@@ -25,9 +25,6 @@ vi.mock('../../browserQueries', async (orig) => ({
   getClassesWithCategory: vi.fn(),
   getClassEnvironments: vi.fn(),
   getClassHierarchy: vi.fn(),
-  getDefinedInstVarCounts: vi.fn(),
-  getDefinedClassVarCounts: vi.fn(),
-  getClassVersions: vi.fn(),
   classRowContents: vi.fn(),
   getDictionaryListingAsync: vi.fn(),
   getClassEnvironmentsAsync: vi.fn(),
@@ -52,9 +49,6 @@ import {
   getClassesWithCategory,
   getClassEnvironments,
   getClassHierarchy,
-  getDefinedInstVarCounts,
-  getDefinedClassVarCounts,
-  getClassVersions,
   classRowContents,
   getDictionaryListingAsync,
   getClassEnvironmentsAsync,
@@ -64,6 +58,7 @@ import { GCI_ERR_OP_IN_PROGRESS } from '../../gciConstants';
 import { RETRY_AFTER_FREE_MS } from '../../retryWhenFree';
 import type { SessionManager, ActiveSession } from '../../sessionManager';
 import { fakeViews } from '../helpers/explorerContainerFocus';
+import { listingOfClassesWithCategory } from './nonBlockingClassReads';
 
 const busy = () => new BrowserQueryError('busy', GCI_ERR_OP_IN_PROGRESS);
 const gammaListing = () => ({
@@ -79,7 +74,8 @@ let ivarCounts: Map<string, number>;
 let classNames: string[];
 let versions: Map<string, { current: number; total: number }>;
 
-// A run holds the session; `detailsBusy` and `hierarchyBusy` refuse only those reads.
+// A run holds the session; `detailsBusy` refuses the class listing, which brings the rows'
+// details, and `hierarchyBusy` only the hierarchy.
 let sessionBusy: boolean;
 // Calls the Explorer itself has in flight, which hold the session too.
 let callsInFlight: number;
@@ -88,6 +84,8 @@ let loggedOut: boolean;
 let dictionaryReadsQuiet: boolean[];
 let detailsBusy: boolean;
 let hierarchyBusy: boolean;
+// The positions UserGlobals's listing was read at, in order.
+let listingReads: number[];
 
 const hierarchyOf = (className: string) => [
   {
@@ -121,6 +119,7 @@ beforeEach(() => {
   dictionaryReadsQuiet = [];
   detailsBusy = false;
   hierarchyBusy = false;
+  listingReads = [];
   const never = () => false;
   const readDictionaries = answerUnless(never, () => [...dictionaries]);
   vi.mocked(getDictionaryNames).mockImplementation(() => {
@@ -148,33 +147,21 @@ beforeEach(() => {
       },
     ),
   );
-  vi.mocked(getDefinedInstVarCounts).mockImplementation(
-    answerUnless(
-      () => detailsBusy,
-      (_s, dictIndex) => {
-        if (inQuiet) quietReads.push(`row details of dictionary ${dictIndex}`);
-        return dictIndex === 1 ? new Map(ivarCounts) : new Map([['Gamma', 2]]);
-      },
-    ),
-  );
-  vi.mocked(getDefinedClassVarCounts).mockImplementation(
-    answerUnless(
-      () => detailsBusy,
-      () => new Map(),
-    ),
-  );
-  vi.mocked(getClassVersions).mockImplementation(
-    answerUnless(
-      () => detailsBusy,
-      () => new Map(versions),
-    ),
-  );
   vi.mocked(classRowContents).mockResolvedValue({
     instVarNames: ['a'],
     classVarNames: [],
     ivarsCanMoveDown: false,
   });
-  vi.mocked(getDictionaryListingAsync).mockImplementation(async () => gammaListing());
+  // A Refresh reads UserGlobals, wherever it now is; a click reads another dictionary.
+  vi.mocked(getDictionaryListingAsync).mockImplementation(async (s, dict) => {
+    if (dictionaries[Number(dict) - 1] !== 'UserGlobals') return gammaListing();
+    if (detailsBusy) throw busy();
+    listingReads.push(Number(dict));
+    return await listingOfClassesWithCategory(s as never, Number(dict), {
+      definedIvarCounts: new Map(ivarCounts),
+      classVersions: new Map(versions),
+    });
+  });
   vi.mocked(getClassEnvironmentsAsync).mockImplementation(async () => []);
   vi.mocked(getClassHierarchyAsync).mockImplementation(async (_s, className) =>
     hierarchyOf(className),
@@ -241,16 +228,16 @@ const dictNamesShown = (ctl: ExplorerController) =>
     .filter((row): row is DictItem => row instanceof DictItem)
     .map((row) => row.dictName);
 
-function onAlpha(): Harness {
+async function onAlpha(): Promise<Harness> {
   const h = explorer();
-  h.ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 1 });
+  await h.ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 1 });
   h.ctl.selectClass(new ClassItem('Alpha'), false);
   return h;
 }
 
 // A class compiled from an editor reloads the Classes pane's listing and its rows' details.
-function compileBeta(h: Harness): void {
-  h.ctl.onExternalClassCompiled(1, 'Beta', 'UserGlobals', 1);
+function compileBeta(h: Harness): Promise<void> {
+  return h.ctl.onExternalClassCompiled(1, 'Beta', 'UserGlobals', 1);
 }
 
 // A class reshaped out of the selected dictionary reloads the rows' details and the hierarchy.
@@ -407,39 +394,42 @@ describe('the Dictionaries pane opened while a run holds the session', () => {
 });
 
 describe("the class rows' details reloaded while a run holds the session", () => {
-  it("keeps the rows' expand arrows and version tags", () => {
+  it("keeps the rows' expand arrows and version tags", async () => {
     versions.set('Alpha', { current: 2, total: 3 });
-    const h = onAlpha();
+    const h = await onAlpha();
     detailsBusy = true;
 
-    compileBeta(h);
+    await compileBeta(h);
 
     expect(h.ctl.classHasDefinedVars('Alpha')).toBe(true);
     expect(h.ctl.classVersion('Alpha')).toEqual({ current: 2, total: 3 });
   });
 
-  it('reads them again, without the busy notice, once the run ends', async () => {
-    const h = onAlpha();
+  it('reads them again, with the class listing, once the run ends', async () => {
+    const h = await onAlpha();
     detailsBusy = true;
-    compileBeta(h);
+    await compileBeta(h);
+    await vi.advanceTimersByTimeAsync(0);
     detailsBusy = false;
     ivarCounts.set('Beta', 1);
+    listingReads = [];
     const before = h.classRedraws();
 
     await h.freeUp();
 
     expect(h.ctl.classHasDefinedVars('Beta')).toBe(true);
-    expect(quietReads).toContain('row details of dictionary 1');
-    expect(h.classRedraws()).toBe(before + 1);
+    expect(listingReads).toContain(1);
+    expect(h.classRedraws()).toBeGreaterThan(before);
   });
 
   it("reads an expanded class's variables again when it is next expanded", async () => {
-    const h = onAlpha();
+    const h = await onAlpha();
     await h.ctl.classRow('Alpha');
     detailsBusy = true;
 
-    compileBeta(h);
+    await compileBeta(h);
     detailsBusy = false;
+    await vi.advanceTimersByTimeAsync(0);
     await h.ctl.classRow('Alpha');
 
     expect(classRowContents).toHaveBeenCalledTimes(2);
@@ -447,56 +437,54 @@ describe("the class rows' details reloaded while a run holds the session", () =>
 
   // A refresh during a run finds the selected dictionary at another place on the symbol list.
   it('keeps the details of a dictionary that only moved on the symbol list', async () => {
-    const h = onAlpha();
+    const h = await onAlpha();
     dictionaries = ['Globals', 'UserGlobals'];
     detailsBusy = true;
 
     await h.ctl.refreshRetainingSelection({ reveal: false });
-    h.ctl.onExternalClassCompiled(1, 'Beta', 'UserGlobals', 2);
+    await h.ctl.onExternalClassCompiled(1, 'Beta', 'UserGlobals', 2);
 
     expect(h.ctl.classHasDefinedVars('Alpha')).toBe(true);
   });
 
-  it("does not show another dictionary's details on a class revealed there during a run", async () => {
-    const h = onAlpha();
-    detailsBusy = true;
+  it('shows the details of the dictionary a class is revealed in, not of the one it left', async () => {
+    const h = await onAlpha();
 
-    h.ctl.onExternalClassCompiled(1, 'Gamma', 'Globals', 2);
+    await h.ctl.onExternalClassCompiled(1, 'Gamma', 'Globals', 2);
     await vi.advanceTimersByTimeAsync(0);
 
     expect(h.ctl.state.dictName).toBe('Globals');
     expect(h.ctl.classHasDefinedVars('Alpha')).toBe(false);
-    detailsBusy = false;
-    await h.freeUp();
-    expect(quietReads).toEqual(['row details of dictionary 2']);
     expect(h.ctl.classHasDefinedVars('Gamma')).toBe(true);
   });
 
-  it('reads them again once a run that refused only them during a Refresh ends', async () => {
-    const h = onAlpha();
+  it('reads them again, with the listing, once a run that refused them during a Refresh ends', async () => {
+    const h = await onAlpha();
     detailsBusy = true;
     await h.ctl.refreshRetainingSelection({ reveal: false });
     detailsBusy = false;
+    listingReads = [];
 
     await h.freeUp();
 
-    expect(quietReads).toContain('row details of dictionary 1');
+    expect(listingReads).toContain(1);
   });
 
   it('does not read them again when nothing was refused', async () => {
-    const h = onAlpha();
-    compileBeta(h);
-    vi.mocked(getDefinedInstVarCounts).mockClear();
+    const h = await onAlpha();
+    await compileBeta(h);
+    await vi.advanceTimersByTimeAsync(0);
+    listingReads = [];
 
     await h.freeUp();
 
-    expect(getDefinedInstVarCounts).not.toHaveBeenCalled();
+    expect(listingReads).toEqual([]);
   });
 });
 
 describe('the Hierarchy pane reloaded while a run holds the session', () => {
   it("keeps the selected class's hierarchy", async () => {
-    const h = onAlpha();
+    const h = await onAlpha();
     hierarchyBusy = true;
 
     await reshapeAwayFromSelection(h);
@@ -505,7 +493,7 @@ describe('the Hierarchy pane reloaded while a run holds the session', () => {
   });
 
   it('reads it again, without the busy notice, once the run ends', async () => {
-    const h = onAlpha();
+    const h = await onAlpha();
     hierarchyBusy = true;
     await reshapeAwayFromSelection(h);
     hierarchyBusy = false;
@@ -518,7 +506,7 @@ describe('the Hierarchy pane reloaded while a run holds the session', () => {
   });
 
   it('reads it again once a run that refused only it during a Refresh ends', async () => {
-    const h = onAlpha();
+    const h = await onAlpha();
     hierarchyBusy = true;
     await h.ctl.refreshRetainingSelection({ reveal: false });
     hierarchyBusy = false;
@@ -528,31 +516,29 @@ describe('the Hierarchy pane reloaded while a run holds the session', () => {
     expect(quietReads).toContain('hierarchy of Alpha');
   });
 
-  it('shows the hierarchy of a class revealed during a run once the run ends', async () => {
-    const h = onAlpha();
+  // The reveal reads the hierarchy without blocking, waiting out a run, so the refusal the
+  // blocking read would meet never empties the pane.
+  it('shows the hierarchy of a class revealed during a run with the class', async () => {
+    const h = await onAlpha();
     hierarchyBusy = true;
-    compileBeta(h);
+    await compileBeta(h);
     await vi.advanceTimersByTimeAsync(0);
+
     expect(h.ctl.state.className).toBe('Beta');
-    expect(hierarchySelf(h.ctl)).toEqual([]);
-    hierarchyBusy = false;
-
-    await h.freeUp();
-
     expect(hierarchySelf(h.ctl)).toEqual(['Beta']);
   });
 
   it('reads only what was refused', async () => {
-    const h = onAlpha();
+    const h = await onAlpha();
     hierarchyBusy = true;
     await reshapeAwayFromSelection(h);
     hierarchyBusy = false;
-    vi.mocked(getDefinedInstVarCounts).mockClear();
+    listingReads = [];
     vi.mocked(getDictionaryNames).mockClear();
 
     await h.freeUp();
 
-    expect(getDefinedInstVarCounts).not.toHaveBeenCalled();
+    expect(listingReads).toEqual([]);
     expect(getDictionaryNames).not.toHaveBeenCalled();
   });
 });
@@ -570,7 +556,7 @@ describe('a Refresh pressed while a run holds the session', () => {
   }
 
   it('keeps what the panes showed', async () => {
-    const h = onAlpha();
+    const h = await onAlpha();
     classNames = ['Alpha', 'Beta', 'Delta'];
 
     await refreshDuringRun(h);
@@ -580,21 +566,20 @@ describe('a Refresh pressed while a run holds the session', () => {
   });
 
   it('runs again, without the busy notice, once the run ends', async () => {
-    const h = onAlpha();
+    const h = await onAlpha();
     await refreshDuringRun(h);
+
+    vi.mocked(getDictionaryListingAsync).mockClear();
 
     await h.freeUp();
 
-    expect(quietReads).toEqual([
-      'class listing',
-      'row details of dictionary 1',
-      'methods of Alpha',
-      'hierarchy of Alpha',
-    ]);
+    // The listing is read without blocking, which never gives the busy notice.
+    expect(getDictionaryListingAsync).toHaveBeenCalledTimes(1);
+    expect(quietReads).toEqual(['methods of Alpha', 'hierarchy of Alpha']);
   });
 
   it('shows what changed in the stone during the run once the run ends', async () => {
-    const h = onAlpha();
+    const h = await onAlpha();
     await refreshDuringRun(h);
     classNames = ['Alpha', 'Beta', 'Delta'];
     ivarCounts = new Map([['Delta', 3]]);
@@ -608,7 +593,7 @@ describe('a Refresh pressed while a run holds the session', () => {
   });
 
   it('runs again only once, however many times it was pressed during the run', async () => {
-    const h = onAlpha();
+    const h = await onAlpha();
     await refreshDuringRun(h);
     await refreshDuringRun(h);
     vi.mocked(getClassesWithCategory).mockClear();
@@ -620,7 +605,7 @@ describe('a Refresh pressed while a run holds the session', () => {
   });
 
   it('does not run again when a Refresh after the run already read everything', async () => {
-    const h = onAlpha();
+    const h = await onAlpha();
     await refreshDuringRun(h);
     await h.ctl.refreshRetainingSelection({ reveal: false });
     vi.mocked(getClassesWithCategory).mockClear();
@@ -631,7 +616,7 @@ describe('a Refresh pressed while a run holds the session', () => {
   });
 
   it('does not run again when nothing was refused', async () => {
-    const h = onAlpha();
+    const h = await onAlpha();
     await h.ctl.refreshRetainingSelection({ reveal: false });
     vi.mocked(getClassesWithCategory).mockClear();
 
@@ -641,20 +626,20 @@ describe('a Refresh pressed while a run holds the session', () => {
   });
 
   it('waits for the next end of a run when the next run refuses it too', async () => {
-    const h = onAlpha();
+    const h = await onAlpha();
     await refreshDuringRun(h);
     sessionBusy = true;
     await h.freeUp();
     sessionBusy = false;
-    quietReads.length = 0;
+    vi.mocked(getClassesWithCategory).mockClear();
 
     await h.freeUp();
 
-    expect(quietReads).toContain('class listing');
+    expect(getClassesWithCategory).toHaveBeenCalledTimes(1);
   });
 
   it('does not run again for a session that is no longer selected', async () => {
-    const h = onAlpha();
+    const h = await onAlpha();
     await refreshDuringRun(h);
     h.selectSession(2);
     vi.mocked(getClassesWithCategory).mockClear();
@@ -699,7 +684,7 @@ describe('a click made while the Explorer waits to read again', () => {
 
   // The click read the clicked class's hierarchy itself, so nothing is left to read again.
   it('keeps the hierarchy of the class clicked, and reads nothing again', async () => {
-    const h = onAlpha();
+    const h = await onAlpha();
     hierarchyBusy = true;
     await reshapeAwayFromSelection(h);
     hierarchyBusy = false;
@@ -717,9 +702,9 @@ describe('a click made while the Explorer waits to read again', () => {
   });
 
   it('keeps the class details of the dictionary clicked, and reads nothing again', async () => {
-    const h = onAlpha();
+    const h = await onAlpha();
     detailsBusy = true;
-    compileBeta(h);
+    await compileBeta(h);
     detailsBusy = false;
     const answer = dictClickHeldBack();
     const click = h.ctl.selectDictFromTree(new DictItem('Globals', 2));
@@ -735,7 +720,7 @@ describe('a click made while the Explorer waits to read again', () => {
   });
 
   it('still reads again after a click the run refused', async () => {
-    const h = onAlpha();
+    const h = await onAlpha();
     hierarchyBusy = true;
     await reshapeAwayFromSelection(h);
     sessionBusy = true;
@@ -771,7 +756,7 @@ describe('a session switch while a run holds the session', () => {
     sessionBusy = true;
     h.ctl.reset();
     sessionBusy = false;
-    h.ctl.selectDict({ dictName: 'Globals', dictIndex: 2 });
+    await h.ctl.selectDict({ dictName: 'Globals', dictIndex: 2 });
 
     await h.freeUp();
 
@@ -781,7 +766,7 @@ describe('a session switch while a run holds the session', () => {
 
 describe('what the Explorer forgets', () => {
   it('stops waiting for the end of a run once it is disposed', async () => {
-    const h = onAlpha();
+    const h = await onAlpha();
     sessionBusy = true;
     await h.ctl.refreshRetainingSelection({ reveal: false });
     sessionBusy = false;
@@ -794,7 +779,7 @@ describe('what the Explorer forgets', () => {
   });
 
   it('drops what a session refused once that session logs out', async () => {
-    const h = onAlpha();
+    const h = await onAlpha();
     hierarchyBusy = true;
     await reshapeAwayFromSelection(h);
     hierarchyBusy = false;

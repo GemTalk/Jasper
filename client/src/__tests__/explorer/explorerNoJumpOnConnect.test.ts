@@ -13,13 +13,17 @@
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
-// Only the two calls this path makes are stubbed; everything else the controller
+// Only the two reads this path makes are stubbed; everything else the controller
 // might reach for keeps its real (unused) export.
 vi.mock('../../browserQueries', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../browserQueries')>()),
-  getDictionaryNames: vi.fn(() => ['Globals', 'UserGlobals']),
-  getClassesWithCategory: vi.fn(() => []),
-  getClassCategories: vi.fn(() => []),
+  getDictionaryNamesAsync: vi.fn(async () => ['Globals', 'UserGlobals']),
+  getDictionaryListingAsync: vi.fn(async () => ({
+    entries: [],
+    definedIvarCounts: new Map(),
+    definedClassVarCounts: new Map(),
+    classVersions: new Map(),
+  })),
 }));
 vi.mock('../../gciLog', () => ({
   logInfo: vi.fn(),
@@ -31,6 +35,7 @@ vi.mock('../../gciLog', () => ({
 
 import { ExplorerController } from '../../gemstoneExplorer';
 import type { SessionManager, ActiveSession } from '../../sessionManager';
+import { settle } from '../helpers/explorerClicks';
 
 const SESSION = { id: 1 } as ActiveSession;
 
@@ -50,27 +55,31 @@ function makeController(dictVisible: boolean) {
     hierarchy: { reveal: vi.fn(), description: '' },
     method: { reveal: vi.fn(), description: '', selection: [], visible: false },
   } as never);
-  const autoSelect = () =>
-    (ctl as unknown as { autoSelectDefaultDict: () => void }).autoSelectDefaultDict();
+  const autoSelect = async () => {
+    await (
+      ctl as unknown as { autoSelectDefaultDict: () => Promise<void> }
+    ).autoSelectDefaultDict();
+    await settle();
+  };
   return { ctl, dict, autoSelect };
 }
 
 describe('auto-selecting a dictionary on a session switch', () => {
-  it('does not reveal while the Dictionaries pane is off screen', () => {
+  it('does not reveal while the Dictionaries pane is off screen', async () => {
     const { dict, autoSelect } = makeController(false);
-    autoSelect();
+    await autoSelect();
     expect(dict.reveal).not.toHaveBeenCalled();
   });
 
-  it('still reveals for someone already looking at the Explorer', () => {
+  it('still reveals for someone already looking at the Explorer', async () => {
     const { dict, autoSelect } = makeController(true);
-    autoSelect();
+    await autoSelect();
     expect(dict.reveal).toHaveBeenCalled();
   });
 
-  it('populates the panes either way, which is what the auto-select is for', () => {
+  it('populates the panes either way, which is what the auto-select is for', async () => {
     const { ctl, autoSelect } = makeController(false);
-    autoSelect();
+    await autoSelect();
     expect((ctl as unknown as { state: { dictName?: string } }).state.dictName).toBe('UserGlobals');
   });
 });

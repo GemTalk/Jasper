@@ -31,15 +31,21 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 vi.mock('../../browserQueries', async () => ({
+  ...(await import('./nonBlockingClassReads.js')).nonBlockingClassSelectionReads(),
+  BrowserQueryError: class extends Error {},
   quietly: <T>(query: () => T): T => query(),
   isBusyRefusal: () => false,
   getAllClassNames: vi.fn(() => []),
   ...(await import('./nonBlockingClassReads.js')).nonBlockingClassReads(),
   getClassesWithCategory: vi.fn(() => []),
+  getDictionaryListingAsync: vi.fn(async (session: never, dict: number) => ({
+    entries: (await import('../../browserQueries.js')).getClassesWithCategory(session, dict),
+    definedIvarCounts: new Map(),
+    definedClassVarCounts: new Map(),
+    classVersions: new Map(),
+  })),
   getClassEnvironments: vi.fn(() => []),
   getDictionaryNames: vi.fn(() => ['UserGlobals']),
-  getDefinedInstVarCounts: vi.fn(() => new Map()),
-  getDefinedClassVarCounts: vi.fn(() => new Map()),
   getClassHierarchy: vi.fn(() => []),
   getClassDescendantNames: vi.fn(() => []),
   getMethodInstVarAccess: vi.fn(() => []),

@@ -523,21 +523,26 @@ describe('clicks made before the previous one answers', () => {
     expect(ctl.state.className).toBeUndefined();
   });
 
+  // The click waits behind the refresh's reads, and by its turn they have moved the dictionary.
   it('are dropped when a refresh moves the selected dictionary', async () => {
     const { ctl } = controllerOnClass('Alpha');
-    const beta = methodsHeldBack('Beta');
+    let answerNames!: () => void;
+    vi.mocked(getDictionaryNamesAsync).mockReturnValueOnce(
+      new Promise((resolve) => (answerNames = () => resolve(['Other', 'UserGlobals']))),
+    );
+    vi.mocked(getDictionaryListingAsync).mockResolvedValue(
+      listingOf([{ className: 'Alpha', category: 'Kernel', hasComment: false }]),
+    );
+    const refreshing = ctl.refreshRetainingSelection();
     const click = ctl.selectClassFromTree(new ClassItem('Beta'));
     await settle();
-    vi.mocked(getClassesWithCategory).mockReturnValue([
-      { className: 'Alpha', category: 'Kernel', hasComment: false },
-    ]);
-    vi.mocked(getDictionaryNames).mockReturnValue(['Other', 'UserGlobals']);
-    await ctl.refreshRetainingSelection();
 
-    beta.answer();
+    answerNames();
+    await refreshing;
     await click;
 
     expect(ctl.state.className).toBe('Alpha');
+    expect(methodsReadFor()).not.toContain('Beta');
     expect(hierarchyReadFor()).toEqual([]);
   });
 
