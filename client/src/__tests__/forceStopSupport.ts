@@ -83,14 +83,21 @@ export function forceStopSupport(getSession: () => ActiveSession) {
    * the handler is in place, and wait until the runner gives up waiting for it.
    * A stop pressed as the run starts can reach the gem before `on:do:` has set
    * the handler up, and the run then ends with the raw Break (#916, #1002).
+   * `around` wraps the run's code, to give it more to do once the loop ends.
    */
   async function stopAndAbandon(
     own: ActiveSession,
-    { loop, catching }: { loop: string; catching: 'Break' | 'Exception' },
+    {
+      loop,
+      catching,
+      around = (code) => code,
+    }: { loop: string; catching: 'Break' | 'Exception'; around?: (code: string) => string },
   ): Promise<void> {
     const counter = counterOf(own, IN_HANDLER_BASE);
     const token = newToken();
-    const code = `[System sharedCounter: ${counter} setValue: ${token}. ${loop}] on: ${catching} do: [:e | e resume]`;
+    const code = around(
+      `[System sharedCounter: ${counter} setValue: ${token}. ${loop}] on: ${catching} do: [:e | e resume]`,
+    );
     let cancel: (() => void) | undefined;
     const run = runNbCall(
       own,
