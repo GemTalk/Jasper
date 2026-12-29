@@ -3,6 +3,7 @@ export const OOP_NUM_TAG_BITS = 3;
 export const OOP_TAG_SMALLINT = 0x2;
 export const OOP_TAG_SMALLDOUBLE = 0x6;
 export const OOP_TAG_SPECIAL = 0x4;
+export const OOP_TAG_POM_OOP = 0x1;
 
 // Well-known OOP values (from gcioop.ht)
 export const OOP_ILLEGAL = 0x01n;
@@ -59,6 +60,8 @@ export const NET_ERROR = 4137;
 export const GS_ERR_HALT = 2709;
 // A soft break was received, e.g. from the user's Cancel.
 export const SOFT_BREAK_ERROR = 6003;
+// A ClientForwarder send (#clientForwarderSend), as a Transcript write under clientForwarder mode.
+export const CLIENT_FORWARDER_SEND_ERR = 2336;
 
 // Class OOPs (from gcioop.ht)
 export const OOP_CLASS_STRING = 74753n;
@@ -68,6 +71,15 @@ export const OOP_CLASS_CHARACTER = 68353n;
 export const OOP_CLASS_SMALL_INTEGER = 74241n;
 export const OOP_CLASS_UNDEFINED_OBJECT = 76289n;
 export const OOP_CLASS_SMALL_DOUBLE = 121345n;
+
+/**
+ * Whether `oop` names an object in the repository, which can be in the export
+ * set: not an immediate (SmallInteger, Character, nil, …), and not OOP_ILLEGAL,
+ * which carries the same tag. Read off the tag bits, with no GCI call.
+ */
+export function isObjectOop(oop: bigint): boolean {
+  return (oop & 0x7n) === BigInt(OOP_TAG_POM_OOP) && oop !== OOP_ILLEGAL;
+}
 
 /**
  * koffi answers a uint64 as a Number when it fits in `Number.MAX_SAFE_INTEGER`

@@ -3,7 +3,7 @@
 [Non-blocking GemStone calls](non-blocking-gemstone-calls.md) is the hand-off of this work as it
 stood on 2026-11-13. Its text as written is at
 [`48f11032`](https://github.com/GemTalk/Jasper/blob/48f1103213c44a5edede4cfc7d15c60bb79df3c2/docs/explanation/non-blocking-gemstone-calls.md);
-it is kept as written, and what has changed since is recorded on this page.
+it is frozen from here on, and what changes is recorded on this page.
 Read it first: its design principles, contention categories and verified GCI facts still apply,
 except the fact corrected [below](#facts-corrected-since-the-hand-off).
 This page records what has moved since; read its "Where it stands" and "Remaining work" together
@@ -107,12 +107,13 @@ for it, with that pane's progress bar and no notice, then go ahead. A class-cate
 nothing from GemStone, so it never waited. Every one waits in `waitForRunToEnd` in
 `browserQueries.ts`, built on #1166's `waitForRun`, sending nothing while it waits; a click's
 reads then go through the ordinary read queue (`clickNbQueryExecutorUsing`), so reads made
-meanwhile wait behind them. A method click waits before opening its tab, since VS Code reads the
+meanwhile wait behind them, and a run that takes the session before their turn is waited out too. A method click waits before opening its tab, since VS Code reads the
 source through the document provider every method tab shares, and other ways of opening a method
 still get the short queued wait. A history jump waits until the session is free, Jasper's own
 short reads included, because its reads still block (#1145). Any newer click, or a click back to
 where the panes are, takes back whatever still waits, and a class-list reload does the same for
-waiting row expands. A stopped run still cleaning up gets the Force Stop notice as before. A jump
+waiting row expands. Switching sessions, going to another method tab and Clear History take back
+a waiting jump too. A stopped run still cleaning up gets the Force Stop notice as before. A jump
 refused for a busy session no longer deletes its history entry: `go` answers `'refused'`, and the
 pane keeps marking where the panes are until a jump lands.
 
@@ -164,4 +165,5 @@ From the hand-off's "Open issues from this work" list.
 | #840  | Both inspectors say a read refused during a run could not be made, with Try again, rather than showing or remembering it as empty                                                                                                                            | #1141 |
 | #906  | Clicking a dictionary in the Explorer reads its classes and their row details in one non-blocking round trip instead of four                                                                                                                                 | #1147 |
 | #831  | Explorer clicks in every pane, class-row expands, and Back, Forward and history jumps wait for a run, with the pane's progress bar, instead of being refused                                                                                                 | #1169 |
+| #826  | A failed run's error, stopped process and the objects the error named are let go once nothing can use them, instead of staying in the session until logout                                                                                                   | #1170 |
 | #824  | GemStone Search's Source search and an agent's source search no longer freeze VS Code, and every Search tab waits for a run with a progress bar instead of being refused                                                                                     | #1171 |

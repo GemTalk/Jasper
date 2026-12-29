@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { clearFailedRun } from './activeSession';
 import { SessionManager, ActiveSession } from './sessionManager';
 import {
   OOP_ILLEGAL,
@@ -677,6 +678,7 @@ export class CodeExecutor {
       if (err.number === 0) {
         // Get class name
         const { data, err: nameErr } = session.GciTsPerformFetchBytes(classOop, 'name', [], 256);
+        if (nameErr.number !== 0) clearFailedRun(session, nameErr);
         logInfo(
           `[Session ${session.id}] Debug context class: ${nameErr.number === 0 ? data : `error ${nameErr.number}`}`,
         );

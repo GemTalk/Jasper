@@ -4,6 +4,7 @@ vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 vi.mock('../../nbRunner', async (orig) => ({
   ...(await orig<typeof import('../../nbRunner')>()),
   runHolds: vi.fn(),
+  queuedReadHolds: vi.fn(),
 }));
 vi.mock('../../gciLog', async (orig) => ({
   ...(await orig()),
@@ -26,7 +27,7 @@ vi.mock('../../browserQueries', async (orig) => ({
   getDictionaryNames: vi.fn(() => ['AlphaDict', 'BetaDict', 'GammaDict']),
 }));
 
-import { window, workspace } from '../../__mocks__/vscode';
+import { Uri, window, workspace } from '../../__mocks__/vscode';
 import {
   ExplorerController,
   ClassItem,
@@ -48,7 +49,7 @@ import {
   getClassNameEntriesForAsync,
   waitForRunToEnd,
 } from '../../browserQueries';
-import { runHolds, NbCancelledError } from '../../nbRunner';
+import { runHolds, queuedReadHolds, NbCancelledError } from '../../nbRunner';
 import { GCI_ERR_OP_IN_PROGRESS } from '../../gciConstants';
 import { logWarning } from '../../gciLog';
 import type { SessionManager, ActiveSession } from '../../sessionManager';
@@ -128,6 +129,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   run = undefined;
   vi.mocked(runHolds).mockImplementation(() => run !== undefined);
+  vi.mocked(queuedReadHolds).mockReturnValue(false);
   vi.mocked(getDictionaryNames).mockReturnValue(['AlphaDict', 'BetaDict', 'GammaDict']);
   vi.mocked(getClassEnvironments).mockReturnValue([]);
   vi.mocked(getClassesWithCategory).mockImplementation((_s, d) => listingOf(d as number).entries);
@@ -201,6 +203,17 @@ describe('a dictionary click made while a run holds the session', () => {
   it('shows no progress bar when the session is free', async () => {
     const { ctl } = controllerOnAlpha();
     const { bars } = progressBars();
+
+    await ctl.selectDictFromTree(BETA);
+
+    expect(bars).toEqual([]);
+  });
+
+  it("shows no progress bar while only one of Jasper's own short reads holds the session", async () => {
+    const { ctl } = controllerOnAlpha();
+    const { bars } = progressBars();
+    vi.mocked(runHolds).mockReturnValue(true);
+    vi.mocked(queuedReadHolds).mockReturnValue(true);
 
     await ctl.selectDictFromTree(BETA);
 
@@ -672,6 +685,78 @@ describe('a jump in the Actions & Navigation pane made while a run holds the ses
     expect(ctl.state.dictName).toBe('AlphaDict');
   });
 
+  it('is taken back when the user clears the history, so the panes stay where they are', async () => {
+    const { ctl, beta } = withHistory();
+    const holding = startRun();
+
+    const jump = ctl.history.goToIndex(beta);
+    await settle();
+    ctl.clearHistory();
+    holding.end();
+    await jump;
+
+    expect(ctl.state.dictName).toBe('AlphaDict');
+    expect(ctl.history.entries()).toEqual([]);
+  });
+
+  it('still goes there when another session logs out while it waits', async () => {
+    const { ctl, beta } = withHistory();
+    const holding = startRun();
+
+    const jump = ctl.history.goToIndex(beta);
+    await settle();
+    ctl.history.dropSession(2);
+    holding.end();
+    await jump;
+
+    expect(ctl.state.dictName).toBe('BetaDict');
+    expect(ctl.history.currentIndex()).toBe(beta);
+  });
+
+  it('is taken back when the user picks the entry the panes are on', async () => {
+    const { ctl, beta, cursor } = withHistory();
+    const holding = startRun();
+
+    const jump = ctl.history.goToIndex(beta);
+    await settle();
+    await ctl.history.goToIndex(cursor);
+    holding.end();
+    await jump;
+
+    expect(ctl.state.dictName).toBe('AlphaDict');
+    expect(ctl.history.currentIndex()).toBe(cursor);
+  });
+
+  it('is taken back when the user goes to another method tab', async () => {
+    const { ctl, beta } = withHistory();
+    const holding = startRun();
+
+    const jump = ctl.history.goToIndex(beta);
+    await settle();
+    await ctl.syncToEditor(Uri.parse('gemstone://1/AlphaDict/Class1/definition?dict=1'));
+    holding.end();
+    await jump;
+
+    expect(ctl.state).toMatchObject({ dictName: 'AlphaDict', className: 'Class1' });
+  });
+
+  it('leaves Recent Locations marking where the panes are, as the pane does', async () => {
+    const { ctl, beta } = withHistory();
+    const holding = startRun();
+
+    const jump = ctl.history.goToIndex(beta);
+    await settle();
+    void ctl.showHistory();
+    const items = window.showQuickPick.mock.calls[0][0] as Array<{
+      label: string;
+      description: string;
+    }>;
+    holding.end();
+    await jump;
+
+    expect(items.find((i) => i.description.endsWith('— current'))?.label).toContain('Class1');
+  });
+
   it('gives way to a dictionary click, keeping its entry', async () => {
     const { ctl, beta } = withHistory();
     const holding = startRun();
@@ -685,6 +770,50 @@ describe('a jump in the Actions & Navigation pane made while a run holds the ses
 
     expect(ctl.state.dictName).toBe('GammaDict');
     expect(ctl.history.entries().map((l) => l.dictName)).toContain('BetaDict');
+  });
+});
+
+describe('a jump made while an earlier jump is still landing', () => {
+  it('lands where it was sent, the earlier one finishing first leaving the trail in order', async () => {
+    const { ctl, klass } = controllerOnAlpha();
+    const at = (dictName: string, dictIndex: number, className: string) => ({
+      sessionId: 1,
+      dictName,
+      dictIndex,
+      className,
+      selector: 'size',
+      isMeta: false,
+    });
+    ctl.history.record(at('BetaDict', 2, 'Class2'));
+    ctl.history.record(at('AlphaDict', 1, 'Class1'));
+    ctl.history.record(at('GammaDict', 3, 'Class3'));
+    vi.mocked(getClassEnvironments).mockReturnValue([
+      { isMeta: false, envId: 0, category: 'accessing', selectors: ['size'] },
+    ]);
+    let firstOpens!: () => void;
+    vi.mocked(workspace.openTextDocument).mockImplementationOnce(
+      () => new Promise((resolve) => (firstOpens = () => resolve({}))),
+    );
+    // The second jump stops on its way, before it opens its method, until the first has landed.
+    let secondReveals!: () => void;
+    klass.reveal.mockImplementation((item) =>
+      item instanceof ClassItem && item.className === 'Class2'
+        ? new Promise<void>((resolve) => (secondReveals = resolve))
+        : Promise.resolve(),
+    );
+
+    const first = ctl.history.back();
+    await settle();
+    const second = ctl.history.back();
+    await settle();
+    firstOpens();
+    await first;
+    secondReveals();
+    await second;
+
+    const trail = ctl.history.entries().map((l) => l.className ?? l.dictName);
+    expect(trail).toEqual(['AlphaDict', 'Class2', 'Class1', 'Class3']);
+    expect(ctl.history.currentIndex()).toBe(1);
   });
 });
 

@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { clearFailedRun } from './activeSession';
 import type { CancellationToken } from 'vscode';
 import { ActiveSession } from './sessionManager';
 import { GCI_ERR_OP_IN_PROGRESS, OOP_ILLEGAL, OOP_NIL } from './gciConstants';
@@ -10,6 +11,7 @@ import {
 } from './gciLibraryError';
 import { logError, logInfo } from './gciLog';
 import {
+  clearInBackground,
   discardStoppedProcess,
   NbCancelledError,
   NbSessionBusyError,
@@ -554,7 +556,7 @@ async function fetchStringNonBlocking(
         }
         return started;
       },
-      () => {
+      async () => {
         const { result, err } = session.GciTsNbResult();
         if (err.number !== 0) {
           const msg = explainGciError(err) || `GCI error ${err.number}`;
@@ -563,6 +565,8 @@ async function fetchStringNonBlocking(
             logInfo(`[Session ${session.id}] Stopped: ${msg}`);
             throw endings.stopped(msg, err.number);
           }
+          // Awaited, so the next query finds the session free rather than refused.
+          await clearInBackground(session, err.context);
           throw queryFailed(session, msg, err.number);
         }
         try {
@@ -772,18 +776,21 @@ export interface ClickWait {
  * "Navigation reads", in the Contention categories of `docs/explanation/non-blocking-gemstone-calls.md`).
  * A click waits out a run holding the session instead of being refused, with no "run in progress"
  * notice (see {@link startWaiting}), then goes through the read queue like any other read, so the
- * reads made meanwhile wait behind it. Nothing is sent while it waits, so taking it back stops
- * nothing on the stone.
+ * reads made meanwhile wait behind it. A run that takes the session before its turn comes is
+ * waited out too, though no longer taken back. Nothing is sent while it waits, so taking it back
+ * stops nothing on the stone.
  */
 export function clickNbQueryExecutorUsing(
   activeSession: ActiveSession,
   title: string,
   wait: ClickWait,
 ): NbQueryExecutor {
-  const read = queuedNbQueryExecutorUsing(activeSession, title);
   return async (code) => {
     await waitForRunToEnd(activeSession, wait);
-    return await read(code);
+    return await queuedQuery(queryTails, activeSession, code, title, undefined, {
+      waitForRun: true,
+      onWaitForRun: () => startWaiting(activeSession, wait),
+    });
   };
 }
 
@@ -953,6 +960,7 @@ export function executeFetchStringWithLimit(
   if (err.number !== 0) {
     const msg = explainGciError(err) || `GCI error ${err.number}`;
     logError(session.id, msg);
+    clearFailedRun(session, err);
     throw new BrowserQueryError(msg, err.number);
   }
   return data;

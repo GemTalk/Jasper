@@ -820,7 +820,16 @@ export async function applyBreakpointRules(
       }
 
       const { result, err } = resumed;
-      if (err.number === 0) return { kind: 'completed', resultOop: result, skipped };
+      if (err.number === 0) {
+        // Nothing will debug or clear a run that finished here; clearing a finished
+        // process runs none of its code, and unexports what its stops left behind.
+        try {
+          session.GciTsClearStack(process);
+        } catch {
+          // Best-effort: the run's result is what matters here.
+        }
+        return { kind: 'completed', resultOop: result, skipped };
+      }
       const next = toBigInt(err.context ?? 0n);
       if (err.number !== BREAKPOINT_ERROR) {
         return {

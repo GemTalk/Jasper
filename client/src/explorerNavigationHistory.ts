@@ -198,6 +198,8 @@ export interface ExplorerNavigationHistoryOptions {
   /** Run when Back or Forward is pressed with nowhere left to go in this chain,
    *  so the press can fall through to VS Code's own history instead of dead-ending. */
   passThrough?(direction: 'back' | 'forward'): void;
+  /** Stop the {@link go} of a jump taken back while it waits, so it never lands. */
+  takeBack?(): void;
 }
 
 export class ExplorerNavigationHistory {
@@ -208,6 +210,7 @@ export class ExplorerNavigationHistory {
   private readonly go: ExplorerNavigationHistoryOptions['go'];
   private readonly onChange: () => void;
   private readonly passThrough: (direction: 'back' | 'forward') => void;
+  private readonly takeBack: () => void;
   // Whether a jump is driving the Explorer. The reveals it runs record landings of their
   // own — including intermediate, coarser ones as the panes cascade — and replaying those
   // back into the chain would corrupt it.
@@ -216,13 +219,15 @@ export class ExplorerNavigationHistory {
   // over, and the older one's ending, whenever it comes, changes nothing.
   private jumps = 0;
   // Where the panes really are while a jump is under way: the cursor moves to its target
-  // before it lands, and a refused or abandoned jump goes back here.
-  private landedAt = -1;
+  // before it lands, and a refused or abandoned jump goes back here. Held as the landing,
+  // not its position, since forgetClass can remove entries while the jump waits.
+  private landedOn: ExplorerLanding | undefined;
 
   constructor(options: ExplorerNavigationHistoryOptions) {
     this.go = options.go;
     this.onChange = options.onChange ?? ((): void => {});
     this.passThrough = options.passThrough ?? ((): void => {});
+    this.takeBack = options.takeBack ?? ((): void => {});
   }
 
   /** Which session's chain the pane and the buttons are showing. */
@@ -237,6 +242,7 @@ export class ExplorerNavigationHistory {
    */
   setActiveSession(sessionId: number | undefined): void {
     if (this.activeSessionId === sessionId) return;
+    this.abandonWaitingJump();
     this.activeSessionId = sessionId;
     this.onChange();
   }
@@ -247,6 +253,7 @@ export class ExplorerNavigationHistory {
    * of one of two sessions leaves the other's trail up rather than a blank pane.
    */
   dropSession(sessionId: number): void {
+    if (sessionId === this.activeSessionId) this.abandonWaitingJump();
     const had = this.chains.delete(sessionId);
     if (this.activeSessionId !== sessionId) {
       if (had) this.onChange();
@@ -293,6 +300,7 @@ export class ExplorerNavigationHistory {
   /** Forget the shown session's chain, leaving other sessions' chains alone. */
   clear(): void {
     if (this.activeSessionId === undefined) return;
+    this.abandonWaitingJump();
     this.chains.delete(this.activeSessionId);
     this.onChange();
   }
@@ -320,19 +328,20 @@ export class ExplorerNavigationHistory {
   /** Where the panes are: {@link current} moves to a jump's target before it lands, this once it has. */
   shown(): ExplorerLanding | undefined {
     if (!this.underway) return this.current();
-    return this.chain()?.landings[this.landedAt];
+    return this.landedOn;
   }
 
   /**
    * The user went somewhere else while a jump waits for a run: put the cursor back where the
-   * panes are, at once, so that place is recorded, and let the jump's ending change nothing.
+   * panes are, at once, so that place is recorded, and stop the jump (see `takeBack`).
    */
   abandonWaitingJump(): void {
     if (!this.underway) return;
     this.jumps++;
     this.underway = false;
     const chain = this.chain();
-    if (chain) chain.cursor = this.landedAt;
+    if (chain) this.putCursorBack(chain);
+    this.takeBack();
     this.onChange();
   }
 
@@ -483,6 +492,11 @@ export class ExplorerNavigationHistory {
   async goToIndex(index: number): Promise<void> {
     const chain = this.chain();
     if (!chain) return;
+    // Picking where the panes are, while a jump waits, means staying.
+    if (this.underway && chain.landings[index] === this.landedOn) {
+      this.abandonWaitingJump();
+      return;
+    }
     if (index < 0 || index >= chain.landings.length || index === chain.cursor) return;
     await this.step(index);
   }
@@ -491,7 +505,7 @@ export class ExplorerNavigationHistory {
     const chain = this.chain();
     if (!chain) return;
     const landing = chain.landings[target];
-    if (!this.underway) this.landedAt = chain.cursor;
+    if (!this.underway) this.landedOn = chain.landings[chain.cursor];
     this.underway = true;
     const jump = ++this.jumps;
     // Move the cursor first, so Back and Forward step on from the jump's target while it
@@ -506,13 +520,16 @@ export class ExplorerNavigationHistory {
     }
     if (jump !== this.jumps) return;
     this.underway = false;
-    if (ok === true) {
-      this.landedAt = target;
+    // Entries can have gone while it waited: find the jump's target again, by the landing.
+    const at = chain.landings.indexOf(landing);
+    if (at < 0 || ok === 'refused') {
+      this.putCursorBack(chain);
+      // Its entry went while it waited, yet it got there: a new visit.
+      if (ok !== 'refused' && ok !== false) this.record(ok === true ? landing : ok);
       this.onChange();
       return;
     }
-    if (ok === 'refused') {
-      chain.cursor = this.landedAt;
+    if (ok === true) {
       this.onChange();
       return;
     }
@@ -523,16 +540,20 @@ export class ExplorerNavigationHistory {
       // trail's marker agree with the panes. Pruning and rewinding instead would
       // leave both naming the landing we came FROM, with Forward pointing at a
       // place we never left.
-      chain.landings[target] = ok;
-      this.landedAt = target;
+      chain.landings[at] = ok;
       this.onChange();
       return;
     }
     // Couldn't get there: drop the stale entry and put the cursor back where it
     // was, so a second press tries the next landing along instead of sticking.
-    chain.landings.splice(target, 1);
-    if (this.landedAt > target) this.landedAt--;
-    chain.cursor = Math.min(this.landedAt, chain.landings.length - 1);
+    chain.landings.splice(at, 1);
+    this.putCursorBack(chain);
     this.onChange();
+  }
+
+  // Back onto where the panes are; if that entry has gone too, forgetClass's fallback stands.
+  private putCursorBack(chain: SessionChain): void {
+    const at = this.landedOn ? chain.landings.indexOf(this.landedOn) : -1;
+    chain.cursor = at >= 0 ? at : Math.min(chain.cursor, chain.landings.length - 1);
   }
 }
