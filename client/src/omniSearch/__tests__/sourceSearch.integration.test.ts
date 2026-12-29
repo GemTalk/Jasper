@@ -13,6 +13,8 @@ import { createOmniEngine } from '../omniEngine';
 import { createSourceProvider } from '../providers/sourceProvider';
 import { OMNI_DEFAULTS } from '../omniConfig';
 import { NEVER_CANCELLED } from '../omniTypes';
+import { searchReadsFor, takeBackable } from '../searchReads';
+import { NbCancelledError } from '../../nbRunner';
 
 /**
  * GemStone Search's plain Source search against a live stone: it runs without blocking VS Code,
@@ -137,5 +139,58 @@ cls class compileMethod: 'beta', lf, '  ^#${MARK}'
     expect(order).toEqual(['run', 'search']);
     expect(view?.rows.map((r) => r.label)).toContain(`${FIXTURE}>>alpha`);
     expect(blockingCalls).not.toHaveBeenCalled();
+  });
+
+  it("waits for one of Search's own slow reads rather than being refused as busy", async () => {
+    const s = fixtureSession();
+    const runInProgress = vi.fn();
+    setRunInProgressHandler(runInProgress);
+    onTestFinished(() => setRunInProgressHandler(undefined));
+    const slowRead = searchReadsFor(s)(`(Delay forMilliseconds: 1500) wait. 'read'`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    const rows = await sourceSearchUsing(s)(MARK, true, 'substring', NEVER_CANCELLED);
+
+    await expect(slowRead).resolves.toBe('read');
+    expect(rows).toHaveLength(2);
+    expect(runInProgress).not.toHaveBeenCalled();
+  });
+
+  it('still answers a Search read when a run takes the session while it waits its turn', async () => {
+    const s = fixtureSession();
+    const runInProgress = vi.fn();
+    setRunInProgressHandler(runInProgress);
+    onTestFinished(() => setRunInProgressHandler(undefined));
+    const order: string[] = [];
+    const shortRead = q.queuedNbQueryExecutorUsing(s)(`(Delay forMilliseconds: 300) wait. 'short'`);
+    // Started the moment the short read ends, before the Search read's turn comes.
+    const run = shortRead.then(() => startRun(s, 300).then(() => order.push('run')));
+
+    const answer = await searchReadsFor(s)(`'answer'`).then((a) => {
+      order.push('read');
+      return a;
+    });
+
+    await run;
+    expect(answer).toBe('answer');
+    expect(order).toEqual(['run', 'read']);
+    expect(runInProgress).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing for a Search read taken back while it waits out a run that took its turn', async () => {
+    const s = fixtureSession();
+    const sent = vi.spyOn(s, 'GciTsNbExecute');
+    const { token, takeBack } = takeBackable();
+    const shortRead = q.queuedNbQueryExecutorUsing(s)(`(Delay forMilliseconds: 300) wait. 'short'`);
+    const run = shortRead.then(() => startRun(s, 600));
+
+    const read = searchReadsFor(s, token)(`'answer'`);
+    await shortRead;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    takeBack();
+
+    await expect(read).rejects.toBeInstanceOf(NbCancelledError);
+    await expect(run).resolves.toBe('ran');
+    expect(sent).toHaveBeenCalledTimes(2);
   });
 });

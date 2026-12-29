@@ -696,15 +696,25 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
   /** Drop + reload every cached corpus. A provider that throws just keeps the cache it had — a partial
    *  reload is better than none, and the error is surfaced rather than swallowed (see `loadFailed`). */
   async function reprimeAll(onError?: (message: string) => void): Promise<void> {
-    await Promise.all(
-      providers.map(async (p) => {
-        try {
-          await (p.reprime ?? p.prime)?.(NEVER_CANCELLED);
-        } catch (e: unknown) {
-          loadFailed(e, onError);
-        }
-      }),
+    await loadingCorpora(
+      Promise.all(
+        providers.map(async (p) => {
+          try {
+            await (p.reprime ?? p.prime)?.(NEVER_CANCELLED);
+          } catch (e: unknown) {
+            loadFailed(e, onError);
+          }
+        }),
+      ),
     );
+  }
+
+  // The latest load of the corpora; never rejects. A class change folds in after it, since the list
+  // it lands would otherwise overwrite the fold.
+  let corporaLoad: Promise<unknown> = Promise.resolve();
+  function loadingCorpora(load: Promise<unknown>): Promise<unknown> {
+    corporaLoad = load;
+    return load;
   }
 
   function loadFailed(e: unknown, onError?: (message: string) => void): void {
@@ -942,19 +952,22 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
         owed = { onError };
         return;
       }
-      await Promise.all(
-        providers.map(async (p) => {
-          try {
-            await p.prime?.({ isCancelled: false });
-          } catch (e: unknown) {
-            loadFailed(e, onError);
-          }
-        }),
+      await loadingCorpora(
+        Promise.all(
+          providers.map(async (p) => {
+            try {
+              await p.prime?.({ isCancelled: false });
+            } catch (e: unknown) {
+              loadFailed(e, onError);
+            }
+          }),
+        ),
       );
     },
     async applyChange(change) {
       // The owed reload replaces every cache, so folding one class into them now is wasted work.
       if (owed) return null;
+      await corporaLoad;
       let changed = false;
       for (const p of providers) {
         if (!p.applyChange) continue;

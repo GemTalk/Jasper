@@ -12,6 +12,7 @@ const fake = vi.hoisted(() => ({
   reads: [] as string[],
   reply: '',
   readFails: undefined as Error | undefined,
+  runWaits: [] as unknown[],
   run: undefined as { ends: Promise<void>; end: () => void } | undefined,
   logWarning: vi.fn(),
 }));
@@ -36,11 +37,13 @@ vi.mock('../../browserQueries', async (importOriginal) => {
     defaultQueryExecutorUsing: () => blocking,
     getMethodSource: blocking,
     getClassDefinition: blocking,
-    queuedNbQueryExecutorUsing: () => async (code: string) => {
-      fake.reads.push(code);
-      if (fake.readFails) throw fake.readFails;
-      return fake.reply;
-    },
+    queuedNbQueryExecutorUsing:
+      (_s: unknown, _t: unknown, _c: unknown, runWait: unknown) => async (code: string) => {
+        fake.runWaits.push(runWait);
+        fake.reads.push(code);
+        if (fake.readFails) throw fake.readFails;
+        return fake.reply;
+      },
     waitForRunToEnd: async (
       _s: unknown,
       click: { withdraw: import('vscode').CancellationToken; onWaitForRun: () => void },
@@ -126,6 +129,7 @@ beforeEach(() => {
   fake.reads = [];
   fake.reply = '';
   fake.readFails = undefined;
+  fake.runWaits = [];
   fake.run = undefined;
   fake.logWarning.mockClear();
 });
@@ -308,6 +312,28 @@ describe('GemStone Search while a run holds the session', () => {
 
     expect(fake.reads).toHaveLength(1);
     expect(bar).toEqual([true, false]);
+  });
+
+  it("waits for a reference row's source beside the preview, neither taking the other back", async () => {
+    const run = startRun();
+    const preview = buildPreviewSource(session);
+
+    const firstRow = preview(METHOD, { reference: true });
+    const secondRow = preview(CLASS, { reference: true });
+    const pane = preview(METHOD);
+    await settle();
+    run.end();
+
+    await expect(Promise.all([firstRow, secondRow, pane])).resolves.toHaveLength(3);
+    expect(fake.reads).toHaveLength(3);
+  });
+
+  it("never lets a step's code read wait for a run, even one that takes the session before its turn", async () => {
+    await buildPreviewSource(session)(METHOD, { ifFree: true });
+    await buildPreviewSource(session)(CLASS);
+
+    expect(fake.runWaits[0]).toBeUndefined();
+    expect(fake.runWaits[1]).toBeDefined();
   });
 
   it("reads a step's code at once, without waiting, only while no run holds the session", async () => {

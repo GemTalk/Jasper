@@ -11,12 +11,14 @@ const mocks = vi.hoisted(() => ({
   defaultQueryExecutorUsing: vi.fn(),
   waitForRunToEnd: vi.fn(),
   stoppedRunHolds: vi.fn(() => false),
+  runHolds: vi.fn(() => false),
   reads: [] as string[],
 }));
 
 vi.mock('../../nbRunner', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../nbRunner')>()),
   stoppedRunHolds: mocks.stoppedRunHolds,
+  runHolds: mocks.runHolds,
 }));
 
 vi.mock('../../browserQueries', async (importOriginal) => ({
@@ -65,8 +67,13 @@ function heldCall() {
 
 /** A user's run holding the session: a search started meanwhile waits until `end`. */
 function runHolding() {
-  let end!: () => void;
-  const ends = new Promise<void>((resolve) => (end = resolve));
+  let resolveEnds!: () => void;
+  const ends = new Promise<void>((resolve) => (resolveEnds = resolve));
+  mocks.runHolds.mockReturnValue(true);
+  const end = () => {
+    mocks.runHolds.mockReturnValue(false);
+    resolveEnds();
+  };
   mocks.waitForRunToEnd.mockImplementation(async (_s: unknown, click: ClickWait) => {
     click.onWaitForRun();
     await new Promise<void>((resolve, reject) => {
@@ -85,6 +92,7 @@ beforeEach(() => {
   mocks.reads = [];
   session = { id: nextId++ } as unknown as ActiveSession;
   mocks.stoppedRunHolds.mockReturnValue(false);
+  mocks.runHolds.mockReturnValue(false);
   mocks.waitForRunToEnd.mockResolvedValue(undefined);
 });
 

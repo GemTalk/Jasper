@@ -310,7 +310,7 @@ export class AssistantResultsView implements vscode.WebviewViewProvider {
       }
       case 'previewReference': {
         const result = engine.referenceResultFor(m.refId ?? -1);
-        const source = result ? await readPreviewSource(deps, result) : '';
+        const source = result ? await readPreviewSource(deps, result, { reference: true }) : '';
         this.post({ command: 'referenceSource', refId: m.refId, source });
         return;
       }

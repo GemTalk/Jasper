@@ -321,16 +321,23 @@ the lists loaded when Search opens, folding a compiled class in, and the preview
 regex searches wait the same way, on their own queue (see the regex section). So no tab refuses a
 search during a run, and none answers differently from another.
 
-Three edges of that wait:
+Four edges of that wait:
 
-1. Only the latest preview waits; arrowing to another row takes the earlier one back. Opening an
-   Assistant Results step doesn't wait to find its focus: that view has no bar, so during a run the
-   method opens without it.
+1. Only the latest preview waits; arrowing to another row takes the earlier one back. An expanded
+   reference row's source waits beside it, taking nothing back, and one that comes back empty is
+   read again when the row is next expanded. Opening an Assistant Results step doesn't wait to find
+   its focus: that view has no bar, so during a run the method opens without it.
 2. Search's own Source or regex search holds the session like a run, but isn't one: Search's other
-   reads wait for it to finish (or for the stone to let go of one just stopped), with no bar.
+   reads wait for it to finish (or for the stone to let go of one just stopped), with no bar. The
+   other way round, the Source or regex search waits until the session is free, Search's own slower
+   reads included, since its call gives up on a busy session after half a second; the bar shows once
+   such a read has run past half a second, as for any long read.
 3. Cancel on a slow read's or search's progress notice ends it with "Search stopped. Press Enter to
    search again." (`STOPPED_NOTICE`), as for a regex search, never an empty list or an error; a
    stopped load reports nothing, and Refresh loads it again.
+4. A run that takes the session after a read's wait but before its turn is waited out too, with the
+   bar, and moving on still takes the read back. A read only wanting a free session (`ifFree`) never
+   waits.
 
 ## Settings search ([#754](https://github.com/GemTalk/Jasper/issues/754))
 

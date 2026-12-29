@@ -40,12 +40,20 @@ export const OMNI_OPEN_KEY_HINT = IS_MAC ? '⌘⇧A' : 'Ctrl+Shift+A';
  *  the last session logs out. Shared so the two hosts cannot drift into saying it differently. */
 export const NO_SESSION_MESSAGE = 'Log in to a GemStone session to search.';
 
+/** How a preview is read. `ifFree`: '' at once while a user's run holds the session, rather than
+ *  waiting for it. `reference`: an inline reference row's source, which waits beside the preview
+ *  pane and other rows instead of taking them back. */
+export interface PreviewOptions {
+  ifFree?: boolean;
+  reference?: boolean;
+}
+
 /** The source to preview for `result`, or none when it cannot be read: a preview is not worth an
  *  error. */
 export async function readPreviewSource(
   deps: Pick<OmniPanelDeps, 'previewSource'>,
   result: OmniResult,
-  opts?: { ifFree?: boolean },
+  opts?: PreviewOptions,
 ): Promise<string> {
   try {
     return await deps.previewSource(result, opts);

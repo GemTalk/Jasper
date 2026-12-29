@@ -701,6 +701,9 @@ const queryTails = new Map<number, Promise<unknown>>();
  * @param activeSession - The active GCI session to execute against.
  * @param title - What the notification of a query that runs long says.
  * @param token - Stops the executor's queries when cancelled.
+ * @param runWait - Given, a query whose turn comes while a run holds the session waits that run
+ * out instead of being refused, as a click does (see {@link startWaiting}); its `withdraw` takes
+ * back a query still waiting, never one already sent.
  * @returns An {@link NbQueryExecutor} that runs `code` in `session` after the
  * session's earlier queued queries and resolves to its String result.
  */
@@ -708,8 +711,14 @@ export function queuedNbQueryExecutorUsing(
   activeSession: ActiveSession,
   title?: string,
   token?: CancellationToken,
+  runWait?: ClickWait,
 ): NbQueryExecutor {
-  return (code) => queuedQuery(queryTails, activeSession, code, title, token);
+  const wait = runWait && {
+    waitForRun: true,
+    onWaitForRun: () => startWaiting(activeSession, runWait),
+    withdraw: runWait.withdraw,
+  };
+  return (code) => queuedQuery(queryTails, activeSession, code, title, token, wait);
 }
 
 // Each session's last ordered edit, kept apart from queryTails: an edit waiting for a run must
@@ -777,20 +786,17 @@ export interface ClickWait {
  * A click waits out a run holding the session instead of being refused, with no "run in progress"
  * notice (see {@link startWaiting}), then goes through the read queue like any other read, so the
  * reads made meanwhile wait behind it. A run that takes the session before its turn comes is
- * waited out too, though no longer taken back. Nothing is sent while it waits, so taking it back
- * stops nothing on the stone.
+ * waited out too. Nothing is sent while it waits, so taking it back stops nothing on the stone.
  */
 export function clickNbQueryExecutorUsing(
   activeSession: ActiveSession,
   title: string,
   wait: ClickWait,
 ): NbQueryExecutor {
+  const read = queuedNbQueryExecutorUsing(activeSession, title, undefined, wait);
   return async (code) => {
     await waitForRunToEnd(activeSession, wait);
-    return await queuedQuery(queryTails, activeSession, code, title, undefined, {
-      waitForRun: true,
-      onWaitForRun: () => startWaiting(activeSession, wait),
-    });
+    return await read(code);
   };
 }
 
@@ -848,6 +854,30 @@ function startWaiting(activeSession: ActiveSession, click: ClickWait): void {
 }
 
 /**
+ * A signal that `withdraw` aborts only once the query has started waiting for a run, as a click's
+ * withdraw does: taken back before then, it is still sent and answered.
+ */
+function withdrawWhileWaitingForRun(
+  withdraw: CancellationToken,
+  onWaitForRun: (() => void) | undefined,
+): { signal: AbortSignal; onWaitForRun: () => void; dispose: () => void } {
+  const stop = new AbortController();
+  let waiting = false;
+  const listener = withdraw.onCancellationRequested(() => {
+    if (waiting) stop.abort();
+  });
+  return {
+    signal: stop.signal,
+    onWaitForRun: () => {
+      waiting = true;
+      if (withdraw.isCancellationRequested) stop.abort();
+      onWaitForRun?.();
+    },
+    dispose: () => listener.dispose(),
+  };
+}
+
+/**
  * One query of a queued executor: it waits for the last one in `tails` for its session to settle,
  * and for a cancelled one's clean-up, then runs. See {@link queuedNbQueryExecutorUsing}.
  */
@@ -857,10 +887,15 @@ function queuedQuery(
   code: string,
   title: string | undefined,
   token: CancellationToken | undefined,
-  edit?: Pick<NbRunOptions, 'waitForRun' | 'onWaitForRun'> & { onStarted?: () => void },
+  edit?: Pick<NbRunOptions, 'waitForRun' | 'onWaitForRun'> & {
+    onStarted?: () => void;
+    /** Takes the query back only while it waits for a run, unlike `token`. */
+    withdraw?: CancellationToken;
+  },
 ): Promise<string> {
   const id = activeSession.id;
   const stop = token && stopOnCancel(token);
+  const runWait = edit?.withdraw && withdrawWhileWaitingForRun(edit.withdraw, edit.onWaitForRun);
   const run = (): Promise<string> => {
     // Checked here as well as by the runner, which would refuse a busy session first, with a notice.
     if (token?.isCancellationRequested) return Promise.reject(new NbCancelledError());
@@ -875,10 +910,10 @@ function queuedQuery(
           edit?.onStarted?.();
           stop?.onStart(cancel, stopRequested);
         },
-        stopWhileWaitingForSession: stop?.stopWhileWaitingForSession,
+        stopWhileWaitingForSession: stop?.stopWhileWaitingForSession ?? runWait?.signal,
         queuedRead: true,
         waitForRun: edit?.waitForRun,
-        onWaitForRun: edit?.onWaitForRun,
+        onWaitForRun: runWait?.onWaitForRun ?? edit?.onWaitForRun,
       },
     );
   };
@@ -888,6 +923,7 @@ function queuedQuery(
   const forget = (): void => {
     if (tails.get(id) === mine) tails.delete(id);
     stop?.dispose();
+    runWait?.dispose();
   };
   mine.then(forget, forget);
   return mine;

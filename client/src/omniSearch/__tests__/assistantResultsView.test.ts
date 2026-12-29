@@ -490,6 +490,21 @@ describe('a trail step that points at its code', () => {
     expect(d.previewSource).toHaveBeenCalledWith(expect.anything(), { ifFree: true });
   });
 
+  it("reads an expanded reference row's source beside the preview, rather than taking it back", async () => {
+    const d = {
+      ...deps(),
+      resolveReferences: () => ({ title: 'Senders of run', target: 'run', results: [method('a')] }),
+    };
+    const { results, send, posted } = mount();
+    await results.open(d, { title: 'T', results: [step] });
+    await send({ command: 'referencesInline', id: 0 });
+    const refRows = posted().find((m) => m.command === 'refPreview')!.rows as Array<{ id: number }>;
+
+    await send({ command: 'previewReference', refId: refRows[0].id });
+
+    expect(d.previewSource).toHaveBeenCalledWith(expect.anything(), { reference: true });
+  });
+
   it('opens the method as usual when the code is not in it', async () => {
     const d = { ...deps(), previewSource: vi.fn(() => 'run\n  ^1') };
     const { results, send } = mount();

@@ -27,6 +27,7 @@ import {
   renderOmniHtml,
   resultsMessage,
   WaitingForRunFollower,
+  type PreviewOptions,
 } from './omniSearchShared';
 
 /** Everything the panel needs, injected by the command layer (keeps this file stone-free). */
@@ -40,9 +41,8 @@ export interface OmniPanelDeps extends OmniEngineDeps {
     result: OmniResult,
     opts: { beside: boolean; preserveFocus: boolean },
   ) => void | Promise<void>;
-  /** Source text to preview for a result (method source / class definition); '' for none. With
-   *  `ifFree`, '' at once while a user's run holds the session, rather than waiting for it. */
-  previewSource: (result: OmniResult, opts?: { ifFree?: boolean }) => string | Promise<string>;
+  /** Source text to preview for a result (method source / class definition); '' for none. */
+  previewSource: (result: OmniResult, opts?: PreviewOptions) => string | Promise<string>;
   /** What the preview pane shows for a Settings row; undefined for a key Jasper doesn't contribute. */
   settingDetails?: (key: string) => SettingDetails | undefined;
   onError?: (message: string) => void;
@@ -398,7 +398,9 @@ export class OmniSearchPanel {
         case 'previewReference': {
           // Source of a single reference row, for the inline (EI Meta-tab style) expand in the list.
           const result = engine.referenceResultFor(m.refId);
-          const source = result ? await readPreviewSource(this.deps, result) : '';
+          const source = result
+            ? await readPreviewSource(this.deps, result, { reference: true })
+            : '';
           this.panel.webview.postMessage({ command: 'referenceSource', refId: m.refId, source });
           return;
         }

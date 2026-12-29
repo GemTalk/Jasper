@@ -319,6 +319,24 @@ describe('categoriesProvider', () => {
     expect(load).toHaveBeenCalledTimes(1); // loaded once, then matched client-side
   });
 
+  it('loads again on the next search when a class changed while it loaded', async () => {
+    let finishLoad!: () => void;
+    const load = vi
+      .fn<() => Promise<typeof entries>>()
+      .mockImplementationOnce(() => new Promise((resolve) => (finishLoad = () => resolve(entries))))
+      .mockResolvedValue([...entries, { dictIndex: 5, dictName: 'UserGlobals', category: 'New' }]);
+    const p = createCategoriesProvider(1, load);
+
+    const first = p.search('New', cfg(), NEVER_CANCELLED);
+    void p.applyChange!({ kind: 'class', className: 'Fresh' }, NEVER_CANCELLED);
+    finishLoad();
+    await first;
+    const second = (await p.search('New', cfg(), NEVER_CANCELLED)) as { label: string }[];
+
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(second.map((r) => r.label)).toContain('New');
+  });
+
   it('matches category names and produces a revealCategory action', async () => {
     const p = createCategoriesProvider(7, () => entries);
 

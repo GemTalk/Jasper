@@ -261,6 +261,30 @@ describe('OmniSearchPanel failed actions', () => {
   });
 });
 
+describe('reference rows in the Search panel', () => {
+  let panel: ReturnType<typeof open> | undefined;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    panel = undefined;
+  });
+  afterEach(() => panel?.dispose());
+
+  it("reads an expanded reference row's source beside the preview, rather than taking it back", async () => {
+    const p = (panel = open(1));
+    const built = vi.mocked(createOmniEngine).mock;
+    const engine = built.results[built.results.length - 1].value;
+    const panelDeps = built.calls[built.calls.length - 1][0] as OmniPanelDeps;
+    engine.referenceResultFor = vi.fn(() => ({ label: 'A>>useFoo' }));
+
+    messagesTo(p)({ command: 'previewReference', refId: 0 });
+
+    await vi.waitFor(() =>
+      expect(panelDeps.previewSource).toHaveBeenCalledWith(expect.anything(), { reference: true }),
+    );
+  });
+});
+
 describe('OmniSearchPanel with regex search', () => {
   let panel: ReturnType<typeof open> | undefined;
 

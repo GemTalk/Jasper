@@ -1919,8 +1919,9 @@
       if (src.style.display === 'none') {
         src.style.display = '';
         if (twisty) twisty.textContent = JasperSymbols.expanded;
-        if (!src.getAttribute('data-loaded')) {
+        if (!src.getAttribute('data-loaded') && !src.getAttribute('data-loading')) {
           src.textContent = '…';
+          src.setAttribute('data-loading', '1');
           post('previewReference', { refId: refId });
         }
       } else {
@@ -1942,7 +1943,9 @@
       var ranges = sendRanges(text, refHighlightTerm);
       if (ranges) highlightRanges(src, text, ranges);
       else highlightOccurrences(src, text, refHighlightTerm, caseSensitive);
-      src.setAttribute('data-loaded', '1');
+      src.removeAttribute('data-loading');
+      // None read (it failed): expanding the row again tries again.
+      if (text) src.setAttribute('data-loaded', '1');
     }
 
     // Keyboard handling while a reference row has focus: arrow through the list, open the focused one,

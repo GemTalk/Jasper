@@ -8,6 +8,7 @@ import {
   STOPPED_NOTICE,
 } from '../omniEngine';
 import { createMethodsProvider, SERVER_OVERFETCH } from '../providers/methodsProvider';
+import { createClassesProvider } from '../providers/classesProvider';
 import { SelectorSearchResult } from '../../queries/searchSelectors';
 import { OMNI_DEFAULTS } from '../omniConfig';
 import {
@@ -1654,5 +1655,56 @@ describe('a search or load that does not finish', () => {
     fail(new Error('refused: Search moved on'));
 
     await expect(older).resolves.toBeNull();
+  });
+});
+
+describe('a class compiled while Search loads its lists', () => {
+  it('is kept, rather than overwritten by the list the load read before it', async () => {
+    const old = { className: 'Old', dictName: 'UserGlobals', dictIndex: 1 };
+    const fresh = { className: 'Fresh', dictName: 'UserGlobals', dictIndex: 1 };
+    let finishLoad!: () => void;
+    const classes = createClassesProvider(
+      1,
+      () => new Promise((resolve) => (finishLoad = () => resolve([old]))),
+      (name) => (name === 'Fresh' ? [fresh] : []),
+    );
+    const engine = createOmniEngine({ providers: [classes], config: cfg() });
+
+    const prime = engine.prime();
+    const change = engine.applyChange({ kind: 'class', className: 'Fresh' });
+    // The change gets every chance to fold in before the load lands.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    finishLoad();
+    await Promise.all([prime, change]);
+    const view = await engine.search('Fresh');
+
+    expect(view?.rows.map((r) => r.label)).toContain('Fresh');
+  });
+
+  it('is kept when it lands while a Refresh reloads the lists', async () => {
+    const old = { className: 'Old', dictName: 'UserGlobals', dictIndex: 1 };
+    const fresh = { className: 'Fresh', dictName: 'UserGlobals', dictIndex: 1 };
+    let finishLoad: (() => void) | undefined;
+    const classes = createClassesProvider(
+      1,
+      () =>
+        finishLoad === undefined
+          ? [old]
+          : new Promise((resolve) => (finishLoad = () => resolve([old]))),
+      (name) => (name === 'Fresh' ? [fresh] : []),
+    );
+    const engine = createOmniEngine({ providers: [classes], config: cfg() });
+    await engine.prime();
+    finishLoad = () => {};
+
+    const refresh = engine.refresh();
+    const change = engine.applyChange({ kind: 'class', className: 'Fresh' });
+    // The change gets every chance to fold in before the load lands.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    finishLoad();
+    await Promise.all([refresh, change]);
+    const view = await engine.search('Fresh');
+
+    expect(view?.rows.map((r) => r.label)).toContain('Fresh');
   });
 });

@@ -90,7 +90,6 @@ export function searchReadsFor(
   token: OmniCancel = NEVER_CANCELLED,
   { ifFree = false }: { ifFree?: boolean } = {},
 ): NbQueryExecutor {
-  const read = queuedNbQueryExecutorUsing(session, 'GemStone Search: reading…');
   return async (code) => {
     // Search's own Source or regex search holds the session like a run would; it is not one, so
     // wait for it (and for the stone to let go of one just stopped) with no bar.
@@ -98,19 +97,35 @@ export function searchReadsFor(
     if (ifFree && runHolds(session)) throw new NbCancelledError();
     const withdraw = new vscode.CancellationTokenSource();
     const stopListening = token.onCancelled?.(() => withdraw.cancel());
+    let waitedAgain = false;
     try {
       await waitForRunShowingBar(session, withdraw.token);
-    } finally {
-      stopListening?.();
-      withdraw.dispose();
-    }
-    if (token.isCancelled) throw new NbCancelledError();
-    try {
+      if (token.isCancelled) throw new NbCancelledError();
+      // A run can take the session before the read's turn comes: that is waited out too, unless
+      // the read only wanted a free session.
+      const read = queuedNbQueryExecutorUsing(
+        session,
+        'GemStone Search: reading…',
+        undefined,
+        ifFree
+          ? undefined
+          : {
+              withdraw: withdraw.token,
+              onWaitForRun: () => {
+                waitedAgain = true;
+                sayWaiting(session, true);
+              },
+            },
+      );
       return await read(code);
     } catch (e: unknown) {
       // Cancel on the read's own progress notice, rather than Search moving on.
       if (e instanceof NbCancelledError && !token.isCancelled) throw new OmniStoppedError();
       throw e;
+    } finally {
+      stopListening?.();
+      withdraw.dispose();
+      if (waitedAgain) sayWaiting(session, false);
     }
   };
 }
@@ -120,16 +135,21 @@ export function searchReadsFor(
 async function waitForRunShowingBar(
   session: ActiveSession,
   withdraw: vscode.CancellationToken,
+  { untilFree = false }: { untilFree?: boolean } = {},
 ): Promise<void> {
   let waited = false;
   try {
-    await waitForRunToEnd(session, {
-      withdraw,
-      onWaitForRun: () => {
-        waited = true;
-        sayWaiting(session, true);
+    await waitForRunToEnd(
+      session,
+      {
+        withdraw,
+        onWaitForRun: () => {
+          waited = true;
+          sayWaiting(session, true);
+        },
       },
-    });
+      { untilFree },
+    );
   } finally {
     if (waited) sayWaiting(session, false);
   }
@@ -141,8 +161,9 @@ async function waitForRunShowingBar(
  *
  * Each search waits for the one before it to finish stopping: stopping it doesn't free the session
  * until the stone has answered the soft break, so a search started at once was refused as busy by
- * the one it had just replaced. Then it waits out a user's run, sending nothing meanwhile, so a
- * search typed during a run answers once the run ends rather than being refused.
+ * the one it had just replaced. Then it waits until the session is free, sending nothing meanwhile,
+ * so a search typed during a run, or during one of Search's own slower reads, answers once that ends
+ * rather than being refused.
  */
 export function searchQueueFor(session: ActiveSession): SearchQueue {
   let queue = searchQueues.get(session);
@@ -158,8 +179,12 @@ export function searchQueueFor(session: ActiveSession): SearchQueue {
       await prior.catch(() => undefined);
       await stoneLetsGo(session, stopped);
       if (stopped()) throw new NbCancelledError();
-      await waitForRunShowingBar(session, withdraw.token);
-      if (stopped()) throw new NbCancelledError();
+      // Until the session is free, Search's own slower reads included: the search's call gives up on
+      // a busy session after half a second. Look again, in case a run took it as the wait ended.
+      while (runHolds(session)) {
+        await waitForRunShowingBar(session, withdraw.token, { untilFree: true });
+        if (stopped()) throw new NbCancelledError();
+      }
       return await search((code) =>
         executeFetchStringAsync(session, code, SEARCHING_SOURCE, (cancel) => {
           cancelThisCall = cancel;

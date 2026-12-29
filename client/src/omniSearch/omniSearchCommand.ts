@@ -46,7 +46,7 @@ import {
   searchWaitingFor,
   takeBackable,
 } from './searchReads';
-import { OMNI_OPEN_KEY_HINT } from './omniSearchShared';
+import { OMNI_OPEN_KEY_HINT, type PreviewOptions } from './omniSearchShared';
 import { AssistantResultsView, ASSISTANT_RESULTS_VIEW_ID } from './assistantResultsView';
 import {
   NEVER_CANCELLED,
@@ -385,10 +385,10 @@ export function buildProviders(session: ActiveSession, enabled: readonly string[
  *  Search's other queries (searchReadsFor); the host turns a failure into no preview. */
 export function buildPreviewSource(
   session: ActiveSession,
-): (result: OmniResult, opts?: { ifFree?: boolean }) => Promise<string> {
+): (result: OmniResult, opts?: PreviewOptions) => Promise<string> {
   let takeBackPrevious: (() => void) | undefined;
   return (result, opts) => {
-    if (opts?.ifFree)
+    if (opts?.ifFree || opts?.reference)
       return previewSourceOf(searchReadsFor(session, NEVER_CANCELLED, opts), result);
     takeBackPrevious?.();
     const { token, takeBack } = takeBackable();

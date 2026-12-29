@@ -29,23 +29,36 @@ export function createCategoriesProvider(
   loadEntries: (token?: OmniCancel) => ClassCategoryNameEntry[] | Promise<ClassCategoryNameEntry[]>,
 ): OmniProvider {
   let entries: readonly ClassCategoryNameEntry[] | null = null;
+  // Counts the cache drops, so a load a drop raced is not cached.
+  let drops = 0;
+  const drop = (): void => {
+    entries = null;
+    drops++;
+  };
   return {
     category: CATEGORY_BY_ID.categories,
     reprime() {
-      entries = null; // drop the lazy cache; the next search re-scans the image
+      drop(); // the next search re-scans the image
     },
     applyChange(change: OmniCorpusChange): boolean {
       // A new class can bring a new category; we can't know which cheaply, so just invalidate and let
       // the next Categories search reload. Return false: nothing visible changed *now* (the reload is
       // lazy), so the engine shouldn't redraw off this alone.
-      if (change.kind === 'class') entries = null;
+      if (change.kind === 'class') drop();
       return false;
     },
     async search(query: string, cfg: OmniConfig, token?: OmniCancel): Promise<OmniResult[]> {
-      entries ??= await loadEntries(token); // lazy: pay the scan only when first used
+      let list = entries;
+      if (list === null) {
+        // Lazy: pay the scan only when first used. A drop during it may have made it stale: answer
+        // with it, but scan again next time.
+        const before = drops;
+        list = await loadEntries(token);
+        if (drops === before) entries = list;
+      }
       return rankAndLimit(
         query,
-        entries,
+        list,
         cfg,
         (e) => e.category,
         (e, m) => ({

@@ -107,7 +107,7 @@ for it, with that pane's progress bar and no notice, then go ahead. A class-cate
 nothing from GemStone, so it never waited. Every one waits in `waitForRunToEnd` in
 `browserQueries.ts`, built on #1166's `waitForRun`, sending nothing while it waits; a click's
 reads then go through the ordinary read queue (`clickNbQueryExecutorUsing`), so reads made
-meanwhile wait behind them, and a run that takes the session before their turn is waited out too. A method click waits before opening its tab, since VS Code reads the
+meanwhile wait behind them, and a run that takes the session before their turn is waited out too. Rarely, a Search read or Explorer click that has already waited out one run meets a second one before its turn; it waits that run out too, and the reads queued behind it wait with it, with no busy notice. A method click waits before opening its tab, since VS Code reads the
 source through the document provider every method tab shares, and other ways of opening a method
 still get the short queued wait. A history jump waits until the session is free, Jasper's own
 short reads included, because its reads still block (#1145). Any newer click, or a click back to
