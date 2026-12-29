@@ -276,7 +276,7 @@ jobs:
       # as needing an executable stack, and glibc 2.41+ (ubuntu-latest has
       # been 26.04 with glibc 2.43 since 2026-10-19) refuses to dlopen them.
       # The failure is silent: copydbf exits 3 with no output, so the
-      # GemStone setup step dies right after "Extracting...". This tunable
+      # GemStone setup step dies right after its "Extracting" line. This tunable
       # restores the old behavior; 3.7.x needs no executable stack and is
       # unaffected. Harmless on the macOS and Windows hosts, which don't use
       # glibc.
@@ -474,9 +474,11 @@ jobs:
       - name: Run tests (without server plugin)
         env:
           VITEST_JSON_OUTPUT: ${{ env.SKIP_REPORT_BARE_PATH }}
-          # Measured on 4 CPUs (#1179): 6 workers cut this run by ~30%, while
-          # unit files fill the slots the integration files leave waiting.
-          VITEST_MAX_WORKERS: '6'
+          # vitest's default is CPUs - 1, so 3 here. The integration files
+          # mostly wait on the stone, so extra workers overlap that waiting: on
+          # 4 CPUs, 6 cut this run by ~30% (#1179). Past ~6 the stone's 9 test
+          # sessions are the limit and files only queue.
+          JASPER_TEST_MAX_WORKERS: '6'
         run: npm test
       - name: Relativize skip report paths (without server plugin)
         env:
@@ -509,7 +511,7 @@ jobs:
           VITEST_JSON_OUTPUT: ${{ env.SKIP_REPORT_PLUGIN_PATH }}
           # Integration files only: 5 workers ran as fast as 6 with half the
           # waiting for the stone's sessions (#1179).
-          VITEST_MAX_WORKERS: '5'
+          JASPER_TEST_MAX_WORKERS: '5'
         # The plugin lives in the stone, so it can change only the results of
         # tests that log into it: the client's *.integration.test.ts files.
         # Everything else, the server and mcp-server workspaces included (the
