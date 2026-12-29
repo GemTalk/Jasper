@@ -7,7 +7,7 @@ import {
   sendSitesOfAsync,
   implementorsOf,
   referencesToObject,
-  referencesToClassInDict,
+  referencesToClassInDictAsync,
   literalSymbolReferences,
   stringLiteralReferences,
   hierarchyImplementorsOf,
@@ -434,21 +434,36 @@ describe('referencesToObject', () => {
   });
 });
 
-describe('referencesToClassInDict', () => {
-  it('scopes the organizer to the environment, not just the serialization', () => {
+describe('the class-reference scan behind a class delete', () => {
+  it('scopes the organizer to the environment, not just the serialization', async () => {
     // A bare `ClassOrganizer new` scans environment 0 whatever the caller asked for, so a
     // class referenced only from another environment came back unreferenced — and safe
     // delete would then report that nothing referenced it and delete without asking.
     // The environment is now set where the organizer gathers its classes rather than
     // afterwards, and the cache is keyed by it so environments cannot share one.
-    const execute = vi.fn<QueryExecutor>(() => '');
+    const execute = vi.fn<NbQueryExecutor>(() => Promise.resolve(''));
 
-    referencesToClassInDict(execute, 'Account', 3, 2);
+    await referencesToClassInDictAsync(execute, 'Account', 3, 2);
 
     const code = execute.mock.calls[0][0];
     expect(code).toContain('ClassOrganizer newForEnvironment: 2');
     expect(code).toContain('JasperClassOrganizer_2');
+    expect(code).toContain('_fullMethodDictEnv: 2');
     expect(code).not.toMatch(/ClassOrganizer new /);
+  });
+
+  it('walks the methods unsorted and never reads a selector pool', async () => {
+    // The kernel's referencesToObject: sorts every class by name and searches each method's
+    // selector pool, which holds only Symbols; together that doubled the scan.
+    const execute = vi.fn<NbQueryExecutor>(() => Promise.resolve(''));
+
+    await referencesToClassInDictAsync(execute, 'Account', 3);
+
+    const code = execute.mock.calls[0][0];
+    expect(code).not.toContain('referencesToObject:');
+    expect(code).not.toContain('_literalsIncludesValue:');
+    expect(code).not.toContain('_selectorPool');
+    expect(code).not.toContain('sortClasses:');
   });
 
   it('reuses one organizer per session rather than building one per query', () => {
@@ -484,29 +499,30 @@ describe('referencesToClassInDict', () => {
     }
   });
 
-  it('reports the environment each row was found in', () => {
-    const execute = vi.fn<QueryExecutor>(() => 'Globals\tArray\t0\tsize\taccessing\t2\n');
+  it('reports the environment each row was found in', async () => {
+    const execute = vi.fn<NbQueryExecutor>(() =>
+      Promise.resolve('Globals\tArray\t0\tsize\taccessing\t2\n'),
+    );
 
-    expect(referencesToClassInDict(execute, 'Array', 1, 2)[0].environmentId).toBe(2);
+    expect((await referencesToClassInDictAsync(execute, 'Array', 1, 2))[0].environmentId).toBe(2);
   });
 
-  it('resolves the class through its dictionary rather than by bare name', () => {
-    const execute = vi.fn<QueryExecutor>(() => '');
+  it('resolves the class through its dictionary rather than by bare name', async () => {
+    const execute = vi.fn<NbQueryExecutor>(() => Promise.resolve(''));
 
-    referencesToClassInDict(execute, 'Account', 3);
+    await referencesToClassInDictAsync(execute, 'Account', 3);
 
     const code = execute.mock.calls[0][0];
     expect(code).toContain('symbolList at: 3');
-    expect(code).toContain('referencesToObject:');
     // A bare objectNamed: would answer the first binding of the name anywhere in the
     // symbol list — the wrong class when the name is shadowed.
     expect(code).not.toContain('objectNamed:');
   });
 
-  it('reports nothing when the dictionary does not bind the class', () => {
-    const execute = vi.fn<QueryExecutor>(() => '');
+  it('reports nothing when the dictionary does not bind the class', async () => {
+    const execute = vi.fn<NbQueryExecutor>(() => Promise.resolve(''));
 
-    expect(referencesToClassInDict(execute, 'Missing', 3)).toEqual([]);
+    expect(await referencesToClassInDictAsync(execute, 'Missing', 3)).toEqual([]);
   });
 });
 

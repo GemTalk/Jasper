@@ -683,7 +683,7 @@ function stillBusy(session: ActiveSession): boolean {
  * other's call. With nothing to wait for, `start` runs before this returns, so a
  * call with nothing before it still begins in the same tick (see
  * {@link runNbCall}). The wait is bounded by the drain's own budget, or by
- * ABANDONED_READ_WAIT_MS, and for queued reads by READ_WAIT_MS.
+ * ABANDONED_READ_WAIT_MS, and for queued reads by READ_WAIT_MS, or not at all with `wait.waitOutReads`.
  *
  * Once `stop` has fired, `start` never runs: when the session is free, this
  * rejects with {@link NbCancelledError} instead (see {@link NbRunOptions.stopWhileWaitingForSession}).
@@ -695,7 +695,7 @@ export function whenSessionFree<T>(
   session: ActiveSession,
   start: () => T,
   stop?: AbortSignal,
-  wait: Pick<NbRunOptions, 'waitForRun' | 'onWaitForRun'> = {},
+  wait: Pick<NbRunOptions, 'waitForRun' | 'onWaitForRun'> & { waitOutReads?: boolean } = {},
 ): T | Promise<Awaited<T>> {
   if (wait.waitForRun) return whenSessionFreeAfterAnyRun(session, start, stop, wait.onWaitForRun);
   // Clean-up takes as long as the user's ensure: blocks do, too long to wait out
@@ -712,6 +712,7 @@ export function whenSessionFree<T>(
     // doesn't use up the read's wait.
     let readDeadline: number | undefined;
     for (;;) {
+      if (stop?.aborted) throw new NbCancelledError();
       // A drain's collected hook can start a clear: refused, as above.
       const pending = drainToWaitFor();
       if (pending) {
@@ -719,16 +720,40 @@ export function whenSessionFree<T>(
         continue;
       }
       if (!queuedReadHolds(session)) break;
-      readDeadline ??= performance.now() + READ_WAIT_MS;
+      readDeadline ??= performance.now() + (wait.waitOutReads ? Infinity : READ_WAIT_MS);
       const readTimeLeft = readDeadline - performance.now();
       if (readTimeLeft <= 0) break;
       // Another read queued behind this one may start first; the loop waits for it too.
-      await runEndsWithin(session, readTimeLeft);
+      await runEndsWithin(session, Math.min(readTimeLeft, READ_WAIT_MS));
     }
     ensureSessionFree(session);
     if (stop?.aborted) throw new NbCancelledError();
     return await start();
   })();
+}
+
+/**
+ * {@link whenSessionFree} for a caller that gives up quietly when refused, and that waits out
+ * Jasper's own queued reads however long they take: a step the user has confirmed, or one whose
+ * wait is shown with Cancel. The wait is an await, so VS Code stays responsive. `started` is false
+ * when anything else holds the session, and the refusal has already told the user what. `stop`
+ * ends the wait between polls with {@link NbCancelledError}. Any other failure, the call's own
+ * included, still rejects.
+ */
+export async function whenSessionFreeOrRefused<T>(
+  session: ActiveSession,
+  start: () => T,
+  stop?: AbortSignal,
+): Promise<{ started: true; value: Awaited<T> } | { started: false }> {
+  try {
+    return {
+      started: true,
+      value: await whenSessionFree(session, start, stop, { waitOutReads: true }),
+    };
+  } catch (e: unknown) {
+    if (e instanceof NbSessionBusyError) return { started: false };
+    throw e;
+  }
 }
 
 /**

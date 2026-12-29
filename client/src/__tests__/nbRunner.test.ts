@@ -29,6 +29,7 @@ import {
   LATE_COLLECT_INTERVAL_MS,
   LATE_COLLECT_LIMIT_MS,
   whenSessionFree,
+  whenSessionFreeOrRefused,
   forgetSession,
   stopCallsOn,
   stoppedRunCleared,
@@ -3695,6 +3696,113 @@ describe('a call that finds a short read holding the session', () => {
       vi.clearAllTimers();
       vi.useRealTimers();
     }
+  });
+
+  it('answers what the call returned once the read ends, when asked to wait or give up', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, gci } = makeSession([{ result: 0 }]);
+      const read = startRead(session, gci);
+
+      const next = whenSessionFreeOrRefused(session, () => 'started');
+      gci.GciTsNbPoll.mockReturnValue({ result: 1, err: noErr });
+      await vi.advanceTimersByTimeAsync(100);
+
+      await expect(read).resolves.toBe('read');
+      await expect(next).resolves.toEqual({ started: true, value: 'started' });
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits out a read of Jasper's own however long it takes, when asked to wait or give up", async () => {
+    vi.useFakeTimers();
+    const notice = vi.fn();
+    setRunInProgressHandler(notice);
+    try {
+      const { session, gci } = makeSession([{ result: 0 }]);
+      const read = startRead(session, gci);
+      const start = vi.fn(() => 'started');
+
+      const next = whenSessionFreeOrRefused(session, start);
+      await vi.advanceTimersByTimeAsync(READ_WAIT_MS * 10);
+      expect(start).not.toHaveBeenCalled();
+      gci.GciTsNbPoll.mockReturnValue({ result: 1, err: noErr });
+      // The read's polls are far apart by now.
+      await vi.advanceTimersByTimeAsync(READ_WAIT_MS * 10);
+
+      await expect(read).resolves.toBe('read');
+      await expect(next).resolves.toEqual({ started: true, value: 'started' });
+      expect(notice).not.toHaveBeenCalled();
+    } finally {
+      setRunInProgressHandler(undefined);
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops waiting for a read of Jasper's own, without starting, once told to stop", async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, gci } = makeSession([{ result: 0 }]);
+      const read = startRead(session, gci);
+      const start = vi.fn(() => 'started');
+      const stop = new AbortController();
+
+      const next = whenSessionFreeOrRefused(session, start, stop.signal);
+      const outcome = next.then(
+        () => 'started',
+        (e: unknown) => e,
+      );
+      await vi.advanceTimersByTimeAsync(READ_WAIT_MS * 2);
+      stop.abort();
+      await vi.advanceTimersByTimeAsync(READ_WAIT_MS);
+
+      expect(await outcome).toBeInstanceOf(NbCancelledError);
+      expect(start).not.toHaveBeenCalled();
+      gci.GciTsNbPoll.mockReturnValue({ result: 1, err: noErr });
+      await vi.advanceTimersByTimeAsync(READ_WAIT_MS * 10);
+      await expect(read).resolves.toBe('read');
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it('answers that it never started, and offers Stop, when asked to wait or give up and a run holds the session', async () => {
+    vi.useFakeTimers();
+    const notice = vi.fn();
+    setRunInProgressHandler(notice);
+    try {
+      const { session, gci } = makeSession([{ result: 0 }]);
+      gci.GciTsNbPoll.mockReturnValue({ result: 0, err: noErr });
+      runNbCall(
+        session,
+        () => ({ success: true, err: noErr as never }),
+        () => 'run',
+        { suppressNotification: true },
+      ).catch(() => {});
+      const start = vi.fn(() => 'started');
+
+      await expect(whenSessionFreeOrRefused(session, start)).resolves.toEqual({ started: false });
+      expect(start).not.toHaveBeenCalled();
+      expect(notice).toHaveBeenCalledTimes(1);
+    } finally {
+      setRunInProgressHandler(undefined);
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it('passes on a failure of the call itself, when asked to wait or give up', async () => {
+    const { session } = makeSession([]);
+
+    await expect(
+      whenSessionFreeOrRefused(session, () => {
+        throw new Error('class not found');
+      }),
+    ).rejects.toThrow('class not found');
   });
 
   it('still waits for the read after a long wait for a stopped run to clean up', async () => {
