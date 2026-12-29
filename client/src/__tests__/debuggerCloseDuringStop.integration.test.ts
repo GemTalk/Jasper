@@ -53,11 +53,6 @@ describe('closing a debugger while a second run on its session is still stopping
       { timeout: 20_000, interval: 200 },
     );
 
-  /**
-   * A login with a paused process, as a debugger holds one, whose clean-up sets
-   * #debuggerEnsure; then a second run on it that ignores the stop, stopped and
-   * given up on. The second run goes on until `finish`.
-   */
   /** A paused process on `own`, as a debugger holds one, whose clean-up runs `cleanUp`. */
   async function pausedProcess(own: ActiveSession, cleanUp: string) {
     const { err } = await runNbCall(
@@ -77,6 +72,11 @@ describe('closing a debugger while a second run on its session is still stopping
     return { gsProcess: BigInt(err.context), exception: BigInt(err.exceptionObj) };
   }
 
+  /**
+   * A login with a paused process, as a debugger holds one, whose clean-up sets
+   * #debuggerEnsure; then a second run on it that ignores the stop, stopped and
+   * given up on. The second run goes on until `finish`.
+   */
   async function debuggerThenSecondRun(around?: (code: string) => string) {
     const own = armedSession();
     const { gsProcess, exception } = await pausedProcess(

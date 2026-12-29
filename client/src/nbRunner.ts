@@ -1292,9 +1292,10 @@ async function clearOnceStoppedRunLetsGo(
   const loggedOutSince = (): boolean => loggedOut.has(session.connection) !== loggedOutBefore;
   // runEndsWithin wakes this on a later microtask, after the call that freed the
   // session: the next run collects a stopped one and starts in one step, and a
-  // clear sent in between would get that run refused.
+  // clear sent in between would get that run refused. Each look polls the gem,
+  // and nobody waits on this one, so it looks no more often than collectLate.
   while (!loggedOutSince() && stoppedRunHoldsForClear(session)) {
-    await runEndsWithin(session, WAIT_FOR_RUN_RECHECK_MS);
+    await runEndsWithin(session, LATE_COLLECT_INTERVAL_MS);
   }
   if (loggedOutSince()) runHook(session, then);
   else await clearInBackground(session, gsProcess, then, release, { ...opts, release: [] });
