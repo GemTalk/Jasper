@@ -3,6 +3,7 @@ import type { Chart, InspectWhat, TableRow } from './answerFormats';
 import type { AskAbout } from './assistantPanel';
 import { chartHtml } from './chartPage';
 import { ASK_ABOUT_COMMAND } from '../omniSearch/assistantResultsView';
+import { type MeasuredMethod, type MethodMeasures, measureKey } from './queries/methodMeasures';
 
 export interface ChartPanelDeps {
   /** Open the class or method a bar, frame, event or call graph box stands for. */
@@ -21,18 +22,22 @@ export interface ChartPanelDeps {
   /** Whether the Jasper Assistant is there to ask about a mark; without it the menu leaves
    *  Ask about this out. Absent means it is. */
   canAsk?(): boolean;
+  /** Read what a graph's boxes are coloured by, for `methods`, in session `sessionId`. */
+  measure?(sessionId: number, methods: MeasuredMethod[]): Promise<MethodMeasures>;
 }
 
 type Inbound =
   | { command: 'ready' }
   | { command: 'open'; index: number }
   | { command: 'openLane'; index: number }
+  | { command: 'stepPicked'; index: number }
   | { command: 'save'; format: 'svg' | 'png'; data: string }
   | { command: 'saveFailed' }
   | { command: 'openCode' }
   | { command: 'copyCode' }
   | { command: 'copyPrompt' }
   | { command: 'editPrompt' }
+  | { command: 'measure' }
   | {
       command: 'markMenu';
       action: 'copy' | 'ask' | 'openClass' | 'inspectClass';
@@ -128,6 +133,28 @@ export class ChartPanels {
     });
   }
 
+  /** Read the measures a graph is coloured by, once: they are kept with the chart, so choosing
+   *  another colouring, or showing the tab again, reads nothing more. */
+  private async measure(entry: OpenChart): Promise<void> {
+    const { chart } = entry;
+    if (chart.type !== 'callGraph') return;
+    const reply = (m: { measures?: MethodMeasures; error?: string }) =>
+      void entry.panel.webview.postMessage({ command: 'measures', ...m });
+    if (chart.measures) return reply({ measures: chart.measures });
+    const { sessionId } = chart;
+    if (!this.deps.measure || sessionId === undefined) {
+      return reply({ error: 'there is no session to read them from' });
+    }
+    const methods = new Map<string, MeasuredMethod>();
+    for (const n of chart.nodes) for (const m of n.measured ?? []) methods.set(measureKey(m), m);
+    try {
+      chart.measures = await this.deps.measure(sessionId, [...methods.values()]);
+      if (entry.chart === chart) reply({ measures: chart.measures });
+    } catch (e: unknown) {
+      if (entry.chart === chart) reply({ error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
   private async onMessage(entry: OpenChart, m: Inbound): Promise<void> {
     try {
       switch (m.command) {
@@ -151,6 +178,10 @@ export class ChartPanels {
           if (opens) await this.deps.openRow({ cells: [], opens });
           return;
         }
+        case 'stepPicked':
+          if (entry.chart.type === 'sequence')
+            await this.deps.showStep?.(entry.chart.title, m.index);
+          return;
         case 'openLane': {
           const lane = entry.chart.type === 'sequence' ? entry.chart.lanes[m.index] : undefined;
           if (lane && !lane.outside && lane.group !== undefined) {
@@ -181,6 +212,8 @@ export class ChartPanels {
         case 'editPrompt':
           if (entry.prompt) this.deps.editPrompt(entry.prompt);
           return;
+        case 'measure':
+          return await this.measure(entry);
         case 'markMenu': {
           if (m.action === 'inspectClass') {
             const { chart } = entry;

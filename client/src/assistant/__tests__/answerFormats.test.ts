@@ -20,7 +20,9 @@ import {
   TEXT_TABLE_ROWS,
   REFERENCE_GRAPH_LIMIT,
   ROOT_PATH_FOLD_AT,
+  type CallGraphChart,
   type Chart,
+  type SequenceChart,
 } from '../answerFormats';
 import type { MethodSearchResult } from '../../queries/methodSearch';
 
@@ -1014,6 +1016,39 @@ describe('a sequence of steps', () => {
       ]);
       expect(chart?.type === 'sequence' && chart.steps[2].answers).toBe('whether it is valid');
     });
+
+    describe('naming the method that holds each loop or choice', () => {
+      const held: AnswerData = {
+        ...framed,
+        frames: [
+          {
+            kind: 'alt',
+            sections: [
+              { condition: 'valid', first: 2, last: 2, holder: 0, code: 'self isValid' },
+              { condition: 'else', first: 3, last: 3, holder: 0 },
+            ],
+          },
+          { kind: 'loop', sections: [{ condition: 'each line', first: 1, last: 3, holder: 3 }] },
+        ],
+      };
+
+      it('gives the diagram the method that holds each frame, and the code of its condition', () => {
+        const chart = answerChart(held, 'sequenceDiagram');
+        const sections = chart?.type === 'sequence' ? chart.frames![0].sections : [];
+
+        expect(sections.map((sec) => [sec.in, sec.code])).toEqual([
+          ['Order>>receive', 'self isValid'],
+          ['Order>>receive', undefined],
+        ]);
+      });
+
+      it('says in the text where each frame is', () => {
+        const text = answerText(held).split('\n');
+
+        expect(text).toContain('   _loop [each line] in `Order class>>new`:_');
+        expect(text).toContain('   _alt [valid] in `Order>>receive`:_');
+      });
+    });
   });
 
   it('writes a numbered line per step, with the waits between them', () => {
@@ -1730,5 +1765,267 @@ describe('a class diagram', () => {
     answers.remember({ kind: 'changes', title: 'B', sessionId: 1, changes: [] });
 
     expect(answers.proposals(1).map((p) => p.title)).toEqual(['A', 'B']);
+  });
+});
+
+describe('a diagram answering where something happens', () => {
+  const graph: AnswerData = {
+    kind: 'callGraph',
+    title: 'Where an order is totalled',
+    methods: [
+      { method: method('Order', 'total') },
+      { method: method('OrderLine', 'price') },
+      { method: method('Money', '*') },
+    ],
+    calls: [
+      { from: 0, to: 1, found: true },
+      { from: 1, to: 2, found: true },
+    ],
+    tour: [
+      { at: 'OrderLine>>price', note: 'each line works out its price' },
+      { at: 'Ghost>>boo', note: 'not drawn' },
+      { at: 'Order>>total', note: 'the order adds them up' },
+    ],
+  };
+
+  it('carries its tour to the call graph, each stop lighting its box, a stop not drawn left out', () => {
+    const chart = answerChart(graph, 'callGraph') as CallGraphChart;
+
+    expect(chart.tour).toEqual([
+      { at: 'OrderLine>>price', note: 'each line works out its price', lit: [1] },
+      { at: 'Order>>total', note: 'the order adds them up', lit: [0] },
+    ]);
+  });
+
+  describe('a "where" answer drawn as a sequence diagram', () => {
+    const story = (answersQuestion?: boolean): AnswerData => ({
+      kind: 'sequence',
+      title: 'Where an order is loaded',
+      methods: [{ method: method('Order', 'receive') }, { method: method('Truck', 'load:') }],
+      steps: [
+        { to: 0, note: 'an order comes in', found: true },
+        { from: 0, to: 1, note: 'the truck takes it', found: true, answersQuestion },
+        { from: 0, to: 1, found: true },
+      ],
+    });
+
+    it('makes every step a stop, so the tour and the list of steps count alike', () => {
+      const chart = answerChart(story(true), 'sequenceDiagram') as SequenceChart;
+
+      expect(chart.tour).toEqual([
+        { at: 'Order>>receive', note: 'an order comes in', lit: [0] },
+        { at: 'Truck>>load:', note: 'the truck takes it', lit: [1], answer: true },
+        { at: 'Truck>>load:', note: '', lit: [2] },
+      ]);
+      expect(chart.tour).toHaveLength(answerSteps(story(true)).length);
+    });
+
+    it('opens on the step where it happens', () => {
+      expect((answerChart(story(true), 'sequenceDiagram') as SequenceChart).tourStart).toBe(1);
+    });
+
+    it('draws a walk-through with no step marked as the answer without a tour', () => {
+      const chart = answerChart(story(), 'sequenceDiagram') as SequenceChart;
+
+      expect(chart.tour).toBeUndefined();
+      expect(chart.tourStart).toBeUndefined();
+    });
+
+    it('marks in Text in Chat the step where it happens', () => {
+      const text = answerText(story(true));
+
+      expect(text).toContain(
+        '2. `Order>>receive` -> `Truck>>load:` — the truck takes it **(where it happens)**',
+      );
+      expect(text).not.toContain('stop by stop');
+    });
+  });
+
+  it('carries its tour to a class diagram, a method lighting its class', () => {
+    const diagram: AnswerData = {
+      kind: 'classDiagram',
+      title: 'Where orders live',
+      classes: ['Order', 'OrderRepository'].map((className) => ({
+        className,
+        dictName: 'UserGlobals',
+        state: 'existing' as const,
+        superclassName: 'Object',
+        instVars: [],
+        methods: [],
+        isTest: false,
+      })),
+      links: [],
+      tour: [{ at: 'OrderRepository>>store:', note: 'keeps every order' }],
+    };
+
+    const chart = answerChart(diagram, 'classDiagram') as CallGraphChart;
+
+    expect(chart.tour).toEqual([
+      { at: 'OrderRepository>>store:', note: 'keeps every order', lit: [1] },
+    ]);
+  });
+
+  it('draws no tour when it has none', () => {
+    const { tour: _tour, ...untoured } = graph;
+
+    expect((answerChart(untoured, 'callGraph') as CallGraphChart).tour).toBeUndefined();
+  });
+
+  it('lists the stops drawn in order, with their notes, before the diagram, in Text in Chat', () => {
+    const text = answerText(graph);
+
+    expect(text).toContain(
+      [
+        'Where it happens, stop by stop:',
+        '',
+        '1. `OrderLine>>price` — each line works out its price',
+        '2. `Order>>total` — the order adds them up',
+        '',
+        'The whole diagram:',
+      ].join('\n'),
+    );
+    expect(text.indexOf('stop by stop')).toBeLessThan(text.indexOf('- `Order>>total`'));
+  });
+});
+
+describe('a call graph or class diagram coloured by what the stone says', () => {
+  const graph: AnswerData = {
+    kind: 'callGraph',
+    title: 'How an order is totalled',
+    methods: [
+      { method: method('Order', 'total') },
+      { method: method('OrderLine', 'price') },
+      { method: method('Money', '*') },
+    ],
+    calls: [
+      { from: 0, to: 1, found: true },
+      { from: 1, to: 2, found: true },
+    ],
+    colourBy: 'changes',
+    measures: {
+      'Order>>total': { lines: 12, senders: 3, versions: 2 },
+      'OrderLine>>price': { lines: 4, senders: 0, versions: 7 },
+      'Money>>*': { lines: 3, senders: 40, versions: 1 },
+    },
+  };
+  const classes = (over: object = {}): AnswerData => ({
+    kind: 'classDiagram',
+    title: 'Orders',
+    classes: [
+      {
+        className: 'Order',
+        dictName: 'UserGlobals',
+        state: 'existing',
+        superclassName: 'Object',
+        instVars: [],
+        methods: ['total', 'class example'],
+        isTest: false,
+      },
+      {
+        className: 'RushOrder',
+        dictName: 'UserGlobals',
+        state: 'new',
+        superclassName: 'Order',
+        instVars: [],
+        methods: ['rush'],
+        isTest: false,
+      },
+    ],
+    links: [],
+    ...over,
+  });
+  const graphChart = (data: AnswerData, format: 'callGraph' | 'classDiagram') =>
+    answerChart(data, format) as Extract<Chart, { type: 'callGraph' }>;
+
+  it("ties each box to the methods in the stone its colour comes from, not a class's yet to be made", () => {
+    const drawn = graphChart(classes(), 'classDiagram');
+
+    expect(drawn.nodes[0].measured).toEqual([
+      { className: 'Order', dictName: 'UserGlobals', isMeta: false, selector: 'total' },
+      { className: 'Order', dictName: 'UserGlobals', isMeta: true, selector: 'example' },
+    ]);
+    expect(drawn.nodes[1].measured).toBeUndefined();
+    expect(graphChart(graph, 'callGraph').nodes[1].measured).toEqual([
+      { className: 'OrderLine', dictName: 'UserGlobals', isMeta: false, selector: 'price' },
+    ]);
+  });
+
+  it('opens coloured as asked, with what was read', () => {
+    const drawn = graphChart(graph, 'callGraph');
+
+    expect(drawn.colourBy).toBe('changes');
+    expect(drawn.measures?.['Money>>*']).toEqual({ lines: 3, senders: 40, versions: 1 });
+    expect(graphChart(classes(), 'classDiagram').colourBy).toBeUndefined();
+  });
+
+  it('lists in words the methods changed most, those never changed left out', () => {
+    expect(answerText(graph)).toContain(
+      [
+        'Coloured by times changed:',
+        '- `OrderLine>>price`: 7 versions',
+        '- `Order>>total`: 2 versions',
+        '- `Money>>*`: not changed since it was first recorded',
+      ].join('\n'),
+    );
+  });
+
+  it('lists only the methods with no senders when coloured by that', () => {
+    const unsent = { ...graph, colourBy: 'unsent' as const };
+
+    expect(answerText(unsent)).toContain(
+      ['Coloured by no senders:', '- `OrderLine>>price`: no senders found'].join('\n'),
+    );
+    expect(answerText(unsent)).not.toContain('Order>>total`: ');
+  });
+
+  it('says so when every method has a sender', () => {
+    const data = classes({
+      colourBy: 'unsent',
+      measures: { 'Order>>total': { lines: 2, senders: 1 } },
+    });
+
+    expect(answerText(data)).toContain('Coloured by no senders:\n- every method has a sender');
+  });
+
+  it('writes nothing about colouring for a graph not coloured', () => {
+    expect(answerText(classes())).not.toContain('Coloured by');
+  });
+
+  it('keeps the session a graph was read from, for a colouring picked later', () => {
+    expect(graphChart({ ...graph, sessionId: 4 }, 'callGraph').sessionId).toBe(4);
+    expect(graphChart(classes({ sessionId: 4 }), 'classDiagram').sessionId).toBe(4);
+  });
+
+  it('says nothing was read, not that every method has a sender, when no method was measured', () => {
+    const data = classes({ colourBy: 'unsent', measures: {} });
+
+    expect(answerText(data)).toContain('Coloured by no senders:\n- nothing was read');
+  });
+
+  it('says the method history could not be read when no method has a count of versions', () => {
+    const data = classes({
+      colourBy: 'changes',
+      measures: { 'Order>>total': { lines: 2, senders: 1 } },
+    });
+
+    expect(answerText(data)).toContain(
+      'Coloured by times changed:\n- the method history could not be read',
+    );
+  });
+
+  it('lists at most twenty methods, saying how many more there are', () => {
+    const names = Array.from({ length: 25 }, (_, i) => `m${String(i).padStart(2, '0')}`);
+    const data = classes({
+      classes: [{ ...(classes() as { classes: object[] }).classes[0], methods: names }],
+      colourBy: 'length',
+      measures: Object.fromEntries(
+        names.map((n, i) => [`Order>>${n}`, { lines: 100 - i, senders: 1 }]),
+      ),
+    });
+
+    const text = answerText(data);
+
+    expect(text).toContain('- `Order>>m19`: 81 lines\n- and 5 more');
+    expect(text).not.toContain('Order>>m20`');
   });
 });
