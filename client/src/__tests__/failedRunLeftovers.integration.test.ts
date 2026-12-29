@@ -116,6 +116,35 @@ describe("what a failed run's error leaves in the session (integration)", () => 
       expect(gainedSince(before)).toEqual([]);
     });
 
+    describe.each([
+      [
+        'blocking',
+        (gsProcess: bigint) => session.GciTsContinueWith(gsProcess, OOP_ILLEGAL, null, 0),
+      ],
+      [
+        'without blocking',
+        (gsProcess: bigint) => session.GciTsContinueWithAsync(gsProcess, OOP_ILLEGAL, null, 0),
+      ],
+    ])('a resumed run that finishes, %s', (_how, resume) => {
+      it.each([
+        ['an object its error named', `| x | x := Array new: 3. x at: 9. x`],
+        ['a new object', `| x | x := Array new: 3. x at: 9. Object new`],
+      ])('keeps its answer exported when the answer is %s', async (_answer, code) => {
+        const err = failedExecute(code);
+        const gsProcess = toBigInt(err.context);
+
+        const { result, err: resumed } = await resume(gsProcess);
+        const answer = toBigInt(result);
+        try {
+          expect(resumed.number).toBe(0);
+          expect(exportSet().has(answer)).toBe(true);
+        } finally {
+          await clearStack(session, gsProcess);
+          session.GciTsReleaseObjs([answer]);
+        }
+      });
+    });
+
     it('keeps everything when clearing the process fails, as it may still be suspended', async () => {
       const err = failedExecute(`self error: 'oops'`);
       const gsProcess = toBigInt(err.context);
