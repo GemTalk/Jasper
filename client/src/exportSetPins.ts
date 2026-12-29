@@ -27,9 +27,9 @@
  */
 import { ActiveSession } from './sessionManager';
 import { saveObjs, releaseObjs, isSpecialOop } from './debugger/debugQueries';
+import { pinsBySession } from './exportSetPinCounts';
 
-/** sessionId → (oop → how many holders are keeping it pinned). */
-const pinsBySession = new Map<number, Map<bigint, number>>();
+export { pinCount } from './exportSetPinCounts';
 
 /**
  * Claim a pin on `oop` for this session, saving it into the export set if no
@@ -95,9 +95,4 @@ export function unpinObjects(session: ActiveSession, oops: bigint[]): void {
  */
 export function forgetSession(sessionId: number): void {
   pinsBySession.delete(sessionId);
-}
-
-/** How many holders currently pin `oop` on this session. */
-export function pinCount(sessionId: number, oop: bigint): number {
-  return pinsBySession.get(sessionId)?.get(oop) ?? 0;
 }

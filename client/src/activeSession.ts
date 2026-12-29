@@ -2,13 +2,23 @@
 // which run under `tsx` outside the extension host with only a minimal
 // `vscode` stub (see `install-server-plugin.mjs`), can import it.
 
-import { GCI_ERR_OP_IN_PROGRESS, OOP_ILLEGAL, OOP_NIL, SOFT_BREAK_ERROR } from './gciConstants';
+import {
+  CLIENT_FORWARDER_SEND_ERR,
+  GCI_ERR_OP_IN_PROGRESS,
+  OOP_ILLEGAL,
+  OOP_NIL,
+  SOFT_BREAK_ERROR,
+  isObjectOop,
+  toBigInt,
+} from './gciConstants';
 import type { GciError, GciLibrary } from './gciLibrary';
 import { GciLibraryError, SESSION_BUSY_MESSAGE } from './gciLibraryError';
 import type { GciOptionalFunctionName } from './gciLibrary/optionalFunctions';
 import { breakUpsetsDelayTimer, SETTLE_DELAY_TIMER } from './delayTimerAfterBreak';
 import { GemStoneLogin, gemNrsFor, stoneNrsFor } from './loginTypes';
 import { isGemAutoAbort, type TransactionMode } from './queries/transactionMode';
+import { pinCount } from './exportSetPinCounts';
+import { objectsErrorExported } from './gciErrorObjects';
 
 const loggedOut = (): never => {
   throw GciLibraryError.withMessage('The GemStone session is logged out.');
@@ -42,6 +52,17 @@ const settleDidNotRun = (errorNumber: number | undefined): boolean =>
   errorNumber === GCI_ERR_OP_IN_PROGRESS ||
   errorNumber === SOFT_BREAK_ERROR ||
   isGemAutoAbort(errorNumber);
+
+/**
+ * Per login: what failed runs' errors left in the export set, by the suspended
+ * process each stopped in. GemStone exports an error's process, exception and
+ * args, and unexporting them is the client's job; they are kept until the
+ * process is cleared, which is when nothing (the Debugger included) can use them.
+ */
+const leftBehindByConnection = new WeakMap<object, Map<bigint, Set<bigint>>>();
+
+/** Per login: what the non-blocking call in progress was sent, for its result's {@link keepLeftBehind}. */
+const nonBlockingInputs = new WeakMap<object, () => bigint[]>();
 
 /** Each login's handle, to the token its sessions answer as their `connection`. */
 const connections = new WeakMap<object, object>();
@@ -346,7 +367,7 @@ export class ActiveSession {
 
   // Each method below is a pass-through to the GciLibrary method of the same
   // name with this session's handle bound in. The contract lives there: the
-  // GciTsXxx calls return a GciError, the rest throw GciLibraryError. Four
+  // GciTsXxx calls return a GciError, the rest throw GciLibraryError. Five
   // exceptions: after a logout, all of them throw (see `handle`); the
   // non-blocking poll and collect also throw while a call on a worker thread
   // owns the session (see `handleUnlessAWorkerOwnsIt`); a worker call and a
@@ -355,7 +376,8 @@ export class ActiveSession {
   // before GemStone 3.7.5, the first execute, perform, continue or clear-stack
   // call after a break makes one more call before it, and, except for a clear,
   // reports an automatic abort that call is handed instead of running (see
-  // `settleDelayTimer`).
+  // `settleDelayTimer`); and the run, continue and clear-stack calls keep or
+  // unexport what a failed run's error put in the export set (see `keepLeftBehind`).
   // Availability guards for optional bindings (e.g. GciTsNbPoll) stay with
   // the caller.
 
@@ -383,22 +405,30 @@ export class ActiveSession {
     return this.gci.GciTsCallInProgress(this.handle());
   }
 
-  /** See {@link GciLibrary.GciTsClearStack}. */
+  /**
+   * See {@link GciLibrary.GciTsClearStack}. Once cleared, unexports what failed
+   * runs that stopped in `gsProcess` left behind; see {@link keepLeftBehind}. A
+   * clear that fails keeps them, as the process may still be suspended.
+   */
   GciTsClearStack(gsProcess: bigint) {
     // Clears even after an automatic abort: it runs none of the user's code on the
     // stale view, and refusing would leave the process and its `ensure:` blocks
     // uncleared. `onGemAutoAbort`'s listeners still hear of the abort.
     this.settleDelayTimer();
-    return this.gci.GciTsClearStack(this.handle(), gsProcess);
+    const cleared = this.gci.GciTsClearStack(this.handle(), gsProcess);
+    if (cleared.success) releaseLeftBehindBy(this, gsProcess);
+    return cleared;
   }
 
-  /** See {@link GciLibrary.GciTsClearStackAsync}. */
+  /** See {@link GciLibrary.GciTsClearStackAsync}, and {@link GciTsClearStack} for what follows it. */
   async GciTsClearStackAsync(gsProcess: bigint) {
     this.settleDelayTimer(); // clears even after an automatic abort; see GciTsClearStack
-    return await this.trackWorkerCall(
+    const cleared = await this.trackWorkerCall(
       (handle) => this.gci.GciTsClearStackAsync(handle, gsProcess),
       (err) => ({ success: false, err }),
     );
+    if (cleared.success) releaseLeftBehindBy(this, gsProcess);
+    return cleared;
   }
 
   /** See {@link GciLibrary.GciTsCommit}. */
@@ -415,12 +445,16 @@ export class ActiveSession {
   ) {
     const aborted = this.settleDelayTimer();
     if (aborted) return { result: OOP_ILLEGAL, err: asGciError(aborted) };
-    return this.gci.GciTsContinueWith(
-      this.handle(),
+    return afterResuming(
+      this,
       gsProcess,
-      replaceTopOfStack,
-      continueWithError,
-      flags,
+      this.gci.GciTsContinueWith(
+        this.handle(),
+        gsProcess,
+        replaceTopOfStack,
+        continueWithError,
+        flags,
+      ),
     );
   }
 
@@ -443,7 +477,7 @@ export class ActiveSession {
           flags,
         ),
       (err) => ({ result: OOP_ILLEGAL, err }),
-    );
+    ).then((answer) => afterResuming(this, gsProcess, answer));
   }
 
   /** See {@link GciLibrary.GciTsExecute}. */
@@ -457,14 +491,18 @@ export class ActiveSession {
   ) {
     const aborted = this.settleDelayTimer();
     if (aborted) return { result: OOP_ILLEGAL, err: asGciError(aborted) };
-    return this.gci.GciTsExecute(
-      this.handle(),
-      sourceStr,
-      sourceOop,
-      contextObject,
-      symbolList,
-      flags,
-      environmentId,
+    return keepLeftBehind(
+      this,
+      this.gci.GciTsExecute(
+        this.handle(),
+        sourceStr,
+        sourceOop,
+        contextObject,
+        symbolList,
+        flags,
+        environmentId,
+      ),
+      () => [sourceOop, contextObject, symbolList],
     );
   }
 
@@ -479,14 +517,18 @@ export class ActiveSession {
   ) {
     const aborted = this.settleDelayTimer();
     if (aborted) return { bytesReturned: -1, data: '', err: asGciError(aborted) };
-    return this.gci.GciTsExecuteFetchBytes(
-      this.handle(),
-      sourceStr,
-      sourceSize,
-      sourceOop,
-      contextObject,
-      symbolList,
-      maxResultSize,
+    return keepLeftBehind(
+      this,
+      this.gci.GciTsExecuteFetchBytes(
+        this.handle(),
+        sourceStr,
+        sourceSize,
+        sourceOop,
+        contextObject,
+        symbolList,
+        maxResultSize,
+      ),
+      () => [sourceOop, contextObject, symbolList],
     );
   }
 
@@ -541,6 +583,7 @@ export class ActiveSession {
   ) {
     const aborted = this.settleDelayTimer();
     if (aborted) return { success: false, err: asGciError(aborted) };
+    nonBlockingInputs.set(this.connection, () => [sourceOop, contextObject, symbolList]);
     return this.trackNonBlockingCall((handle) =>
       this.gci.GciTsNbExecute(
         handle,
@@ -565,6 +608,7 @@ export class ActiveSession {
   ) {
     const aborted = this.settleDelayTimer();
     if (aborted) return { success: false, err: asGciError(aborted) };
+    nonBlockingInputs.set(this.connection, () => [receiver, ...args]);
     return this.trackNonBlockingCall((handle) =>
       this.gci.GciTsNbPerform(handle, receiver, selector, selectorStr, args, flags, environmentId),
     );
@@ -596,7 +640,11 @@ export class ActiveSession {
    *   the session is logged out. Either way the library is not called.
    */
   GciTsNbResult() {
-    const collected = this.gci.GciTsNbResult(this.handleUnlessAWorkerOwnsIt());
+    const collected = keepLeftBehind(
+      this,
+      this.gci.GciTsNbResult(this.handleUnlessAWorkerOwnsIt()),
+      () => nonBlockingInputs.get(this.connection)?.() ?? [],
+    );
     // Any other answer, a Smalltalk error included, means the call is over.
     // Only defensive: reading before the result is ready blocks until it is,
     // rather than answering GCI_ERR_OP_IN_PROGRESS (seen on 3.6.2).
@@ -639,14 +687,18 @@ export class ActiveSession {
   ) {
     const aborted = this.settleDelayTimer();
     if (aborted) return { result: OOP_ILLEGAL, err: asGciError(aborted) };
-    return this.gci.GciTsPerform(
-      this.handle(),
-      receiver,
-      selector,
-      selectorStr,
-      args,
-      flags,
-      environmentId,
+    return keepLeftBehind(
+      this,
+      this.gci.GciTsPerform(
+        this.handle(),
+        receiver,
+        selector,
+        selectorStr,
+        args,
+        flags,
+        environmentId,
+      ),
+      () => [receiver, ...args],
     );
   }
 
@@ -673,7 +725,7 @@ export class ActiveSession {
           environmentId,
         ),
       (err) => ({ result: OOP_ILLEGAL, err }),
-    );
+    ).then((answer) => keepLeftBehind(this, answer, () => [receiver, ...args]));
   }
 
   /** See {@link GciLibrary.GciTsPerformFetchBytes}. */
@@ -685,12 +737,10 @@ export class ActiveSession {
   ) {
     const aborted = this.settleDelayTimer();
     if (aborted) return { bytesReturned: -1, data: '', err: asGciError(aborted) };
-    return this.gci.GciTsPerformFetchBytes(
-      this.handle(),
-      receiver,
-      selectorStr,
-      args,
-      maxResultSize,
+    return keepLeftBehind(
+      this,
+      this.gci.GciTsPerformFetchBytes(this.handle(), receiver, selectorStr, args, maxResultSize),
+      () => [receiver, ...args],
     );
   }
 
@@ -893,5 +943,101 @@ export class ActiveSession {
     const started = start(handle);
     if (started.success) this.hasUncollectedNonBlockingCall = true;
     return started;
+  }
+}
+
+/**
+ * Note what a failed run's error left exported. Kept with the process it stopped
+ * in, until that process is cleared (see {@link releaseLeftBehindBy}); an error
+ * without a process, a compile error say, has nothing to debug, so its objects
+ * are released now. `keep` answers what the caller sent and still holds: the
+ * export set doesn't count holders, so releasing a receiver named in a
+ * doesNotUnderstand's args would unexport it for the caller too.
+ */
+function keepLeftBehind<T extends { err: GciError }>(
+  session: ActiveSession,
+  answer: T,
+  keep: () => bigint[] = () => [],
+): T {
+  const { err } = answer;
+  if (err.number === 0 || err.number === CLIENT_FORWARDER_SEND_ERR) return answer;
+  const context = toBigInt(err.context ?? OOP_NIL);
+  const objects = objectsErrorExported(err, keep());
+  if (objects.length === 0) return answer;
+  if (isObjectOop(context)) {
+    const byProcess =
+      leftBehindByConnection.get(session.connection) ?? new Map<bigint, Set<bigint>>();
+    leftBehindByConnection.set(session.connection, byProcess);
+    const kept = byProcess.get(context) ?? new Set<bigint>();
+    byProcess.set(context, kept);
+    for (const oop of objects) kept.add(oop);
+  } else {
+    releaseLeftBehind(session, objects);
+  }
+  return answer;
+}
+
+/**
+ * {@link keepLeftBehind} for a resumed process. One that ran to the end has
+ * nothing left to debug, so what its earlier stops left is released now, all
+ * but the process itself, which is released when it is cleared, and the run's
+ * answer, which may be one of them: the export set doesn't count holders, so
+ * releasing it would take away the caller's export too.
+ */
+function afterResuming<T extends { result: bigint; err: GciError }>(
+  session: ActiveSession,
+  gsProcess: bigint,
+  answer: T,
+): T {
+  const objects = leftBehindByConnection.get(session.connection)?.get(gsProcess);
+  if (answer.err.number === 0 && objects) {
+    // The process stays until it is cleared: a Debugger still holds it, and clears it on closing.
+    objects.delete(gsProcess);
+    objects.delete(toBigInt(answer.result));
+    releaseLeftBehind(session, [...objects]);
+    objects.clear();
+    objects.add(gsProcess);
+  }
+  return keepLeftBehind(session, answer);
+}
+
+/** Unexport what failed runs stopped in `gsProcess` left behind, the process included. */
+function releaseLeftBehindBy(session: ActiveSession, gsProcess: bigint): void {
+  const byProcess = leftBehindByConnection.get(session.connection);
+  const objects = byProcess?.get(gsProcess);
+  if (!byProcess || !objects) return;
+  byProcess.delete(gsProcess);
+  releaseLeftBehind(session, [...objects]);
+}
+
+/** Best-effort, and never an object an Inspector or the Debugger has pinned. */
+function releaseLeftBehind(session: ActiveSession, objects: bigint[]): void {
+  const unpinned = [...new Set(objects)].filter((oop) => pinCount(session.id, oop) === 0);
+  if (unpinned.length === 0) return;
+  try {
+    const { success, err } = session.GciTsReleaseObjs(unpinned);
+    if (!success) {
+      console.error(
+        `Session ${session.id}: could not release a failed run's objects: ${err.message || `GemStone error ${err.number}`}`,
+      );
+    }
+  } catch {
+    // A logged-out session's export set went with it.
+  }
+}
+
+/**
+ * Clear the process a failed blocking call stopped in, for a caller nothing will
+ * debug, which unexports what its error left behind. Never a process in `keep`,
+ * such as one being debugged that the call was sent to. Blocking, as the call
+ * was: clearing runs the process's `ensure:` blocks.
+ */
+export function clearFailedRun(session: ActiveSession, err: GciError, keep: bigint[] = []): void {
+  const context = toBigInt(err.context ?? OOP_NIL);
+  if (!isObjectOop(context) || keep.includes(context)) return;
+  try {
+    session.GciTsClearStack(context);
+  } catch {
+    // Best-effort: the call's own error is the one to report.
   }
 }

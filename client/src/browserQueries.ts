@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { clearFailedRun } from './activeSession';
 import type { CancellationToken } from 'vscode';
 import { ActiveSession } from './sessionManager';
 import { GCI_ERR_OP_IN_PROGRESS, OOP_ILLEGAL, OOP_NIL } from './gciConstants';
@@ -10,6 +11,7 @@ import {
 } from './gciLibraryError';
 import { logError, logInfo } from './gciLog';
 import {
+  clearInBackground,
   discardStoppedProcess,
   NbCancelledError,
   NbSessionBusyError,
@@ -555,7 +557,7 @@ async function fetchStringNonBlocking(
         }
         return started;
       },
-      () => {
+      async () => {
         const { result, err } = session.GciTsNbResult();
         if (err.number !== 0) {
           const msg = explainGciError(err) || `GCI error ${err.number}`;
@@ -564,6 +566,8 @@ async function fetchStringNonBlocking(
             logInfo(`[Session ${session.id}] Stopped: ${msg}`);
             throw endings.stopped(msg, err.number);
           }
+          // Awaited, so the next query finds the session free rather than refused.
+          await clearInBackground(session, err.context);
           throw queryFailed(session, msg, err.number);
         }
         try {
@@ -937,6 +941,7 @@ export function executeFetchStringWithLimit(
   if (err.number !== 0) {
     const msg = explainGciError(err) || `GCI error ${err.number}`;
     logError(session.id, msg);
+    clearFailedRun(session, err);
     throw new BrowserQueryError(msg, err.number);
   }
   return data;
