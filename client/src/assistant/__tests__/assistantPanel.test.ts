@@ -412,10 +412,40 @@ describe('a prompt to change and send again', () => {
 describe("the assistant's instructions about walk-throughs", () => {
   it('draw a step that can end the story as a break frame', () => {
     const line = SYSTEM_PROMPT.split('\n').find((l) =>
-      l.includes('show_sequence_diagram_in_jasper'),
+      l.startsWith('When the user asks to be walked through'),
     );
 
     expect(line).toMatch(/a step that can end the story \(a refusal, an error\) in a break frame/);
+  });
+});
+
+describe("the assistant's instructions about where something happens", () => {
+  const line = () =>
+    SYSTEM_PROMPT.split('\n').find((l) => l.startsWith('When the user asks where something'));
+
+  it('answer with a sequence diagram opened on the step where it happens, when there is an order of events', () => {
+    expect(line()).toMatch(
+      /answer with show_sequence_diagram_in_jasper whenever there is an order of events/,
+    );
+    expect(line()).toMatch(/answersQuestion on the step or steps where it happens/);
+  });
+
+  it('keep the class diagram and call graph tours for where data lives or no order of events', () => {
+    expect(line()).toMatch(
+      /where data lives or which class does a job, or nothing happens in an order, answer on show_class_diagram_in_jasper or show_call_graph_in_jasper with a tour/,
+    );
+  });
+
+  it('answer "where are the methods that…" on a coloured diagram, never by searching for them', () => {
+    expect(line()).toMatch(
+      /never sent, longest or changed most.*colourBy.*rather than searching senders or reading the methods yourself/,
+    );
+  });
+
+  it('no longer send a "where" question to the trail of methods to read', () => {
+    const trail = SYSTEM_PROMPT.split('\n').find((l) => l.includes('show_trail_in_search, titled'));
+
+    expect(trail).not.toMatch(/where something happens/);
   });
 });
 

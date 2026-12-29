@@ -49,7 +49,14 @@ import { classesFromCode } from './assistant/queries/classesFromCode';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
 import { TABLE_ROW_LIMIT, tableFromCode } from './assistant/queries/tableFromCode';
 import { Profile, profileFromCode } from './assistant/queries/profileFromCode';
-import { hotMethods, percent } from './assistant/answerFormats';
+import type { NbQueryExecutor } from './queries/types';
+import { hotMethods, measurableMethods, percent } from './assistant/answerFormats';
+import {
+  COLOUR_BY,
+  type ColourBy,
+  type Colouring,
+  readMethodMeasures,
+} from './assistant/queries/methodMeasures';
 import type { TableRow } from './assistant/answerFormats';
 import { checkExample } from './assistant/queries/checkExample';
 import { classMethodsCode } from './assistant/queries/classMethodsCode';
@@ -94,6 +101,15 @@ import {
   parseMethodRef,
 } from './assistant/queries/callGraph';
 import { SEQUENCE_LIMIT, Sequence, sequenceFromSteps } from './assistant/queries/sequence';
+import {
+  TOUR_LIMIT,
+  Toured,
+  callGraphPlaces,
+  classDiagramPlaces,
+  keptStops,
+  lightTour,
+  missedSentence,
+} from './assistant/tour';
 import {
   CLASS_DIAGRAM_LIMIT,
   ClassDiagram,
@@ -197,14 +213,24 @@ export interface McpUiHooks {
   /** An object open in the inspector the user chose, read from session `sessionId`. */
   showObject(title: string, object: InspectedObject, sessionId: number): Promise<string>;
   /** Methods and the calls between them as a graph, in a tab of its own. */
-  showCallGraph(title: string, subtitle: string | undefined, graph: CallGraph): Promise<string>;
+  showCallGraph(
+    title: string,
+    subtitle: string | undefined,
+    graph: CallGraph & Toured,
+    colouring?: Colouring,
+  ): Promise<string>;
   /** Steps between methods, in order, as a sequence diagram in a tab of its own. */
-  showSequence(title: string, subtitle: string | undefined, sequence: Sequence): Promise<string>;
+  showSequence(
+    title: string,
+    subtitle: string | undefined,
+    sequence: Sequence & Toured,
+  ): Promise<string>;
   /** Classes and how they relate as a diagram, in a tab of its own. */
   showClassDiagram(
     title: string,
     subtitle: string | undefined,
-    diagram: ClassDiagram,
+    diagram: ClassDiagram & Toured,
+    colouring?: Colouring,
   ): Promise<string>;
   /** The changes proposed from session `sessionId` in this window, oldest first, as they were
    *  read when they were proposed. */
@@ -1582,7 +1608,8 @@ export function registerMcpTools(
       'show_trail_in_search',
       'Show the methods to read, in order, to see how something works, as a numbered list in a new ' +
         "tab of Jasper's Assistant Results panel, each with a note on what it does there. Use it when the user asks how " +
-        'something works or where something happens: follow the real sends, from where it starts ' +
+        'something works or which methods to read (for where something happens, use ' +
+        'show_sequence_diagram_in_jasper instead): follow the real sends, from where it starts ' +
         'to where the work is done, usually 3 to 12 steps. Give the main steps depth 0; where you ' +
         'follow a step into the methods it sends, list those right after it at depth 1 (2 for ' +
         'deeper), so the main steps stand out. Give each step a focus: the lines its note is about, ' +
@@ -1641,10 +1668,40 @@ export function registerMcpTools(
         })(),
     );
 
+    const colourBy = z
+      .enum(COLOUR_BY as [ColourBy, ...ColourBy[]])
+      .optional()
+      .describe(
+        'Colour the methods by what Jasper reads from the stone, when the question is about ' +
+          'it: changes (how many versions each has had), unsent (no senders found) or length ' +
+          '(lines of source). The values come back in the answer.',
+      );
     const methodName = z
       .string()
       .min(1)
       .describe('A method as Class>>selector, or Class class>>selector for a class-side one');
+    const tour = z
+      .array(
+        z.object({
+          at: z
+            .string()
+            .min(1)
+            .describe('A class or a method (Class>>selector) drawn on the diagram'),
+          note: z.string().min(1).describe('What happens there, under 80 characters'),
+        }),
+      )
+      .max(TOUR_LIMIT)
+      .optional()
+      .describe(
+        'For a "where" question: the answer as stops in order, each a class or method on the ' +
+          'diagram. The tab lights the first, dims the rest, and the user steps through them.',
+      );
+    const tourHint =
+      ' For a question of where something happens ("where do orders get saved?"), draw ' +
+      'show_sequence_diagram_in_jasper whenever there is an order of events to follow. Use this ' +
+      'diagram, with a tour (the stops that answer it, in order, and enough around them to ' +
+      'place them), only when the question is about where data lives or nothing happens in ' +
+      'an order.';
     server.tool(
       'show_call_graph_in_jasper',
       'Show how methods call each other as a call graph in an editor tab of its own: a box per ' +
@@ -1655,7 +1712,9 @@ export function registerMcpTools(
         "Jasper checks each call against the caller's compiled code: a call whose selector the " +
         'caller does not send (a perform: of a computed Symbol, a guess) is drawn dashed and ' +
         `named in the answer. At most ${CALL_GRAPH_LIMIT} methods. Afterwards reply with one or ` +
-        'two sentences; do not repeat the graph.',
+        'two sentences; do not repeat the graph.' +
+        tourHint +
+        ' A call graph suits where behaviour happens.',
       {
         title: z
           .string()
@@ -1682,6 +1741,8 @@ export function registerMcpTools(
           .array(z.object({ method: methodName, note: z.string().min(1) }))
           .optional()
           .describe("A method's part in the chains, under 60 characters, for the ones worth one"),
+        tour,
+        colourBy,
       },
       async (args) =>
         await uiTool(async () => {
@@ -1703,7 +1764,23 @@ export function registerMcpTools(
               (unknown.length ? ` Not methods: ${unknown.join(', ')}.` : '')
             );
           }
-          const said = [await ui.showCallGraph(args.title, args.subtitle, graph)];
+          const toured = args.tour ? lightTour(args.tour, callGraphPlaces(graph)) : undefined;
+          const { colouring, unread } = await readColouring(
+            session,
+            classDiagramExecutor(session),
+            args.colourBy,
+            { kind: 'callGraph', ...graph },
+          );
+          const said = [
+            await ui.showCallGraph(
+              args.title,
+              args.subtitle,
+              { ...graph, tour: keptStops(toured) },
+              colouring,
+            ),
+          ];
+          if (toured?.missed.length) said.push(missedSentence(toured.missed).trim());
+          if (unread) said.push(unread);
           if (unknown.length)
             said.push(`Left out, since no such method exists: ${unknown.join(', ')}.`);
           if (overLimit) {
@@ -1746,7 +1823,12 @@ export function registerMcpTools(
         "from the method. Jasper checks each step against its caller's compiled code: " +
         'one whose selector the caller does not send is drawn dashed and named in the answer. ' +
         `At most ${SEQUENCE_LIMIT} steps. Afterwards reply with one or two sentences; do not ` +
-        'repeat the steps.',
+        'repeat the steps.' +
+        ' It is also the answer to a question of where something happens ("where do orders ' +
+        'get saved?", "where does a Dictionary grow?"): draw the steps that lead there, and ' +
+        'mark with answersQuestion the step or steps where it happens. The tab opens on the ' +
+        'first of those, the rest dimmed, and its steps, the list in Assistant Results and the ' +
+        'code move together as the user steps through them.',
       {
         title: z
           .string()
@@ -1790,6 +1872,13 @@ export function registerMcpTools(
                 .describe(
                   'What the method answers, only when that matters to the story, e.g. "the ' +
                     'invoice": drawn as an arrow back to the sender',
+                ),
+              answersQuestion: z
+                .boolean()
+                .optional()
+                .describe(
+                  'For a "where" question: true on the step or steps where what the user asked ' +
+                    'about happens',
                 ),
             }),
           )
@@ -2183,7 +2272,9 @@ export function registerMcpTools(
         'instance variables hold, for the ones that hold another class of the diagram (a ' +
         "proposal's own holds are drawn without giving them again). Test classes are drawn when " +
         `the user asks for them in the tab. At most ${CLASS_DIAGRAM_LIMIT} classes. Afterwards ` +
-        'reply with one or two sentences; do not repeat the diagram.',
+        'reply with one or two sentences; do not repeat the diagram.' +
+        tourHint +
+        ' A class diagram suits where data lives or which class does a job.',
       {
         title: z.string().min(1).describe('What it shows, e.g. "The warehouse classes"'),
         subtitle: z.string().optional().describe('A few words more, under the title'),
@@ -2203,6 +2294,8 @@ export function registerMcpTools(
           .array(z.object({ className: z.string().min(1), note: z.string().min(1) }))
           .optional()
           .describe("A class's part in it, under 60 characters, for the ones worth one"),
+        tour,
+        colourBy,
       },
       async (args) =>
         await uiTool(async () => {
@@ -2232,7 +2325,19 @@ export function registerMcpTools(
           });
           const leftOut = problems.length ? ` Left out: ${problems.join('; ')}.` : '';
           if (diagram.classes.length === 0) return `Nothing was drawn: no class to draw.${leftOut}`;
-          return (await ui.showClassDiagram(args.title, args.subtitle, diagram)) + leftOut;
+          const toured = args.tour ? lightTour(args.tour, classDiagramPlaces(diagram)) : undefined;
+          const missed = toured ? missedSentence(toured.missed) : '';
+          const { colouring, unread } = await readColouring(session, execute, args.colourBy, {
+            kind: 'classDiagram',
+            ...diagram,
+          });
+          const shown = await ui.showClassDiagram(
+            args.title,
+            args.subtitle,
+            { ...diagram, tour: keptStops(toured) },
+            colouring,
+          );
+          return shown + leftOut + missed + (unread ? ` ${unread}` : '');
         })(),
     );
 
@@ -3349,6 +3454,29 @@ export const REFACTORING_NOT_INSTALLED =
   "Jasper's refactoring engine is not installed in this stone, so it can't refactor here. The " +
   'user can install it with the command "Install Server Support (Enhanced Inspector, ' +
   'Refactoring, Regex)", which needs a SystemUser login, and then ask again.';
+
+/** The measures `colourBy` colours a graph by, read now from `session`, which a colouring the
+ *  user picks later reads from too; when they cannot be read the graph is shown uncoloured and
+ *  `unread` says why. */
+async function readColouring(
+  session: ActiveSession,
+  execute: NbQueryExecutor,
+  colourBy: ColourBy | undefined,
+  data: Parameters<typeof measurableMethods>[0],
+): Promise<{ colouring: Colouring; unread?: string }> {
+  const sessionId = session.id;
+  if (!colourBy) return { colouring: { sessionId } };
+  try {
+    const measures = await readMethodMeasures(execute, measurableMethods(data));
+    return { colouring: { colourBy, measures, sessionId } };
+  } catch (e: unknown) {
+    const why = e instanceof Error ? e.message : String(e);
+    return {
+      colouring: { colourBy, sessionId },
+      unread: `The colouring could not be read: ${why}`,
+    };
+  }
+}
 
 function executeString(session: ActiveSession, code: string): string {
   return queries.executeFetchString(session, code);

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import { chartHtml } from '../chartPage';
@@ -1498,11 +1498,17 @@ describe('a sequence diagram in its own tab', () => {
     const heads = [...document.querySelectorAll('#plot .lane text')].map((t) => t.textContent);
 
     expect(heads).toEqual(['Customer', 'Order', 'Truck']);
+    expect(arrows().map((a) => a.querySelector('.step-num')!.textContent)).toEqual([
+      '1',
+      '2',
+      '3',
+      '4',
+    ]);
     expect(arrows().map((a) => a.querySelector('.step-label')!.textContent)).toEqual([
-      '1  an order comes in',
-      '2  check',
-      '3  load:',
-      '4  paid',
+      'an order comes in',
+      'check',
+      'load:',
+      'paid',
     ]);
   });
 
@@ -1518,13 +1524,13 @@ describe('a sequence diagram in its own tab', () => {
       steps: [{ ...story.steps[2], note: long }],
     });
 
-    const lines = [...arrows()[0].querySelectorAll('.step-label tspan')].slice(1);
+    const lines = [...arrows()[0].querySelectorAll('.step-label tspan')];
 
     expect(lines).toHaveLength(2);
     expect(lines[1].textContent.endsWith('...')).toBe(true);
   });
 
-  it('shades the classes of each dictionary when the story crosses more than one', () => {
+  it('names the dictionary over its classes when the story crosses more than one', () => {
     const zones = () =>
       [...document.querySelectorAll('#plot .zone')].map((z) => z.getAttribute('data-zone'));
     const oneDictionary = zones();
@@ -1553,6 +1559,48 @@ describe('a sequence diagram in its own tab', () => {
     expect(document.querySelector('#plot .frame')).toBeNull();
     expect(arrows()[2].querySelectorAll('.fan')).toHaveLength(4);
     expect(arrows()[2].querySelector('.step-selector')!.textContent).toBe('repeats [each line]');
+  });
+
+  it('fans the arrow of every step inside a loop of several steps, sends to itself included, keeping the box', () => {
+    mount({
+      ...story,
+      frames: [
+        { kind: 'loop' as const, sections: [{ condition: 'each line', first: 1, last: 3 }] },
+      ],
+    });
+
+    const fanned = arrows().map((a) => a.querySelectorAll('.fan').length);
+
+    expect(document.querySelector('#plot .frame[data-frame="loop"]')).not.toBeNull();
+    expect(fanned).toEqual([0, 4, 4, 4]);
+  });
+
+  it('says on hover over a step inside a loop that it repeats, and on what', () => {
+    mount({
+      ...story,
+      frames: [
+        { kind: 'loop' as const, sections: [{ condition: 'each line', first: 1, last: 3 }] },
+      ],
+    });
+
+    arrows()[2].dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+
+    expect(tip().textContent).toContain('Repeats: each line');
+  });
+
+  it('draws the repeats of a message to itself inside a loop without arrowheads', () => {
+    mount({
+      ...story,
+      frames: [
+        { kind: 'loop' as const, sections: [{ condition: 'each line', first: 1, last: 3 }] },
+      ],
+    });
+
+    const heads = (k: number) =>
+      [...arrows()[k].querySelectorAll('.fan')].map((p) => p.getAttribute('marker-end'));
+
+    expect(heads(1).every((h) => h === 'none')).toBe(true);
+    expect(heads(2).some((h) => h !== 'none')).toBe(true);
   });
 
   it('marks where the story waits, before the step that follows the wait', () => {
@@ -1607,8 +1655,8 @@ describe('a sequence diagram in its own tab', () => {
     const clicked = [width(0), width(1)];
     window.dispatchEvent(new MessageEvent('message', { data: { command: 'lightStep', index: 3 } }));
 
-    expect(clicked).toEqual(['1.6', '2.6']);
-    expect([width(1), width(3)]).toEqual(['1.6', '2.6']);
+    expect(clicked).toEqual(['1.25', '2.5']);
+    expect([width(1), width(3)]).toEqual(['1.25', '2.5']);
   });
 
   it('lights no arrow when a new diagram opens', () => {
@@ -1618,7 +1666,7 @@ describe('a sequence diagram in its own tab', () => {
 
     expect(
       arrows().map((a) => a.querySelector('path')!.getAttribute('stroke-width')),
-    ).not.toContain('2.6');
+    ).not.toContain('2.5');
   });
 
   describe('with loops, branches and answers', () => {
@@ -1677,11 +1725,191 @@ describe('a sequence diagram in its own tab', () => {
       };
       const key = [...document.querySelectorAll('#plot .graph-key text')].map((t) => t.textContent);
 
+      const tagInk = (kind: string) =>
+        frame(kind).querySelector('.frame-kind')!.getAttribute('fill');
+
       expect(outline('break')).not.toEqual(outline('opt'));
-      expect(frame('break').querySelector('path')!.getAttribute('fill')).not.toBe(
-        frame('opt').querySelector('path')!.getAttribute('fill'),
-      );
+      expect(tagInk('break')).not.toBe(tagInk('opt'));
       expect(key).toContain('break: the rest of the enclosing fragment is skipped');
+    });
+
+    it('explains what a frame kind means when its tag is hovered, with its condition', () => {
+      const hover = (kind: string) => {
+        frame(kind)
+          .querySelector('.frame-tag')!
+          .dispatchEvent(new MouseEvent('mousemove', { clientX: 5, clientY: 5 }));
+        return document.getElementById('tip')!;
+      };
+
+      const loop = hover('loop');
+
+      expect(loop.hidden).toBe(false);
+      expect(loop.textContent).toContain('loop: the steps inside repeat');
+      expect(loop.textContent).toContain('[each line]');
+      expect(hover('alt').textContent).toContain('alt: alternatives');
+    });
+
+    it('explains every kind of frame the Assistant can draw', () => {
+      const kinds = ['loop', 'alt', 'opt', 'break'];
+
+      const tips = kinds.map((kind) => {
+        mount({
+          ...framed,
+          frames: [{ kind, sections: [{ condition: 'c', first: 1, last: 1 }] }],
+        } as Chart);
+        frame(kind)
+          .querySelector('.frame-tag')!
+          .dispatchEvent(new MouseEvent('mousemove', { clientX: 5, clientY: 5 }));
+        return document.getElementById('tip')!.textContent;
+      });
+
+      kinds.forEach((kind, i) => expect(tips[i]).toContain(`${kind}: `));
+    });
+
+    describe('naming the method that holds each loop or choice', () => {
+      const held = (elseIn: string) =>
+        ({
+          ...framed,
+          frames: [
+            {
+              kind: 'loop',
+              sections: [
+                {
+                  condition: 'each line',
+                  first: 1,
+                  last: 3,
+                  in: 'Order>>receive',
+                  code: 'lines do:',
+                },
+              ],
+            },
+            {
+              kind: 'alt',
+              sections: [
+                {
+                  condition: 'truck free',
+                  first: 2,
+                  last: 2,
+                  in: 'Order>>load',
+                },
+                { condition: 'else', first: 3, last: 3, in: elseIn },
+              ],
+            },
+          ],
+        }) as Chart;
+      const holders = (kind: string) =>
+        [...frame(kind).querySelectorAll('.frame-holder')].map((t) => t.textContent);
+
+      it("says after the condition which method holds it, and goes to that method's step when the name or the tag is clicked", () => {
+        mount(held('Order>>load'));
+        const opened = () => posted.filter((p) => p.command === 'open');
+
+        (frame('loop').querySelector('.frame-holder') as SVGElement).dispatchEvent(
+          new MouseEvent('click', { bubbles: true }),
+        );
+        (frame('loop').querySelector('.frame-tag') as SVGElement).dispatchEvent(
+          new MouseEvent('click', { bubbles: true }),
+        );
+
+        expect(holders('loop')).toEqual(['in Order>>receive']);
+        expect(opened()).toEqual([
+          { command: 'open', index: 0 },
+          { command: 'open', index: 0 },
+        ]);
+        expect(posted).not.toContainEqual(expect.objectContaining({ command: 'openHolder' }));
+      });
+
+      it('goes to the step where the holding method starts, when it runs over several steps in a row', () => {
+        const steps = story.type === 'sequence' ? story.steps : [];
+        mount({
+          ...story,
+          steps: [steps[0], { ...steps[1], name: steps[0].name }, steps[2], steps[3]],
+          frames: [
+            {
+              kind: 'loop',
+              sections: [{ condition: 'each line', first: 2, last: 3, in: steps[0].name }],
+            },
+          ],
+        } as Chart);
+
+        (frame('loop').querySelector('.frame-tag') as SVGElement).dispatchEvent(
+          new MouseEvent('click', { bubbles: true }),
+        );
+
+        expect(posted.filter((p) => p.command === 'open')).toEqual([{ command: 'open', index: 0 }]);
+      });
+
+      it('goes to the step of a holding method that runs only after the box starts', () => {
+        mount({
+          ...framed,
+          frames: [
+            {
+              kind: 'loop',
+              sections: [{ condition: 'each line', first: 1, last: 1, in: 'Truck>>load:' }],
+            },
+          ],
+        } as Chart);
+
+        (frame('loop').querySelector('.frame-tag') as SVGElement).dispatchEvent(
+          new MouseEvent('click', { bubbles: true }),
+        );
+
+        expect(posted.filter((p) => p.command === 'open')).toEqual([{ command: 'open', index: 2 }]);
+      });
+
+      it('goes nowhere on a click when no step runs the holding method', () => {
+        mount({
+          ...framed,
+          frames: [
+            {
+              kind: 'loop',
+              sections: [{ condition: 'each line', first: 1, last: 3, in: 'Nobody>>here' }],
+            },
+          ],
+        } as Chart);
+
+        (frame('loop').querySelector('.frame-tag') as SVGElement).dispatchEvent(
+          new MouseEvent('click', { bubbles: true }),
+        );
+
+        expect(posted.filter((p) => p.command === 'open')).toEqual([]);
+      });
+
+      it('moves the tour, and the list of steps with it, when a holder is clicked during a tour', () => {
+        const steps = story.type === 'sequence' ? story.steps : [];
+        mount({
+          ...held('Order>>load'),
+          tour: steps.map((st, k) => ({ at: st.name, note: '', lit: [k] })),
+          tourStart: 3,
+        } as Chart);
+        posted = [];
+
+        (frame('loop').querySelector('.frame-tag') as SVGElement).dispatchEvent(
+          new MouseEvent('click', { bubbles: true }),
+        );
+
+        expect(document.getElementById('tourCount')!.textContent).toBe('Step 1 of 4');
+        expect(posted).toEqual([{ command: 'stepPicked', index: 0 }]);
+      });
+
+      it('names the method once for a choice made in one method, and per branch otherwise', () => {
+        mount(held('Order>>load'));
+        const once = holders('alt');
+        mount(held('Order>>reroute'));
+
+        expect(once).toEqual(['in Order>>load']);
+        expect(holders('alt')).toEqual(['in Order>>load', 'in Order>>reroute']);
+      });
+
+      it('names the method in the hover over the tag', () => {
+        mount(held('Order>>load'));
+
+        frame('loop')
+          .querySelector('.frame-tag')!
+          .dispatchEvent(new MouseEvent('mousemove', { clientX: 5, clientY: 5 }));
+
+        expect(document.getElementById('tip')!.textContent).toContain('In Order>>receive');
+      });
     });
 
     it('leaves the key without a break line when the diagram has no break', () => {
@@ -1700,6 +1928,41 @@ describe('a sequence diagram in its own tab', () => {
       expect(ay).toBeGreaterThan(ly);
       expect(ax + aw).toBeLessThan(lx + lw);
       expect(ay + ah).toBeLessThan(ly + lh);
+    });
+
+    it("gives each frame's tag a row of its own, above the words of its first step", () => {
+      const tagY = (kind: string) =>
+        Number(frame(kind).querySelector('.frame-kind')!.getAttribute('y'));
+      const labelTop = (k: number) =>
+        Number(arrows()[k].querySelector('.step-label')!.getAttribute('y')) - 12;
+
+      expect(tagY('loop')).toBeLessThan(labelTop(1));
+      expect(tagY('alt')).toBeLessThan(labelTop(2));
+    });
+
+    it("keeps a step's words inside the band of the frame round it, a message to itself's too", () => {
+      mount({
+        ...framed,
+        steps:
+          framed.type === 'sequence'
+            ? framed.steps.map((st, i) =>
+                i === 1 ? { ...st, note: 'checks every line of the order against stock' } : st,
+              )
+            : [],
+        frames: [{ kind: 'opt', sections: [{ condition: 'a big order', first: 1, last: 1 }] }],
+      } as Chart);
+      const [x, y, w, h] = box('opt');
+      const label = arrows()[1].querySelector('.step-label')!;
+      const lx = Number(label.getAttribute('x'));
+      const ly = Number(label.getAttribute('y'));
+      const widest = Math.max(
+        ...[...label.querySelectorAll('tspan')].map((t) => t.textContent.length),
+      );
+
+      expect(lx).toBeGreaterThan(x);
+      expect(lx + 6.9 * widest).toBeLessThan(x + w);
+      expect(ly - 12).toBeGreaterThan(y);
+      expect(ly).toBeLessThan(y + h);
     });
 
     it('dashes a frame whose condition Jasper did not find in the code', () => {
@@ -1888,5 +2151,602 @@ describe('a class diagram in its own tab', () => {
 
     expect(document.getElementById('showUses')!.hidden).toBe(true);
     expect(document.getElementById('showTests')!.hidden).toBe(true);
+  });
+});
+
+describe('a diagram with a tour through the answer', () => {
+  const m = (className: string, selector: string) => ({
+    name: `${className}>>${selector}`,
+    method: {
+      dictName: 'UserGlobals',
+      className,
+      isMeta: false,
+      selector,
+      category: 'x',
+      environmentId: 0,
+    },
+  });
+  const graph: Chart = {
+    type: 'callGraph',
+    title: 'Where an order is saved',
+    nodes: [m('Order', 'submit'), m('Order', 'save'), m('OrderRepository', 'store:')],
+    calls: [
+      { from: 0, to: 1, found: true },
+      { from: 1, to: 2, found: true },
+    ],
+    tour: [
+      { at: 'Order>>save', note: 'the order saves itself', lit: [1] },
+      { at: 'OrderRepository', note: 'keeps every order', lit: [2] },
+    ],
+  };
+  const bar = () => document.getElementById('tourBar')!;
+  const lit = () =>
+    [...document.querySelectorAll('#plot g.method')]
+      .filter((g) => g.classList.contains('lit'))
+      .map((g) => g.getAttribute('data-node'));
+  const click = (id: string) => (document.getElementById(id) as HTMLButtonElement).click();
+
+  it('lights the first stop, dims the rest, and says what happens there', () => {
+    mount(graph);
+
+    expect(bar().hidden).toBe(false);
+    expect(document.querySelector('#plot svg')!.classList.contains('touring')).toBe(true);
+    expect(lit()).toEqual(['1']);
+    expect(document.getElementById('tourCount')!.textContent).toBe('Stop 1 of 2');
+    expect(document.getElementById('tourText')!.textContent).toBe(
+      'Order>>save: the order saves itself',
+    );
+    expect((document.getElementById('tourBack') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('steps forward and back through the stops, Next stopping at the last', () => {
+    mount(graph);
+
+    click('tourNext');
+    expect(lit()).toEqual(['2']);
+    expect(document.getElementById('tourCount')!.textContent).toBe('Stop 2 of 2');
+    expect((document.getElementById('tourNext') as HTMLButtonElement).disabled).toBe(true);
+
+    click('tourBack');
+    expect(lit()).toEqual(['1']);
+  });
+
+  it('lights a call only when both its ends are lit', () => {
+    mount(graph);
+    const litCalls = () =>
+      [...document.querySelectorAll('#plot g.call')].map((g) => g.classList.contains('lit'));
+
+    expect(litCalls()).toEqual([false, false]);
+    click('tourAll');
+    expect(litCalls()).toEqual([false, true]);
+  });
+
+  it('lights every stop at once on Show all, and goes back to the first on a second press', () => {
+    mount(graph);
+
+    click('tourAll');
+    expect(lit()).toEqual(['1', '2']);
+    expect(document.getElementById('tourAll')!.getAttribute('aria-pressed')).toBe('true');
+    expect(document.getElementById('tourCount')!.textContent).toBe('All 2 stops');
+
+    click('tourAll');
+    expect(lit()).toEqual(['1']);
+  });
+
+  it('keeps the stop lit when the graph is drawn again', () => {
+    mount(graph);
+    click('tourNext');
+
+    api.render();
+
+    expect(lit()).toEqual(['2']);
+  });
+
+  it('unfolds a folded box a stop lights, so the stop is seen', () => {
+    mount({ ...graph, foldable: { folded: [1] } });
+
+    expect(lit()).toEqual(['1']);
+  });
+
+  it('shows the test classes when a stop lights one, so the stop is seen', () => {
+    const cls = (name: string, test = false) => ({
+      name,
+      lines: ['subclass of Object', name],
+      box: { vars: [], methods: [], state: 'existing' },
+      ...(test ? { test: true } : {}),
+    });
+    mount({
+      type: 'callGraph',
+      classes: true,
+      title: 'Where an order is checked',
+      nodes: [cls('Order'), cls('OrderTest', true)],
+      calls: [{ from: 1, to: 0, found: true, link: 'uses' }],
+      tour: [
+        { at: 'Order', note: 'the order', lit: [0] },
+        { at: 'OrderTest', note: 'checked here', lit: [1] },
+      ],
+    } as unknown as Chart);
+
+    click('tourNext');
+
+    expect(lit()).toEqual(['1']);
+    expect(document.getElementById('showTests')!.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('zooms each stop of a call graph to fill the tab, never past full size', () => {
+    const many = {
+      ...graph,
+      nodes: Array.from({ length: 12 }, (_, i) => m('Order', `step${i}`)),
+      calls: Array.from({ length: 11 }, (_, i) => ({ from: i, to: i + 1, found: true })),
+      tour: [
+        { at: 'Order>>step0', note: '', lit: [0] },
+        { at: 'Order>>step11', note: '', lit: [11] },
+      ],
+    } as Chart;
+    mount(many);
+    const plot = document.getElementById('plot')!;
+    Object.defineProperty(plot, 'clientWidth', { value: 800, configurable: true });
+    Object.defineProperty(plot, 'clientHeight', { value: 600, configurable: true });
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element,
+    ) {
+      return (
+        this.id === 'plot'
+          ? { left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 }
+          : { left: 0, top: 0, right: 2000, bottom: 100, width: 2000, height: 100 }
+      ) as DOMRect;
+    });
+    const level = () => (document.getElementById('zoomLevel') as HTMLInputElement).value;
+    const before = level();
+
+    click('tourNext');
+    rect.mockRestore();
+
+    expect(level()).not.toBe(before);
+    expect(parseFloat(level())).toBeLessThanOrEqual(100);
+  });
+
+  it('lights only the column a step joins, when two columns share a class name', () => {
+    mount({
+      type: 'sequence',
+      title: 'Where an order is saved',
+      lanes: [{ name: 'Order' }, { name: 'Order' }, { name: 'Shop' }],
+      steps: [
+        {
+          from: 2,
+          to: 1,
+          name: 'Order>>save',
+          selector: 'save',
+          found: true,
+          method: m('Order', 'save').method,
+        },
+      ],
+      tour: [{ at: 'Order>>save', note: '', lit: [0], answer: true }],
+      tourStart: 0,
+    });
+
+    const litLanes = [...document.querySelectorAll('#plot g.lane')].map((g) =>
+      g.classList.contains('lit'),
+    );
+
+    expect(litLanes).toEqual([false, true, true]);
+  });
+
+  it('lights the arrows of a sequence diagram and the columns they join', () => {
+    const story: Chart = {
+      type: 'sequence',
+      title: 'Where an order is saved',
+      lanes: [{ name: 'Order' }, { name: 'OrderRepository' }, { name: 'Warehouse' }],
+      steps: [
+        {
+          from: 0,
+          to: 2,
+          name: 'Warehouse>>reserve:',
+          selector: 'reserve:',
+          found: true,
+          method: m('Warehouse', 'reserve:').method,
+        },
+        {
+          from: 0,
+          to: 1,
+          name: 'OrderRepository>>store:',
+          selector: 'store:',
+          found: true,
+          method: m('OrderRepository', 'store:').method,
+        },
+      ],
+      tour: [
+        { at: 'Warehouse>>reserve:', note: '', lit: [0] },
+        { at: 'OrderRepository>>store:', note: 'keeps it', lit: [1], answer: true },
+      ],
+      tourStart: 1,
+    };
+    mount(story);
+
+    const litSteps = [...document.querySelectorAll('#plot g.step')].map((g) =>
+      g.classList.contains('lit'),
+    );
+    const litLanes = [...document.querySelectorAll('#plot g.lane')]
+      .filter((g) => g.classList.contains('lit'))
+      .map((g) => g.getAttribute('data-lane-name'));
+    expect(litSteps).toEqual([false, true]);
+    expect(litLanes).toEqual(['Order', 'OrderRepository']);
+  });
+
+  describe('a "where" answer drawn as a sequence diagram', () => {
+    const step = (k: number, className: string, selector: string) => ({
+      from: 0,
+      to: k,
+      name: `${className}>>${selector}`,
+      selector,
+      found: true,
+      method: m(className, selector).method,
+    });
+    const story: Chart = {
+      type: 'sequence',
+      title: 'Where a Dictionary grows',
+      lanes: [{ name: 'Dictionary' }, { name: 'Dictionary' }, { name: 'Dictionary' }],
+      steps: [
+        step(0, 'Dictionary', 'at:put:'),
+        step(1, 'Dictionary', 'addNewAssociation:hash:'),
+        step(2, 'Dictionary', 'rebuild'),
+      ],
+      tour: [
+        { at: 'Dictionary>>at:put:', note: 'a new key', lit: [0] },
+        { at: 'Dictionary>>addNewAssociation:hash:', note: 'checks the room left', lit: [1] },
+        { at: 'Dictionary>>rebuild', note: 'grows the table', lit: [2], answer: true },
+      ],
+      tourStart: 2,
+    };
+    const litSteps = () =>
+      [...document.querySelectorAll('#plot g.step')]
+        .filter((g) => g.classList.contains('lit'))
+        .map((g) => g.getAttribute('data-node'));
+    const count = () => document.getElementById('tourCount')!.textContent;
+    const toldList = () => posted.filter((p) => p.command === 'stepPicked');
+
+    it('opens on the step where it happens, counting steps as the list of steps does', () => {
+      mount(story);
+
+      expect(litSteps()).toEqual(['2']);
+      expect(count()).toBe('Step 3 of 3');
+      expect(document.getElementById('tourText')!.textContent).toBe(
+        'Where it happens: Dictionary>>rebuild: grows the table',
+      );
+      expect(toldList()).toEqual([{ command: 'stepPicked', index: 2 }]);
+    });
+
+    it('dims the frames and dictionary names while one step is lit, but not when every step is', () => {
+      const svg = () => document.querySelector('#plot svg')!;
+      const css = chartHtml();
+      mount({
+        ...story,
+        frames: [{ kind: 'opt', sections: [{ condition: 'no room left', first: 2, last: 2 }] }],
+      } as Chart);
+
+      const onOneStep = [
+        svg().classList.contains('touring'),
+        svg().classList.contains('all-stops'),
+      ];
+      click('tourAll');
+
+      expect(onOneStep).toEqual([true, false]);
+      expect(svg().classList.contains('all-stops')).toBe(true);
+      expect(css).toMatch(
+        /svg\.touring:not\(\.all-stops\) g\.frame, #plot svg\.touring:not\(\.all-stops\) g\.zone[^{]*\{ opacity: \.6; \}/,
+      );
+    });
+
+    it('fades the rest only lightly, and brings back whatever the pointer is over', () => {
+      const css = chartHtml();
+
+      const faded = /svg\.touring g\.step:not\(\.lit\)[^{]*\{ opacity: ([.\d]+); \}/.exec(css);
+
+      expect(Number(faded![1])).toBeGreaterThanOrEqual(0.5);
+      expect(css).toMatch(/svg\.touring g\.step:hover[^{]*\{ opacity: 1; \}/);
+      expect(css).toMatch(/svg\.touring g\.frame:hover[^{]*\{ opacity: 1; \}/);
+    });
+
+    it('brings back every step inside a box while the pointer is over the box', () => {
+      mount({
+        ...story,
+        frames: [{ kind: 'loop', sections: [{ condition: 'each key', first: 0, last: 1 }] }],
+      } as Chart);
+      const box = document.querySelector('#plot .frame[data-frame="loop"]')!;
+      const shown = () =>
+        [...document.querySelectorAll('#plot g.step.hover-lit')].map((g) =>
+          g.getAttribute('data-node'),
+        );
+
+      const step = document.querySelector('#plot g.step[data-node="1"]')!;
+
+      box.dispatchEvent(new MouseEvent('mouseenter'));
+      const over = shown();
+      box.dispatchEvent(new MouseEvent('mouseleave', { relatedTarget: step }));
+      const onAStepInside = shown();
+      step.dispatchEvent(new MouseEvent('mouseleave', { relatedTarget: document.body }));
+
+      expect(over).toEqual(['0', '1']);
+      expect(onAStepInside).toEqual(['0', '1']);
+      expect(shown()).toEqual([]);
+    });
+
+    it("makes a box's tag and condition stand out while the pointer is over the box", () => {
+      mount({
+        ...story,
+        frames: [{ kind: 'loop', sections: [{ condition: 'each key', first: 0, last: 1 }] }],
+      } as Chart);
+      const box = document.querySelector('#plot .frame[data-frame="loop"]')!;
+
+      box.dispatchEvent(new MouseEvent('mouseenter'));
+      const over = box.classList.contains('hover-lit');
+      box.dispatchEvent(new MouseEvent('mouseleave', { relatedTarget: document.body }));
+
+      expect(over).toBe(true);
+      expect(box.classList.contains('hover-lit')).toBe(false);
+      expect(chartHtml()).toMatch(
+        /g\.frame\.hover-lit[^{]*text\.condition[^{]*\{[^}]*font-weight: bold/,
+      );
+      expect(chartHtml()).toMatch(/svg\.touring g\.step\.hover-lit[^{]*\{ opacity: 1; \}/);
+    });
+
+    it('rings the number of the step where it happens, and no other', () => {
+      mount(story);
+
+      const ringed = [...document.querySelectorAll('#plot g.step')]
+        .filter((g) => g.querySelector('.answer-mark'))
+        .map((g) => g.getAttribute('data-node'));
+
+      expect(ringed).toEqual(['2']);
+    });
+
+    it('moves the list of steps with it on Next and Back', () => {
+      mount(story);
+
+      click('tourBack');
+      click('tourBack');
+      click('tourNext');
+
+      expect(count()).toBe('Step 2 of 3');
+      expect(toldList().map((p) => p.index)).toEqual([2, 1, 0, 1]);
+    });
+
+    it('goes to the step of an arrow clicked, leaving the list to the click itself', () => {
+      mount(story);
+      posted = [];
+
+      document
+        .querySelectorAll('#plot g.step')[0]
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+      expect(litSteps()).toEqual(['0']);
+      expect(count()).toBe('Step 1 of 3');
+      expect(posted).toEqual([{ command: 'open', index: 0 }]);
+    });
+
+    it('goes to a step picked in the list, without telling the list back', () => {
+      mount(story);
+      posted = [];
+
+      window.dispatchEvent(
+        new MessageEvent('message', { data: { command: 'lightStep', index: 1 } }),
+      );
+
+      expect(litSteps()).toEqual(['1']);
+      expect(count()).toBe('Step 2 of 3');
+      expect(posted).toEqual([]);
+    });
+
+    it("keeps the user's zoom as Next moves through the steps", () => {
+      mount(story);
+      const plot = document.getElementById('plot')!;
+      Object.defineProperty(plot, 'clientWidth', { value: 200, configurable: true });
+      Object.defineProperty(plot, 'clientHeight', { value: 100, configurable: true });
+      const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
+        left: 0,
+        top: 0,
+        right: 400,
+        bottom: 100,
+        width: 400,
+        height: 100,
+      } as DOMRect);
+      const level = () => (document.getElementById('zoomLevel') as HTMLInputElement).value;
+      click('tourAll');
+      button('#zoomOut').click();
+      const zoomed = level();
+
+      click('tourNext');
+      rect.mockRestore();
+
+      expect(level()).toBe(zoomed);
+    });
+
+    it('names every step where it happens on Show all', () => {
+      mount(story);
+
+      click('tourAll');
+
+      expect(count()).toBe('All 3 steps');
+      expect(document.getElementById('tourText')!.textContent).toBe(
+        'Where it happens: step 3, Dictionary>>rebuild',
+      );
+    });
+  });
+
+  it('shows no tour bar, and dims nothing, for a diagram without a tour', () => {
+    mount(graph);
+    mount({ ...graph, tour: undefined });
+
+    expect(bar().hidden).toBe(true);
+    expect(document.querySelector('#plot svg')!.classList.contains('touring')).toBe(false);
+  });
+});
+
+describe('a call graph or class diagram coloured by what the stone says', () => {
+  const measured = (className: string, selector: string) => ({
+    className,
+    dictName: 'UserGlobals',
+    isMeta: false,
+    selector,
+  });
+  const node = (className: string, selector: string) => ({
+    name: `${className}>>${selector}`,
+    measured: [measured(className, selector)],
+  });
+  const graph: Chart = {
+    type: 'callGraph',
+    title: 'How an order is totalled',
+    nodes: [node('Order', 'total'), node('OrderLine', 'price'), node('Money', 'times:')],
+    calls: [
+      { from: 0, to: 1, found: true },
+      { from: 1, to: 2, found: true },
+    ],
+  };
+  const measures = {
+    'Order>>total': { lines: 12, senders: 3, versions: 9 },
+    'OrderLine>>price': { lines: 4, senders: 0, versions: 1 },
+    'Money>>times:': { lines: 3, senders: 40, versions: 3 },
+  };
+  const colourBy = (value: string) => {
+    const select = document.getElementById('colourBy') as HTMLSelectElement;
+    select.value = value;
+    select.dispatchEvent(new Event('change'));
+  };
+  const asked = () => posted.filter((m) => m.command === 'measure').length;
+  const shaded = () =>
+    [...document.querySelectorAll('#plot [data-node]')]
+      .filter((b) => b.querySelector('.heat'))
+      .map((b) => b.getAttribute('data-node'));
+  const send = (data: object) => api.onMessage({ data });
+
+  it('offers to colour a graph of methods in the stone, and nothing else', () => {
+    mount(graph);
+    const offered = !document.getElementById('colourTools')!.hidden;
+    mount({ ...graph, nodes: graph.nodes.map((n) => ({ name: n.name })) });
+
+    expect(offered).toBe(true);
+    expect(document.getElementById('colourTools')!.hidden).toBe(true);
+  });
+
+  it('reads the measures once, saying it is reading them until they come', () => {
+    mount(graph);
+
+    colourBy('changes');
+    const whileReading = texts().join(' ');
+    colourBy('length');
+    send({ command: 'measures', measures });
+    colourBy('unsent');
+
+    expect(asked()).toBe(1);
+    expect(whileReading).toContain('reading from the stone');
+    expect(texts().join(' ')).not.toContain('reading from the stone');
+  });
+
+  it('shades the methods changed more than once, darker the more, and keys the scale', () => {
+    mount(graph);
+    colourBy('changes');
+
+    send({ command: 'measures', measures });
+
+    expect(shaded()).toEqual(['0', '2']);
+    const fill = (i: number) =>
+      document.querySelector(`#plot [data-node="${i}"] .heat`)!.getAttribute('fill');
+    expect(fill(0)).not.toBe(fill(2));
+    expect(texts()).toEqual(
+      expect.arrayContaining(['Times changed:', '9 versions; uncoloured: 1']),
+    );
+  });
+
+  it('picks out only the methods with no senders when coloured by that', () => {
+    mount({ ...graph, colourBy: 'unsent', measures } as Chart);
+
+    expect(shaded()).toEqual(['1']);
+    expect(asked()).toBe(0);
+  });
+
+  it('says on hover what was read for a method', () => {
+    mount({ ...graph, colourBy: 'length', measures } as Chart);
+
+    document
+      .querySelector('#plot [data-node="0"]')!
+      .dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+
+    expect(document.getElementById('tip')!.textContent).toContain('Length in lines: 12 lines');
+  });
+
+  it("shades a class by its methods, each method's row once its methods are shown", () => {
+    const diagram = {
+      type: 'callGraph',
+      classes: true,
+      title: 'Orders',
+      nodes: [
+        {
+          name: 'Order',
+          lines: ['subclass of Object', 'Order'],
+          box: { vars: [], methods: ['total', 'printOn:'], state: 'existing' },
+          measured: [measured('Order', 'total'), measured('Order', 'printOn:')],
+        },
+      ],
+      calls: [],
+      colourBy: 'unsent',
+      measures: {
+        'Order>>total': { lines: 2, senders: 1 },
+        'Order>>printOn:': { lines: 5, senders: 0 },
+      },
+    } as unknown as Chart;
+    mount(diagram);
+    const before = document.querySelectorAll('#plot .heat').length;
+
+    document
+      .querySelector('[data-methods-of="0"]')!
+      .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    document
+      .querySelector('#plot [data-node="0"]')!
+      .dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+
+    expect(before).toBe(1);
+    expect(document.querySelectorAll('#plot .heat')).toHaveLength(2);
+    expect(document.getElementById('tip')!.textContent).toContain(
+      '1 of its 2 methods have no senders found',
+    );
+  });
+
+  it('says why the measures could not be read', () => {
+    mount(graph);
+    colourBy('length');
+
+    send({ command: 'measures', error: 'the session that graph came from has logged out' });
+
+    expect(texts().join(' ')).toContain(
+      'could not be read: the session that graph came from has logged out',
+    );
+    expect(shaded()).toEqual([]);
+  });
+
+  it('keys the method history as unread, not every method as changed once, when it could not be read', () => {
+    const noHistory = Object.fromEntries(
+      Object.entries(measures).map(([k, m]) => [k, { lines: m.lines, senders: m.senders }]),
+    );
+
+    mount({ ...graph, colourBy: 'changes', measures: noHistory } as Chart);
+
+    const key = texts().join(' ');
+    expect(key).toContain('the method history could not be read');
+    expect(key).not.toContain('every method has 1');
+  });
+
+  it('keys nothing as read when no method of the graph was found in the stone', () => {
+    mount({ ...graph, colourBy: 'length', measures: {} } as Chart);
+
+    expect(texts().join(' ')).toContain('nothing was read');
+  });
+
+  it('starts uncoloured when another graph replaces a coloured one', () => {
+    mount({ ...graph, colourBy: 'unsent', measures } as Chart);
+
+    send({ command: 'chart', chart: graph, source: '', when: '' });
+
+    expect((document.getElementById('colourBy') as HTMLSelectElement).value).toBe('');
+    expect(shaded()).toEqual([]);
   });
 });
