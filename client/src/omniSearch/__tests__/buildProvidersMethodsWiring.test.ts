@@ -8,7 +8,7 @@ import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 vi.mock('../queries/lookupMethod', () => ({
-  lookupMethod: vi.fn(() => [
+  lookupMethodAsync: vi.fn(async () => [
     {
       dictName: 'Globals',
       className: 'Object',
@@ -18,22 +18,22 @@ vi.mock('../queries/lookupMethod', () => ({
     },
   ]),
 }));
-vi.mock('../../queries/searchSelectors', () => ({ searchSelectors: vi.fn(() => []) }));
-vi.mock('../queries/classSelectors', () => ({ classSelectors: vi.fn(() => []) }));
+vi.mock('../../queries/searchSelectors', () => ({ searchSelectorsAsync: vi.fn(async () => []) }));
+vi.mock('../queries/classSelectors', () => ({ classSelectorsAsync: vi.fn(async () => []) }));
 
 import { OMNI_DEFAULTS } from '../omniConfig';
 import { NEVER_CANCELLED } from '../omniTypes';
 import { buildProviders } from '../omniSearchCommand';
-import { lookupMethod } from '../queries/lookupMethod';
-import { searchSelectors } from '../../queries/searchSelectors';
-import { classSelectors } from '../queries/classSelectors';
+import { lookupMethodAsync as lookupMethod } from '../queries/lookupMethod';
+import { searchSelectorsAsync as searchSelectors } from '../../queries/searchSelectors';
+import { classSelectorsAsync as classSelectors } from '../queries/classSelectors';
 import type { ActiveSession } from '../../sessionManager';
 
 describe('buildProviders wires the Methods provider to the method lookup', () => {
-  it('looks a pasted reference up instead of scanning selectors', () => {
+  it('looks a pasted reference up instead of scanning selectors', async () => {
     const [methods] = buildProviders({ id: 1 } as ActiveSession, ['methods']);
 
-    const results = methods.search('Object>>printString', OMNI_DEFAULTS, NEVER_CANCELLED);
+    const results = await methods.search('Object>>printString', OMNI_DEFAULTS, NEVER_CANCELLED);
 
     expect(vi.mocked(lookupMethod)).toHaveBeenCalledWith(
       expect.any(Function),
@@ -45,11 +45,11 @@ describe('buildProviders wires the Methods provider to the method lookup', () =>
     expect(results).toHaveLength(1);
   });
 
-  it("lists one class's methods for a search inside that class, without a scan", () => {
+  it("lists one class's methods for a search inside that class, without a scan", async () => {
     vi.mocked(searchSelectors).mockClear();
     const [methods] = buildProviders({ id: 1 } as ActiveSession, ['methods']);
 
-    void methods.search('Object class>>ne', OMNI_DEFAULTS, NEVER_CANCELLED);
+    await methods.search('Object class>>ne', OMNI_DEFAULTS, NEVER_CANCELLED);
 
     expect(vi.mocked(classSelectors)).toHaveBeenCalledWith(expect.any(Function), 'Object', true);
     expect(vi.mocked(searchSelectors)).not.toHaveBeenCalled();

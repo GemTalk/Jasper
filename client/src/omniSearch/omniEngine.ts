@@ -22,6 +22,7 @@ import {
   OmniCorpusChange,
   OmniProvider,
   OmniResult,
+  OmniStoppedError,
   OmniTruncation,
   OmniTruncationSink,
   RegexSearchRunner,
@@ -130,8 +131,8 @@ export const REGEX_PENDING_NOTICE = 'Press Enter to search.';
  *  shows the same text from the moment Enter is pressed (omniSearchView.js). */
 export const REGEX_SEARCHING_NOTICE = 'Searching…';
 
-/** Shown when a regex search was stopped (Cancel on its progress notice) and nothing replaced it. */
-export const REGEX_STOPPED_NOTICE = 'Search stopped. Press Enter to search again.';
+/** Shown when a search was stopped (Cancel on its progress notice) and nothing replaced it. */
+export const STOPPED_NOTICE = 'Search stopped. Press Enter to search again.';
 
 /** Carried beside the pivot breadcrumb (as `OmniViewData.pivotHint`) so the way OUT of a references
  *  view is discoverable. The pivot replaces the whole result list and offers no visible exit
@@ -185,6 +186,10 @@ export interface OmniEngineDeps {
   resolveReferences?: (result: OmniResult) => Promise<ReferenceView | null> | ReferenceView | null;
   /** Search method source by regular expression on the stone. Omit to leave the .* button off. */
   regexSearch?: RegexSearchRunner;
+  /** Follow the session's Search reads waiting for a user's run: `listener` hears true
+   *  when one starts to wait and false when the wait ends. Answers a function that stops following.
+   *  The host turns this into the page's progress bar; the engine itself never calls it. */
+  watchWaitingForRun?: (listener: (waiting: boolean) => void) => () => void;
   /** Whether the session has the server plugin's regex support right now. Asked each time it matters,
    *  so an install during the session makes .* available. Omitted = available when `regexSearch` is. */
   regexAvailable?: () => boolean;
@@ -283,7 +288,14 @@ export async function gatherResults(
   const all: OmniResult[] = [];
   for (const p of providers) {
     if (token.isCancelled) break;
-    const part = await p.search(term, cfg, token, reportTruncated);
+    let part: OmniResult[];
+    try {
+      part = await p.search(term, cfg, token, reportTruncated);
+    } catch (e) {
+      // A search Search moved on from may fail for that very reason; its answer is dropped anyway.
+      if (token.isCancelled) break;
+      throw e;
+    }
     all.push(...part);
   }
   return all;
@@ -522,6 +534,16 @@ export function regexOutcomeNotice(outcome: {
 export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
   const { providers, config } = deps;
   let generation = 0;
+  // Searches of the current generation listening for it to be superseded (OmniCancel.onCancelled).
+  let supersededListeners = new Set<() => void>();
+  // Every move to a newer search goes through here, so a search still out hears it at once.
+  const nextGeneration = (): number => {
+    generation++;
+    const listeners = supersededListeners;
+    supersededListeners = new Set();
+    for (const listener of listeners) listener();
+    return generation;
+  };
   let scopeId: OmniCategoryId | null = null;
   let lastRawValue = '';
   let caseSensitive = config.caseSensitive;
@@ -674,18 +696,29 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
   /** Drop + reload every cached corpus. A provider that throws just keeps the cache it had — a partial
    *  reload is better than none, and the error is surfaced rather than swallowed (see `loadFailed`). */
   async function reprimeAll(onError?: (message: string) => void): Promise<void> {
-    await Promise.all(
-      providers.map(async (p) => {
-        try {
-          await (p.reprime ?? p.prime)?.(NEVER_CANCELLED);
-        } catch (e: unknown) {
-          loadFailed(e, onError);
-        }
-      }),
+    await loadingCorpora(
+      Promise.all(
+        providers.map(async (p) => {
+          try {
+            await (p.reprime ?? p.prime)?.(NEVER_CANCELLED);
+          } catch (e: unknown) {
+            loadFailed(e, onError);
+          }
+        }),
+      ),
     );
   }
 
+  // The latest load of the corpora; never rejects. A class change folds in after it, since the list
+  // it lands would otherwise overwrite the fold.
+  let corporaLoad: Promise<unknown> = Promise.resolve();
+  function loadingCorpora(load: Promise<unknown>): Promise<unknown> {
+    corporaLoad = load;
+    return load;
+  }
+
   function loadFailed(e: unknown, onError?: (message: string) => void): void {
+    if (e instanceof OmniStoppedError) return; // the user stopped it; Refresh loads it again
     if (!deps.loadRefused?.(e)) onError?.(messageOf(e));
   }
 
@@ -738,7 +771,7 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
   /** Run the regex search for `term` on the stone, replacing any still running. */
   async function runRegexSearch(term: string): Promise<OmniViewData | null> {
     void stopRegexSearch();
-    const gen = ++generation;
+    const gen = nextGeneration();
     const key = regexKey(term);
     // The same setting that caps the Methods tab's fetch from the stone.
     const run = deps.regexSearch!(term, !caseSensitive, config.maxServerScan);
@@ -760,7 +793,7 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
             exact: false,
             truncations: [],
             pivot: false,
-            notice: REGEX_STOPPED_NOTICE,
+            notice: STOPPED_NOTICE,
             regexPending: true,
           },
           referenceInfo,
@@ -797,7 +830,7 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
     // Waits only when a reload is owed or under way: a search that awaits nothing must start before its
     // caller's next line. It claims a generation first, so a newer search made meanwhile wins.
     if ((owed && !onSettingsTab()) || reloading) {
-      const gen = ++generation;
+      const gen = nextGeneration();
       if (owed && !onSettingsTab()) {
         const load = reloadCorpora(owed.onError);
         reloading = load;
@@ -829,7 +862,7 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
       // One for some other pattern (or case) is stopped, even when the box is back on a pattern already
       // answered: otherwise it would keep the session busy for nothing.
       if (regexInFlight) void stopRegexSearch();
-      ++generation;
+      nextGeneration();
       return regexView(term);
     }
     // A new search supersedes any reference load already in flight: otherwise its rows would land in
@@ -849,26 +882,45 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
     // generation so a slow in-flight query dispatched just before the clear can't repopulate. The
     // Settings tab is the exception: its few dozen rows are the place to start browsing.
     if (term.length === 0 && scopeId !== CATEGORY_BY_ID.settings.id) {
-      ++generation;
+      nextGeneration();
       current = [];
       return buildView([], { hasMore: false, exact: false, truncations: [], pivot: false }, () => ({
         referenceable: false,
       }));
     }
-    const gen = ++generation;
+    const gen = nextGeneration();
     const token: OmniCancel = {
       get isCancelled() {
         return gen !== generation;
+      },
+      onCancelled(listener) {
+        if (gen !== generation) {
+          listener();
+          return () => {};
+        }
+        supersededListeners.add(listener);
+        return () => supersededListeners.delete(listener);
       },
     };
     const inScope = providersInScope(providers, scopeId, excludedFromAll, term);
     // Collected from any provider whose own server fetch ceiling bounded its results (today: methods).
     // A non-empty list means the run can never be an exact total, however high the display cap goes.
     const truncations: OmniViewTruncation[] = [];
-    const results = await gatherResults(term, inScope, effectiveConfig(), token, (t) => {
-      const label = OMNI_CATEGORIES.find((c) => c.id === t.categoryId)?.label ?? t.categoryId;
-      truncations.push({ ...t, categoryLabel: label });
-    });
+    let results: OmniResult[];
+    try {
+      results = await gatherResults(term, inScope, effectiveConfig(), token, (t) => {
+        const label = OMNI_CATEGORIES.find((c) => c.id === t.categoryId)?.label ?? t.categoryId;
+        truncations.push({ ...t, categoryLabel: label });
+      });
+    } catch (e: unknown) {
+      if (!(e instanceof OmniStoppedError) || token.isCancelled) throw e;
+      current = [];
+      return buildView(
+        [],
+        { hasMore: false, exact: false, truncations: [], pivot: false, notice: STOPPED_NOTICE },
+        referenceInfo,
+      );
+    }
     if (token.isCancelled) return null; // a newer call superseded this run
 
     // Offer "load more" whenever ANY category filled its cap (so it works in the all-scope too).
@@ -900,19 +952,22 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
         owed = { onError };
         return;
       }
-      await Promise.all(
-        providers.map(async (p) => {
-          try {
-            await p.prime?.({ isCancelled: false });
-          } catch (e: unknown) {
-            loadFailed(e, onError);
-          }
-        }),
+      await loadingCorpora(
+        Promise.all(
+          providers.map(async (p) => {
+            try {
+              await p.prime?.({ isCancelled: false });
+            } catch (e: unknown) {
+              loadFailed(e, onError);
+            }
+          }),
+        ),
       );
     },
     async applyChange(change) {
       // The owed reload replaces every cache, so folding one class into them now is wasted work.
       if (owed) return null;
+      await corporaLoad;
       let changed = false;
       for (const p of providers) {
         if (!p.applyChange) continue;
@@ -965,7 +1020,7 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
       // Re-ask the stone who references the row this pivot was taken from. Superseding in-flight work
       // the way `pivot` does, and for the same reason: resolving senders of a common selector is slow,
       // and anything the user does meanwhile must win.
-      const gen = ++generation;
+      const gen = nextGeneration();
       const view = await deps.resolveReferences(pivotSource);
       if (gen !== generation) return null;
       if (!view) {
@@ -1023,7 +1078,7 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
         // The plain search that follows runs on the same session, so it waits for the stone to let go
         // of a stopped regex search rather than being refused as busy. Bumping the generation first
         // keeps the stopped search from answering the panel meanwhile.
-        ++generation;
+        nextGeneration();
         // An Enter pressed while this waits starts another search: stop that one too.
         while (regexInFlight) await stopRegexSearch();
         regex = false;
@@ -1061,7 +1116,7 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
       // selector), and anything the user does while we wait — a new term, another pivot — bumps the
       // generation again. Without re-checking afterwards this call would snap the view back to a pivot
       // that has already been left behind.
-      const gen = ++generation;
+      const gen = nextGeneration();
       const view = await deps.resolveReferences(result);
       if (gen !== generation) return null; // a newer call superseded this pivot
       if (!view) return null; // not referenceable — leave the current list as-is
@@ -1072,7 +1127,7 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
       return pivotView();
     },
     showList(view) {
-      ++generation; // an in-flight search must not land over this list
+      nextGeneration(); // an in-flight search must not land over this list
       pivot = view;
       pivotSource = null; // nothing to re-ask on refresh, which therefore leaves the list
       pivotFilter = '';
@@ -1121,7 +1176,7 @@ export function createOmniEngine(deps: OmniEngineDeps): OmniEngine {
     reloadOwed: () => owed !== null,
     dispose() {
       const searching = regexInFlight?.key === regexKey(lastRawValue.trim());
-      ++generation;
+      nextGeneration();
       void stopRegexSearch();
       return searching;
     },

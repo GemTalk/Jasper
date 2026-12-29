@@ -261,6 +261,30 @@ describe('OmniSearchPanel failed actions', () => {
   });
 });
 
+describe('reference rows in the Search panel', () => {
+  let panel: ReturnType<typeof open> | undefined;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    panel = undefined;
+  });
+  afterEach(() => panel?.dispose());
+
+  it("reads an expanded reference row's source beside the preview, rather than taking it back", async () => {
+    const p = (panel = open(1));
+    const built = vi.mocked(createOmniEngine).mock;
+    const engine = built.results[built.results.length - 1].value;
+    const panelDeps = built.calls[built.calls.length - 1][0] as OmniPanelDeps;
+    engine.referenceResultFor = vi.fn(() => ({ label: 'A>>useFoo' }));
+
+    messagesTo(p)({ command: 'previewReference', refId: 0 });
+
+    await vi.waitFor(() =>
+      expect(panelDeps.previewSource).toHaveBeenCalledWith(expect.anything(), { reference: true }),
+    );
+  });
+});
+
 describe('OmniSearchPanel with regex search', () => {
   let panel: ReturnType<typeof open> | undefined;
 
@@ -470,5 +494,74 @@ describe('the Spotter opened with text to search for', () => {
       command: 'focusInput',
       seed: 'printOn:',
     });
+  });
+});
+
+describe("OmniSearchPanel — a search waiting for a user's run", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('tells its page when the wait starts and ends, and stops following when the tab closes', () => {
+    const followers: Array<(waiting: boolean) => void> = [];
+    const stopped = vi.fn();
+    const d = deps(5);
+    (d as { watchWaitingForRun?: unknown }).watchWaitingForRun = (
+      listener: (waiting: boolean) => void,
+    ) => {
+      followers.push(listener);
+      return stopped;
+    };
+    OmniSearchPanel.show(d);
+    const created = vi.mocked(vscode.window.createWebviewPanel).mock.results;
+    const p = created[created.length - 1].value;
+    try {
+      expect(followers).toHaveLength(1);
+      followers[0](true);
+      expect(p.webview.postMessage).toHaveBeenCalledWith({ command: 'waiting', on: true });
+    } finally {
+      p.dispose();
+    }
+
+    expect(stopped).toHaveBeenCalled();
+  });
+
+  it('stops following once the last session logs out', () => {
+    const stopped = vi.fn();
+    const d = deps(5);
+    (d as { watchWaitingForRun?: unknown }).watchWaitingForRun = () => stopped;
+    OmniSearchPanel.show(d);
+    const created = vi.mocked(vscode.window.createWebviewPanel).mock.results;
+    const p = created[created.length - 1].value;
+    try {
+      OmniSearchPanel.onSessionSelectionChanged(() => null);
+
+      expect(stopped).toHaveBeenCalled();
+    } finally {
+      p.dispose();
+    }
+  });
+
+  it('keeps the bar of a search already waiting when it rebinds to another session', async () => {
+    const d = deps(5);
+    OmniSearchPanel.show(d);
+    const created = vi.mocked(vscode.window.createWebviewPanel).mock.results;
+    const p = created[created.length - 1].value;
+    const other = deps(6);
+    (other as { watchWaitingForRun?: unknown }).watchWaitingForRun = (
+      listener: (waiting: boolean) => void,
+    ) => {
+      listener(true);
+      return () => {};
+    };
+    try {
+      vi.mocked(p.webview.postMessage).mockClear();
+      OmniSearchPanel.show(other);
+
+      const sent = vi
+        .mocked(p.webview.postMessage)
+        .mock.calls.map(([m]: [{ command: string }]) => m.command);
+      expect(sent.lastIndexOf('waiting')).toBeGreaterThan(sent.lastIndexOf('reset'));
+    } finally {
+      p.dispose();
+    }
   });
 });

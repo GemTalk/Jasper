@@ -2,7 +2,7 @@
  * Methods provider: the selector space is too large to preload, so this queries the stone per
  * search term (the controller debounces, and we skip terms shorter than `methodMinQueryLength` to
  * avoid hammering the stone). The server pre-filters by selector substring and returns its rows
- * best-tier-first (exact selector, then prefix, then substring elsewhere — see `searchSelectors`); we
+ * best-tier-first (exact selector, then prefix, then substring elsewhere — see `searchSelectorsAsync`); we
  * re-rank client-side with the configured matcher for a consistent order.
  *
  * The row label is `Class>>selector` (or `Class class>>selector` for the class side); the match is
@@ -35,22 +35,31 @@ import {
 import { match } from '../omniMatch';
 import { compareMethodRows } from '../rank';
 
-/** Runs the bounded selector search against the stone. Injected so the provider is stone-free. */
+// Each runner reads the stone, and may answer later (it waits out a user's run). Injected so the
+// provider is stone-free. `token` says when Search has moved on, so a waiting read is taken back.
+
+/** Runs the bounded selector search against the stone. */
 export type SelectorSearchRunner = (
   term: string,
   limit: number,
   ignoreCase: boolean,
-) => SelectorSearchResult[];
+  token?: OmniCancel,
+) => SelectorSearchResult[] | Promise<SelectorSearchResult[]>;
 
-/** Looks one method up by class, side and selector. Injected so the provider is stone-free. */
+/** Looks one method up by class, side and selector. */
 export type MethodLookupRunner = (
   className: string,
   isMeta: boolean,
   selector: string,
-) => MethodLookupResult[];
+  token?: OmniCancel,
+) => MethodLookupResult[] | Promise<MethodLookupResult[]>;
 
-/** Lists the methods one class defines itself, on one side. Injected so the provider is stone-free. */
-export type ClassSelectorsRunner = (className: string, isMeta: boolean) => SelectorSearchResult[];
+/** Lists the methods one class defines itself, on one side. */
+export type ClassSelectorsRunner = (
+  className: string,
+  isMeta: boolean,
+  token?: OmniCancel,
+) => SelectorSearchResult[] | Promise<SelectorSearchResult[]>;
 
 /** Over-fetch factor: request this many × the displayed cap from the server, so ranking has a
  *  wider pool to pick the best matches from — the tie-break by class name (below) can only be A→Z
@@ -74,12 +83,13 @@ function openMethod(sessionId: number, r: SelectorSearchResult): OmniResult['act
   };
 }
 
-function referenceResults(
+async function referenceResults(
   sessionId: number,
   ref: MethodReference,
   lookup: MethodLookupRunner,
-): OmniResult[] {
-  return lookup(ref.className, ref.isMeta, ref.selector).map((r) => {
+  token?: OmniCancel,
+): Promise<OmniResult[]> {
+  return (await lookup(ref.className, ref.isMeta, ref.selector, token)).map((r) => {
     const label = labelFor(r);
     const description = [
       r.dictName,
@@ -109,15 +119,16 @@ function sameMethod(a: OmniResult['action'], b: OmniResult['action']): boolean {
   );
 }
 
-function classScopeResults(
+async function classScopeResults(
   sessionId: number,
   scope: ClassScope,
   exact: OmniResult[],
   listSelectors: ClassSelectorsRunner,
   cfg: OmniConfig,
-): OmniResult[] {
+  token?: OmniCancel,
+): Promise<OmniResult[]> {
   const scored: OmniResult[] = [];
-  for (const r of listSelectors(scope.className, scope.isMeta)) {
+  for (const r of await listSelectors(scope.className, scope.isMeta, token)) {
     const m = scope.selectorPart
       ? match(scope.selectorPart, r.selector, {
           mode: cfg.matchMode,
@@ -154,18 +165,18 @@ export function createMethodsProvider(
   return {
     category: CATEGORY_BY_ID.methods,
     runsWhenHeldBack: (query) => referenceIn(query) !== null || scopeIn(query) !== null,
-    search(
+    async search(
       query: string,
       cfg: OmniConfig,
-      _token?: OmniCancel,
+      token?: OmniCancel,
       reportTruncated?: OmniTruncationSink,
-    ): OmniResult[] {
+    ): Promise<OmniResult[]> {
       const term = query.trim();
       const ref = referenceIn(term);
-      const exact = ref && lookup ? referenceResults(sessionId, ref, lookup) : [];
+      const exact = ref && lookup ? await referenceResults(sessionId, ref, lookup, token) : [];
       const scope = scopeIn(term);
       if (scope && listSelectors)
-        return classScopeResults(sessionId, scope, exact, listSelectors, cfg);
+        return await classScopeResults(sessionId, scope, exact, listSelectors, cfg, token);
       if (ref) return exact;
       if (term.length < cfg.methodMinQueryLength) return [];
 
@@ -174,7 +185,7 @@ export function createMethodsProvider(
       // scan reached rather than the first few alphabetically.
       // The `gemstone.omniSearch.maxServerScan` setting bounds the server slice, and so the scan cost,
       // regardless of maxResultsPerCategory. `readOmniConfig` has already clamped it into 20–20 000, so
-      // it is read straight. It bounds the RESULTS as well as the cost: `searchSelectors` yields at most
+      // it is read straight. It bounds the RESULTS as well as the cost: `searchSelectorsAsync` yields at most
       // that many rows, so a broad term can never return more no matter how far the display cap is
       // raised — "Load all" included. `search` therefore reports truncation to the engine, which would
       // otherwise present a cut-off count as an exact total, with nothing on screen saying the scan
@@ -182,7 +193,7 @@ export function createMethodsProvider(
       // its rows by match tier, so what a full slice drops is the least relevant tail (issue #517).
       const ceiling = cfg.maxServerScan;
       const serverLimit = Math.min(cfg.maxResultsPerCategory * SERVER_OVERFETCH, ceiling);
-      const rows = runSearch(term, serverLimit, !cfg.caseSensitive);
+      const rows = await runSearch(term, serverLimit, !cfg.caseSensitive, token);
       // A FULL slice means the scan had rows it could not hand back, so the image almost certainly
       // holds matches we never saw: the count is a floor, not a total. Judged on the RAW row count, before the re-filter
       // below — that drops rows and would mask the fact that we stopped early. When the image happens

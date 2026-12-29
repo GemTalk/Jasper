@@ -1155,3 +1155,68 @@ describe('GemStone Search docked panel — previewing a setting', () => {
     expect(deps.previewSource).not.toHaveBeenCalled();
   });
 });
+
+describe("GemStone Search docked panel — a search waiting for a user's run", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  function contextFollowing() {
+    const followers: Array<(waiting: boolean) => void> = [];
+    const stopped = vi.fn();
+    const ctx = fakeContext();
+    (ctx.deps as { watchWaitingForRun?: unknown }).watchWaitingForRun = (
+      listener: (waiting: boolean) => void,
+    ) => {
+      followers.push(listener);
+      return stopped;
+    };
+    return { ctx, followers, stopped };
+  }
+
+  it('tells its page when the wait starts and ends, so the page shows its progress bar', async () => {
+    const { ctx, followers } = contextFollowing();
+    const provider = new OmniSearchViewProvider(vi.fn(async () => ctx));
+    const { view, on } = fakeView(true);
+    provider.resolveWebviewView(view as never);
+    await on.message({ command: 'ready' });
+    await settle();
+
+    expect(followers).toHaveLength(1);
+    followers[0](true);
+    followers[0](false);
+
+    expect(view.webview.postMessage).toHaveBeenCalledWith({ command: 'waiting', on: true });
+    expect(view.webview.postMessage).toHaveBeenCalledWith({ command: 'waiting', on: false });
+  });
+
+  it('stops following the old session once it rebuilds for another one', async () => {
+    const first = contextFollowing();
+    const second = contextFollowing();
+    (second.ctx as { sessionId: number }).sessionId = 2;
+    const resolve = vi.fn(async () => first.ctx);
+    const provider = new OmniSearchViewProvider(resolve);
+    const { view, on } = fakeView(true);
+    provider.resolveWebviewView(view as never);
+    await on.message({ command: 'ready' });
+    await settle();
+    resolve.mockImplementation(async () => second.ctx);
+
+    await provider.onSessionSelectionChanged();
+
+    expect(first.stopped).toHaveBeenCalled();
+  });
+
+  it('stops following once the last session logs out', async () => {
+    const { ctx, stopped } = contextFollowing();
+    const resolve = vi.fn(async (): Promise<typeof ctx | null> => ctx);
+    const provider = new OmniSearchViewProvider(resolve);
+    const { view, on } = fakeView(true);
+    provider.resolveWebviewView(view as never);
+    await on.message({ command: 'ready' });
+    await settle();
+    resolve.mockImplementation(async () => null);
+
+    await provider.onSessionSelectionChanged();
+
+    expect(stopped).toHaveBeenCalled();
+  });
+});

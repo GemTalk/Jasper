@@ -293,6 +293,9 @@
 
     function scopeTo(id) {
       scrollResetPending = true;
+      // Highlighted now, not when its search answers: a search waiting for a run would otherwise
+      // show its progress bar under the tab it is leaving.
+      renderTabs(lastCategories, id);
       post('setScope', { scopeId: id });
       inputEl.focus();
     }
@@ -1327,6 +1330,10 @@
           break;
         case 'reset':
           resetView();
+          setWaiting(false);
+          break;
+        case 'waiting':
+          setWaiting(!!msg.on);
           break;
         case 'preview':
           // Ignore a stale preview for a row that's no longer active, or one that arrives while the
@@ -1912,8 +1919,9 @@
       if (src.style.display === 'none') {
         src.style.display = '';
         if (twisty) twisty.textContent = JasperSymbols.expanded;
-        if (!src.getAttribute('data-loaded')) {
+        if (!src.getAttribute('data-loaded') && !src.getAttribute('data-loading')) {
           src.textContent = '…';
+          src.setAttribute('data-loading', '1');
           post('previewReference', { refId: refId });
         }
       } else {
@@ -1935,7 +1943,9 @@
       var ranges = sendRanges(text, refHighlightTerm);
       if (ranges) highlightRanges(src, text, ranges);
       else highlightOccurrences(src, text, refHighlightTerm, caseSensitive);
-      src.setAttribute('data-loaded', '1');
+      src.removeAttribute('data-loading');
+      // None read (it failed): expanding the row again tries again.
+      if (text) src.setAttribute('data-loaded', '1');
     }
 
     // Keyboard handling while a reference row has focus: arrow through the list, open the focused one,
@@ -2195,6 +2205,12 @@
         pivot: false,
       });
       setBusy(false);
+    }
+
+    // A search waiting for a user's run shows a progress bar across the top of the results.
+    function setWaiting(on) {
+      const bar = doc.getElementById('waitbar');
+      if (bar) bar.hidden = !on;
     }
 
     function setBusy(on) {

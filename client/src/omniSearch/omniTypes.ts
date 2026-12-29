@@ -215,9 +215,21 @@ export interface OmniConfig {
 /** Minimal cancellation signal so providers need not import `vscode.CancellationToken`. */
 export interface OmniCancel {
   readonly isCancelled: boolean;
+  /** Calls `listener` the moment the search is superseded (at once, if it already is). Answers a
+   *  function that stops listening. Absent where nothing can supersede the search. */
+  onCancelled?(listener: () => void): () => void;
 }
 
 export const NEVER_CANCELLED: OmniCancel = { isCancelled: false };
+
+/** A search or load the user stopped (Cancel on its progress notice), as opposed to one Search
+ *  moved on from. Search says it stopped, rather than reporting an error or showing no matches. */
+export class OmniStoppedError extends Error {
+  constructor() {
+    super('Search stopped.');
+    this.name = 'OmniStoppedError';
+  }
+}
 
 /**
  * A provider's report that its OWN fetch ceiling — not the display cap — bounded the results, so the

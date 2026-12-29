@@ -6,7 +6,7 @@
  * hierarchy and category index for the entire image, so its cost scales with the
  * image rather than with the question being asked. Every search, senders,
  * implementors and references query built its own; the Source scope built one per
- * search, and `literalSymbolReferences` builds two in a single doit. On a large
+ * search, and `literalSymbolReferencesAsync` builds two in a single doit. On a large
  * image that fills the gem's temporary object memory, which surfaces as
  * `AlmostOutOfMemoryError` (6022) and "VM temporary object memory is full … too
  * many markSweeps since last successful scavenge" — and once the gem dies,

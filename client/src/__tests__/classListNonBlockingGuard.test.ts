@@ -38,8 +38,6 @@ const STILL_BLOCKING: Record<string, number> = {
   'gemstoneSymbolProvider.ts': 1,
   // Moves with the MCP server's other queries.
   'mcpTools.ts': 1,
-  // Omni Search has its own issue for this, #824.
-  'omniSearch/omniSearchCommand.ts': 1,
 };
 
 describe('loading the class list', () => {

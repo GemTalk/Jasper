@@ -318,7 +318,6 @@ import {
   implementorsOf as sharedImplementorsOf,
   referencesToClassInDictAsync as sharedReferencesToClassInDictAsync,
   referencesToObject as sharedReferencesToObject,
-  searchMethodSource as sharedSearchMethodSource,
   searchMethodSourceAsync as sharedSearchMethodSourceAsync,
   sendersOf as sharedSendersOf,
   sendersOfAsync as sharedSendersOfAsync,
@@ -702,8 +701,11 @@ const queryTails = new Map<number, Promise<unknown>>();
  * @param activeSession - The active GCI session to execute against.
  * @param title - What the notification of a query that runs long says.
  * @param token - Stops the executor's queries when cancelled.
- * @param quiet - No notification of the query's own, for a caller that shows its progress and
+ * @param opts.quiet - No notification of the query's own, for a caller that shows its progress and
  * cancels through `token`.
+ * @param opts.runWait - Given, a query whose turn comes while a run holds the session waits that run
+ * out instead of being refused, as a click does (see {@link startWaiting}); its `withdraw` takes
+ * back a query still waiting, never one already sent.
  * @returns An {@link NbQueryExecutor} that runs `code` in `session` after the
  * session's earlier queued queries and resolves to its String result.
  */
@@ -711,10 +713,18 @@ export function queuedNbQueryExecutorUsing(
   activeSession: ActiveSession,
   title?: string,
   token?: CancellationToken,
-  { quiet = false }: { quiet?: boolean } = {},
+  { quiet = false, runWait }: { quiet?: boolean; runWait?: ClickWait } = {},
 ): NbQueryExecutor {
+  const wait = runWait && {
+    waitForRun: true,
+    onWaitForRun: () => startWaiting(activeSession, runWait),
+    withdraw: runWait.withdraw,
+  };
   return (code) =>
-    queuedQuery(queryTails, activeSession, code, title, token, { suppressNotification: quiet });
+    queuedQuery(queryTails, activeSession, code, title, token, {
+      ...wait,
+      suppressNotification: quiet,
+    });
 }
 
 // Each session's last ordered edit, kept apart from queryTails: an edit waiting for a run must
@@ -782,20 +792,17 @@ export interface ClickWait {
  * A click waits out a run holding the session instead of being refused, with no "run in progress"
  * notice (see {@link startWaiting}), then goes through the read queue like any other read, so the
  * reads made meanwhile wait behind it. A run that takes the session before its turn comes is
- * waited out too, though no longer taken back. Nothing is sent while it waits, so taking it back
- * stops nothing on the stone.
+ * waited out too. Nothing is sent while it waits, so taking it back stops nothing on the stone.
  */
 export function clickNbQueryExecutorUsing(
   activeSession: ActiveSession,
   title: string,
   wait: ClickWait,
 ): NbQueryExecutor {
+  const read = queuedNbQueryExecutorUsing(activeSession, title, undefined, { runWait: wait });
   return async (code) => {
     await waitForRunToEnd(activeSession, wait);
-    return await queuedQuery(queryTails, activeSession, code, title, undefined, {
-      waitForRun: true,
-      onWaitForRun: () => startWaiting(activeSession, wait),
-    });
+    return await read(code);
   };
 }
 
@@ -824,12 +831,56 @@ export async function waitForRunToEnd(
 }
 
 /**
+ * Waits, up to `ms`, for a run holding the session to end, sending nothing meanwhile. Answers false
+ * when a run still holds it then. For a caller that can't press Stop, such as an agent's tool call,
+ * which then reports the session busy rather than waiting on a run that may never end.
+ */
+export async function waitForRunUpTo(activeSession: ActiveSession, ms: number): Promise<boolean> {
+  const giveUp = new vscode.CancellationTokenSource();
+  const timer = setTimeout(() => giveUp.cancel(), ms);
+  try {
+    await waitForRunToEnd(activeSession, { withdraw: giveUp.token, onWaitForRun: () => {} });
+    return true;
+  } catch (e) {
+    if (e instanceof NbCancelledError) return false;
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    giveUp.dispose();
+  }
+}
+
+/**
  * A click starting to wait: a stopped run still cleaning up gets the Force Stop notice it would
  * on a refusal, so a clean-up that never ends can still be stopped.
  */
 function startWaiting(activeSession: ActiveSession, click: ClickWait): void {
   if (stoppedRunHolds(activeSession)) sayStillRunning(activeSession);
   click.onWaitForRun();
+}
+
+/**
+ * A signal that `withdraw` aborts only once the query has started waiting for a run, as a click's
+ * withdraw does: taken back before then, it is still sent and answered.
+ */
+function withdrawWhileWaitingForRun(
+  withdraw: CancellationToken,
+  onWaitForRun: (() => void) | undefined,
+): { signal: AbortSignal; onWaitForRun: () => void; dispose: () => void } {
+  const stop = new AbortController();
+  let waiting = false;
+  const listener = withdraw.onCancellationRequested(() => {
+    if (waiting) stop.abort();
+  });
+  return {
+    signal: stop.signal,
+    onWaitForRun: () => {
+      waiting = true;
+      if (withdraw.isCancellationRequested) stop.abort();
+      onWaitForRun?.();
+    },
+    dispose: () => listener.dispose(),
+  };
 }
 
 /**
@@ -844,10 +895,13 @@ function queuedQuery(
   token: CancellationToken | undefined,
   opts?: Pick<NbRunOptions, 'waitForRun' | 'onWaitForRun' | 'suppressNotification'> & {
     onStarted?: () => void;
+    /** Takes the query back only while it waits for a run, unlike `token`. */
+    withdraw?: CancellationToken;
   },
 ): Promise<string> {
   const id = activeSession.id;
   const stop = token && stopOnCancel(token);
+  const runWait = opts?.withdraw && withdrawWhileWaitingForRun(opts.withdraw, opts.onWaitForRun);
   const run = (): Promise<string> => {
     // Checked here as well as by the runner, which would refuse a busy session first, with a notice.
     if (token?.isCancellationRequested) return Promise.reject(new NbCancelledError());
@@ -863,10 +917,10 @@ function queuedQuery(
           opts?.onStarted?.();
           stop?.onStart(cancel, stopRequested);
         },
-        stopWhileWaitingForSession: stop?.stopWhileWaitingForSession,
+        stopWhileWaitingForSession: stop?.stopWhileWaitingForSession ?? runWait?.signal,
         queuedRead: true,
         waitForRun: opts?.waitForRun,
-        onWaitForRun: opts?.onWaitForRun,
+        onWaitForRun: runWait?.onWaitForRun ?? opts?.onWaitForRun,
       },
     );
   };
@@ -876,6 +930,7 @@ function queuedQuery(
   const forget = (): void => {
     if (tails.get(id) === mine) tails.delete(id);
     stop?.dispose();
+    runWait?.dispose();
   };
   mine.then(forget, forget);
   return mine;
@@ -2948,15 +3003,6 @@ export function getStepPointSelectorRanges(
     environmentId,
     dict,
   );
-}
-
-export function searchMethodSource(
-  session: ActiveSession,
-  term: string,
-  ignoreCase: boolean,
-  mode: SourceScanMode = 'substring',
-) {
-  return sharedSearchMethodSource(defaultQueryExecutorUsing(session), term, ignoreCase, mode);
 }
 
 export function searchMethodSourceAsync(
