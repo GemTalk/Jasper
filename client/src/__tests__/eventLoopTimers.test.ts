@@ -75,15 +75,17 @@ describe('checking that the event loop is blocked during an operation', () => {
     );
   });
 
+  // A long interval, so the worker being paused on a busy runner can't stretch
+  // a short operation past it; at 20 ms a 10 ms pause was enough.
   it('fails an operation that ends before the timer could fire', async () => {
-    await expect(expectEventLoopToBeBlockedDuring(20, async () => {})).rejects.toThrow(
-      /to be greater than or equal to 20/,
+    await expect(expectEventLoopToBeBlockedDuring(500, async () => {})).rejects.toThrow(
+      /to be greater than or equal to 500/,
     );
   });
 
   it('fails an operation that holds the event loop for less than one interval', async () => {
     await expect(
-      expectEventLoopToBeBlockedDuring(20, async () => holdEventLoopFor(10)),
-    ).rejects.toThrow(/to be greater than or equal to 20/);
+      expectEventLoopToBeBlockedDuring(500, async () => holdEventLoopFor(10)),
+    ).rejects.toThrow(/to be greater than or equal to 500/);
   });
 });
