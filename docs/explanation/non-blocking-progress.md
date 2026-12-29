@@ -61,6 +61,7 @@ work on `main`.
 | The auto-commit after an Inspector edit                                                                          | C        | #1166 |
 | Explorer clicks in every pane, class-row expands, and Back, Forward and history jumps wait for a run (see below) | D        | #1169 |
 | The search for what still uses something the Explorer removes (see below)                                        | E        | #1168 |
+| Every GemStone Search tab, its opening loads and preview, and an agent's source search wait for a run            | D        | #1171 |
 
 The **Show References** row covers both Inspectors' menus and the Jasper Assistant: the repository scans, a
 reference graph's class click, and the Assistant's own code that finds the object. They are
@@ -72,8 +73,8 @@ Class and the Grail stub's class prompt. Finding one class by name covers Find C
 alone), an Undo or Redo landing, the Assistant showing a class, a Hierarchy node's definition and
 comment, the class commands run on a Hierarchy node, and jumping to a class compiled into another
 dictionary. Each lands only if the same session is still selected when the answer comes.
-Hover, completion, Go to Definition, document symbols, the MCP tools and GemStone Search still load
-the class list blocking; `classListNonBlockingGuard.test.ts` lists them and fails on any other.
+Hover, completion, Go to Definition, document symbols and the MCP tools still load the class list
+blocking (GemStone Search no longer does, since issue #824); `classListNonBlockingGuard.test.ts` lists them and fails on any other.
 
 The Explorer's removals (a method, several methods, a class, an instance or class variable) search
 for what still uses the item as a quiet queued read, with Cancel on the removal's own notification.
@@ -117,7 +118,7 @@ for it, with that pane's progress bar and no notice, then go ahead. A class-cate
 nothing from GemStone, so it never waited. Every one waits in `waitForRunToEnd` in
 `browserQueries.ts`, built on #1166's `waitForRun`, sending nothing while it waits; a click's
 reads then go through the ordinary read queue (`clickNbQueryExecutorUsing`), so reads made
-meanwhile wait behind them, and a run that takes the session before their turn is waited out too. A method click waits before opening its tab, since VS Code reads the
+meanwhile wait behind them, and a run that takes the session before their turn is waited out too. Rarely, a Search read or Explorer click that has already waited out one run meets a second one before its turn; it waits that run out too, and the reads queued behind it wait with it, with no busy notice. A method click waits before opening its tab, since VS Code reads the
 source through the document provider every method tab shares, and other ways of opening a method
 still get the short queued wait. A history jump waits until the session is free, Jasper's own
 short reads included, because its reads still block (#1145). Any newer click, or a click back to
@@ -176,3 +177,4 @@ From the hand-off's "Open issues from this work" list.
 | #906  | Clicking a dictionary in the Explorer reads its classes and their row details in one non-blocking round trip instead of four                                                                                                                                 | #1147 |
 | #831  | Explorer clicks in every pane, class-row expands, and Back, Forward and history jumps wait for a run, with the pane's progress bar, instead of being refused                                                                                                 | #1169 |
 | #826  | A failed run's error, stopped process and the objects the error named are let go once nothing can use them, instead of staying in the session until logout                                                                                                   | #1170 |
+| #824  | GemStone Search's Source search and an agent's source search no longer freeze VS Code, and every Search tab waits for a run with a progress bar instead of being refused                                                                                     | #1171 |

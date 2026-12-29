@@ -1,5 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
-import { buildMethodLookupCode, lookupMethod, parseMethodLookupResults } from '../lookupMethod';
+import {
+  buildMethodLookupCode,
+  lookupMethodAsync,
+  parseMethodLookupResults,
+} from '../lookupMethod';
 import { homeDictionaryNameExpr } from '../../../queries/util';
 
 describe('buildMethodLookupCode', () => {
@@ -67,24 +71,24 @@ describe('parseMethodLookupResults', () => {
   });
 });
 
-describe('lookupMethod', () => {
-  it('asks the stone nothing for a name that is not a class', () => {
-    const execute = vi.fn(() => '');
-    expect(lookupMethod(execute, "Ob'ject", false, 'printString')).toEqual([]);
-    expect(lookupMethod(execute, 'Foo Bar', false, 'printString')).toEqual([]);
+describe("looking up one class's method", () => {
+  it('asks the stone nothing for a name that is not a class', async () => {
+    const execute = vi.fn(async (_code: string) => '');
+    expect(await lookupMethodAsync(execute, "Ob'ject", false, 'printString')).toEqual([]);
+    expect(await lookupMethodAsync(execute, 'Foo Bar', false, 'printString')).toEqual([]);
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it('sends any selector as written, escaped inside its string literal', () => {
-    const execute = vi.fn((_code: string) => '');
-    lookupMethod(execute, 'PPParser', false, '==>');
-    lookupMethod(execute, 'Object', false, "print'String");
+  it('sends any selector as written, escaped inside its string literal', async () => {
+    const execute = vi.fn(async (_code: string) => '');
+    await lookupMethodAsync(execute, 'PPParser', false, '==>');
+    await lookupMethodAsync(execute, 'Object', false, "print'String");
     expect(execute.mock.calls[0][0]).toContain("Symbol _existingWithAll: '==>'");
     expect(execute.mock.calls[1][0]).toContain("Symbol _existingWithAll: 'print''String'");
   });
 
-  it('returns the parsed rows', () => {
-    const execute = vi.fn(() => 'Globals\tObject\t0\tprintString\tprinting\t\n');
-    expect(lookupMethod(execute, 'Object', false, 'printString')).toHaveLength(1);
+  it('returns the parsed rows', async () => {
+    const execute = vi.fn(async (_code: string) => 'Globals\tObject\t0\tprintString\tprinting\t\n');
+    expect(await lookupMethodAsync(execute, 'Object', false, 'printString')).toHaveLength(1);
   });
 });

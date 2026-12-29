@@ -1265,6 +1265,37 @@ describe('GemStone Search view — references in the preview pane', () => {
     expect(vscode.postMessage).not.toHaveBeenCalledWith({ command: 'previewReference', refId: 0 });
   });
 
+  it('reads a reference source again when re-expanded, if it could not be read the first time', () => {
+    const { handle, vscode } = mount();
+    seedActive(handle);
+    handle.onMessage(refPreviewMsg(7, [refRow(0, 'A>>useFoo')]));
+    const row = document.querySelector('#preview .preview-ref') as HTMLElement;
+
+    row.click();
+    handle.onMessage({ data: { command: 'referenceSource', refId: 0, source: '' } });
+    row.click();
+    vscode.postMessage.mockClear();
+    row.click();
+
+    expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'previewReference', refId: 0 });
+  });
+
+  it('asks once for a reference source still on its way, however often the row is re-expanded', () => {
+    const { handle, vscode } = mount();
+    seedActive(handle);
+    handle.onMessage(refPreviewMsg(7, [refRow(0, 'A>>useFoo')]));
+    const row = document.querySelector('#preview .preview-ref') as HTMLElement;
+
+    row.click();
+    row.click();
+    row.click();
+
+    const asked = vscode.postMessage.mock.calls.filter(
+      (c: unknown[]) => (c[0] as { command: string }).command === 'previewReference',
+    );
+    expect(asked).toHaveLength(1);
+  });
+
   it('double-clicking a reference opens it in a real editor', () => {
     const { handle, vscode } = mount();
     seedActive(handle);

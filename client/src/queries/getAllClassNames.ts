@@ -41,13 +41,6 @@ export async function getAllClassNamesAsync(execute: NbQueryExecutor): Promise<C
  * value. The Symbol is built by `symbolExpression`, so a non-ASCII name never reaches the 3.6.x
  * compiler as a literal.
  */
-export function getClassNameEntriesFor(
-  execute: QueryExecutor,
-  className: string,
-): ClassNameEntry[] {
-  return parseClassNameEntries(execute(classNameEntriesForCode(className)));
-}
-
 export async function getClassNameEntriesForAsync(
   execute: NbQueryExecutor,
   className: string,

@@ -1,4 +1,4 @@
-import { QueryExecutor } from './types';
+import { NbQueryExecutor } from './types';
 
 export interface ClassCategoryNameEntry {
   dictIndex: number;
@@ -13,8 +13,13 @@ export interface ClassCategoryNameEntry {
  * a whole-image scan, so the Categories omni provider loads it lazily (only when the user scopes to
  * Categories), never on every picker open.
  */
-export function getAllClassCategories(execute: QueryExecutor): ClassCategoryNameEntry[] {
-  const code = `| ws sl seen |
+export async function getAllClassCategoriesAsync(
+  execute: NbQueryExecutor,
+): Promise<ClassCategoryNameEntry[]> {
+  return parseClassCategories(await execute(CLASS_CATEGORIES_CODE));
+}
+
+const CLASS_CATEGORIES_CODE = `| ws sl seen |
 ws := WriteStream on: Unicode7 new.
 seen := Set new.
 sl := System myUserProfile symbolList.
@@ -33,7 +38,7 @@ sl := System myUserProfile symbolList.
         ws nextPutAll: idx printString; tab; nextPutAll: dictName; tab; nextPutAll: cat asString; lf]]]].
 ws contents`;
 
-  const raw = execute(code);
+function parseClassCategories(raw: string): ClassCategoryNameEntry[] {
   const results: ClassCategoryNameEntry[] = [];
   for (const line of raw.split('\n')) {
     if (line.length === 0) continue;
