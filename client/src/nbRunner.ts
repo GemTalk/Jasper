@@ -711,6 +711,7 @@ export function whenSessionFree<T>(
     // doesn't use up the read's wait.
     let readDeadline: number | undefined;
     for (;;) {
+      if (stop?.aborted) throw new NbCancelledError();
       // A drain's collected hook can start a clear: refused, as above.
       const pending = drainToWaitFor();
       if (pending) {
@@ -732,19 +733,21 @@ export function whenSessionFree<T>(
 
 /**
  * {@link whenSessionFree} for a caller that gives up quietly when refused, and that waits out
- * Jasper's own queued reads however long they take: a step the user has already confirmed. The
- * wait is an await, so VS Code stays responsive. `started` is false when anything else holds the
- * session, and the refusal has already told the user what. Any other failure, the call's own
+ * Jasper's own queued reads however long they take: a step the user has confirmed, or one whose
+ * wait is shown with Cancel. The wait is an await, so VS Code stays responsive. `started` is false
+ * when anything else holds the session, and the refusal has already told the user what. `stop`
+ * ends the wait between polls with {@link NbCancelledError}. Any other failure, the call's own
  * included, still rejects.
  */
 export async function whenSessionFreeOrRefused<T>(
   session: ActiveSession,
   start: () => T,
+  stop?: AbortSignal,
 ): Promise<{ started: true; value: Awaited<T> } | { started: false }> {
   try {
     return {
       started: true,
-      value: await whenSessionFree(session, start, undefined, { waitOutReads: true }),
+      value: await whenSessionFree(session, start, stop, { waitOutReads: true }),
     };
   } catch (e: unknown) {
     if (e instanceof NbSessionBusyError) return { started: false };

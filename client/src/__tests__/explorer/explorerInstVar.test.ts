@@ -436,14 +436,25 @@ describe('ExplorerController.removeInstVar — while the access scan runs', () =
   });
 
   it('does not wait behind another removal, since its preview can stay open', async () => {
-    const { ctl } = makeController({} as ActiveSession);
+    const session = {} as ActiveSession;
+    const { ctl } = makeController(session);
     vi.mocked(runInstVarRefactor).mockResolvedValue(outcome());
     let finishOther: () => void = () => {};
     const other = (
       ctl as unknown as {
-        removeOnceInTurn: (key: string, removal: () => Promise<void>) => Promise<void>;
+        removeOnceInTurn: (
+          key: string,
+          session: ActiveSession,
+          what: { kind: string; label: string },
+          removal: () => Promise<void>,
+        ) => Promise<void>;
       }
-    ).removeOnceInTurn('method|1|Foo|false|other', () => new Promise((r) => (finishOther = r)));
+    ).removeOnceInTurn(
+      'method|1|Foo|false|other',
+      session,
+      { kind: 'method', label: '#other from Foo' },
+      () => new Promise((r) => (finishOther = r)),
+    );
 
     await ctl.removeInstVar({ className: 'Foo', ivarName: 'count' });
 

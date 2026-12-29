@@ -79,7 +79,10 @@ for what still uses the item as a quiet queued read, with Cancel on the removal'
 The delete after it still blocks. A confirmed delete waits out Jasper's own queued reads for as long
 as they take, with no time limit (`whenSessionFreeOrRefused` in `nbRunner.ts`); only a run refuses
 it. Method, class and class-variable removals run one at a time, since each checks and deletes with
-blocking calls that another removal's search would refuse.
+blocking calls that another removal's search would refuse. Each takes its class and session at the
+click, and its turn starts once Jasper's queued reads end, with no time limit, as the confirmed delete
+does. Unlike that delete, nothing is confirmed yet, so while a read holds the session the wait is shown
+under a notification with Cancel, which removes nothing.
 
 **A queued read no longer refuses other calls as if a run were going (#1139).** The hand-off's
 contention table has E reads wait only for each other, and every other call refused while one runs,

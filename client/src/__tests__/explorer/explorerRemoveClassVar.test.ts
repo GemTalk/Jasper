@@ -23,7 +23,7 @@ vi.mock('../../methodResultsPicker', () => ({
 
 import { window, __resetConfig, __setConfig } from '../../__mocks__/vscode';
 import { BrowserQueryError } from '../../browserQueries';
-import { cancelDuringScan, whileScanning } from './safeDeleteScanControl';
+import { cancelDuringScan, turnComesFree, whileScanning } from './safeDeleteScanControl';
 import { whenSessionFreeOrRefused } from '../../nbRunner';
 import { ExplorerController } from '../../gemstoneExplorer';
 import * as queries from '../../browserQueries';
@@ -467,6 +467,47 @@ describe('ExplorerController.removeClassVar — what the user did during the sea
     expect(remove).toHaveBeenCalledTimes(2);
   });
 
+  it('removes a waiting variable on the session it was clicked in, even if the user switched session while it waited', async () => {
+    // The other session's Account declares neither, so a check made there would refuse.
+    vi.mocked(queries.classRowContents).mockImplementation((s) =>
+      Promise.resolve({
+        instVarNames: [],
+        classVarNames: s === SESSION ? ['Registry', 'Count'] : [],
+        ivarsCanMoveDown: false,
+      }),
+    );
+    let selected: ActiveSession = SESSION;
+    const ctl = new ExplorerController({
+      getSelectedSession: () => selected,
+    } as unknown as SessionManager);
+    ctl.state.className = 'Account';
+    ctl.state.dictName = 'UserGlobals';
+    ctl.state.dictIndex = 1;
+    vi.spyOn(
+      ctl as unknown as { refreshAfterClassReshape: () => Promise<void> },
+      'refreshAfterClassReshape',
+    ).mockResolvedValue();
+    let finish: (rows: MethodSearchResult[]) => void = () => {};
+    vi.mocked(queries.methodsAccessingClassVarAsync).mockImplementationOnce(
+      () => new Promise((resolve) => (finish = resolve)),
+    );
+
+    const first = ctl.removeClassVar(varRow);
+    await vi.waitFor(() => expect(accessors).toHaveBeenCalledTimes(1));
+    const second = ctl.removeClassVar({ className: 'Account', classVarName: 'Count' });
+    selected = { id: 2 } as ActiveSession;
+    ctl.reset();
+    ctl.state.className = 'Account';
+    ctl.state.dictIndex = 4;
+    finish([]);
+    await Promise.all([first, second]);
+
+    expect(remove).toHaveBeenLastCalledWith(SESSION, 'Account', 'Count', 1);
+    expect(window.showWarningMessage).not.toHaveBeenCalledWith(
+      expect.stringContaining('is not declared'),
+    );
+  });
+
   it('removes the variable once, however often its trash is clicked during the search', async () => {
     const { ctl } = makeController();
     let finish: (rows: MethodSearchResult[]) => void = () => {};
@@ -485,6 +526,7 @@ describe('ExplorerController.removeClassVar — what the user did during the sea
 
   it('waits for the reads queued during the search before removing', async () => {
     let letWrite: () => void = () => {};
+    turnComesFree();
     vi.mocked(whenSessionFreeOrRefused).mockImplementationOnce(
       (_session, write) =>
         new Promise((resolve) => (letWrite = () => resolve({ started: true, value: write() }))),
@@ -500,7 +542,21 @@ describe('ExplorerController.removeClassVar — what the user did during the sea
     expect(remove).toHaveBeenCalledTimes(1);
   });
 
+  it('checks and removes nothing, and says so, when a run holds the session as its turn comes', async () => {
+    vi.mocked(whenSessionFreeOrRefused).mockResolvedValueOnce({ started: false });
+    const { ctl } = makeController();
+
+    await ctl.removeClassVar(varRow);
+
+    expect(writable).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    expect(window.showWarningMessage).toHaveBeenCalledWith(
+      'The class variable Registry from Account was not removed: a run is still going on this session. Try again once it ends.',
+    );
+  });
+
   it('removes nothing, and says so, when those reads keep the session busy', async () => {
+    turnComesFree();
     vi.mocked(whenSessionFreeOrRefused).mockResolvedValueOnce({ started: false });
     const { ctl, refresh } = makeController();
 

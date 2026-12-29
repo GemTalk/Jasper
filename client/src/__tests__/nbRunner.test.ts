@@ -3742,6 +3742,34 @@ describe('a call that finds a short read holding the session', () => {
     }
   });
 
+  it("stops waiting for a read of Jasper's own, without starting, once told to stop", async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, gci } = makeSession([{ result: 0 }]);
+      const read = startRead(session, gci);
+      const start = vi.fn(() => 'started');
+      const stop = new AbortController();
+
+      const next = whenSessionFreeOrRefused(session, start, stop.signal);
+      const outcome = next.then(
+        () => 'started',
+        (e: unknown) => e,
+      );
+      await vi.advanceTimersByTimeAsync(READ_WAIT_MS * 2);
+      stop.abort();
+      await vi.advanceTimersByTimeAsync(READ_WAIT_MS);
+
+      expect(await outcome).toBeInstanceOf(NbCancelledError);
+      expect(start).not.toHaveBeenCalled();
+      gci.GciTsNbPoll.mockReturnValue({ result: 1, err: noErr });
+      await vi.advanceTimersByTimeAsync(READ_WAIT_MS * 10);
+      await expect(read).resolves.toBe('read');
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
   it('answers that it never started, and offers Stop, when asked to wait or give up and a run holds the session', async () => {
     vi.useFakeTimers();
     const notice = vi.fn();

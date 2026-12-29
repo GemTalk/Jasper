@@ -48,7 +48,7 @@ import {
 import { autoCommitAfterWrite } from '../../autoCommit/autoCommitRunner';
 import type { MethodSearchResult } from '../../queries/methodSearch';
 import { onDidChangeMethods } from '../../methodsChanged';
-import { cancelDuringScan, whileScanning } from './safeDeleteScanControl';
+import { cancelDuringScan, turnComesFree, whileScanning } from './safeDeleteScanControl';
 import { whenSessionFreeOrRefused } from '../../nbRunner';
 
 const commit = vi.fn(() => ({ success: true, err: { number: 0, message: '' } }));
@@ -780,7 +780,44 @@ describe('ExplorerController.removeClass — what the user did during the search
     expect(ctl.state.className).toBeUndefined();
   });
 
+  it('leaves the class list and selection of a session the user switched to during the search', async () => {
+    const first = { id: 1, GciTsCommit: () => commit() } as unknown as ActiveSession;
+    let selected: ActiveSession = first;
+    const ctl = new ExplorerController({
+      getSelectedSession: () => selected,
+    } as unknown as SessionManager);
+    ctl.state.dictName = 'UserGlobals';
+    ctl.state.dictIndex = 1;
+    ctl.state.className = 'Doomed';
+    // The other session shows its own Doomed, in a dictionary at the same index.
+    whileScanning(referencesMock, () => {
+      selected = { id: 2 } as ActiveSession;
+      ctl.state.className = 'Doomed';
+      ctl.state.dictIndex = 1;
+    });
+
+    await ctl.removeClass();
+
+    expect(deleteClassMock).toHaveBeenCalledWith(first, 1, 'Doomed');
+    expect(getClassesWithCategory).not.toHaveBeenCalled();
+    expect(ctl.state.className).toBe('Doomed');
+  });
+
+  it('checks and removes nothing, and says so, when a run holds the session as its turn comes', async () => {
+    vi.mocked(whenSessionFreeOrRefused).mockResolvedValueOnce({ started: false });
+    const ctl = makeController();
+
+    await ctl.removeClass();
+
+    expect(writableMock).not.toHaveBeenCalled();
+    expect(deleteClassMock).not.toHaveBeenCalled();
+    expect(window.showWarningMessage).toHaveBeenCalledWith(
+      expect.stringContaining('The class Doomed from'),
+    );
+  });
+
   it('removes nothing, and says so, when reads queued during the search keep the session busy', async () => {
+    turnComesFree();
     vi.mocked(whenSessionFreeOrRefused).mockResolvedValueOnce({ started: false });
     const ctl = makeController();
 

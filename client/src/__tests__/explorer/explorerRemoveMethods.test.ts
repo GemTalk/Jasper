@@ -38,7 +38,7 @@ import type { MethodSearchResult } from '../../queries/methodSearch';
 import { onDidChangeMethods } from '../../methodsChanged';
 import { peekUndoEntry, resetUndoStacks, undoStackDepth } from '../../undo/undoStack';
 import type { MethodSlot } from '../../undo/undoTypes';
-import { cancelDuringScan } from './safeDeleteScanControl';
+import { cancelDuringScan, turnComesFree } from './safeDeleteScanControl';
 import { whenSessionFreeOrRefused } from '../../nbRunner';
 
 /**
@@ -844,6 +844,7 @@ describe('ExplorerController.removeMethods — what the user did during the sear
   });
 
   it('removes none of them, and says so, when reads queued during the search keep the session busy', async () => {
+    turnComesFree();
     vi.mocked(whenSessionFreeOrRefused).mockResolvedValueOnce({ started: false });
     const ctl = makeController();
 
@@ -852,7 +853,66 @@ describe('ExplorerController.removeMethods — what the user did during the sear
     expect(deleteMethod).not.toHaveBeenCalled();
     expect(showInformationMessage).not.toHaveBeenCalled();
     expect(window.showWarningMessage).toHaveBeenCalledWith(
-      expect.stringContaining('was not removed'),
+      'The 2 methods from Array (#at:, #size) were not removed: a run is still going on this session. Try again once it ends.',
     );
+  });
+});
+
+describe('removing several methods — waiting their turn behind another removal', () => {
+  it('removes them from the class they were selected in, even if the Explorer moved on while they waited', async () => {
+    const ctl = makeController();
+    let finish: (rows: MethodSearchResult[]) => void = () => {};
+    sendersOfAsync.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    const first = ctl.removeMethod(row('first'));
+    await vi.waitFor(() => expect(sendersOfAsync).toHaveBeenCalledTimes(1));
+    const waiting = ctl.removeMethods([row('second'), row('third')]);
+    ctl.state.className = 'Bag';
+    ctl.state.dictIndex = 7;
+    finish([]);
+    await Promise.all([first, waiting]);
+
+    expect(deleteMethod).toHaveBeenCalledWith(SESSION, 'Array', false, 'second', 1);
+    expect(deleteMethod).toHaveBeenCalledWith(SESSION, 'Array', false, 'third', 1);
+    expect(deleteMethod).not.toHaveBeenCalledWith(
+      expect.anything(),
+      'Bag',
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
+  it('keeps the removals, and redraws the panes, when a run holds the session as the list rereads', async () => {
+    turnComesFree();
+    turnComesFree();
+    vi.mocked(whenSessionFreeOrRefused).mockResolvedValueOnce({ started: false });
+    const ctl = makeController();
+    const redraw = vi.spyOn(ctl.methodProvider, 'refresh');
+
+    await ctl.removeMethods([row('at:'), row('size')]);
+
+    expect(deleteMethod).toHaveBeenCalledTimes(2);
+    expect(getClassEnvironments).not.toHaveBeenCalled();
+    expect(redraw).toHaveBeenCalled();
+  });
+
+  it('removes them on the session they were selected in, even if the user switched session while they waited', async () => {
+    let selected: ActiveSession = SESSION;
+    const ctl = makeController();
+    vi.spyOn(
+      ctl as unknown as { session: () => ActiveSession | undefined },
+      'session',
+    ).mockImplementation(() => selected);
+    let finish: (rows: MethodSearchResult[]) => void = () => {};
+    sendersOfAsync.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    const first = ctl.removeMethod(row('first'));
+    await vi.waitFor(() => expect(sendersOfAsync).toHaveBeenCalledTimes(1));
+    const waiting = ctl.removeMethods([row('second'), row('third')]);
+    selected = { id: 2 } as ActiveSession;
+    finish([]);
+    await Promise.all([first, waiting]);
+
+    expect(deleteMethod).toHaveBeenCalledWith(SESSION, 'Array', false, 'second', 1);
+    expect(deleteMethod).toHaveBeenCalledWith(SESSION, 'Array', false, 'third', 1);
   });
 });

@@ -44,6 +44,7 @@ import { OneAtATime } from './oneAtATime';
 import {
   isRunning,
   NbCancelledError,
+  queuedReadHolds,
   RUN_IN_PROGRESS_MESSAGE,
   stoppedRunHolds,
   whenSessionFreeOrRefused,
@@ -932,13 +933,26 @@ interface MethodHistoryPanelEntry {
 }
 
 /** What a method removal judges its rows against: the class it started on, the dictionary
- *  that resolves it, and the method list the rows came from. Captured once, up front, so a
- *  run that waits on a whole-image scan cannot judge its rows against a pane the user has
- *  since moved. */
+ *  that resolves it, and the method list the rows came from. Captured at the click, so a
+ *  removal that waits its turn or on a whole-image scan cannot judge its rows against a pane
+ *  the user has since moved. */
 interface RemovalTarget {
   className: string;
   dictIndex: number | undefined;
   envLines: queries.EnvCategoryLine[];
+}
+
+/** A method removal's target with its session, taken when the removal is clicked. */
+interface MethodRemovalPlace extends RemovalTarget {
+  session: ActiveSession;
+}
+
+/** What a removal's "was not removed" notice names. */
+type RemovalNotice = Pick<SafeDeleteTarget, 'kind' | 'label'>;
+
+/** How a method reads by its side: `Foo` or `Foo class`. */
+function sideOf(className: string, node: MethodItem): string {
+  return node.isMeta ? `${className} class` : className;
 }
 
 /** What a guarded delete's reference scan found (see `scanReferences`). */
@@ -1334,9 +1348,6 @@ export class ExplorerController {
   private definedIvarCounts = new Map<string, number>();
   // Same, for locally-defined CLASS variables.
   private definedClassVarCounts = new Map<string, number>();
-  // Holds the fetch from the moment a class is first asked for, not just its answer: a
-  // class row and its two side rows ask at once, and must share one query. A fetch
-  // started before the class list reloaded fills nothing, since clearing drops it.
   // A removal's search leaves the editor free, so its 🗑 can be clicked again before it is done.
   // The repeat is dropped rather than searching and deleting a second time.
   private readonly removalsUnderway = new InFlightGuard();
@@ -1344,6 +1355,9 @@ export class ExplorerController {
   // with blocking calls, which another removal's search would have refused. Not an instance
   // variable's: it waits on its preview panel, and checks and deletes without blocking.
   private readonly removalsInTurn = new OneAtATime();
+  // Holds the fetch from the moment a class is first asked for, not just its answer: a
+  // class row and its two side rows ask at once, and must share one query. A fetch
+  // started before the class list reloaded fills nothing, since clearing drops it.
   private readonly classRows = new Map<string, Promise<queries.ClassRowContents>>();
   // Counts how often classRows was cleared, so a fetch still queued from before skips its
   // query instead of making the fresh rows wait behind an answer nobody keeps.
@@ -4108,20 +4122,22 @@ export class ExplorerController {
   // way as every other delete: a variable no method references goes without a question and
   // is announced, one that is referenced asks first. Committed only if the session auto-commits.
   async removeClassVar(item: ClassVarItem): Promise<void> {
+    const session = this.session();
+    if (!session) return;
     const dictIndex = this.state.dictIndex;
     await this.removeOnceInTurn(
       `class variable|${dictIndex}|${item.className}|${item.classVarName}`,
-      () => this.removeClassVarFrom(item, dictIndex),
+      session,
+      { kind: 'class variable', label: `${item.classVarName} from ${item.className}` },
+      () => this.removeClassVarFrom(session, item, dictIndex),
     );
   }
 
   private async removeClassVarFrom(
+    session: ActiveSession,
     item: ClassVarItem,
     dictIndex: number | undefined,
   ): Promise<void> {
-    const session = this.session();
-    if (!session) return;
-
     const { className, classVarName } = item;
     const shownBefore = this.shows(className, dictIndex);
 
@@ -4136,8 +4152,13 @@ export class ExplorerController {
     // variable an ancestor owns. The real guard is server-side in deleteClassVariable, which
     // also covers the query and MCP paths; this is here so that if a caller ever does hand
     // over an inherited name, it is refused with a sentence rather than silently acting on
-    // the wrong class. Reads the remembered row, the same list the row was built from.
-    if (!(await this.classRow(className)).classVarNames.includes(classVarName)) {
+    // the wrong class. Reads the remembered row, the same list the row was built from, while the
+    // Explorer still shows the session and dictionary the removal was clicked in.
+    const row =
+      this.session() === session && this.state.dictIndex === dictIndex
+        ? await this.classRow(className)
+        : await queries.classRowContents(session, className, dictIndex);
+    if (!row.classVarNames.includes(classVarName)) {
       void vscode.window.showWarningMessage(
         `'${classVarName}' is not declared in ${className} — remove it from the class that declares it.`,
       );
@@ -6488,11 +6509,80 @@ export class ExplorerController {
     );
   }
 
-  /** Whether the Explorer shows `className`, from `dict` when one is given (an index or a name). */
-  private async removeOnceInTurn(key: string, removal: () => Promise<void>): Promise<void> {
-    await this.removalsUnderway.run(key, () => this.removalsInTurn.run(removal));
+  // A removal waits its turn behind the one before it, and a repeat click on one waiting is
+  // dropped. Its checks before the search are blocking reads, and a read the user queued while
+  // browsing can hold the session when its turn comes, so it starts once that read ends (see
+  // whenFreeForRemoval).
+  private async removeOnceInTurn(
+    key: string,
+    session: ActiveSession,
+    what: RemovalNotice,
+    removal: () => Promise<void>,
+  ): Promise<void> {
+    // Per session: the same method can be removed in two sessions at once.
+    await this.removalsUnderway.run(`${session.id}|${key}`, () =>
+      this.removalsInTurn.run(async () => {
+        // Wrapped, so that only a refusal before the removal starts reads as "not removed".
+        const begun = await this.whenFreeForRemoval(session, () => ({ removal: removal() }));
+        if (!begun) return;
+        if (begun.started) await begun.value.removal;
+        else announceNotRemoved(what);
+      }),
+    );
   }
 
+  // The wait for Jasper's reads before a removal starts. While one holds the session the wait is
+  // shown, with Cancel, so the click is seen to do something however long the read takes.
+  // Answers undefined when the user cancels: nothing is removed, and nothing more is said.
+  private async whenFreeForRemoval<T>(
+    session: ActiveSession,
+    start: () => T,
+  ): Promise<Awaited<ReturnType<typeof whenSessionFreeOrRefused<T>>> | undefined> {
+    if (!queuedReadHolds(session)) return await whenSessionFreeOrRefused(session, start);
+    return await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: 'Waiting for Jasper to finish reading from GemStone…',
+        cancellable: true,
+      },
+      async (_progress, token) => {
+        const stop = new AbortController();
+        const cancelled = token.onCancellationRequested(() => stop.abort());
+        try {
+          return await whenSessionFreeOrRefused(session, start, stop.signal);
+        } catch (e: unknown) {
+          if (e instanceof NbCancelledError) return undefined;
+          throw e;
+        } finally {
+          cancelled.dispose();
+        }
+      },
+    );
+  }
+
+  // Where a method removal acts, taken when it is clicked: it can wait its turn behind another
+  // removal, and the user can browse to another class or session meanwhile.
+  private methodRemovalPlace(): MethodRemovalPlace | undefined {
+    const session = this.session();
+    const className = this.state.className;
+    if (!session || className === undefined) return undefined;
+    return { session, className, dictIndex: this.state.dictIndex, envLines: this.envLines };
+  }
+
+  // After a removal and its announcements, a read the user queued while browsing can hold the
+  // session. The environment reread waits for it; refused by a run, the panes redraw from what
+  // is known.
+  private async reloadMethodsAfterRemoval(): Promise<void> {
+    const session = this.session();
+    if (!session) return this.reloadCurrentClassMethods();
+    const reread = await whenSessionFreeOrRefused(session, () => this.reloadCurrentClassMethods());
+    if (reread.started) return;
+    this.methodProvider.refresh();
+    this.hierarchyProvider.refresh();
+    this.classProvider.refresh();
+  }
+
+  /** Whether the Explorer shows `className`, from `dict` when one is given (an index or a name). */
   private shows(className: string, dict: number | string | undefined): boolean {
     if (this.state.className !== className) return false;
     if (dict === undefined) return true;
@@ -6524,34 +6614,30 @@ export class ExplorerController {
   // is committed either way (the user commits explicitly, same as every other Explorer
   // edit). After removal the class's method set changed, so re-cascade the method panes.
   async removeMethod(node: MethodItem): Promise<void> {
-    const { className, dictIndex } = this.state;
+    const where = this.methodRemovalPlace();
+    if (!where) return;
+    const { className, dictIndex } = where;
     await this.removeOnceInTurn(
       `method|${dictIndex}|${className}|${node.isMeta}|${node.info.selector}`,
-      () => this.removeMethodNow(node),
+      where.session,
+      { kind: 'method', label: `#${node.info.selector} from ${sideOf(className, node)}` },
+      () => this.removeMethodNow(node, where),
     );
   }
 
-  private async removeMethodNow(node: MethodItem): Promise<void> {
-    const session = this.session();
-    if (!session || this.state.className === undefined) return;
-
-    const className = this.state.className;
+  private async removeMethodNow(node: MethodItem, where: MethodRemovalPlace): Promise<void> {
+    const { session, className } = where;
     const selector = node.info.selector;
-    const side = node.isMeta ? `${className} class` : className;
+    const side = sideOf(className, node);
 
     // Kernel/system classes can't be modified in this repository, so a removal
     // there can only fail. Guard before prompting (mirrors createNewMethod's
     // canClassBeWritten check) rather than popping a modal that leads nowhere.
-    if (!queries.canClassBeWritten(session, className, this.state.dictIndex)) {
+    if (!queries.canClassBeWritten(session, className, where.dictIndex)) {
       void vscode.window.showWarningMessage(`${className} cannot be modified in this repository.`);
       return;
     }
 
-    const where: RemovalTarget = {
-      className,
-      dictIndex: this.state.dictIndex,
-      envLines: this.envLines,
-    };
     const { inheritedFrom, alsoIn } = this.methodRemovalCheck(session, where, node);
     const scan = await this.survivingSenders(session, where, inheritedFrom ? [] : [node], [node]);
     if (!scan) return;
@@ -6625,7 +6711,7 @@ export class ExplorerController {
     const undoEntry = recording?.commit();
     if (decision === 'silent') notifyUndoable(silentDeleteMessage(target), undoEntry);
     announceMethodsChanged();
-    this.reloadCurrentClassMethods();
+    await this.reloadMethodsAfterRemoval();
   }
 
   // What removing `node` would leave behind, gathered before anyone is asked: the inherited
@@ -6720,27 +6806,27 @@ export class ExplorerController {
     });
     if (rows.length === 0) return;
     if (rows.length === 1) return await this.removeMethod(rows[0]);
-    const { className, dictIndex } = this.state;
+    const where = this.methodRemovalPlace();
+    if (!where) return;
+    const { className, dictIndex } = where;
     const selection = [...seen].sort().join(',');
-    await this.removeOnceInTurn(`methods|${dictIndex}|${className}|${selection}`, () =>
-      this.removeMethodRows(rows),
+    await this.removeOnceInTurn(
+      `methods|${dictIndex}|${className}|${selection}`,
+      where.session,
+      { kind: `${rows.length} methods`, label: `from ${methodsBySide(className, rows)}` },
+      () => this.removeMethodRows(rows, where),
     );
   }
 
-  private async removeMethodRows(rows: MethodItem[]): Promise<void> {
-    const session = this.session();
-    if (!session || this.state.className === undefined) return;
-    const className = this.state.className;
-    const dictIndex = this.state.dictIndex;
-    // Captured once, before the scan, and every row is judged against these. The checks reach
-    // into the pane's own state, which the user can move while the scan runs.
-    const where: RemovalTarget = { className, dictIndex, envLines: this.envLines };
+  // `where` was taken at the click, and every row is judged against it: the user can move the
+  // pane while the removal waits its turn and while it searches.
+  private async removeMethodRows(rows: MethodItem[], where: MethodRemovalPlace): Promise<void> {
+    const { session, className, dictIndex } = where;
     if (!queries.canClassBeWritten(session, className, dictIndex)) {
       void vscode.window.showWarningMessage(`${className} cannot be modified in this repository.`);
       return;
     }
 
-    const sideOf = (n: MethodItem) => (n.isMeta ? `${className} class` : className);
     const checks = rows.map((node) => ({ node, ...this.methodRemovalCheck(session, where, node) }));
     // An override skips the sender scan (see methodRemovalCheck), so it was never searched
     // for senders. "Nothing referenced ..." is a claim about a search, so it names only the
@@ -6765,9 +6851,9 @@ export class ExplorerController {
       if (alsoIn.length > 0) {
         const envList = alsoIn.map((e) => `environment ${e}`).join(', ');
         notes.push(
-          `${sideOf(node)} also implements #${selector} in ${envList}; only the environment ${EXPLORER_METHOD_ENVIRONMENT} method is removed.`,
+          `${sideOf(className, node)} also implements #${selector} in ${envList}; only the environment ${EXPLORER_METHOD_ENVIRONMENT} method is removed.`,
         );
-        silentNotes.push(`${sideOf(node)} still implements #${selector} in ${envList}`);
+        silentNotes.push(`${sideOf(className, node)} still implements #${selector} in ${envList}`);
       }
     }
 
@@ -6821,7 +6907,7 @@ export class ExplorerController {
               result = e instanceof Error ? e.message : String(e);
             }
             if (!result.startsWith('Deleted:')) {
-              failures.push(`#${node.info.selector} from ${sideOf(node)}: ${result}`);
+              failures.push(`#${node.info.selector} from ${sideOf(className, node)}: ${result}`);
               continue;
             }
             removed.push(slots[i]);
@@ -6845,7 +6931,7 @@ export class ExplorerController {
       );
     } else if (decision === 'silent') notifyUndoable(silentDeleteMessage(target), undoEntry);
     if (removed.length > 0) announceMethodsChanged();
-    this.reloadCurrentClassMethods();
+    await this.reloadMethodsAfterRemoval();
   }
 
   // ── Find Class ────────────────────────────────────────────────────────────
@@ -8299,8 +8385,11 @@ export class ExplorerController {
 
     const picked = await this.targetClass(session, item);
     if (!picked) return;
-    await this.removeOnceInTurn(`class|${picked.dictIndex}|${picked.className}`, () =>
-      this.removeClassPicked(session, picked),
+    await this.removeOnceInTurn(
+      `class|${picked.dictIndex}|${picked.className}`,
+      session,
+      { kind: 'class', label: `${picked.className} from ${picked.dictName}` },
+      () => this.removeClassPicked(session, picked),
     );
   }
 
@@ -8430,9 +8519,12 @@ export class ExplorerController {
     }
 
     // Let go of the selection when it is a class that went, the root or a subclass, by name and
-    // dictionary: the user can select one while the search runs.
+    // dictionary: the user can select one while the search runs. An Explorer switched to another
+    // session meanwhile shows none of them, so its selection and class list are left alone.
+    const stillShown = this.session() === session;
     const removedTargets = targets.filter((t) => removed.includes(t.className));
     if (
+      stillShown &&
       removedTargets.some(
         (t) => t.className === this.state.className && t.dictIndex === this.state.dictIndex,
       )
@@ -8453,7 +8545,7 @@ export class ExplorerController {
 
     // After Undo and the announcements, which a failed reload must not cost: a read the user
     // queued while browsing can hold the session by now.
-    if (this.state.dictIndex !== undefined) {
+    if (stillShown && this.state.dictIndex !== undefined) {
       try {
         this.classCategoryEntries = queries.getClassesWithCategory(session, this.state.dictIndex);
         this.loadClassRowMetadata();

@@ -284,9 +284,9 @@ export function announceSilentDelete(target: SafeDeleteTarget): void {
 }
 
 /** Said when a removal the user went ahead with never started: a run held the session. */
-export function announceNotRemoved(target: SafeDeleteTarget): void {
+export function announceNotRemoved(target: Pick<SafeDeleteTarget, 'kind' | 'label'>): void {
   void vscode.window.showWarningMessage(
-    `The ${target.kind} ${target.label} was not removed: a run is still going on this session. Try again once it ends.`,
+    `The ${target.kind} ${target.label} ${target.kind.endsWith(' methods') ? 'were' : 'was'} not removed: a run is still going on this session. Try again once it ends.`,
   );
 }
 

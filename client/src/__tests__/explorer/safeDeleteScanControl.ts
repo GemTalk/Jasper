@@ -1,6 +1,6 @@
 import { vi, type Mock, type MockInstance } from 'vitest';
 import { CancellationTokenSource, window } from '../../__mocks__/vscode';
-import { NbCancelledError } from '../../nbRunner';
+import { NbCancelledError, whenSessionFreeOrRefused } from '../../nbRunner';
 
 type Task = (progress: unknown, token: unknown) => Promise<unknown>;
 
@@ -29,4 +29,14 @@ export function whileScanning(scan: MockInstance, during: () => void, rows: unkn
     during();
     return rows;
   });
+}
+
+/**
+ * A removal's turn comes with the session free, so the next mocked wait is its delete's. For a
+ * test file that mocks nbRunner's `whenSessionFreeOrRefused`.
+ */
+export function turnComesFree(): void {
+  vi.mocked(whenSessionFreeOrRefused).mockImplementationOnce((_session, start) =>
+    Promise.resolve({ started: true, value: start() } as never),
+  );
 }
