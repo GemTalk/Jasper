@@ -1,4 +1,4 @@
-import { QueryExecutor } from '../../queries/types';
+import { NbQueryExecutor, QueryExecutor } from '../../queries/types';
 import {
   MethodSearchResult,
   methodSerialization,
@@ -31,7 +31,30 @@ export function methodsAccessingClassVar(
   dict?: number | string,
   environmentId: number = 0,
 ): MethodSearchResult[] {
-  const code = `| cls want owner assoc scanned methods stream limit classDict sl |
+  return parseMethodSearchResults(
+    execute(methodsAccessingClassVarCode(className, classVarName, dict, environmentId)),
+  );
+}
+
+export async function methodsAccessingClassVarAsync(
+  execute: NbQueryExecutor,
+  className: string,
+  classVarName: string,
+  dict?: number | string,
+  environmentId: number = 0,
+): Promise<MethodSearchResult[]> {
+  return parseMethodSearchResults(
+    await execute(methodsAccessingClassVarCode(className, classVarName, dict, environmentId)),
+  );
+}
+
+function methodsAccessingClassVarCode(
+  className: string,
+  classVarName: string,
+  dict: number | string | undefined,
+  environmentId: number,
+): string {
+  return `| cls want owner assoc scanned methods stream limit classDict sl |
 want := '${escapeString(classVarName)}' asSymbol.
 cls := ${classLookupExpr(className, dict)}.
 cls isNil ifTrue: [^ ''].
@@ -54,6 +77,4 @@ scanned do: [:each |
         ifTrue: [methods add: m]]]].
 methods := methods asArray.
 ${methodSerialization(environmentId)}`;
-
-  return parseMethodSearchResults(execute(code));
 }

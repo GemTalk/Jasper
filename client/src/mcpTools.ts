@@ -6,6 +6,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { ActiveSession } from './sessionManager';
 import * as queries from './browserQueries';
+import { NbCancelledError } from './nbRunner';
 import { announceMethodsChanged } from './methodsChanged';
 import {
   assistantCodeExecutor,
@@ -31,6 +32,7 @@ import {
 import { drainTranscript } from './transcriptSink';
 import { appendTranscriptOutput } from './transcriptChannel';
 import { VIEW_REFRESH_CODE } from './queries/transactionMode';
+import { searchMethodSourceAsync } from './queries/methodSearch';
 import { compareMethods } from './methodOrder';
 import { createSessionTransactions, type SessionTransactions } from './sessionTransactions';
 import { transactionFailure } from './sessionCommitAbort';
@@ -47,7 +49,14 @@ import { classesFromCode } from './assistant/queries/classesFromCode';
 import { ClassChain, HIERARCHY_LIMIT, superclassChains } from './assistant/queries/hierarchy';
 import { TABLE_ROW_LIMIT, tableFromCode } from './assistant/queries/tableFromCode';
 import { Profile, profileFromCode } from './assistant/queries/profileFromCode';
-import { hotMethods, percent } from './assistant/answerFormats';
+import type { NbQueryExecutor } from './queries/types';
+import { hotMethods, measurableMethods, percent } from './assistant/answerFormats';
+import {
+  COLOUR_BY,
+  type ColourBy,
+  type Colouring,
+  readMethodMeasures,
+} from './assistant/queries/methodMeasures';
 import type { TableRow } from './assistant/answerFormats';
 import { checkExample } from './assistant/queries/checkExample';
 import { classMethodsCode } from './assistant/queries/classMethodsCode';
@@ -92,6 +101,15 @@ import {
   parseMethodRef,
 } from './assistant/queries/callGraph';
 import { SEQUENCE_LIMIT, Sequence, sequenceFromSteps } from './assistant/queries/sequence';
+import {
+  TOUR_LIMIT,
+  Toured,
+  callGraphPlaces,
+  classDiagramPlaces,
+  keptStops,
+  lightTour,
+  missedSentence,
+} from './assistant/tour';
 import {
   CLASS_DIAGRAM_LIMIT,
   ClassDiagram,
@@ -195,14 +213,24 @@ export interface McpUiHooks {
   /** An object open in the inspector the user chose, read from session `sessionId`. */
   showObject(title: string, object: InspectedObject, sessionId: number): Promise<string>;
   /** Methods and the calls between them as a graph, in a tab of its own. */
-  showCallGraph(title: string, subtitle: string | undefined, graph: CallGraph): Promise<string>;
+  showCallGraph(
+    title: string,
+    subtitle: string | undefined,
+    graph: CallGraph & Toured,
+    colouring?: Colouring,
+  ): Promise<string>;
   /** Steps between methods, in order, as a sequence diagram in a tab of its own. */
-  showSequence(title: string, subtitle: string | undefined, sequence: Sequence): Promise<string>;
+  showSequence(
+    title: string,
+    subtitle: string | undefined,
+    sequence: Sequence & Toured,
+  ): Promise<string>;
   /** Classes and how they relate as a diagram, in a tab of its own. */
   showClassDiagram(
     title: string,
     subtitle: string | undefined,
-    diagram: ClassDiagram,
+    diagram: ClassDiagram & Toured,
+    colouring?: Colouring,
   ): Promise<string>;
   /** The changes proposed from session `sessionId` in this window, oldest first, as they were
    *  read when they were proposed. */
@@ -394,6 +422,9 @@ function guardedForAssistant(
 }
 
 type ToolReply = { content: Array<{ type: 'text'; text: string }>; isError?: boolean };
+
+/** How long an agent's search waits for a user's run already holding the session. */
+const AGENT_RUN_WAIT_MS = 30_000;
 const reply = (text: string): ToolReply => ({ content: [{ type: 'text', text }] });
 const errorReply = (text: string): ToolReply => ({
   content: [{ type: 'text', text }],
@@ -470,16 +501,15 @@ export function registerMcpTools(
   }
 
   function wrap<T extends Record<string, unknown>>(
-    fn: (session: ActiveSession, args: T) => string,
-  ): (args: T) => { content: Array<{ type: 'text'; text: string }>; isError?: boolean } {
-    return (args: T) => {
+    fn: (session: ActiveSession, args: T) => string | Promise<string>,
+  ): (args: T) => Promise<ToolReply> {
+    return async (args: T) => {
       const s = requireSession();
       if ('errorText' in s) {
         return errorReply(s.errorText);
       }
       try {
-        const text = fn(s, args);
-        return { content: [{ type: 'text', text }] };
+        return reply(await fn(s, args));
       } catch (err) {
         return thrownReply(err);
       }
@@ -496,11 +526,11 @@ export function registerMcpTools(
    */
   function wrapMoving<T extends Record<string, unknown>>(
     fn: (session: ActiveSession, args: T) => string,
-  ): (args: T) => { content: Array<{ type: 'text'; text: string }>; isError?: boolean } {
+  ): (args: T) => Promise<ToolReply> {
     const inner = wrap(fn);
-    return (args: T) => {
+    return async (args: T) => {
       try {
-        return inner(args);
+        return await inner(args);
       } finally {
         const session = getSession();
         if (session) onTransactionStateMayHaveMoved(session.id);
@@ -585,7 +615,7 @@ export function registerMcpTools(
       'Not committed unless the session has auto-commit on — otherwise call commit to persist or abort to undo.',
     { dictionaryName: z.string().describe('Name of the new dictionary') },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         return queries.addDictionary(session, a.dictionaryName);
       })(args),
   );
@@ -613,7 +643,7 @@ export function registerMcpTools(
         ),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const saved = queries.saveClassDefinition(session, a.source);
         // The hover and Go to Definition find a class in the list autocomplete keeps.
         onCodeChanged(session.id);
@@ -640,7 +670,7 @@ export function registerMcpTools(
         ),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const answer = queries.compileMethod(
           session,
           a.className,
@@ -666,7 +696,7 @@ export function registerMcpTools(
       source: z.string().describe('Python source string to transpile'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         return python.compilePython(session, a.source);
       })(args),
   );
@@ -681,7 +711,7 @@ export function registerMcpTools(
       dictionaryName: z.string().describe('Name of the dictionary that contains the class'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const answer = queries.deleteClass(session, a.dictionaryName, a.className);
         if (answer.startsWith('Deleted')) onCodeChanged(session.id);
         return answer;
@@ -703,7 +733,7 @@ export function registerMcpTools(
         .describe('Optional dictionary to scope the class lookup.'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const answer = queries.deleteMethod(
           session,
           a.className,
@@ -733,7 +763,7 @@ export function registerMcpTools(
         ),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         return queries.describeClass(session, a.className, a.dictionaryName);
       })(args),
   );
@@ -750,7 +780,7 @@ export function registerMcpTools(
       selector: z.string().describe('Test method selector, e.g. "testAdd"'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const details = sunit.describeTestFailure(session, a.className, a.selector);
         return formatTestFailureDetails(details);
       })(args),
@@ -768,7 +798,7 @@ export function registerMcpTools(
       source: z.string().describe('Python source string to evaluate'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         try {
           return python.evalPython(session, a.source);
         } finally {
@@ -794,7 +824,7 @@ export function registerMcpTools(
         : ''),
     { code: z.string().describe('Smalltalk expression or statement sequence to execute') },
     async (args) =>
-      wrapMoving<typeof args>((session, a) => {
+      await wrapMoving<typeof args>((session, a) => {
         // See queries/executeCode.ts. Block-wraps multi-statement bodies and
         // guards against AlmostOutOfStack / AbstractException so a runaway
         // block returns a clean error string instead of taking the gem down.
@@ -829,7 +859,7 @@ export function registerMcpTools(
         .describe('Optional dictionary to scope the lookup. Omit for first-match resolution.'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         return queries.fileOutClass(session, a.className, a.dictionaryName);
       })(args),
   );
@@ -849,7 +879,7 @@ export function registerMcpTools(
         .describe('Environment ID. Omit for env 0 with auto-fallback to env 1.'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const results = searchWithEnvFallback(a.environmentId, (envId) =>
           queries.implementorsOf(session, a.selector, envId),
         );
@@ -871,7 +901,7 @@ export function registerMcpTools(
         .describe('Environment ID. Omit for env 0 with auto-fallback to env 1.'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const results = searchWithEnvFallback(a.environmentId, (envId) =>
           queries.referencesToObject(session, a.objectName, envId),
         );
@@ -892,7 +922,7 @@ export function registerMcpTools(
         .describe('Environment ID. Omit for env 0 with auto-fallback to env 1.'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const results = searchWithEnvFallback(a.environmentId, (envId) =>
           queries.sendersOf(session, a.selector, envId),
         );
@@ -914,7 +944,7 @@ export function registerMcpTools(
         .describe('Its symbol dictionary, when the name may be defined in more than one'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const found = startingPoints(
           (code) => executeString(session, code),
           a.className,
@@ -937,7 +967,7 @@ export function registerMcpTools(
     'Get the class definition (superclass, instance variables, etc.) for a class.',
     { className: z.string().describe('Class name, e.g. "Array"') },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         return queries.getClassDefinition(session, a.className);
       })(args),
   );
@@ -947,7 +977,7 @@ export function registerMcpTools(
     'Get the superclass chain and direct subclasses of a class.',
     { className: z.string().describe('Class name') },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const entries = queries.getClassHierarchy(session, a.className);
         return entries.map((e) => `${e.dictName}\t${e.className}\t${e.kind}`).join('\n');
       })(args),
@@ -963,7 +993,7 @@ export function registerMcpTools(
       environmentId: z.number().optional().describe('Environment ID (default 0)'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const source = queries.getMethodSource(
           session,
           a.className,
@@ -997,7 +1027,7 @@ export function registerMcpTools(
       'Returns tab-separated rows: dictIndex, dictName, className. May be large on big schemas.',
     {},
     async () =>
-      wrap<Record<string, unknown>>((session) => {
+      await wrap<Record<string, unknown>>((session) => {
         const entries = queries.getAllClassNames(session);
         return entries.map((e) => `${e.dictIndex}\t${e.dictName}\t${e.className}`).join('\n');
       })({}),
@@ -1008,7 +1038,7 @@ export function registerMcpTools(
     'List all classes in a given symbol dictionary.',
     { dictionaryName: z.string().describe('Dictionary name, e.g. "Globals"') },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const names = queries.getClassNames(session, a.dictionaryName);
         if (names.length === 0) return `Dictionary not found or empty: ${a.dictionaryName}`;
         return names.join('\n');
@@ -1020,7 +1050,7 @@ export function registerMcpTools(
     "List all symbol dictionaries in the current user's symbol list.",
     {},
     async () =>
-      wrap<Record<string, unknown>>((session) => {
+      await wrap<Record<string, unknown>>((session) => {
         return queries.getDictionaryNames(session).join('\n');
       })({}),
   );
@@ -1032,7 +1062,7 @@ export function registerMcpTools(
       'Returns tab-separated rows: kind (class|global), category, name.',
     { dictionaryName: z.string().describe('Dictionary name, e.g. "Globals"') },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const entries = queries.getDictionaryEntries(session, a.dictionaryName);
         if (entries.length === 0) return `Dictionary not found or empty: ${a.dictionaryName}`;
         return entries
@@ -1074,7 +1104,7 @@ export function registerMcpTools(
         ),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         refreshIfClean(session);
         const results = sunit.runFailingTests(session, a.classNames, a.classNamePattern);
         if (results.length === 0) return 'All tests passed.';
@@ -1092,7 +1122,7 @@ export function registerMcpTools(
     'List all methods of a class, grouped by category. Returns tab-separated lines: side (instance|class), category, selector.',
     { className: z.string().describe('Class name') },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const methods = queries.getMethodList(session, a.className);
         if (methods.length === 0) return 'No methods found.';
         return methods
@@ -1108,17 +1138,21 @@ export function registerMcpTools(
       'filtered subset to list_failing_tests.',
     {},
     async () =>
-      wrap<Record<string, unknown>>((session) => {
+      await wrap<Record<string, unknown>>((session) => {
         const classes = sunit.discoverTestClasses(session);
         if (classes.length === 0) return 'No TestCase subclasses found.';
         return classes.map((c) => `${c.dictName}\t${c.className}`).join('\n');
       })({}),
   );
 
-  server.tool('refresh', REFRESH_TOOL_DESCRIPTION, {}, async () =>
-    wrap<Record<string, unknown>>((session) => {
-      return executeString(session, VIEW_REFRESH_CODE);
-    })({}),
+  server.tool(
+    'refresh',
+    REFRESH_TOOL_DESCRIPTION,
+    {},
+    async () =>
+      await wrap<Record<string, unknown>>((session) => {
+        return executeString(session, VIEW_REFRESH_CODE);
+      })({}),
   );
 
   server.tool(
@@ -1127,7 +1161,7 @@ export function registerMcpTools(
       'Not committed unless the session has auto-commit on.',
     { dictionaryName: z.string().describe('Name of the dictionary to remove') },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         const answer = queries.removeDictionary(session, a.dictionaryName);
         if (answer.startsWith('Removed dictionary')) onCodeChanged(session.id);
         return answer;
@@ -1152,7 +1186,7 @@ export function registerMcpTools(
         ),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         refreshIfClean(session);
         try {
           return withResolvedDict(session, a.className, a.dictionary, (dictName) =>
@@ -1183,7 +1217,7 @@ export function registerMcpTools(
         ),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         refreshIfClean(session);
         try {
           return withResolvedDict(session, a.className, a.dictionary, (dictName) =>
@@ -1197,15 +1231,38 @@ export function registerMcpTools(
 
   server.tool(
     'search_method_source',
-    'Search method source for a substring. Returns up to 500 matches with class, selector, and category.',
+    'Search method source for a substring. Returns up to 500 matches with class, selector, and ' +
+      'category. If a run already holds the session, waits up to 30 seconds for it, then reports ' +
+      'the session busy. The user can cancel a long search.',
     {
       term: z.string().describe('Text to search for in method source'),
       ignoreCase: z.boolean().optional().describe('Case-insensitive search (default true)'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
-        const results = queries.searchMethodSource(session, a.term, a.ignoreCase ?? true);
-        return formatMethodResults(results, 'No matches found.');
+      await wrap<typeof args>(async (session, a) => {
+        // An agent can't press Stop, so a run already going is waited out only so long.
+        if (!(await queries.waitForRunUpTo(session, AGENT_RUN_WAIT_MS)))
+          throw new Error(
+            `The session stayed busy with another run for ${AGENT_RUN_WAIT_MS / 1000} seconds. ` +
+              'Try again once it ends.',
+          );
+        try {
+          // Behind Jasper's own reads, which a run's wait does not cover.
+          const results = await searchMethodSourceAsync(
+            queries.queuedNbQueryExecutorUsing(
+              session,
+              `GemStone: Searching methods for "${a.term}" for an agent…`,
+            ),
+            a.term,
+            a.ignoreCase ?? true,
+            'substring',
+          );
+          return formatMethodResults(results, 'No matches found.');
+        } catch (e) {
+          if (e instanceof NbCancelledError)
+            throw new Error('The user cancelled the search.', { cause: e });
+          throw e;
+        }
       })(args),
   );
 
@@ -1223,7 +1280,7 @@ export function registerMcpTools(
         .describe('Optional dictionary to scope the class lookup.'),
     },
     async (args) =>
-      wrap<typeof args>((session, a) => {
+      await wrap<typeof args>((session, a) => {
         return queries.setClassComment(session, a.className, a.comment, a.dictionaryName);
       })(args),
   );
@@ -1551,7 +1608,8 @@ export function registerMcpTools(
       'show_trail_in_search',
       'Show the methods to read, in order, to see how something works, as a numbered list in a new ' +
         "tab of Jasper's Assistant Results panel, each with a note on what it does there. Use it when the user asks how " +
-        'something works or where something happens: follow the real sends, from where it starts ' +
+        'something works or which methods to read (for where something happens, use ' +
+        'show_sequence_diagram_in_jasper instead): follow the real sends, from where it starts ' +
         'to where the work is done, usually 3 to 12 steps. Give the main steps depth 0; where you ' +
         'follow a step into the methods it sends, list those right after it at depth 1 (2 for ' +
         'deeper), so the main steps stand out. Give each step a focus: the lines its note is about, ' +
@@ -1610,10 +1668,40 @@ export function registerMcpTools(
         })(),
     );
 
+    const colourBy = z
+      .enum(COLOUR_BY as [ColourBy, ...ColourBy[]])
+      .optional()
+      .describe(
+        'Colour the methods by what Jasper reads from the stone, when the question is about ' +
+          'it: changes (how many versions each has had), unsent (no senders found) or length ' +
+          '(lines of source). The values come back in the answer.',
+      );
     const methodName = z
       .string()
       .min(1)
       .describe('A method as Class>>selector, or Class class>>selector for a class-side one');
+    const tour = z
+      .array(
+        z.object({
+          at: z
+            .string()
+            .min(1)
+            .describe('A class or a method (Class>>selector) drawn on the diagram'),
+          note: z.string().min(1).describe('What happens there, under 80 characters'),
+        }),
+      )
+      .max(TOUR_LIMIT)
+      .optional()
+      .describe(
+        'For a "where" question: the answer as stops in order, each a class or method on the ' +
+          'diagram. The tab lights the first, dims the rest, and the user steps through them.',
+      );
+    const tourHint =
+      ' For a question of where something happens ("where do orders get saved?"), draw ' +
+      'show_sequence_diagram_in_jasper whenever there is an order of events to follow. Use this ' +
+      'diagram, with a tour (the stops that answer it, in order, and enough around them to ' +
+      'place them), only when the question is about where data lives or nothing happens in ' +
+      'an order.';
     server.tool(
       'show_call_graph_in_jasper',
       'Show how methods call each other as a call graph in an editor tab of its own: a box per ' +
@@ -1624,7 +1712,9 @@ export function registerMcpTools(
         "Jasper checks each call against the caller's compiled code: a call whose selector the " +
         'caller does not send (a perform: of a computed Symbol, a guess) is drawn dashed and ' +
         `named in the answer. At most ${CALL_GRAPH_LIMIT} methods. Afterwards reply with one or ` +
-        'two sentences; do not repeat the graph.',
+        'two sentences; do not repeat the graph.' +
+        tourHint +
+        ' A call graph suits where behaviour happens.',
       {
         title: z
           .string()
@@ -1651,6 +1741,8 @@ export function registerMcpTools(
           .array(z.object({ method: methodName, note: z.string().min(1) }))
           .optional()
           .describe("A method's part in the chains, under 60 characters, for the ones worth one"),
+        tour,
+        colourBy,
       },
       async (args) =>
         await uiTool(async () => {
@@ -1672,7 +1764,23 @@ export function registerMcpTools(
               (unknown.length ? ` Not methods: ${unknown.join(', ')}.` : '')
             );
           }
-          const said = [await ui.showCallGraph(args.title, args.subtitle, graph)];
+          const toured = args.tour ? lightTour(args.tour, callGraphPlaces(graph)) : undefined;
+          const { colouring, unread } = await readColouring(
+            session,
+            classDiagramExecutor(session),
+            args.colourBy,
+            { kind: 'callGraph', ...graph },
+          );
+          const said = [
+            await ui.showCallGraph(
+              args.title,
+              args.subtitle,
+              { ...graph, tour: keptStops(toured) },
+              colouring,
+            ),
+          ];
+          if (toured?.missed.length) said.push(missedSentence(toured.missed).trim());
+          if (unread) said.push(unread);
           if (unknown.length)
             said.push(`Left out, since no such method exists: ${unknown.join(', ')}.`);
           if (overLimit) {
@@ -1715,7 +1823,12 @@ export function registerMcpTools(
         "from the method. Jasper checks each step against its caller's compiled code: " +
         'one whose selector the caller does not send is drawn dashed and named in the answer. ' +
         `At most ${SEQUENCE_LIMIT} steps. Afterwards reply with one or two sentences; do not ` +
-        'repeat the steps.',
+        'repeat the steps.' +
+        ' It is also the answer to a question of where something happens ("where do orders ' +
+        'get saved?", "where does a Dictionary grow?"): draw the steps that lead there, and ' +
+        'mark with answersQuestion the step or steps where it happens. The tab opens on the ' +
+        'first of those, the rest dimmed, and its steps, the list in Assistant Results and the ' +
+        'code move together as the user steps through them.',
       {
         title: z
           .string()
@@ -1759,6 +1872,13 @@ export function registerMcpTools(
                 .describe(
                   'What the method answers, only when that matters to the story, e.g. "the ' +
                     'invoice": drawn as an arrow back to the sender',
+                ),
+              answersQuestion: z
+                .boolean()
+                .optional()
+                .describe(
+                  'For a "where" question: true on the step or steps where what the user asked ' +
+                    'about happens',
                 ),
             }),
           )
@@ -2152,7 +2272,9 @@ export function registerMcpTools(
         'instance variables hold, for the ones that hold another class of the diagram (a ' +
         "proposal's own holds are drawn without giving them again). Test classes are drawn when " +
         `the user asks for them in the tab. At most ${CLASS_DIAGRAM_LIMIT} classes. Afterwards ` +
-        'reply with one or two sentences; do not repeat the diagram.',
+        'reply with one or two sentences; do not repeat the diagram.' +
+        tourHint +
+        ' A class diagram suits where data lives or which class does a job.',
       {
         title: z.string().min(1).describe('What it shows, e.g. "The warehouse classes"'),
         subtitle: z.string().optional().describe('A few words more, under the title'),
@@ -2172,6 +2294,8 @@ export function registerMcpTools(
           .array(z.object({ className: z.string().min(1), note: z.string().min(1) }))
           .optional()
           .describe("A class's part in it, under 60 characters, for the ones worth one"),
+        tour,
+        colourBy,
       },
       async (args) =>
         await uiTool(async () => {
@@ -2201,7 +2325,19 @@ export function registerMcpTools(
           });
           const leftOut = problems.length ? ` Left out: ${problems.join('; ')}.` : '';
           if (diagram.classes.length === 0) return `Nothing was drawn: no class to draw.${leftOut}`;
-          return (await ui.showClassDiagram(args.title, args.subtitle, diagram)) + leftOut;
+          const toured = args.tour ? lightTour(args.tour, classDiagramPlaces(diagram)) : undefined;
+          const missed = toured ? missedSentence(toured.missed) : '';
+          const { colouring, unread } = await readColouring(session, execute, args.colourBy, {
+            kind: 'classDiagram',
+            ...diagram,
+          });
+          const shown = await ui.showClassDiagram(
+            args.title,
+            args.subtitle,
+            { ...diagram, tour: keptStops(toured) },
+            colouring,
+          );
+          return shown + leftOut + missed + (unread ? ` ${unread}` : '');
         })(),
     );
 
@@ -3248,7 +3384,7 @@ export function registerMcpTools(
       'process committed.',
     {},
     async () =>
-      wrap<Record<string, unknown>>((session) => {
+      await wrap<Record<string, unknown>>((session) => {
         // Every value put into the stream must be a CharacterCollection; otherwise
         // nextPutAll: sends do: to it and GemStone complains (e.g. SmallInteger
         // DNU do:). Coerce with asString / printString to keep it robust across
@@ -3318,6 +3454,29 @@ export const REFACTORING_NOT_INSTALLED =
   "Jasper's refactoring engine is not installed in this stone, so it can't refactor here. The " +
   'user can install it with the command "Install Server Support (Enhanced Inspector, ' +
   'Refactoring, Regex)", which needs a SystemUser login, and then ask again.';
+
+/** The measures `colourBy` colours a graph by, read now from `session`, which a colouring the
+ *  user picks later reads from too; when they cannot be read the graph is shown uncoloured and
+ *  `unread` says why. */
+async function readColouring(
+  session: ActiveSession,
+  execute: NbQueryExecutor,
+  colourBy: ColourBy | undefined,
+  data: Parameters<typeof measurableMethods>[0],
+): Promise<{ colouring: Colouring; unread?: string }> {
+  const sessionId = session.id;
+  if (!colourBy) return { colouring: { sessionId } };
+  try {
+    const measures = await readMethodMeasures(execute, measurableMethods(data));
+    return { colouring: { colourBy, measures, sessionId } };
+  } catch (e: unknown) {
+    const why = e instanceof Error ? e.message : String(e);
+    return {
+      colouring: { colourBy, sessionId },
+      unread: `The colouring could not be read: ${why}`,
+    };
+  }
+}
 
 function executeString(session: ActiveSession, code: string): string {
   return queries.executeFetchString(session, code);

@@ -1,18 +1,19 @@
 import { describe, it, expect, vi } from 'vitest';
 import { NbQueryExecutor, QueryExecutor } from '../types';
 import {
-  searchMethodSource,
+  searchMethodSourceAsync,
   sendersOf,
   sendersOfAsync,
   sendSitesOfAsync,
   implementorsOf,
   referencesToObject,
-  referencesToClassInDict,
-  literalSymbolReferences,
-  stringLiteralReferences,
+  referencesToClassInDictAsync,
+  literalSymbolReferencesAsync,
+  stringLiteralReferencesAsync,
   hierarchyImplementorsOf,
   dedupeMethodResults,
   effectiveScanMode,
+  searchMethodSource,
   type MethodSearchResult,
 } from '../methodSearch';
 import { getClassHierarchy } from '../getClassHierarchy';
@@ -34,9 +35,10 @@ const row = 'Globals\tArray\t0\tsize\taccessing\n';
  * silently. These pin the fallback that keeps such a term answerable.
  */
 describe('fuzzy Source falls back for terms that cannot be identifiers', () => {
-  const codeFor = (term: string, mode: Parameters<typeof searchMethodSource>[3]): string => {
-    const execute = vi.fn<QueryExecutor>(() => '');
-    searchMethodSource(execute, term, true, mode);
+  const codeFor = (term: string, mode: Parameters<typeof searchMethodSourceAsync>[3]): string => {
+    const execute = vi.fn<NbQueryExecutor>(async () => '');
+    // The query is sent before the search's first await, so its code is already recorded.
+    void searchMethodSourceAsync(execute, term, true, mode);
     return execute.mock.calls[0][0];
   };
 
@@ -72,8 +74,9 @@ describe('fuzzy Source falls back for terms that cannot be identifiers', () => {
  */
 describe('fuzzy Source folds case without copying method bodies', () => {
   const codeFor = (ignoreCase: boolean): string => {
-    const execute = vi.fn<QueryExecutor>(() => '');
-    searchMethodSource(execute, 'ordcol', ignoreCase, 'fuzzyToken');
+    const execute = vi.fn<NbQueryExecutor>(async () => '');
+    // The query is sent before the search's first await, so its code is already recorded.
+    void searchMethodSourceAsync(execute, 'ordcol', ignoreCase, 'fuzzyToken');
     return execute.mock.calls[0][0];
   };
 
@@ -96,10 +99,11 @@ describe('fuzzy Source folds case without copying method bodies', () => {
   });
 });
 
-describe('searchMethodSource word-boundary narrowing', () => {
+describe('Source search word-boundary narrowing', () => {
   const codeFor = (term: string, ignoreCase: boolean, narrowed: boolean): string => {
-    const execute = vi.fn<QueryExecutor>(() => '');
-    searchMethodSource(execute, term, ignoreCase, narrowed ? 'wordStart' : 'substring');
+    const execute = vi.fn<NbQueryExecutor>(async () => '');
+    // The query is sent before the search's first await, so its code is already recorded.
+    void searchMethodSourceAsync(execute, term, ignoreCase, narrowed ? 'wordStart' : 'substring');
     return execute.mock.calls[0][0];
   };
 
@@ -181,9 +185,9 @@ describe('searchMethodSource word-boundary narrowing', () => {
 });
 
 describe('environment on a result row', () => {
-  it('reads the environment column when the scan reports one', () => {
-    const results = searchMethodSource(
-      vi.fn<QueryExecutor>(() => 'Globals\tArray\t0\tsize\taccessing\t3\n'),
+  it('reads the environment column when the scan reports one', async () => {
+    const results = await searchMethodSourceAsync(
+      vi.fn<NbQueryExecutor>(async () => 'Globals\tArray\t0\tsize\taccessing\t3\n'),
       'size',
       true,
     );
@@ -191,9 +195,9 @@ describe('environment on a result row', () => {
     expect(results[0].environmentId).toBe(3);
   });
 
-  it('falls back to environment 0 rather than dropping a row that has no column', () => {
-    const results = searchMethodSource(
-      vi.fn<QueryExecutor>(() => 'Globals\tArray\t0\tsize\taccessing\n'),
+  it('falls back to environment 0 rather than dropping a row that has no column', async () => {
+    const results = await searchMethodSourceAsync(
+      vi.fn<NbQueryExecutor>(async () => 'Globals\tArray\t0\tsize\taccessing\n'),
       'size',
       true,
     );
@@ -212,9 +216,9 @@ describe('environment on a result row', () => {
 });
 
 describe('methodSearch shared parser', () => {
-  it('parses tab-separated rows into MethodSearchResult', () => {
-    const results = searchMethodSource(
-      vi.fn<QueryExecutor>(() => row),
+  it('parses tab-separated rows into MethodSearchResult', async () => {
+    const results = await searchMethodSourceAsync(
+      vi.fn<NbQueryExecutor>(async () => row),
       'size',
       true,
     );
@@ -249,10 +253,10 @@ describe('methodSearch shared parser', () => {
   });
 });
 
-describe('searchMethodSource', () => {
-  it('passes ignoreCase flag and escaped term to Smalltalk', () => {
-    const execute = vi.fn<QueryExecutor>(() => '');
-    searchMethodSource(execute, "foo's", false);
+describe('searching method source', () => {
+  it('passes ignoreCase flag and escaped term to Smalltalk', async () => {
+    const execute = vi.fn<NbQueryExecutor>(async () => '');
+    await searchMethodSourceAsync(execute, "foo's", false);
     const code = execute.mock.calls[0][0];
     expect(code).toContain("substringSearch: 'foo''s' ignoreCase: false");
   });
@@ -434,31 +438,46 @@ describe('referencesToObject', () => {
   });
 });
 
-describe('referencesToClassInDict', () => {
-  it('scopes the organizer to the environment, not just the serialization', () => {
+describe('the class-reference scan behind a class delete', () => {
+  it('scopes the organizer to the environment, not just the serialization', async () => {
     // A bare `ClassOrganizer new` scans environment 0 whatever the caller asked for, so a
     // class referenced only from another environment came back unreferenced — and safe
     // delete would then report that nothing referenced it and delete without asking.
     // The environment is now set where the organizer gathers its classes rather than
     // afterwards, and the cache is keyed by it so environments cannot share one.
-    const execute = vi.fn<QueryExecutor>(() => '');
+    const execute = vi.fn<NbQueryExecutor>(() => Promise.resolve(''));
 
-    referencesToClassInDict(execute, 'Account', 3, 2);
+    await referencesToClassInDictAsync(execute, 'Account', 3, 2);
 
     const code = execute.mock.calls[0][0];
     expect(code).toContain('ClassOrganizer newForEnvironment: 2');
     expect(code).toContain('JasperClassOrganizer_2');
+    expect(code).toContain('_fullMethodDictEnv: 2');
     expect(code).not.toMatch(/ClassOrganizer new /);
   });
 
-  it('reuses one organizer per session rather than building one per query', () => {
+  it('walks the methods unsorted and never reads a selector pool', async () => {
+    // The kernel's referencesToObject: sorts every class by name and searches each method's
+    // selector pool, which holds only Symbols; together that doubled the scan.
+    const execute = vi.fn<NbQueryExecutor>(() => Promise.resolve(''));
+
+    await referencesToClassInDictAsync(execute, 'Account', 3);
+
+    const code = execute.mock.calls[0][0];
+    expect(code).not.toContain('referencesToObject:');
+    expect(code).not.toContain('_literalsIncludesValue:');
+    expect(code).not.toContain('_selectorPool');
+    expect(code).not.toContain('sortClasses:');
+  });
+
+  it('reuses one organizer per session rather than building one per query', async () => {
     // `ClassOrganizer new` indexes the whole image, so its cost follows the image
     // rather than the question. One per query filled the gem's temporary object
     // memory on a large image, which killed the session — and everything else in
     // it then reported a broken connection instead of its own result.
-    const execute = vi.fn<QueryExecutor>(() => '');
+    const execute = vi.fn<NbQueryExecutor>(async () => '');
 
-    searchMethodSource(execute, 'printOn', false);
+    await searchMethodSourceAsync(execute, 'printOn', false);
 
     const code = execute.mock.calls[0][0];
     expect(code).toContain('SessionTemps current');
@@ -484,36 +503,37 @@ describe('referencesToClassInDict', () => {
     }
   });
 
-  it('reports the environment each row was found in', () => {
-    const execute = vi.fn<QueryExecutor>(() => 'Globals\tArray\t0\tsize\taccessing\t2\n');
+  it('reports the environment each row was found in', async () => {
+    const execute = vi.fn<NbQueryExecutor>(() =>
+      Promise.resolve('Globals\tArray\t0\tsize\taccessing\t2\n'),
+    );
 
-    expect(referencesToClassInDict(execute, 'Array', 1, 2)[0].environmentId).toBe(2);
+    expect((await referencesToClassInDictAsync(execute, 'Array', 1, 2))[0].environmentId).toBe(2);
   });
 
-  it('resolves the class through its dictionary rather than by bare name', () => {
-    const execute = vi.fn<QueryExecutor>(() => '');
+  it('resolves the class through its dictionary rather than by bare name', async () => {
+    const execute = vi.fn<NbQueryExecutor>(() => Promise.resolve(''));
 
-    referencesToClassInDict(execute, 'Account', 3);
+    await referencesToClassInDictAsync(execute, 'Account', 3);
 
     const code = execute.mock.calls[0][0];
     expect(code).toContain('symbolList at: 3');
-    expect(code).toContain('referencesToObject:');
     // A bare objectNamed: would answer the first binding of the name anywhere in the
     // symbol list — the wrong class when the name is shadowed.
     expect(code).not.toContain('objectNamed:');
   });
 
-  it('reports nothing when the dictionary does not bind the class', () => {
-    const execute = vi.fn<QueryExecutor>(() => '');
+  it('reports nothing when the dictionary does not bind the class', async () => {
+    const execute = vi.fn<NbQueryExecutor>(() => Promise.resolve(''));
 
-    expect(referencesToClassInDict(execute, 'Missing', 3)).toEqual([]);
+    expect(await referencesToClassInDictAsync(execute, 'Missing', 3)).toEqual([]);
   });
 });
 
-describe('literalSymbolReferences', () => {
-  it('intersects a source-substring pre-filter with literal-frame membership (data-literal uses only)', () => {
-    const execute = vi.fn<QueryExecutor>(() => '');
-    literalSymbolReferences(execute, '#size');
+describe('finding methods that use a symbol literal', () => {
+  it('intersects a source-substring pre-filter with literal-frame membership (data-literal uses only)', async () => {
+    const execute = vi.fn<NbQueryExecutor>(async () => '');
+    await literalSymbolReferencesAsync(execute, '#size');
     const code = execute.mock.calls[0][0];
     expect(code).toContain('symLit := #size.');
     expect(code).toContain('referencesToLiteral: symLit');
@@ -525,14 +545,14 @@ describe('literalSymbolReferences', () => {
     expect(code).not.toContain('sendersOf:');
   });
 
-  it('scopes both organizers to the environment, not just the serialization', () => {
+  it('scopes both organizers to the environment, not just the serialization', async () => {
     // Two organizers in one doit, and a hardwired 0 in either would have collected
     // environment-0 methods while methodSerialization stamped every row with the
     // environment the caller asked for — rows labelled with an environment they did
     // not come from.
-    const execute = vi.fn<QueryExecutor>(() => '');
+    const execute = vi.fn<NbQueryExecutor>(async () => '');
 
-    literalSymbolReferences(execute, '#size', 2);
+    await literalSymbolReferencesAsync(execute, '#size', 2);
 
     const code = execute.mock.calls[0][0];
     expect(code).toContain('ClassOrganizer newForEnvironment: 2');
@@ -541,10 +561,10 @@ describe('literalSymbolReferences', () => {
   });
 });
 
-describe('stringLiteralReferences', () => {
-  it('filters source candidates to those holding the EXACT String literal (excludes symbols)', () => {
-    const execute = vi.fn<QueryExecutor>(() => '');
-    stringLiteralReferences(execute, 'no such element', true);
+describe('finding methods that use a string literal', () => {
+  it('filters source candidates to those holding the EXACT String literal (excludes symbols)', async () => {
+    const execute = vi.fn<NbQueryExecutor>(async () => '');
+    await stringLiteralReferencesAsync(execute, 'no such element', true);
     const code = execute.mock.calls[0][0];
     expect(code).toContain('substringSearch:');
     expect(code).toContain('m literals detect:');
@@ -556,10 +576,10 @@ describe('stringLiteralReferences', () => {
     expect(code).not.toContain('includesString: needle');
   });
 
-  it('scopes the organizer to the environment, not just the serialization', () => {
-    const execute = vi.fn<QueryExecutor>(() => '');
+  it('scopes the organizer to the environment, not just the serialization', async () => {
+    const execute = vi.fn<NbQueryExecutor>(async () => '');
 
-    stringLiteralReferences(execute, 'no such element', true, 2);
+    await stringLiteralReferencesAsync(execute, 'no such element', true, 2);
 
     const code = execute.mock.calls[0][0];
     expect(code).toContain('ClassOrganizer newForEnvironment: 2');
@@ -726,5 +746,23 @@ describe('folding repeated scan results together', () => {
 
   it('answers nothing for nothing', () => {
     expect(dedupeMethodResults([])).toEqual([]);
+  });
+});
+
+describe('searching method source with a blocking executor, as the standalone MCP server does', () => {
+  it('sends the same scan, and reads the same rows, as the non-blocking search', async () => {
+    const row = 'Globals\tObject\t0\tprintOn:\tprinting\t0\n';
+    const sent: string[] = [];
+
+    const blocking = searchMethodSource((code) => (sent.push(code), row), 'printOn:', true);
+    const nonBlocking = await searchMethodSourceAsync(
+      async (code) => (sent.push(code), row),
+      'printOn:',
+      true,
+    );
+
+    expect(sent[0]).toBe(sent[1]);
+    expect(blocking).toEqual(nonBlocking);
+    expect(blocking).toHaveLength(1);
   });
 });

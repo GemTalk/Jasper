@@ -7,6 +7,25 @@ import { Profile, ProfileNode, profileNodeName } from './queries/profileFromCode
 import { CallGraph, callTree } from './queries/callGraph';
 import type { Sequence, SequenceFrame } from './queries/sequence';
 import type { ClassDiagram, DiagramClass, DiagramLink } from './queries/classDiagram';
+import {
+  ChartTourStep,
+  TourPlace,
+  TourStep,
+  Toured,
+  callGraphPlaces,
+  classDiagramPlaces,
+  lightTour,
+} from './tour';
+import {
+  COLOUR_BY_WORDS,
+  type ColourBy,
+  type Colouring,
+  type MeasuredMethod,
+  type MethodMeasures,
+  measureKey,
+  measureValue,
+  measureWords,
+} from './queries/methodMeasures';
 import { LocatedHighlight, linesLabel } from './highlightPlaces';
 import type { MarkedFrame } from '../debugger/frameMarks';
 import { aClass, type InspectedObject } from './queries/objectFromCode';
@@ -67,9 +86,10 @@ export type AnswerData =
   | ({ kind: 'object'; title: string; sessionId: number } & InspectedObject)
   | ({ kind: 'references'; title: string } & FoundReferences)
   | ({ kind: 'rootPath'; title: string } & FoundRootPath)
-  | ({ kind: 'callGraph'; title: string; subtitle?: string } & CallGraph)
+  // `measures` are read when the assistant asks for the graph coloured by `colourBy`.
+  | ({ kind: 'callGraph'; title: string; subtitle?: string } & CallGraph & Toured & Colouring)
   | ({ kind: 'sequence'; title: string; subtitle?: string } & Sequence)
-  | ({ kind: 'classDiagram'; title: string; subtitle?: string } & ClassDiagram)
+  | ({ kind: 'classDiagram'; title: string; subtitle?: string } & ClassDiagram & Toured & Colouring)
   // The session the proposal was read from, which Show Answer As applies it to.
   | ({ kind: 'changes'; sessionId: number } & Proposal)
   | ({ kind: 'profile'; title: string; subtitle?: string; code?: string } & Profile)
@@ -885,6 +905,9 @@ export interface CallGraphChart {
     box?: { vars: string[]; methods: string[]; state: DiagramClass['state'] };
     /** A test class, left out until the user asks for them. */
     test?: boolean;
+    /** The methods in the stone its colour is read from: the box's own method, or a class
+     *  box's methods in the order it lists them. */
+    measured?: MeasuredMethod[];
     /** The proposal whose changes to class `className` a click shows, in place of opening it. */
     proposal?: { title: string; className: string };
   }[];
@@ -908,11 +931,22 @@ export interface CallGraphChart {
   edgeWord?: string;
   /** What the graph holds, under its title, in place of its count of methods and calls. */
   counts?: string;
-  /** The session its boxes' objects are in. */
+  /** The session it was read from: its boxes' objects are there, and Colour by reads from it. */
   sessionId?: number;
+  /** What its boxes are coloured by at first, and the measures already read for it. */
+  colourBy?: ColourBy;
+  measures?: MethodMeasures;
   /** A chain whose boxes, all but its first and last, fold on a right-click; folded boxes next
    *  to each other draw as one box, which a click unfolds. `folded` are those folded at first. */
   foldable?: { folded: number[] };
+  /** Stops lighting boxes, by their places in `nodes`, for the user to step through. */
+  tour?: ChartTourStep[];
+}
+
+/** A box of a sequence diagram, each section naming the method that holds it (`in`). */
+export interface ChartFrame {
+  kind: SequenceFrame['kind'];
+  sections: (SequenceFrame['sections'][number] & { in?: string })[];
 }
 
 /** A sequence diagram: a column for each class, and an arrow for each step, in order, from the
@@ -937,8 +971,13 @@ export interface SequenceChart {
     found: boolean;
     method: MethodSearchResult;
   }[];
-  /** Boxes around steps that loop, branch, happen only sometimes or exit early. */
-  frames?: SequenceFrame[];
+  /** Boxes around steps that loop, branch, happen only sometimes or exit early, each section
+   *  naming the method that holds its loop or choice (`in`). */
+  frames?: ChartFrame[];
+  /** One stop per step, lighting its arrow, when some step answers the user's question:
+   *  the tab opens on the first of those, `tourStart`. */
+  tour?: ChartTourStep[];
+  tourStart?: number;
 }
 
 export type Chart =
@@ -1257,8 +1296,11 @@ export function answerChart(data: AnswerData, format: AnswerFormat): Chart | und
         name: plainMethodName(g.method),
         ...(g.note ? { note: g.note } : {}),
         method: g.method,
+        measured: [measuredMethod(g.method)],
       })),
       calls: data.calls.map((c) => ({ ...c })),
+      ...chartTour(data.tour, callGraphPlaces(data)),
+      ...colouring(data),
     };
   }
   if (format === 'sequenceDiagram' && data.kind === 'sequence') return sequenceChart(data);
@@ -1339,8 +1381,44 @@ function sequenceChart(data: Extract<AnswerData, { kind: 'sequence' }>): Sequenc
     subtitle: data.subtitle,
     lanes,
     steps,
-    ...(data.frames?.length ? { frames: data.frames } : {}),
+    ...(data.frames?.length ? { frames: data.frames.map((f) => chartFrame(data, f)) } : {}),
+    ...sequenceTour(data),
   };
+}
+
+function chartFrame(data: Extract<AnswerData, { kind: 'sequence' }>, f: SequenceFrame): ChartFrame {
+  return {
+    kind: f.kind,
+    sections: f.sections.map((sec) => {
+      const m = sec.holder === undefined ? undefined : data.methods[sec.holder]?.method;
+      return m ? { ...sec, in: plainMethodName(m) } : { ...sec };
+    }),
+  };
+}
+
+/** Every step as a stop, so the tour and the list of steps count alike; none unless some step
+ *  answers the question. */
+function sequenceTour(data: Extract<AnswerData, { kind: 'sequence' }>): {
+  tour?: ChartTourStep[];
+  tourStart?: number;
+} {
+  const start = data.steps.findIndex((st) => st.answersQuestion);
+  if (start < 0) return {};
+  const tour = data.steps.map((st, k) => ({
+    at: plainMethodName(data.methods[st.to].method),
+    note: st.note ?? '',
+    lit: [k],
+    ...(st.answersQuestion ? { answer: true } : {}),
+  }));
+  return { tour, tourStart: start };
+}
+
+function chartTour(
+  tour: readonly TourStep[] | undefined,
+  places: readonly TourPlace[],
+): { tour?: ChartTourStep[] } {
+  const steps = tour?.length ? lightTour(tour, places).steps : [];
+  return steps.length ? { tour: steps } : {};
 }
 
 /** The frames, a frame before every frame it holds. */
@@ -1411,6 +1489,7 @@ function classDiagramChart(data: Extract<AnswerData, { kind: 'classDiagram' }>):
           state: c.state,
         },
         ...(c.isTest ? { test: true } : {}),
+        ...(c.state === 'new' ? {} : { measured: classMethodsMeasured(c) }),
         ...(entry ? { opens: { kind: 'class' as const, entry } } : {}),
         ...(c.proposalTitle
           ? { proposal: { title: c.proposalTitle, className: c.className } }
@@ -1418,7 +1497,85 @@ function classDiagramChart(data: Extract<AnswerData, { kind: 'classDiagram' }>):
       };
     }),
     calls: [...lines.values()],
+    ...chartTour(data.tour, classDiagramPlaces(data)),
+    ...colouring(data),
   };
+}
+
+function measuredMethod(m: MethodSearchResult): MeasuredMethod {
+  return { className: m.className, dictName: m.dictName, isMeta: m.isMeta, selector: m.selector };
+}
+
+/** A class's methods as its diagram box lists them, a class-side one after `class `. */
+function classMethodsMeasured(c: DiagramClass): MeasuredMethod[] {
+  return c.methods.map((listed) => {
+    const isMeta = listed.startsWith('class ');
+    return {
+      className: c.className,
+      dictName: c.dictName,
+      isMeta,
+      selector: isMeta ? listed.slice('class '.length) : listed,
+    };
+  });
+}
+
+function colouring({ colourBy, measures, sessionId }: Colouring): Colouring {
+  return {
+    ...(colourBy ? { colourBy } : {}),
+    ...(measures ? { measures } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
+  };
+}
+
+/** The methods of a call graph or class diagram that can be coloured, as they are in the stone. */
+export function measurableMethods(
+  data: ({ kind: 'callGraph' } & CallGraph) | ({ kind: 'classDiagram' } & ClassDiagram),
+): MeasuredMethod[] {
+  return data.kind === 'callGraph'
+    ? data.methods.map((g) => measuredMethod(g.method))
+    : data.classes.filter((c) => c.state !== 'new').flatMap(classMethodsMeasured);
+}
+
+/** The most methods a colouring lists in words. */
+const MEASURE_LINES_LIMIT = 20;
+
+/** The methods a colouring picks out, as Markdown lines, the most picked out first: for no
+ *  senders only those with none. Nothing when it is not coloured. */
+export function measureLines(
+  data: Extract<AnswerData, { kind: 'callGraph' | 'classDiagram' }>,
+): string[] {
+  const { colourBy, measures } = data;
+  if (!colourBy || !measures) return [];
+  const read = measurableMethods(data).flatMap((m) => {
+    const measure = measures[measureKey(m)];
+    const value = measureValue(measure, colourBy);
+    return measure && value !== undefined ? [{ key: measureKey(m), measure, value }] : [];
+  });
+  const unique = [...new Map(read.map((r) => [r.key, r])).values()];
+  const picked = unique
+    .filter((r) => colourBy !== 'unsent' || r.value > 0)
+    .sort((a, b) => b.value - a.value || a.key.localeCompare(b.key));
+  const head = `Coloured by ${COLOUR_BY_WORDS[colourBy].toLowerCase()}:`;
+  if (picked.length === 0) {
+    const anyRead = measurableMethods(data).some((m) => measures[measureKey(m)]);
+    if (!anyRead) return [head, '- nothing was read'];
+    if (colourBy === 'changes') return [head, '- the method history could not be read'];
+    return [head, '- every method has a sender'];
+  }
+  const lines = picked
+    .slice(0, MEASURE_LINES_LIMIT)
+    .map((r) => `- \`${r.key}\`: ${measureWords(r.measure, colourBy)}`);
+  const more = picked.length - MEASURE_LINES_LIMIT;
+  return [head, ...lines, ...(more > 0 ? [`- and ${more} more`] : [])];
+}
+
+/** What the assistant is told of a coloured graph's measures, after what it was shown; nothing
+ *  when it is not coloured. */
+export function measuredText(
+  data: Extract<AnswerData, { kind: 'callGraph' | 'classDiagram' }>,
+): string {
+  const lines = measureLines(data);
+  return lines.length ? `\n${lines.join('\n')}` : '';
 }
 
 /** A box for each class of referrer, in alphabetical order, each with an arrow to a box for the
@@ -1526,6 +1683,17 @@ function withNote(text: string, note: string | undefined): string {
 /** The answer as Markdown for the chat, with each method written so the chat makes it a link. */
 export function answerText(data: AnswerData): string {
   const lines = [`**${data.title}**`, ''];
+  const tour =
+    data.kind === 'callGraph'
+      ? chartTour(data.tour, callGraphPlaces(data)).tour
+      : data.kind === 'classDiagram'
+        ? chartTour(data.tour, classDiagramPlaces(data)).tour
+        : undefined;
+  if (tour) {
+    lines.push('Where it happens, stop by stop:', '');
+    tour.forEach((t, i) => lines.push(`${i + 1}. ${withNote(`\`${t.at}\``, t.note)}`));
+    lines.push('', 'The whole diagram:', '');
+  }
   if (data.kind === 'profile') {
     const hot = hotMethods(data);
     lines.push(`${data.samples} samples in ${data.ms} ms. Where the time goes, busiest first:`, '');
@@ -1562,6 +1730,8 @@ export function answerText(data: AnswerData): string {
         : withNote(methodName(g.method), g.note) + unfound;
       lines.push(`${'   '.repeat(t.depth)}- ${text}`);
     }
+    const measured = measureLines(data);
+    if (measured.length) lines.push('', ...measured);
   } else if (data.kind === 'sequence') {
     const frames = outermostFirst(data.frames ?? []);
     data.steps.forEach((st, i) => {
@@ -1569,7 +1739,11 @@ export function answerText(data: AnswerData): string {
         f.sections.forEach((sec, n) => {
           if (sec.first !== i) return;
           if (n > 0 && /^else$/i.test(sec.condition.trim())) lines.push('   _else:_');
-          else lines.push(`   _${n === 0 ? f.kind : 'else'} [${sec.condition}]:_`);
+          else {
+            const holder = sec.holder === undefined ? undefined : data.methods[sec.holder]?.method;
+            const where = holder ? ` in ${methodName(holder)}` : '';
+            lines.push(`   _${n === 0 ? f.kind : 'else'} [${sec.condition}]${where}:_`);
+          }
         });
       }
       if (st.waits) lines.push(`   _Then, ${st.waits}:_`);
@@ -1580,7 +1754,8 @@ export function answerText(data: AnswerData): string {
       const unfound = st.found ? '' : " (not found in its caller's code)";
       const to = withNote(methodName(data.methods[st.to].method), st.note);
       const answers = st.answers ? `, answering ${st.answers}` : '';
-      lines.push(`${i + 1}. ${from} -> ${to}${answers}${unfound}`);
+      const where = st.answersQuestion ? ' **(where it happens)**' : '';
+      lines.push(`${i + 1}. ${from} -> ${to}${answers}${unfound}${where}`);
       for (const f of [...frames].reverse()) {
         if (f.sections[f.sections.length - 1].last === i) lines.push(`   _end of ${f.kind}_`);
       }
@@ -1594,6 +1769,8 @@ export function answerText(data: AnswerData): string {
         lines.push(`   - ${linkSentence(data, l).slice(c.className.length + 1)}`);
       }
     });
+    const measured = measureLines(data);
+    if (measured.length) lines.push('', ...measured);
   } else if (data.kind === 'references') {
     lines.push(
       `What points at ${aClass(data.target.className).replace(/^A/, 'a')}, ${data.target.printString}:`,

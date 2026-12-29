@@ -5,7 +5,7 @@
 // API underneath it did not mean what the query assumed. A unit test that asserts on the generated
 // string cannot catch that; only a live stone can.
 //
-//   - literalSymbolReferences: searching the Literals scope for a *symbol* returned methods that
+//   - literalSymbolReferencesAsync: searching the Literals scope for a *symbol* returned methods that
 //     only SEND the selector, never using it as a data literal — so their source doesn't contain
 //     the symbol at all. The reproduction case is `#not`: `ClassOrganizer sendersOf: #not` reports
 //     0 senders while `referencesToLiteral: #not` reports hundreds (the selector still sits in each
@@ -22,12 +22,12 @@ vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 import { useIntegrationTest } from '../../__tests__/useIntegrationTest';
 import { GciLibrary } from '../../gciLibrary';
 import * as q from '../../browserQueries';
-import { defaultQueryExecutorUsing } from '../../browserQueries';
-import { dedupeMethodResults, literalSymbolReferences } from '../methodSearch';
+import { nbQueryExecutorUsing } from '../../browserQueries';
+import { dedupeMethodResults, literalSymbolReferencesAsync } from '../methodSearch';
 import type { ActiveSession } from '../../sessionManager';
 import { testActiveSession } from '../../__tests__/testActiveSession';
 
-describe('literalSymbolReferences (integration)', () => {
+describe('finding methods that use a symbol literal (integration)', () => {
   let gci: GciLibrary;
   let handle: unknown;
   useIntegrationTest((testContext) => {
@@ -54,10 +54,10 @@ describe('literalSymbolReferences (integration)', () => {
     m('onlySendsNot: aFlag\n\t^aFlag not'); // sends not to a variable — source has "not", never "#not"
   };
 
-  it('returns methods that use the symbol as a data literal, not ones that merely send it', () => {
+  it('returns methods that use the symbol as a data literal, not ones that merely send it', async () => {
     defineFixture();
 
-    const rows = literalSymbolReferences(defaultQueryExecutorUsing(session()), '#not');
+    const rows = await literalSymbolReferencesAsync(nbQueryExecutorUsing(session()), '#not');
     const fixtureRow = (selector: string) =>
       rows.find((r) => r.className === CLS && !r.isMeta && r.selector === selector);
 

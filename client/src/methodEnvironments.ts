@@ -29,18 +29,24 @@ export function sweepEnvironments<T>(query: (environmentId: number) => T[]): T[]
   return found;
 }
 
+/** Every environment the user asked to see: 0..`gemstone.maxEnvironment`. */
+export function allEnvironments(): number[] {
+  return Array.from({ length: maxEnvironment() + 1 }, (_, environmentId) => environmentId);
+}
+
 /**
  * {@link sweepEnvironments} for a non-blocking query: one environment at a time, since the
  * session runs one call at a time. Once `token` is cancelled no further environment is asked,
- * and what was found so far is returned.
+ * and what was found so far is returned. `environments` narrows the sweep for a caller that
+ * only cares about some of them.
  */
 export async function sweepEnvironmentsAsync<T>(
   query: (environmentId: number) => Promise<T[]>,
   token?: vscode.CancellationToken,
+  environments: readonly number[] = allEnvironments(),
 ): Promise<T[]> {
-  const maxEnv = maxEnvironment();
   const found: T[] = [];
-  for (let environmentId = 0; environmentId <= maxEnv; environmentId++) {
+  for (const environmentId of environments) {
     if (token?.isCancellationRequested) break;
     found.push(...(await query(environmentId)));
   }

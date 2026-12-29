@@ -8,6 +8,7 @@ vi.mock('vscode', () => ({
 
 import { ActiveSession } from '../sessionManager';
 import * as queries from '../browserQueries';
+import { searchMethodSourceAsync } from '../queries/methodSearch';
 import { sessionOn, startNonBlockingCall } from './fakeActiveSession';
 import { GciLibraryError, SESSION_BUSY_MESSAGE } from '../gciLibraryError';
 import { holdSessionUntilSettled, setStillRunningHandler } from '../nbRunner';
@@ -286,12 +287,16 @@ describe('browserQueries', () => {
     });
   });
 
-  describe('searchMethodSource', () => {
-    it('parses tab-separated method results', () => {
+  describe('searching method source', () => {
+    it('parses tab-separated method results', async () => {
       const payload = 'Globals\tString\t0\tsubarray\taccessing\n';
       const session = createMockSession(payload);
 
-      const results = queries.searchMethodSource(session, 'subarray', true);
+      const results = await searchMethodSourceAsync(
+        async (code) => queries.defaultQueryExecutorUsing(session)(code),
+        'subarray',
+        true,
+      );
 
       expect(results).toHaveLength(1);
       expect(results[0]).toEqual({

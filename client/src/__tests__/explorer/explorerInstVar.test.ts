@@ -7,7 +7,7 @@ vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 vi.mock('../../browserQueries', () => ({
   addAccessors: vi.fn(),
   getClassEnvironments: vi.fn(() => []),
-  methodsAccessingInstVar: vi.fn(() => []),
+  methodsAccessingInstVarAsync: vi.fn(() => []),
 }));
 vi.mock('../../refactoring/instVarRefactorCommand', () => ({ runInstVarRefactor: vi.fn() }));
 vi.mock('../../methodResultsPicker', () => ({
@@ -21,6 +21,7 @@ import { ExplorerController } from '../../gemstoneExplorer';
 import { runInstVarRefactor } from '../../refactoring/instVarRefactorCommand';
 import type { InstVarRefactorOutcome } from '../../refactoring/instVarRefactorCommand';
 import * as queries from '../../browserQueries';
+import { cancelDuringScan, whileScanning } from './safeDeleteScanControl';
 import type { SessionManager, ActiveSession } from '../../sessionManager';
 
 /**
@@ -77,7 +78,7 @@ beforeEach(() => {
   vi.mocked(vscode.window.showQuickPick).mockResolvedValue('No accessors' as never);
   // clearAllMocks drops call history but keeps implementations, so restore the two a
   // remove test overrides — otherwise the override leaks into a shuffled neighbour.
-  vi.mocked(queries.methodsAccessingInstVar).mockReturnValue([]);
+  vi.mocked(queries.methodsAccessingInstVarAsync).mockResolvedValue([]);
   vi.mocked(vscode.window.showWarningMessage).mockResolvedValue(undefined);
 });
 
@@ -288,7 +289,7 @@ describe('ExplorerController remove instance variable', () => {
   });
 
   it('asks before removing a variable methods still access', async () => {
-    vi.mocked(queries.methodsAccessingInstVar).mockReturnValue([accessor('total')]);
+    vi.mocked(queries.methodsAccessingInstVarAsync).mockResolvedValue([accessor('total')]);
     vi.mocked(vscode.window.showWarningMessage).mockResolvedValue(undefined);
     const { ctl } = makeController({} as ActiveSession);
 
@@ -299,7 +300,7 @@ describe('ExplorerController remove instance variable', () => {
   });
 
   it('names the accessing methods in the confirmation', async () => {
-    vi.mocked(queries.methodsAccessingInstVar).mockReturnValue([accessor('total')]);
+    vi.mocked(queries.methodsAccessingInstVarAsync).mockResolvedValue([accessor('total')]);
     vi.mocked(vscode.window.showWarningMessage).mockResolvedValue(undefined);
     const { ctl } = makeController({} as ActiveSession);
 
@@ -312,7 +313,7 @@ describe('ExplorerController remove instance variable', () => {
   });
 
   it('opens the preview once the user chooses to remove an accessed variable anyway', async () => {
-    vi.mocked(queries.methodsAccessingInstVar).mockReturnValue([accessor('total')]);
+    vi.mocked(queries.methodsAccessingInstVarAsync).mockResolvedValue([accessor('total')]);
     vi.mocked(vscode.window.showWarningMessage).mockResolvedValue('Remove Anyway' as never);
     vi.mocked(runInstVarRefactor).mockResolvedValue(outcome({ autoApplied: false }));
     const { ctl } = makeController({} as ActiveSession);
@@ -334,7 +335,7 @@ describe('ExplorerController remove instance variable', () => {
   });
 
   it('asks rather than removing unasked when the access scan fails', async () => {
-    vi.mocked(queries.methodsAccessingInstVar).mockImplementation(() => {
+    vi.mocked(queries.methodsAccessingInstVarAsync).mockImplementation(() => {
       throw new Error('a SecurityError occurred');
     });
     vi.mocked(vscode.window.showWarningMessage).mockResolvedValue(undefined);
@@ -367,7 +368,7 @@ describe('ExplorerController.removeInstVar — reporting a scan that came back f
   });
 
   it('states the count as a floor and says the list is incomplete', async () => {
-    vi.mocked(queries.methodsAccessingInstVar).mockReturnValue(
+    vi.mocked(queries.methodsAccessingInstVarAsync).mockResolvedValue(
       Array.from({ length: CAP }, (_, i) => accessorRow(`C${i}`, 'usesIt')),
     );
     vi.mocked(vscode.window.showWarningMessage).mockResolvedValue(undefined);
@@ -383,7 +384,9 @@ describe('ExplorerController.removeInstVar — reporting a scan that came back f
   });
 
   it('states a short count plainly, with no hedge', async () => {
-    vi.mocked(queries.methodsAccessingInstVar).mockReturnValue([accessorRow('Foo', 'total')]);
+    vi.mocked(queries.methodsAccessingInstVarAsync).mockResolvedValue([
+      accessorRow('Foo', 'total'),
+    ]);
     vi.mocked(vscode.window.showWarningMessage).mockResolvedValue(undefined);
     const { ctl } = makeController({} as ActiveSession);
 
@@ -395,5 +398,110 @@ describe('ExplorerController.removeInstVar — reporting a scan that came back f
     expect(detail.detail).toContain('1 method still references it:');
     expect(detail.detail).not.toContain('At least');
     expect(detail.detail).not.toContain('not complete');
+  });
+});
+
+describe('ExplorerController.removeInstVar — while the access scan runs', () => {
+  const accessors = () => vi.mocked(queries.methodsAccessingInstVarAsync);
+
+  it('shows the scan under a notification the user can cancel', async () => {
+    const { ctl } = makeController({} as ActiveSession);
+    vi.mocked(runInstVarRefactor).mockResolvedValue(outcome());
+
+    await ctl.removeInstVar({ className: 'Foo', ivarName: 'count' });
+
+    expect(vscode.window.withProgress).toHaveBeenCalledWith(
+      expect.objectContaining({ cancellable: true }),
+      expect.any(Function),
+    );
+  });
+
+  it('removes nothing and asks nothing when the scan is cancelled', async () => {
+    cancelDuringScan(accessors());
+    const { ctl } = makeController({} as ActiveSession);
+
+    await ctl.removeInstVar({ className: 'Foo', ivarName: 'count' });
+
+    expect(runInstVarRefactor).not.toHaveBeenCalled();
+    expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
+  });
+
+  it('stays where it is when the Assistant removes a variable of a class in another dictionary', async () => {
+    const { ctl, refresh } = makeController({} as ActiveSession);
+    vi.mocked(runInstVarRefactor).mockResolvedValue(outcome());
+
+    await ctl.removeInstVarNamed('Other', 'count', 'MyApp', true);
+
+    expect(refresh).toHaveBeenCalledWith('Other');
+  });
+
+  it('does not wait behind another removal, since its preview can stay open', async () => {
+    const session = {} as ActiveSession;
+    const { ctl } = makeController(session);
+    vi.mocked(runInstVarRefactor).mockResolvedValue(outcome());
+    let finishOther: () => void = () => {};
+    const other = (
+      ctl as unknown as {
+        removeOnceInTurn: (
+          key: string,
+          session: ActiveSession,
+          what: { kind: string; label: string },
+          removal: () => Promise<void>,
+        ) => Promise<void>;
+      }
+    ).removeOnceInTurn(
+      'method|1|Foo|false|other',
+      session,
+      { kind: 'method', label: '#other from Foo' },
+      () => new Promise((r) => (finishOther = r)),
+    );
+
+    await ctl.removeInstVar({ className: 'Foo', ivarName: 'count' });
+
+    expect(runInstVarRefactor).toHaveBeenCalled();
+    finishOther();
+    await other;
+  });
+
+  it('leaves the Explorer on the class the user moved to, instead of jumping back', async () => {
+    const { ctl, refresh } = makeController({} as ActiveSession);
+    vi.mocked(runInstVarRefactor).mockResolvedValue(outcome());
+    whileScanning(accessors(), () => {
+      ctl.state.className = 'Bar';
+    });
+
+    await ctl.removeInstVar({ className: 'Foo', ivarName: 'count' });
+
+    expect(runInstVarRefactor).toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('removes the variable once, however often its trash is clicked during the search', async () => {
+    const { ctl } = makeController({} as ActiveSession);
+    vi.mocked(runInstVarRefactor).mockResolvedValue(outcome());
+    let finish: (rows: never[]) => void = () => {};
+    accessors().mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+
+    const first = ctl.removeInstVar({ className: 'Foo', ivarName: 'count' });
+    await ctl.removeInstVar({ className: 'Foo', ivarName: 'count' });
+    finish([]);
+    await first;
+
+    expect(runInstVarRefactor).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes the variable from the class and dictionary it scanned, even if the Explorer moved on', async () => {
+    const { ctl } = makeController({} as ActiveSession);
+    vi.mocked(runInstVarRefactor).mockResolvedValue(outcome());
+    whileScanning(accessors(), () => {
+      ctl.state.className = 'Bar';
+      ctl.state.dictIndex = 7;
+    });
+
+    await ctl.removeInstVar({ className: 'Foo', ivarName: 'count' });
+
+    expect(runInstVarRefactor).toHaveBeenCalledWith(
+      expect.objectContaining({ className: 'Foo', ivarName: 'count', dict: 1 }),
+    );
   });
 });

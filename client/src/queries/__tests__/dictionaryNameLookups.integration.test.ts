@@ -14,9 +14,9 @@ import { useIntegrationTest } from '../../__tests__/useIntegrationTest';
 import { GciLibrary } from '../../gciLibrary';
 import { implementorsOf, sendersOf } from '../methodSearch';
 import { getAllClassNames } from '../getAllClassNames';
-import { searchSelectors } from '../searchSelectors';
+import { searchSelectorsAsync } from '../searchSelectors';
 import { getAllGlobalNames } from '../getAllGlobalNames';
-import { getAllClassCategories } from '../getAllClassCategories';
+import { getAllClassCategoriesAsync } from '../getAllClassCategories';
 import { discoverTestClasses } from '../discoverTestClasses';
 import { getClassHierarchy } from '../getClassHierarchy';
 import { getClassDescendantNames } from '../../refactoring/queries/getClassDescendantNames';
@@ -160,7 +160,7 @@ n printString`),
 
   it('finds selectors by name with each class in its dictionary', async () => {
     const { result, sends } = await measure(() =>
-      searchSelectors(exec, PROBE, { limit: 100, ignoreCase: false }),
+      searchSelectorsAsync(execNb, PROBE, { limit: 100, ignoreCase: false }),
     );
 
     expect(result).toHaveLength(CLASS_COUNT);
@@ -178,7 +178,7 @@ n printString`),
   });
 
   it('lists every class category with its dictionary', async () => {
-    const { result, sends } = await measure(() => getAllClassCategories(exec));
+    const { result, sends } = await measure(() => getAllClassCategoriesAsync(execNb));
 
     const mine = result.filter((r) => r.category.startsWith(`${PREFIX}Category`));
     expect(mine).toHaveLength(CLASS_COUNT);

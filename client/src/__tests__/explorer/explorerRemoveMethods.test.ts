@@ -6,13 +6,17 @@ vi.mock('../../browserQueries', () => ({
   deleteMethod: vi.fn(() => 'Deleted: Array >> at:'),
   getClassEnvironments: vi.fn(() => []),
   defaultQueryExecutorUsing: vi.fn(() => () => ''),
-  sendersOf: vi.fn(() => []),
+  sendersOfAsync: vi.fn(() => []),
   hierarchyImplementorsOf: vi.fn(() => []),
 }));
 vi.mock('../../undo/queries/methodSlotQueries', () => ({
   captureMethodSlots: vi.fn(),
   applyMethodSlotOps: vi.fn(),
 }));
+vi.mock('../../nbRunner', async (orig) => {
+  const real = await orig<typeof import('../../nbRunner')>();
+  return { ...real, whenSessionFreeOrRefused: vi.fn(real.whenSessionFreeOrRefused) };
+});
 vi.mock('../../methodResultsPicker', () => ({
   showMethodResults: vi.fn(),
   describeMethodResult: (r: { className: string; isMeta: boolean; selector: string }) =>
@@ -34,6 +38,8 @@ import type { MethodSearchResult } from '../../queries/methodSearch';
 import { onDidChangeMethods } from '../../methodsChanged';
 import { peekUndoEntry, resetUndoStacks, undoStackDepth } from '../../undo/undoStack';
 import type { MethodSlot } from '../../undo/undoTypes';
+import { cancelDuringScan, turnComesFree } from './safeDeleteScanControl';
+import { whenSessionFreeOrRefused } from '../../nbRunner';
 
 /**
  * Removing several Methods-pane rows at once, under the same safe-delete rule as one
@@ -85,13 +91,13 @@ const removeMethods = (ctl: ExplorerController, rows: MethodItem[]) =>
 
 const deleteMethod = vi.mocked(queries.deleteMethod);
 const canClassBeWritten = vi.mocked(queries.canClassBeWritten);
-const sendersOf = vi.mocked(queries.sendersOf);
-/** A sendersOf fake written one selector at a time. The removal asks about all its selectors
+const sendersOfAsync = vi.mocked(queries.sendersOfAsync);
+/** A sendersOfAsync fake written one selector at a time. The removal asks about all its selectors
  *  in one call, and the senders of a list are the senders of each selector in it. */
 const sendersBySelector =
   (of: (selector: string) => MethodSearchResult[]) =>
   (_s: unknown, selectors: string | readonly string[]) =>
-    (typeof selectors === 'string' ? [selectors] : selectors).flatMap(of);
+    Promise.resolve((typeof selectors === 'string' ? [selectors] : selectors).flatMap(of));
 const hierarchyImplementorsOf = vi.mocked(queries.hierarchyImplementorsOf);
 const getClassEnvironments = vi.mocked(queries.getClassEnvironments);
 // `showWarningMessage` is overloaded and `vi.mocked` types the mock via the last
@@ -109,7 +115,7 @@ const showErrorMessage = vi.mocked(window.showErrorMessage);
 // A block body, not an expression: beforeEach runs a returned function as cleanup, and
 // mockReturnValue returns the mock, which would then be called once more with no arguments.
 const everythingIsSent = () => {
-  sendersOf.mockReturnValue([sender()]);
+  sendersOfAsync.mockResolvedValue([sender()]);
 };
 
 /** The capture answers a real method for every slot it is asked about. */
@@ -141,7 +147,7 @@ beforeEach(() => {
   resetUndoStacks();
   canClassBeWritten.mockReturnValue(true);
   deleteMethod.mockReturnValue('Deleted: Array >> at:');
-  sendersOf.mockReturnValue([]);
+  sendersOfAsync.mockResolvedValue([]);
   hierarchyImplementorsOf.mockReturnValue([]);
   getClassEnvironments.mockReturnValue([]);
   showWarningMessage.mockResolvedValue(undefined);
@@ -172,7 +178,7 @@ describe('removing several methods nothing sends', () => {
 
   it('does not count a send from another method in the same removal as a survivor', async () => {
     // #size sends #at:, but #size is going too, so nothing is left calling #at:.
-    sendersOf.mockImplementation(
+    sendersOfAsync.mockImplementation(
       sendersBySelector((selector) =>
         selector === 'at:' ? [sender({ className: 'Array', selector: 'size' })] : [],
       ),
@@ -245,7 +251,7 @@ describe('removing several methods nothing sends', () => {
 
     const notice = String(showInformationMessage.mock.calls[0][0]);
     expect(notice).toContain('nothing referenced Array (#size) and Array class (#size)');
-    expect(sendersOf.mock.calls[0][1]).toEqual(['size']);
+    expect(sendersOfAsync.mock.calls[0][1]).toEqual(['size']);
   });
 
   it("carries an override's note: senders resolve to the inherited method", async () => {
@@ -287,7 +293,7 @@ describe('removing several methods something still sends — the one confirmatio
   });
 
   it('asks once, and names all of them, when only ONE of them has a sender', async () => {
-    sendersOf.mockImplementation(
+    sendersOfAsync.mockImplementation(
       sendersBySelector((selector) => (selector === 'size' ? [sender()] : [])),
     );
 
@@ -324,7 +330,7 @@ describe('removing several methods something still sends — the one confirmatio
   });
 
   it('speaks of the methods in the plural when the scan failed', async () => {
-    sendersOf.mockImplementation(() => {
+    sendersOfAsync.mockImplementation(() => {
       throw new Error('a SecurityError occurred');
     });
 
@@ -336,7 +342,7 @@ describe('removing several methods something still sends — the one confirmatio
   });
 
   it('lists the surviving senders of every method in one list', async () => {
-    sendersOf.mockImplementation(
+    sendersOfAsync.mockImplementation(
       sendersBySelector((selector) =>
         selector === 'at:'
           ? [sender({ className: 'Caller', selector: 'usesAt' })]
@@ -352,7 +358,7 @@ describe('removing several methods something still sends — the one confirmatio
   });
 
   it('does not list a send from another method in the same removal', async () => {
-    sendersOf.mockImplementation(
+    sendersOfAsync.mockImplementation(
       sendersBySelector((selector) =>
         selector === 'at:' ? [sender({ className: 'Array', selector: 'size' }), sender()] : [],
       ),
@@ -365,7 +371,7 @@ describe('removing several methods something still sends — the one confirmatio
 
   it('still counts a same-named sender on the side that is NOT being removed', async () => {
     // Removing instance-side #size takes nothing from the class side.
-    sendersOf.mockImplementation(
+    sendersOfAsync.mockImplementation(
       sendersBySelector((selector) =>
         selector === 'at:' ? [sender({ className: 'Array', isMeta: true, selector: 'size' })] : [],
       ),
@@ -401,7 +407,7 @@ describe('removing several methods something still sends — the one confirmatio
   });
 
   it('asks, rather than removing unasked, when the sender scan failed', async () => {
-    sendersOf.mockImplementation(
+    sendersOfAsync.mockImplementation(
       sendersBySelector((selector) => {
         if (selector === 'size') throw new Error('a SecurityError occurred');
         return [];
@@ -807,5 +813,106 @@ describe('removing several methods tells the hover and Go to Definition they are
     await removeMethods(makeController(), [row('at:'), row('size')]);
 
     expect(changed).not.toHaveBeenCalled();
+  });
+});
+
+describe('ExplorerController.removeMethods — cancelling the sender scan', () => {
+  it('removes none of the methods and asks nothing', async () => {
+    cancelDuringScan(sendersOfAsync);
+    const ctl = makeController();
+
+    await ctl.removeMethods([row('at:'), row('size')]);
+
+    expect(deleteMethod).not.toHaveBeenCalled();
+    expect(showWarningMessage).not.toHaveBeenCalled();
+    expect(showInformationMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('ExplorerController.removeMethods — what the user did during the search', () => {
+  it('removes the methods once, however often Remove is chosen during the search', async () => {
+    const ctl = makeController();
+    let finish: (rows: MethodSearchResult[]) => void = () => {};
+    sendersOfAsync.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+
+    const first = ctl.removeMethods([row('at:'), row('size')]);
+    await ctl.removeMethods([row('size'), row('at:')]);
+    finish([]);
+    await first;
+
+    expect(deleteMethod).toHaveBeenCalledTimes(2);
+  });
+
+  it('removes none of them, and says so, when reads queued during the search keep the session busy', async () => {
+    turnComesFree();
+    vi.mocked(whenSessionFreeOrRefused).mockResolvedValueOnce({ started: false });
+    const ctl = makeController();
+
+    await ctl.removeMethods([row('at:'), row('size')]);
+
+    expect(deleteMethod).not.toHaveBeenCalled();
+    expect(showInformationMessage).not.toHaveBeenCalled();
+    expect(window.showWarningMessage).toHaveBeenCalledWith(
+      'The 2 methods from Array (#at:, #size) were not removed: a run is still going on this session. Try again once it ends.',
+    );
+  });
+});
+
+describe('removing several methods — waiting their turn behind another removal', () => {
+  it('removes them from the class they were selected in, even if the Explorer moved on while they waited', async () => {
+    const ctl = makeController();
+    let finish: (rows: MethodSearchResult[]) => void = () => {};
+    sendersOfAsync.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    const first = ctl.removeMethod(row('first'));
+    await vi.waitFor(() => expect(sendersOfAsync).toHaveBeenCalledTimes(1));
+    const waiting = ctl.removeMethods([row('second'), row('third')]);
+    ctl.state.className = 'Bag';
+    ctl.state.dictIndex = 7;
+    finish([]);
+    await Promise.all([first, waiting]);
+
+    expect(deleteMethod).toHaveBeenCalledWith(SESSION, 'Array', false, 'second', 1);
+    expect(deleteMethod).toHaveBeenCalledWith(SESSION, 'Array', false, 'third', 1);
+    expect(deleteMethod).not.toHaveBeenCalledWith(
+      expect.anything(),
+      'Bag',
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
+  it('keeps the removals, and redraws the panes, when a run holds the session as the list rereads', async () => {
+    turnComesFree();
+    turnComesFree();
+    vi.mocked(whenSessionFreeOrRefused).mockResolvedValueOnce({ started: false });
+    const ctl = makeController();
+    const redraw = vi.spyOn(ctl.methodProvider, 'refresh');
+
+    await ctl.removeMethods([row('at:'), row('size')]);
+
+    expect(deleteMethod).toHaveBeenCalledTimes(2);
+    expect(getClassEnvironments).not.toHaveBeenCalled();
+    expect(redraw).toHaveBeenCalled();
+  });
+
+  it('removes them on the session they were selected in, even if the user switched session while they waited', async () => {
+    let selected: ActiveSession = SESSION;
+    const ctl = makeController();
+    vi.spyOn(
+      ctl as unknown as { session: () => ActiveSession | undefined },
+      'session',
+    ).mockImplementation(() => selected);
+    let finish: (rows: MethodSearchResult[]) => void = () => {};
+    sendersOfAsync.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    const first = ctl.removeMethod(row('first'));
+    await vi.waitFor(() => expect(sendersOfAsync).toHaveBeenCalledTimes(1));
+    const waiting = ctl.removeMethods([row('second'), row('third')]);
+    selected = { id: 2 } as ActiveSession;
+    finish([]);
+    await Promise.all([first, waiting]);
+
+    expect(deleteMethod).toHaveBeenCalledWith(SESSION, 'Array', false, 'second', 1);
+    expect(deleteMethod).toHaveBeenCalledWith(SESSION, 'Array', false, 'third', 1);
   });
 });

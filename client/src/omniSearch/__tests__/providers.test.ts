@@ -3,7 +3,7 @@ import { OMNI_DEFAULTS } from '../omniConfig';
 // The cap Load All raises the display limit to — imported rather than hard-coded, so these tests
 // exercise the value the engine really uses on that gesture.
 import { LOAD_ALL_LIMIT } from '../omniEngine';
-import { NEVER_CANCELLED, OmniConfig, OmniResult } from '../omniTypes';
+import { NEVER_CANCELLED, OmniConfig } from '../omniTypes';
 import { createClassesProvider } from '../providers/classesProvider';
 import { createDictionariesProvider } from '../providers/dictionariesProvider';
 import { createGlobalsProvider } from '../providers/globalsProvider';
@@ -25,22 +25,24 @@ describe('classesProvider', () => {
     { dictIndex: 3, dictName: 'Python', className: 'object' },
   ];
 
-  it('loads the corpus in prime(), then matches client-side WITHOUT reloading on each search', () => {
+  it('loads the corpus in prime(), then matches client-side WITHOUT reloading on each search', async () => {
     const load = vi.fn(() => entries);
     const p = createClassesProvider(42, load);
-    void p.prime?.(NEVER_CANCELLED);
-    const r1 = p.search('oc', cfg(), NEVER_CANCELLED) as ReturnType<typeof Array.prototype.slice>;
-    const r2 = p.search('obj', cfg(), NEVER_CANCELLED);
+    await p.prime?.(NEVER_CANCELLED);
+    const r1 = (await p.search('oc', cfg(), NEVER_CANCELLED)) as ReturnType<
+      typeof Array.prototype.slice
+    >;
+    const r2 = await p.search('obj', cfg(), NEVER_CANCELLED);
     // Load happened once (in prime); neither search re-queried — this is the caching guarantee.
     expect(load).toHaveBeenCalledTimes(1);
     expect((r1 as { label: string }[])[0].label).toBe('OrderedCollection');
     expect((r2 as { label: string }[]).map((x) => x.label)).toContain('Object');
   });
 
-  it('produces an openClass action carrying the picked entry + session', () => {
+  it('produces an openClass action carrying the picked entry + session', async () => {
     const p = createClassesProvider(7, () => entries);
-    void p.prime?.(NEVER_CANCELLED);
-    const [top] = p.search('OrderedCollection', cfg(), NEVER_CANCELLED) as {
+    await p.prime?.(NEVER_CANCELLED);
+    const [top] = (await p.search('OrderedCollection', cfg(), NEVER_CANCELLED)) as {
       action: { kind: string; sessionId: number; className: string; dictIndex: number };
     }[];
     expect(top.action).toEqual({
@@ -52,23 +54,25 @@ describe('classesProvider', () => {
     });
   });
 
-  it('respects maxResultsPerCategory', () => {
+  it('respects maxResultsPerCategory', async () => {
     const many = Array.from({ length: 100 }, (_, i) => ({
       dictIndex: 1,
       dictName: 'Globals',
       className: `Widget${i}`,
     }));
     const p = createClassesProvider(1, () => many);
-    void p.prime?.(NEVER_CANCELLED);
-    expect(p.search('widget', cfg({ maxResultsPerCategory: 5 }), NEVER_CANCELLED)).toHaveLength(5);
+    await p.prime?.(NEVER_CANCELLED);
+    expect(
+      await p.search('widget', cfg({ maxResultsPerCategory: 5 }), NEVER_CANCELLED),
+    ).toHaveLength(5);
   });
 });
 
 describe('dictionariesProvider', () => {
-  it('matches names and produces a revealDictionary action', () => {
+  it('matches names and produces a revealDictionary action', async () => {
     const p = createDictionariesProvider(9, () => ['Globals', 'Published', 'UserGlobals']);
-    void p.prime?.(NEVER_CANCELLED);
-    const results = p.search('glob', cfg(), NEVER_CANCELLED) as {
+    await p.prime?.(NEVER_CANCELLED);
+    const results = (await p.search('glob', cfg(), NEVER_CANCELLED)) as {
       label: string;
       action: unknown;
     }[];
@@ -82,14 +86,14 @@ describe('dictionariesProvider', () => {
 });
 
 describe('globalsProvider', () => {
-  it('matches non-class names and produces a revealGlobal action carrying the value class', () => {
+  it('matches non-class names and produces a revealGlobal action carrying the value class', async () => {
     const p = createGlobalsProvider(9, () => [
       { dictIndex: 1, dictName: 'Globals', name: 'Transcript', className: 'GsTerminalStream' },
       { dictIndex: 1, dictName: 'Globals', name: 'AllUsers', className: 'UserProfileSet' },
     ]);
-    void p.prime?.(NEVER_CANCELLED);
+    await p.prime?.(NEVER_CANCELLED);
 
-    const results = p.search('trans', cfg(), NEVER_CANCELLED) as {
+    const results = (await p.search('trans', cfg(), NEVER_CANCELLED)) as {
       label: string;
       description?: string;
       action: unknown;
@@ -119,11 +123,11 @@ describe('sourceProvider', () => {
     },
   ];
 
-  it('does not run below the method-min-query length (it is heavyweight)', () => {
-    const runSearch = vi.fn(() => rows);
+  it('does not run below the method-min-query length (it is heavyweight)', async () => {
+    const runSearch = vi.fn<SourceSearchRunner>(async () => rows);
     const p = createSourceProvider(1, runSearch);
 
-    expect(p.search('ab', cfg({ methodMinQueryLength: 3 }), NEVER_CANCELLED)).toEqual([]);
+    expect(await p.search('ab', cfg({ methodMinQueryLength: 3 }), NEVER_CANCELLED)).toEqual([]);
     expect(runSearch).not.toHaveBeenCalled();
   });
 
@@ -134,7 +138,7 @@ describe('sourceProvider', () => {
    */
   describe('honours the match-algorithm chip', () => {
     const runWith = (matchMode: OmniConfig['matchMode']) => {
-      const runSearch = vi.fn<SourceSearchRunner>(() => rows);
+      const runSearch = vi.fn<SourceSearchRunner>(async () => rows);
       const p = createSourceProvider(1, runSearch);
       void p.search('foo', cfg({ methodMinQueryLength: 3, matchMode }), NEVER_CANCELLED);
       return runSearch;
@@ -146,11 +150,11 @@ describe('sourceProvider', () => {
       ['prefix', 'wordStart'],
       ['fuzzy', 'fuzzyToken'],
       ['substring', 'substring'],
-    ] as const)('asks for the %s reading of the chip', (chip, scan) => {
-      expect(runWith(chip)).toHaveBeenCalledWith('foo', true, scan);
+    ] as const)('asks for the %s reading of the chip', async (chip, scan) => {
+      expect(runWith(chip)).toHaveBeenCalledWith('foo', true, scan, NEVER_CANCELLED);
     });
 
-    it('maps the three chip positions onto three different scans', () => {
+    it('maps the three chip positions onto three different scans', async () => {
       const scans = (['prefix', 'fuzzy', 'substring'] as const).map(
         (m) => runWith(m).mock.calls[0][2],
       );
@@ -158,24 +162,28 @@ describe('sourceProvider', () => {
     });
 
     // The scan mode is independent of case sensitivity; both reach the stone.
-    it('still passes case sensitivity alongside it', () => {
-      const runSearch = vi.fn(() => rows);
+    it('still passes case sensitivity alongside it', async () => {
+      const runSearch = vi.fn<SourceSearchRunner>(async () => rows);
       const p = createSourceProvider(1, runSearch);
 
-      void p.search(
+      await p.search(
         'foo',
         cfg({ methodMinQueryLength: 3, matchMode: 'prefix', caseSensitive: true }),
         NEVER_CANCELLED,
       );
 
-      expect(runSearch).toHaveBeenCalledWith('foo', false, 'wordStart');
+      expect(runSearch).toHaveBeenCalledWith('foo', false, 'wordStart', NEVER_CANCELLED);
     });
   });
 
-  it('groups its hits under the source category but still opens the method', () => {
-    const p = createSourceProvider(7, () => rows);
+  it('groups its hits under the source category but still opens the method', async () => {
+    const p = createSourceProvider(7, async () => rows);
 
-    const results = p.search('doSomething', cfg({ methodMinQueryLength: 3 }), NEVER_CANCELLED) as {
+    const results = (await p.search(
+      'doSomething',
+      cfg({ methodMinQueryLength: 3 }),
+      NEVER_CANCELLED,
+    )) as {
       label: string;
       categoryId: string;
       action: { kind: string; selector: string };
@@ -199,64 +207,68 @@ describe('literalsProvider', () => {
     },
   ];
 
-  it('rejects anything that is not a #symbol or a quoted string', () => {
+  it('rejects anything that is not a #symbol or a quoted string', async () => {
     const runSymbol = vi.fn(() => rows);
     const runString = vi.fn(() => rows);
     const p = createLiteralsProvider(1, runSymbol, runString);
 
-    expect(p.search('42', cfg(), NEVER_CANCELLED)).toEqual([]);
-    expect(p.search('$a', cfg(), NEVER_CANCELLED)).toEqual([]);
-    expect(p.search('   ', cfg(), NEVER_CANCELLED)).toEqual([]);
+    expect(await p.search('42', cfg(), NEVER_CANCELLED)).toEqual([]);
+    expect(await p.search('$a', cfg(), NEVER_CANCELLED)).toEqual([]);
+    expect(await p.search('   ', cfg(), NEVER_CANCELLED)).toEqual([]);
     expect(runSymbol).not.toHaveBeenCalled();
     expect(runString).not.toHaveBeenCalled();
   });
 
-  it('reference-searches a #symbol, under the literals category', () => {
+  it('reference-searches a #symbol, under the literals category', async () => {
     const runSymbol = vi.fn(() => rows);
     const p = createLiteralsProvider(7, runSymbol, vi.fn());
 
-    const results = p.search('#at:put:', cfg(), NEVER_CANCELLED) as {
+    const results = (await p.search('#at:put:', cfg(), NEVER_CANCELLED)) as {
       label: string;
       categoryId: string;
       action: { kind: string };
     }[];
 
-    expect(runSymbol).toHaveBeenCalledWith('#at:put:');
+    expect(runSymbol).toHaveBeenCalledWith('#at:put:', NEVER_CANCELLED);
     expect(results[0].label).toBe('Foo>>bar');
     expect(results[0].categoryId).toBe('literals');
     expect(results[0].action).toMatchObject({ kind: 'openMethod' });
   });
 
-  it('never evaluates a # entry that is not a complete symbol literal', () => {
+  it('never evaluates a # entry that is not a complete symbol literal', async () => {
     const runSymbol = vi.fn(() => rows);
     const p = createLiteralsProvider(1, runSymbol, vi.fn());
 
-    expect(p.search('#foo. System abortTransaction', cfg(), NEVER_CANCELLED)).toEqual([]);
-    expect(p.search('#at:put: bar', cfg(), NEVER_CANCELLED)).toEqual([]);
-    expect(p.search('#', cfg(), NEVER_CANCELLED)).toEqual([]);
+    expect(await p.search('#foo. System abortTransaction', cfg(), NEVER_CANCELLED)).toEqual([]);
+    expect(await p.search('#at:put: bar', cfg(), NEVER_CANCELLED)).toEqual([]);
+    expect(await p.search('#', cfg(), NEVER_CANCELLED)).toEqual([]);
     expect(runSymbol).not.toHaveBeenCalled();
   });
 
-  it("routes a closed 'string' to a source search of its content (case per config)", () => {
+  it("routes a closed 'string' to a source search of its content (case per config)", async () => {
     const runString = vi.fn(() => rows);
     const p = createLiteralsProvider(1, vi.fn(), runString);
 
-    const results = p.search("'no such element'", cfg({ caseSensitive: true }), NEVER_CANCELLED);
+    const results = await p.search(
+      "'no such element'",
+      cfg({ caseSensitive: true }),
+      NEVER_CANCELLED,
+    );
 
-    expect(runString).toHaveBeenCalledWith('no such element', false);
+    expect(runString).toHaveBeenCalledWith('no such element', false, NEVER_CANCELLED);
     expect(results).toHaveLength(1);
   });
 
-  it('waits for a complete, non-empty string before searching', () => {
+  it('waits for a complete, non-empty string before searching', async () => {
     const runString = vi.fn(() => rows);
     const p = createLiteralsProvider(1, vi.fn(), runString);
 
-    expect(p.search("'unterminated", cfg(), NEVER_CANCELLED)).toEqual([]);
-    expect(p.search("''", cfg(), NEVER_CANCELLED)).toEqual([]);
+    expect(await p.search("'unterminated", cfg(), NEVER_CANCELLED)).toEqual([]);
+    expect(await p.search("''", cfg(), NEVER_CANCELLED)).toEqual([]);
     expect(runString).not.toHaveBeenCalled();
   });
 
-  it('shows nothing (no throw) when the runner raises', () => {
+  it('shows nothing (no throw) when the runner raises', async () => {
     const p = createLiteralsProvider(
       1,
       () => {
@@ -265,12 +277,12 @@ describe('literalsProvider', () => {
       vi.fn(),
     );
 
-    expect(p.search('#at:put:', cfg(), NEVER_CANCELLED)).toEqual([]);
+    expect(await p.search('#at:put:', cfg(), NEVER_CANCELLED)).toEqual([]);
   });
 });
 
 describe('isSymbolLiteral', () => {
-  it('accepts unary, keyword, binary, and quoted symbol literals', () => {
+  it('accepts unary, keyword, binary, and quoted symbol literals', async () => {
     expect(isSymbolLiteral('#foo')).toBe(true);
     expect(isSymbolLiteral('#_bar1')).toBe(true);
     expect(isSymbolLiteral('#at:put:')).toBe(true);
@@ -279,7 +291,7 @@ describe('isSymbolLiteral', () => {
     expect(isSymbolLiteral("#'has spaces and ''quotes'''")).toBe(true);
   });
 
-  it('rejects a bare # or a term that is more than a single symbol literal', () => {
+  it('rejects a bare # or a term that is more than a single symbol literal', async () => {
     expect(isSymbolLiteral('#')).toBe(false);
     expect(isSymbolLiteral('#foo bar')).toBe(false);
     expect(isSymbolLiteral('#foo. System abortTransaction')).toBe(false);
@@ -295,22 +307,40 @@ describe('categoriesProvider', () => {
     { dictIndex: 5, dictName: 'UserGlobals', category: 'MyApp-Model' },
   ];
 
-  it('loads the corpus lazily — only on the first search, not before', () => {
+  it('loads the corpus lazily — only on the first search, not before', async () => {
     const load = vi.fn(() => entries);
     const p = createCategoriesProvider(1, load);
 
     expect(p.prime).toBeUndefined();
     expect(load).not.toHaveBeenCalled(); // constructing the provider must not scan the image
 
-    void p.search('kernel', cfg(), NEVER_CANCELLED);
-    void p.search('app', cfg(), NEVER_CANCELLED);
+    await p.search('kernel', cfg(), NEVER_CANCELLED);
+    await p.search('app', cfg(), NEVER_CANCELLED);
     expect(load).toHaveBeenCalledTimes(1); // loaded once, then matched client-side
   });
 
-  it('matches category names and produces a revealCategory action', () => {
+  it('loads again on the next search when a class changed while it loaded', async () => {
+    let finishLoad!: () => void;
+    const load = vi
+      .fn<() => Promise<typeof entries>>()
+      .mockImplementationOnce(() => new Promise((resolve) => (finishLoad = () => resolve(entries))))
+      .mockResolvedValue([...entries, { dictIndex: 5, dictName: 'UserGlobals', category: 'New' }]);
+    const p = createCategoriesProvider(1, load);
+
+    const first = p.search('New', cfg(), NEVER_CANCELLED);
+    void p.applyChange!({ kind: 'class', className: 'Fresh' }, NEVER_CANCELLED);
+    finishLoad();
+    await first;
+    const second = (await p.search('New', cfg(), NEVER_CANCELLED)) as { label: string }[];
+
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(second.map((r) => r.label)).toContain('New');
+  });
+
+  it('matches category names and produces a revealCategory action', async () => {
     const p = createCategoriesProvider(7, () => entries);
 
-    const results = p.search('MyApp', cfg(), NEVER_CANCELLED) as {
+    const results = (await p.search('MyApp', cfg(), NEVER_CANCELLED)) as {
       label: string;
       description?: string;
       action: unknown;
@@ -346,17 +376,17 @@ describe('methodsProvider', () => {
     },
   ];
 
-  it('does not hit the stone below methodMinQueryLength', () => {
+  it('does not hit the stone below methodMinQueryLength', async () => {
     const runSearch = vi.fn(() => rows);
     const p = createMethodsProvider(1, runSearch);
-    expect(p.search('ad', cfg({ methodMinQueryLength: 3 }), NEVER_CANCELLED)).toEqual([]);
+    expect(await p.search('ad', cfg({ methodMinQueryLength: 3 }), NEVER_CANCELLED)).toEqual([]);
     expect(runSearch).not.toHaveBeenCalled();
   });
 
-  it('queries the stone (case-folded per config) and builds Class>>selector labels', () => {
+  it('queries the stone (case-folded per config) and builds Class>>selector labels', async () => {
     const runSearch = vi.fn(() => rows);
     const p = createMethodsProvider(5, runSearch);
-    const results = p.search('add', cfg({ methodMinQueryLength: 3 }), NEVER_CANCELLED) as {
+    const results = (await p.search('add', cfg({ methodMinQueryLength: 3 }), NEVER_CANCELLED)) as {
       label: string;
       description?: string;
       action: { kind: string; selector: string; isMeta: boolean };
@@ -366,6 +396,7 @@ describe('methodsProvider', () => {
       'add',
       OMNI_DEFAULTS.maxResultsPerCategory * SERVER_OVERFETCH,
       true,
+      NEVER_CANCELLED,
     );
     const add = results.find((r) => r.label === 'OrderedCollection>>add:');
     expect(add).toBeDefined();
@@ -373,21 +404,21 @@ describe('methodsProvider', () => {
     expect(add?.action).toMatchObject({ kind: 'openMethod', selector: 'add:', isMeta: false });
   });
 
-  it('labels the class side as `Class class>>selector`', () => {
+  it('labels the class side as `Class class>>selector`', async () => {
     const p = createMethodsProvider(1, () => rows);
-    const results = p.search('with', cfg({ methodMinQueryLength: 3 }), NEVER_CANCELLED) as {
+    const results = (await p.search('with', cfg({ methodMinQueryLength: 3 }), NEVER_CANCELLED)) as {
       label: string;
     }[];
     expect(results.some((r) => r.label === 'Array class>>with:')).toBe(true);
   });
 
-  it('shifts highlight ranges from selector into label coordinates', () => {
+  it('shifts highlight ranges from selector into label coordinates', async () => {
     const p = createMethodsProvider(1, () => [rows[0]]);
-    const [r] = p.search(
+    const [r] = (await p.search(
       'add',
       cfg({ methodMinQueryLength: 3, matchMode: 'prefix' }),
       NEVER_CANCELLED,
-    ) as {
+    )) as {
       label: string;
       ranges: [number, number][];
     }[];
@@ -404,21 +435,25 @@ describe('methodsProvider', () => {
       { dictName: 'Globals', className: 'Array', isMeta: false, selector: 'at:', category: 'a' },
     ];
 
-    it('puts the instance side before the class side of the same selector', () => {
+    it('puts the instance side before the class side of the same selector', async () => {
       const p = createMethodsProvider(1, () => sides);
-      const results = p.search('at:', cfg({ methodMinQueryLength: 2 }), NEVER_CANCELLED) as {
+      const results = (await p.search(
+        'at:',
+        cfg({ methodMinQueryLength: 2 }),
+        NEVER_CANCELLED,
+      )) as {
         label: string;
       }[];
       expect(results.map((r) => r.label)).toEqual(['Array>>at:', 'Array class>>at:']);
     });
 
-    it('keeps the instance side, not the class side, when the display cap admits only one', () => {
+    it('keeps the instance side, not the class side, when the display cap admits only one', async () => {
       const p = createMethodsProvider(1, () => sides);
-      const results = p.search(
+      const results = (await p.search(
         'at:',
         cfg({ methodMinQueryLength: 2, maxResultsPerCategory: 1 }),
         NEVER_CANCELLED,
-      ) as { label: string }[];
+      )) as { label: string }[];
       expect(results.map((r) => r.label)).toEqual(['Array>>at:']);
     });
   });
@@ -436,22 +471,22 @@ describe('methodsProvider', () => {
         category: 'accessing',
       }));
 
-    it('clamps the server slice to the configured scan ceiling, not the display cap', () => {
+    it('clamps the server slice to the configured scan ceiling, not the display cap', async () => {
       const runSearch = vi.fn(() => manyRows(200));
       const p = createMethodsProvider(1, runSearch);
       // At the Load-All cap, SERVER_OVERFETCH would ask for hundreds of thousands; the clamp must win.
-      void p.search(
+      await p.search(
         'add',
         cfg({ methodMinQueryLength: 3, maxResultsPerCategory: LOAD_ALL_LIMIT, maxServerScan: 200 }),
         NEVER_CANCELLED,
       );
-      expect(runSearch).toHaveBeenCalledWith('add', 200, true);
+      expect(runSearch).toHaveBeenCalledWith('add', 200, true, NEVER_CANCELLED);
     });
 
-    it('honors a RAISED maxServerScan setting', () => {
+    it('honors a RAISED maxServerScan setting', async () => {
       const runSearch = vi.fn(() => manyRows(1000));
       const p = createMethodsProvider(1, runSearch);
-      void p.search(
+      await p.search(
         'add',
         cfg({
           methodMinQueryLength: 3,
@@ -460,13 +495,13 @@ describe('methodsProvider', () => {
         }),
         NEVER_CANCELLED,
       );
-      expect(runSearch).toHaveBeenCalledWith('add', 1000, true);
+      expect(runSearch).toHaveBeenCalledWith('add', 1000, true, NEVER_CANCELLED);
     });
 
-    it('reports the CONFIGURED ceiling in the truncation, so the note shows the real number', () => {
+    it('reports the CONFIGURED ceiling in the truncation, so the note shows the real number', async () => {
       const p = createMethodsProvider(1, () => manyRows(1000));
       const report = vi.fn();
-      void p.search(
+      await p.search(
         'add',
         cfg({
           methodMinQueryLength: 3,
@@ -484,22 +519,22 @@ describe('methodsProvider', () => {
       });
     });
 
-    it('still overfetches when the display cap leaves room under the ceiling', () => {
+    it('still overfetches when the display cap leaves room under the ceiling', async () => {
       const runSearch = vi.fn(() => manyRows(4));
       const p = createMethodsProvider(1, runSearch);
-      void p.search(
+      await p.search(
         'add',
         cfg({ methodMinQueryLength: 3, maxResultsPerCategory: 10 }),
         NEVER_CANCELLED,
       );
-      expect(runSearch).toHaveBeenCalledWith('add', 10 * SERVER_OVERFETCH, true);
+      expect(runSearch).toHaveBeenCalledWith('add', 10 * SERVER_OVERFETCH, true, NEVER_CANCELLED);
       expect(10 * SERVER_OVERFETCH).toBeLessThan(OMNI_DEFAULTS.maxServerScan); // clamp didn't bind
     });
 
-    it('reports truncation when the server slice comes back full', () => {
+    it('reports truncation when the server slice comes back full', async () => {
       const p = createMethodsProvider(1, () => manyRows(OMNI_DEFAULTS.maxServerScan));
       const report = vi.fn();
-      void p.search(
+      await p.search(
         'add',
         cfg({ methodMinQueryLength: 3, maxResultsPerCategory: LOAD_ALL_LIMIT }),
         NEVER_CANCELLED,
@@ -513,10 +548,10 @@ describe('methodsProvider', () => {
       });
     });
 
-    it('reports NO truncation when the server returns fewer rows than it was allowed', () => {
+    it('reports NO truncation when the server returns fewer rows than it was allowed', async () => {
       const p = createMethodsProvider(1, () => manyRows(3));
       const report = vi.fn();
-      void p.search(
+      await p.search(
         'add',
         cfg({ methodMinQueryLength: 3, maxResultsPerCategory: LOAD_ALL_LIMIT }),
         NEVER_CANCELLED,
@@ -525,19 +560,19 @@ describe('methodsProvider', () => {
       expect(report).not.toHaveBeenCalled(); // no call at all IS the "nothing was cut off" signal
     });
 
-    it('reports truncation from the RAW row count, not the post-filter count', () => {
+    it('reports truncation from the RAW row count, not the post-filter count', async () => {
       // Every row comes back, filling the slice, but the client matcher rejects all but one — the
       // count the user sees is 1, yet the scan still stopped early, so this IS truncated.
       const rowsIn = manyRows(8);
       rowsIn[0].selector = 'addThing0'; // the only one matching the term below
       const p = createMethodsProvider(1, () => rowsIn);
       const report = vi.fn();
-      const out = p.search(
+      const out = (await p.search(
         'addThing0',
         cfg({ methodMinQueryLength: 3, maxResultsPerCategory: 2, matchMode: 'prefix' }),
         NEVER_CANCELLED,
         report,
-      ) as unknown[];
+      )) as unknown[];
       expect(out).toHaveLength(1);
       // 8 raw rows >= the 8-row slice (2 × SERVER_OVERFETCH), even though only 1 survived the filter.
       // The over-fetch bound it, not the ceiling, so `atCeiling` is false — incomplete, but Load-more
@@ -555,12 +590,12 @@ describe('methodsProvider', () => {
     // — the over-fetch, not his setting — and it moves every time the cap grows. So while the over-fetch
     // is the tighter bound this is NOT a ceiling hit (Load-more really does fetch more), and the number
     // shown must be the configured ceiling, which never changes.
-    it("reports the setting's value, not the over-fetch slice, as the ceiling", () => {
+    it("reports the setting's value, not the over-fetch slice, as the ceiling", async () => {
       const p = createMethodsProvider(1, () => manyRows(1000));
       const report = vi.fn();
-      const at = (maxResultsPerCategory: number) => {
+      const at = async (maxResultsPerCategory: number) => {
         report.mockClear();
-        void p.search(
+        await p.search(
           'add',
           cfg({ methodMinQueryLength: 3, maxResultsPerCategory, maxServerScan: 400 }),
           NEVER_CANCELLED,
@@ -571,7 +606,7 @@ describe('methodsProvider', () => {
 
       // cap 60 → slice min(240, 400) = 240: the OVER-FETCH bound it, so not a ceiling hit — but the
       // reported ceiling is still 400, the number the user set.
-      expect(at(60)).toEqual({
+      expect(await at(60)).toEqual({
         categoryId: 'methods',
         scanned: 240,
         ceiling: 400,
@@ -579,7 +614,7 @@ describe('methodsProvider', () => {
       });
 
       // One Load-more later (cap 120) → slice min(480, 400) = 400: NOW the setting is the wall.
-      expect(at(120)).toEqual({
+      expect(await at(120)).toEqual({
         categoryId: 'methods',
         scanned: 400,
         ceiling: 400,
@@ -587,7 +622,7 @@ describe('methodsProvider', () => {
       });
 
       // And it stays 400 however far the cap is raised — the number no longer drifts.
-      expect(at(LOAD_ALL_LIMIT)).toEqual({
+      expect(await at(LOAD_ALL_LIMIT)).toEqual({
         categoryId: 'methods',
         scanned: 400,
         ceiling: 400,
@@ -595,10 +630,10 @@ describe('methodsProvider', () => {
       });
     });
 
-    it('does not report at all below methodMinQueryLength (no fetch happened)', () => {
+    it('does not report at all below methodMinQueryLength (no fetch happened)', async () => {
       const p = createMethodsProvider(1, () => manyRows(5));
       const report = vi.fn();
-      void p.search('ad', cfg({ methodMinQueryLength: 3 }), NEVER_CANCELLED, report);
+      await p.search('ad', cfg({ methodMinQueryLength: 3 }), NEVER_CANCELLED, report);
       expect(report).not.toHaveBeenCalled();
     });
   });
@@ -618,7 +653,7 @@ describe('methodsProvider — a pasted method reference', () => {
     inheritedBy: 'OrderedCollection',
   };
 
-  it('asks to run even when Methods is held back from All, but only for a reference it can look up', () => {
+  it('asks to run even when Methods is held back from All, but only for a reference it can look up', async () => {
     const withLookup = createMethodsProvider(
       3,
       vi.fn(() => []),
@@ -634,12 +669,12 @@ describe('methodsProvider — a pasted method reference', () => {
     ).toBe(false);
   });
 
-  it('looks the method up directly instead of scanning selectors', () => {
+  it('looks the method up directly instead of scanning selectors', async () => {
     const runSearch = vi.fn(() => []);
     const lookup = vi.fn(() => [own]);
     const p = createMethodsProvider(3, runSearch, lookup);
-    const out = p.search('GsNMethod Object>>printString', cfg(), NEVER_CANCELLED) as OmniResult[];
-    expect(lookup).toHaveBeenCalledWith('Object', false, 'printString');
+    const out = await p.search('GsNMethod Object>>printString', cfg(), NEVER_CANCELLED);
+    expect(lookup).toHaveBeenCalledWith('Object', false, 'printString', NEVER_CANCELLED);
     expect(runSearch).not.toHaveBeenCalled();
     expect(out).toHaveLength(1);
     expect(out[0]).toMatchObject({
@@ -660,66 +695,64 @@ describe('methodsProvider — a pasted method reference', () => {
     });
   });
 
-  it('labels an inherited method by the class that defines it, and says who inherits it', () => {
+  it('labels an inherited method by the class that defines it, and says who inherits it', async () => {
     const p = createMethodsProvider(
       1,
       () => [],
       () => [inherited],
     );
-    const [row] = p.search(
-      'OrderedCollection>>printString',
-      cfg(),
-      NEVER_CANCELLED,
-    ) as OmniResult[];
+    const [row] = await p.search('OrderedCollection>>printString', cfg(), NEVER_CANCELLED);
     expect(row.label).toBe('Collection>>printString');
     expect(row.description).toBe('Globals · inherited by OrderedCollection');
     expect(row.action).toMatchObject({ className: 'Collection' });
   });
 
-  it('labels the class side, and passes the side to the lookup', () => {
+  it('labels the class side, and passes the side to the lookup', async () => {
     const lookup = vi.fn(() => [{ ...own, className: 'String', isMeta: true, selector: 'new' }]);
     const p = createMethodsProvider(1, () => [], lookup);
-    const [row] = p.search('String class>>new', cfg(), NEVER_CANCELLED) as OmniResult[];
-    expect(lookup).toHaveBeenCalledWith('String', true, 'new');
+    const [row] = await p.search('String class>>new', cfg(), NEVER_CANCELLED);
+    expect(lookup).toHaveBeenCalledWith('String', true, 'new', NEVER_CANCELLED);
     expect(row.label).toBe('String class>>new');
     expect(row.action).toMatchObject({ isMeta: true });
   });
 
-  it('says when the pasted text named a block inside the method', () => {
+  it('says when the pasted text named a block inside the method', async () => {
     const p = createMethodsProvider(
       1,
       () => [],
       () => [own],
     );
-    const [row] = p.search('[] in Object>>printString', cfg(), NEVER_CANCELLED) as OmniResult[];
+    const [row] = await p.search('[] in Object>>printString', cfg(), NEVER_CANCELLED);
     expect(row.description).toBe('Globals · contains the block');
   });
 
-  it('is not held back by methodMinQueryLength', () => {
+  it('is not held back by methodMinQueryLength', async () => {
     const lookup = vi.fn(() => [own]);
     const p = createMethodsProvider(1, () => [], lookup);
-    expect(p.search('A>>b', cfg({ methodMinQueryLength: 10 }), NEVER_CANCELLED)).toHaveLength(1);
+    expect(await p.search('A>>b', cfg({ methodMinQueryLength: 10 }), NEVER_CANCELLED)).toHaveLength(
+      1,
+    );
   });
 
-  it('looks up with the exact text whatever the case toggle says', () => {
+  it('looks up with the exact text whatever the case toggle says', async () => {
     const lookup = vi.fn(() => []);
     const p = createMethodsProvider(1, () => [], lookup);
-    void p.search('object>>printString', cfg({ caseSensitive: false }), NEVER_CANCELLED);
-    expect(lookup).toHaveBeenCalledWith('object', false, 'printString');
+    await p.search('object>>printString', cfg({ caseSensitive: false }), NEVER_CANCELLED);
+    expect(lookup).toHaveBeenCalledWith('object', false, 'printString', NEVER_CANCELLED);
   });
 
-  it('returns nothing, and scans nothing, when the reference names no method', () => {
+  it('returns nothing, and scans nothing, when the reference names no method', async () => {
     const runSearch = vi.fn(() => []);
     const p = createMethodsProvider(1, runSearch, () => []);
-    expect(p.search('Object>>noSuchSelector', cfg(), NEVER_CANCELLED)).toEqual([]);
+    expect(await p.search('Object>>noSuchSelector', cfg(), NEVER_CANCELLED)).toEqual([]);
     expect(runSearch).not.toHaveBeenCalled();
   });
 
-  it('leaves a term that is not a reference to the selector scan', () => {
+  it('leaves a term that is not a reference to the selector scan', async () => {
     const lookup = vi.fn(() => []);
     const runSearch = vi.fn(() => []);
     const p = createMethodsProvider(1, runSearch, lookup);
-    void p.search('printString', cfg(), NEVER_CANCELLED);
+    await p.search('printString', cfg(), NEVER_CANCELLED);
     expect(lookup).not.toHaveBeenCalled();
     expect(runSearch).toHaveBeenCalled();
   });
@@ -744,25 +777,21 @@ describe('a Methods search inside one class', () => {
     row('printString:'),
   ];
 
-  it("lists the class's own methods that start with what was typed, and scans nothing", () => {
+  it("lists the class's own methods that start with what was typed, and scans nothing", async () => {
     const runSearch = vi.fn(() => []);
     const list = vi.fn(() => objectMethods);
     const p = createMethodsProvider(1, runSearch, () => [], list);
 
-    const out = p.search(
-      'Object>>add',
-      cfg({ matchMode: 'prefix' }),
-      NEVER_CANCELLED,
-    ) as OmniResult[];
+    const out = await p.search('Object>>add', cfg({ matchMode: 'prefix' }), NEVER_CANCELLED);
 
-    expect(list).toHaveBeenCalledWith('Object', false);
+    expect(list).toHaveBeenCalledWith('Object', false, NEVER_CANCELLED);
     expect(runSearch).not.toHaveBeenCalled();
     expect(out.map((r) => r.label)).toEqual(['Object>>addDependent:']);
     expect(out[0].ranges).toEqual([['Object>>'.length, 'Object>>add'.length]]);
     expect(out[0].action).toMatchObject({ kind: 'openMethod', className: 'Object' });
   });
 
-  it('lists every method of the class when nothing follows >>', () => {
+  it('lists every method of the class when nothing follows >>', async () => {
     const p = createMethodsProvider(
       1,
       () => [],
@@ -770,12 +799,12 @@ describe('a Methods search inside one class', () => {
       () => objectMethods,
     );
 
-    const out = p.search('Object>>', cfg(), NEVER_CANCELLED);
+    const out = await p.search('Object>>', cfg(), NEVER_CANCELLED);
 
     expect(out).toHaveLength(objectMethods.length);
   });
 
-  it('searches the class side for `Class class>>`', () => {
+  it('searches the class side for `Class class>>`', async () => {
     const list = vi.fn(() => [row('new', { isMeta: true })]);
     const p = createMethodsProvider(
       1,
@@ -784,13 +813,13 @@ describe('a Methods search inside one class', () => {
       list,
     );
 
-    const [r] = p.search('Object class>>ne', cfg(), NEVER_CANCELLED) as OmniResult[];
+    const [r] = await p.search('Object class>>ne', cfg(), NEVER_CANCELLED);
 
-    expect(list).toHaveBeenCalledWith('Object', true);
+    expect(list).toHaveBeenCalledWith('Object', true, NEVER_CANCELLED);
     expect(r.label).toBe('Object class>>new');
   });
 
-  it('puts a full selector first, once, ahead of the longer selectors it starts', () => {
+  it('puts a full selector first, once, ahead of the longer selectors it starts', async () => {
     const exact: MethodLookupResult = row('printString');
     const p = createMethodsProvider(
       1,
@@ -799,13 +828,13 @@ describe('a Methods search inside one class', () => {
       () => objectMethods,
     );
 
-    const out = p.search('Object>>printString', cfg(), NEVER_CANCELLED) as OmniResult[];
+    const out = await p.search('Object>>printString', cfg(), NEVER_CANCELLED);
 
     expect(out.map((r) => r.label)).toEqual(['Object>>printString', 'Object>>printString:']);
     expect(out[0].exact).toBe(true);
   });
 
-  it('runs for a term below the minimum length, and when Methods is held back from All', () => {
+  it('runs for a term below the minimum length, and when Methods is held back from All', async () => {
     const p = createMethodsProvider(
       1,
       () => [],
@@ -813,13 +842,13 @@ describe('a Methods search inside one class', () => {
       () => objectMethods,
     );
 
-    const out = p.search('Object>>a', cfg({ methodMinQueryLength: 10 }), NEVER_CANCELLED);
+    const out = await p.search('Object>>a', cfg({ methodMinQueryLength: 10 }), NEVER_CANCELLED);
 
     expect(p.runsWhenHeldBack?.('Object>>')).toBe(true);
     expect(out).not.toEqual([]);
   });
 
-  it('shows no more than the display cap, so Load more can widen it', () => {
+  it('shows no more than the display cap, so Load more can widen it', async () => {
     const p = createMethodsProvider(
       1,
       () => [],
@@ -827,7 +856,7 @@ describe('a Methods search inside one class', () => {
       () => objectMethods,
     );
 
-    const out = p.search('Object>>', cfg({ maxResultsPerCategory: 2 }), NEVER_CANCELLED);
+    const out = await p.search('Object>>', cfg({ maxResultsPerCategory: 2 }), NEVER_CANCELLED);
 
     expect(out).toHaveLength(2);
   });

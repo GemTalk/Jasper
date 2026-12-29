@@ -130,6 +130,27 @@ describe('Explorer remove method (integration)', () => {
     expect(queries.getAllSelectors(session(), TEST_CLASS)).not.toContain(TEST_SELECTOR);
   });
 
+  it('removes two methods clicked one straight after the other, without an error', async () => {
+    fixtureWithMethod();
+    queries.compileMethod(
+      session(),
+      TEST_CLASS,
+      false,
+      'test-vscode-extension',
+      'vsCodeExplorerRemoveMeAlso\n  ^ 44',
+    );
+    const ctl = controllerOnFixture();
+
+    await Promise.all([
+      ctl.removeMethod(methodNode(TEST_SELECTOR)),
+      ctl.removeMethod(methodNode('vsCodeExplorerRemoveMeAlso')),
+    ]);
+
+    const left = queries.getAllSelectors(session(), TEST_CLASS);
+    expect(left).not.toContain(TEST_SELECTOR);
+    expect(left).not.toContain('vsCodeExplorerRemoveMeAlso');
+  });
+
   it('announces a removal it did not ask about', async () => {
     fixtureWithMethod();
 

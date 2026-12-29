@@ -10,7 +10,7 @@ import { codePointMatchesToUtf16 } from '../matchOffsets';
 import { readWebviewScript } from '../webviewAssets';
 import { CATEGORY_BY_ID, OmniCategory, OmniCategoryId, OmniConfig, OmniResult } from './omniTypes';
 import { MatchMode } from './omniMatch';
-import { OmniEngine, OmniViewData } from './omniEngine';
+import { OmniEngine, OmniEngineDeps, OmniViewData } from './omniEngine';
 import type { OmniPanelDeps } from './omniSearchPanel';
 import { LegendControl, renderSymbolLegendHtml } from '../symbolGuide/symbolLegendHtml';
 import { SEARCH_BUSY_BACKGROUND, STEP_LINES_BACKGROUND, SYMBOLS } from '../symbolGuide/symbolGuide';
@@ -40,13 +40,35 @@ export const OMNI_OPEN_KEY_HINT = IS_MAC ? '⌘⇧A' : 'Ctrl+Shift+A';
  *  the last session logs out. Shared so the two hosts cannot drift into saying it differently. */
 export const NO_SESSION_MESSAGE = 'Log in to a GemStone session to search.';
 
+/** How a preview is read. `ifFree`: '' at once while a user's run holds the session, rather than
+ *  waiting for it. `reference`: an inline reference row's source, which waits beside the preview
+ *  pane and other rows instead of taking them back. */
+export interface PreviewOptions {
+  ifFree?: boolean;
+  reference?: boolean;
+}
+
+/** The source to preview for `result`, or none when it cannot be read: a preview is not worth an
+ *  error. */
+export async function readPreviewSource(
+  deps: Pick<OmniPanelDeps, 'previewSource'>,
+  result: OmniResult,
+  opts?: PreviewOptions,
+): Promise<string> {
+  try {
+    return await deps.previewSource(result, opts);
+  } catch {
+    return '';
+  }
+}
+
 /** The preview pane's message for a row: a setting's details, or the source of anything else (a
  *  method, a class definition). A source that cannot be read previews as nothing rather than failing. */
-export function previewMessageFor(
+export async function previewMessageFor(
   result: OmniResult,
   id: number | undefined,
   deps: Pick<OmniPanelDeps, 'previewSource' | 'settingDetails'>,
-): Record<string, unknown> {
+): Promise<Record<string, unknown>> {
   if (result.action.kind === 'openSetting') {
     return {
       command: 'settingPreview',
@@ -54,12 +76,7 @@ export function previewMessageFor(
       setting: deps.settingDetails?.(result.action.key) ?? null,
     };
   }
-  let source: string;
-  try {
-    source = deps.previewSource(result);
-  } catch {
-    source = '';
-  }
+  const source = await readPreviewSource(deps, result);
   return {
     command: 'preview',
     id,
@@ -181,6 +198,22 @@ export function resultsMessage(
     settingsOnly: chrome.settingsOnly === true,
     placeholder: placeholderFor(view.pivot ? null : chrome.scopeId),
   };
+}
+
+/** Tells a Search page when its session's search starts and stops waiting for a user's run, so the
+ *  page shows its progress bar. One per host; `follow` again for each engine it builds. */
+export class WaitingForRunFollower {
+  private stop: (() => void) | undefined;
+
+  follow(deps: OmniEngineDeps, post: (message: Record<string, unknown>) => void): void {
+    this.stop?.();
+    this.stop = deps.watchWaitingForRun?.((on) => post({ command: 'waiting', on }));
+  }
+
+  dispose(): void {
+    this.stop?.();
+    this.stop = undefined;
+  }
 }
 
 /** The initial `config` message sent on `ready`. */
@@ -552,6 +585,7 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
       display: none;
     }
     #body {
+      position: relative;
       flex: 1 1 auto;
       display: flex;
       gap: 12px;
@@ -746,6 +780,17 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
     }
     #footer button:hover { background: var(--vscode-list-hoverBackground); }
     body.busy #query { background: ${SEARCH_BUSY_BACKGROUND}; }
+    #waitbar {
+      position: absolute; left: 0; right: 0; top: 0; height: 2px; overflow: hidden;
+      pointer-events: none; z-index: 2;
+    }
+    #waitbar[hidden] { display: none; }
+    #waitbar::before {
+      content: ''; position: absolute; top: 0; bottom: 0; width: 20%;
+      background: var(--vscode-progressBar-background, #0e70c0);
+      animation: waitbar 1.2s linear infinite;
+    }
+    @keyframes waitbar { from { left: -20%; } to { left: 100%; } }
     /* Two controls over what a search COSTS: the preview-pane toggle and the All-scope filter.
        Kept in their own block (and shaped to match the case chip rather than editing its rule) so
        this stays an additive hunk. No backticks anywhere in here - this is a template literal. */
@@ -884,6 +929,10 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
     <div id="breadcrumb"></div>
     <div id="error"></div>
     <div id="body">
+      <!-- A search waiting for a user's run to end: VS Code's own progress bar, drawn here because the
+           editor-tab Search is not a view and VS Code gives a tab none. Across the top of the results,
+           not in the search box, where the focused box's blue border would hide it. -->
+      <div id="waitbar" role="progressbar" aria-label="Waiting for the run to finish" hidden></div>
       <ul id="results"></ul>
       <div id="splitter" role="separator" aria-orientation="vertical" aria-label="Resize the source preview" title="Drag to resize; double-click to reset" tabindex="0"></div>
       <div id="preview"></div>

@@ -25,7 +25,6 @@ vi.mock('../browserQueries', () => ({
   getClassNames: vi.fn(() => [] as string[]),
   getDictionaryEntries: vi.fn(() => [] as unknown[]),
   getAllClassNames: vi.fn(() => [] as unknown[]),
-  searchMethodSource: vi.fn(() => [] as unknown[]),
   describeClass: vi.fn(() => ''),
   fileOutClass: vi.fn(() => ''),
   compileMethod: vi.fn(() => ''),

@@ -1,5 +1,6 @@
 import * as crypto from 'crypto';
 import { readWebviewScript } from '../webviewAssets';
+import { COLOUR_BY, COLOUR_BY_WORDS } from './queries/methodMeasures';
 
 const chartViewJs = readWebviewScript('chartView.js', 'assistant');
 
@@ -43,12 +44,31 @@ export function chartHtml(): string {
     #plot svg.grab { cursor: grab; }
     #plot svg.grabbing, #plot svg.grabbing .method { cursor: grabbing; }
     #plot svg { display: block; }
+    #tourBar { display: flex; align-items: center; gap: 12px; margin: 0 0 12px; padding: 6px 10px; border-left: 3px solid var(--vscode-focusBorder, #0078d4); background: var(--vscode-textBlockQuote-background, #8881); }
+    #tourBar[hidden] { display: none; }
+    #tourBar button { background: transparent; color: inherit; border: none; padding: 3px 10px; font: inherit; cursor: pointer; }
+    #tourBar button:disabled { opacity: .4; cursor: default; }
+    #tourBar button[aria-pressed="true"] { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+    #tourBar #tourAll { border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); border-radius: 4px; }
+    #tourText { flex: 1; }
+    #tourCount { color: var(--vscode-descriptionForeground); white-space: nowrap; }
+    #plot svg.touring g.method:not(.lit), #plot svg.touring g.call:not(.lit), #plot svg.touring g.step:not(.lit), #plot svg.touring g.lane:not(.lit) { opacity: .55; }
+    #plot svg.touring g.method:hover, #plot svg.touring g.call:hover, #plot svg.touring g.step:hover, #plot svg.touring g.lane:hover { opacity: 1; }
+    #plot svg.touring g.step.hover-lit { opacity: 1; }
+    #plot text.frame-holder:hover { text-decoration: underline; fill: var(--vscode-textLink-foreground, #0078d4); }
+    #plot g.frame.hover-lit .frame-tag text, #plot g.frame.hover-lit text.condition { font-weight: bold; }
+    #plot g.frame.hover-lit:not([data-frame="break"]) .frame-tag text, #plot g.frame.hover-lit text.condition:not(.unchecked) { fill: var(--vscode-foreground); }
+    #plot svg.touring g.method.lit > rect:first-of-type { stroke: var(--vscode-focusBorder, #0078d4); stroke-width: 3; }
+    #plot svg.touring:not(.all-stops) g.frame, #plot svg.touring:not(.all-stops) g.zone, #plot svg.touring:not(.all-stops) g.wait { opacity: .6; }
+    #plot svg.touring g { transition: opacity .12s; }
+    #plot svg.touring g.frame:hover, #plot svg.touring g.zone:hover, #plot svg.touring g.wait:hover { opacity: 1; }
+    #plot svg.touring g.lane.lit > .lane-rule { stroke: var(--vscode-focusBorder, #0078d4); stroke-width: 2.5; stroke-opacity: 1; }
     #plot .opens { cursor: pointer; }
     #plot .legend-item { cursor: pointer; }
     #plot .crosshair { cursor: crosshair; }
     #plot .frame, #plot .crumb, #plot .method { cursor: pointer; }
     #report { margin: 0; padding: 10px 12px; overflow: auto; font-family: var(--vscode-editor-font-family, monospace); font-size: var(--vscode-editor-font-size, 12px); background: var(--vscode-textCodeBlock-background, transparent); border-radius: 4px; user-select: text; }
-    #growTools[hidden], #graphDir[hidden], .seg:has(> button[hidden]), #saveSvg[hidden], #savePng[hidden], #codeBox[hidden] { display: none; }
+    #growTools[hidden], #graphDir[hidden], #colourTools[hidden], .seg:has(> button[hidden]), #saveSvg[hidden], #savePng[hidden], #codeBox[hidden] { display: none; }
     #codeBox { margin: 0 0 12px; border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #8884)); border-radius: 4px; }
     #codeBox summary { display: flex; align-items: center; gap: 8px; padding: 4px 8px; cursor: pointer; color: var(--vscode-descriptionForeground); }
     #codeBox .code-head { flex: 1; }
@@ -105,6 +125,10 @@ export function chartHtml(): string {
       </span>
       <span class="seg"><button type="button" id="showUses" aria-pressed="true" hidden title="Show which classes a class's code uses, besides what it inherits from and holds">Uses</button></span>
       <span class="seg"><button type="button" id="showTests" aria-pressed="false" hidden title="Show the test classes too, and what they use">Tests</button></span>
+      <label id="colourTools" hidden title="Colour the methods by what Jasper reads from the stone">Colour by <select id="colourBy" aria-label="Colour by">
+        <option value="">Nothing</option>
+        ${COLOUR_BY.map((by) => `<option value="${by}">${COLOUR_BY_WORDS[by]}</option>`).join('\n        ')}
+      </select></label>
       <span class="seg" role="group" aria-label="Zoom">
         <button type="button" id="zoomOut" title="Zoom out (or Ctrl and the mouse wheel)">-</button>
         <button type="button" id="zoomFit" aria-pressed="false" title="Fit the whole graph in the tab">Fit</button>
@@ -117,6 +141,15 @@ export function chartHtml(): string {
     <button type="button" id="showPrompt" aria-pressed="false" hidden title="Show the prompt to the Jasper Assistant that made this chart">Prompt</button>
     <button type="button" id="savePng" title="Save the chart as a PNG image">Save PNG</button>
     <button type="button" id="saveSvg" title="Save the chart as an SVG image">Save SVG</button>
+  </div>
+  <div id="tourBar" hidden role="group" aria-label="Tour through the answer">
+    <span class="seg">
+      <button type="button" id="tourBack" title="The stop before">Back</button>
+      <button type="button" id="tourNext" title="The next stop">Next</button>
+    </span>
+    <span id="tourCount"></span>
+    <span id="tourText"></span>
+    <button type="button" id="tourAll" aria-pressed="false" title="Light every stop at once">Show all</button>
   </div>
   <div id="promptBox" hidden>
     <div class="prompt-head"><span>Prompt</span>
