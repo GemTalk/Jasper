@@ -1163,8 +1163,8 @@ export function clearInBackground(
   if (opts.waitForRun && live.has(session.connection)) {
     return clearOnceRunEnds(session, gsProcess, then, release, opts);
   }
-  if (opts.waitForRun && abandonedRunHolds(session)) {
-    clearOnceStoppedRunLetsGo(session, gsProcess, then, release, opts);
+  if (opts.waitForRun && stoppedRunHoldsForClear(session)) {
+    void clearOnceStoppedRunLetsGo(session, gsProcess, then, release, opts);
     return Promise.resolve();
   }
   const failed = (why: string): void =>
@@ -1236,41 +1236,38 @@ function clearOnceRunEnds(
 }
 
 /**
- * Clear once a stopped run, or the clean-up after one, lets go of the session,
- * then look again: by then a new run may hold it, or the stopped run's own clear.
- * Gives up at logout, which ends the process anyway.
+ * Whether a stopped run still holds the session, rather than another clear: one
+ * already running is waited for as a clear always was, through its hold.
  */
-function clearOnceStoppedRunLetsGo(
+function stoppedRunHoldsForClear(session: ActiveSession): boolean {
+  return abandonedRunHolds(session) && !clearHolds(session);
+}
+
+/**
+ * Clear once a stopped run lets go of the session, then look again: by then a
+ * new run may hold it, or the stopped run's own clear. Gives up at logout, which
+ * ends the process anyway.
+ */
+async function clearOnceStoppedRunLetsGo(
   session: ActiveSession,
   gsProcess: bigint,
   then: (() => void) | undefined,
   release: readonly unknown[],
   opts: ClearOptions,
-): void {
+): Promise<void> {
   logInfo(
     `[Session ${session.id}] Will clear a stopped run's process once the stopped run lets go of the session`,
   );
   const loggedOutBefore = loggedOut.has(session.connection);
-  const stopListening: Array<() => void> = [];
-  let woken = false;
-  const wake = (): void => {
-    if (woken) return;
-    woken = true;
-    // Here, not on the later task: the session can be freed twice before it runs.
-    for (const stop of stopListening) stop();
-    // On a later task: onFreed and endRun call this in the middle of the call
-    // that freed the session, and the next run collects a stopped one and starts
-    // in one step, so a clear sent now would get that run refused.
-    setTimeout(() => {
-      if (loggedOut.has(session.connection) !== loggedOutBefore) runHook(session, then);
-      else void clearInBackground(session, gsProcess, then, release, { ...opts, release: [] });
-    }, 0);
-  };
-  // A logout frees no session but ends every run (forgetSession).
-  stopListening.push(whenRunEnds(session.connection, wake));
-  stopListening.push(session.onFreed(wake));
-  // A hold can outlast the session's call by a moment, its promise not settled yet.
-  void draining.get(session.connection)?.then(wake);
+  const loggedOutSince = (): boolean => loggedOut.has(session.connection) !== loggedOutBefore;
+  // runEndsWithin wakes this on a later microtask, after the call that freed the
+  // session: the next run collects a stopped one and starts in one step, and a
+  // clear sent in between would get that run refused.
+  while (!loggedOutSince() && stoppedRunHoldsForClear(session)) {
+    await runEndsWithin(session, WAIT_FOR_RUN_RECHECK_MS);
+  }
+  if (loggedOutSince()) runHook(session, then);
+  else await clearInBackground(session, gsProcess, then, release, { ...opts, release: [] });
 }
 
 /** Unexport what a stopped run left behind. Best-effort: a failure is logged, never thrown. */

@@ -5,7 +5,14 @@ vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 import type { ActiveSession } from '../activeSession';
 import { OOP_CLASS_UTF8, OOP_ILLEGAL, OOP_NIL } from '../gciConstants';
 import { clearStack } from '../debugger/debugQueries';
-import { forgetSession, runNbCall, stoppedRunHolds, stoppedRunLetGo } from '../nbRunner';
+import {
+  clearInBackground,
+  forgetSession,
+  holdSessionUntilSettled,
+  runNbCall,
+  stoppedRunHolds,
+  stoppedRunLetGo,
+} from '../nbRunner';
 import { testActiveSession } from './testActiveSession';
 import { useIntegrationTest } from './useIntegrationTest';
 import { forceStopSupport } from './forceStopSupport';
@@ -41,13 +48,13 @@ describe('closing a debugger while a second run on its session is still stopping
    * #debuggerEnsure; then a second run on it that ignores the stop, stopped and
    * given up on. The second run goes on until `finish`.
    */
-  async function debuggerThenSecondRun(around?: (code: string) => string) {
-    const own = armedSession();
+  /** A paused process on `own`, as a debugger holds one, whose clean-up runs `cleanUp`. */
+  async function pausedProcess(own: ActiveSession, cleanUp: string) {
     const { err } = await runNbCall(
       own,
       () =>
         own.GciTsNbExecute(
-          `[nil halt] ensure: [SessionTemps current at: #debuggerEnsure put: true]`,
+          `[nil halt] ensure: [${cleanUp}]`,
           OOP_CLASS_UTF8,
           OOP_ILLEGAL,
           OOP_NIL,
@@ -57,14 +64,31 @@ describe('closing a debugger while a second run on its session is still stopping
       () => own.GciTsNbResult(),
       { suppressNotification: true },
     );
-    const gsProcess = BigInt(err.context);
+    return { gsProcess: BigInt(err.context), exception: BigInt(err.exceptionObj) };
+  }
+
+  async function debuggerThenSecondRun(around?: (code: string) => string) {
+    const own = armedSession();
+    const { gsProcess, exception } = await pausedProcess(
+      own,
+      'SessionTemps current at: #debuggerEnsure put: true',
+    );
     const { loop, finish } = loopUntilFinished(own);
     await stopAndAbandon(own, { loop, catching: 'Break', around });
     const clears = vi.spyOn(own, 'GciTsClearStackAsync');
     const clearsOfDebuggerProcess = () =>
       clears.mock.calls.filter(([process]) => process === gsProcess).length;
-    return { own, gsProcess, finish, clearsOfDebuggerProcess };
+    return { own, gsProcess, exception, finish, clearsOfDebuggerProcess };
   }
+
+  /** `3 + 4` through the runner, as the user's next run. */
+  const nextRun = (own: ActiveSession) =>
+    runNbCall(
+      own,
+      () => own.GciTsNbExecute('3 + 4', OOP_CLASS_UTF8, OOP_ILLEGAL, OOP_NIL, 0, 0),
+      () => own.GciTsNbResult().result,
+      { suppressNotification: true },
+    );
 
   /** What the Debugger does when it closes. */
   const closeDebugger = (own: ActiveSession, gsProcess: bigint, then?: () => void) =>
@@ -73,11 +97,41 @@ describe('closing a debugger while a second run on its session is still stopping
   it("clears the debugger's process once the second run ends, when closed after the stop's first wait", async () => {
     const { own, gsProcess, finish } = await debuggerThenSecondRun();
     await stoppedRunLetGo(own);
+    const then = vi.fn();
 
-    await closeDebugger(own, gsProcess);
+    await closeDebugger(own, gsProcess, then);
+    expect(then).not.toHaveBeenCalled();
     finish();
 
     await markerSet(own, 'debuggerEnsure');
+    expect(then).toHaveBeenCalledTimes(1);
+  }, 60_000);
+
+  it('clears it when closed during the first wait, and the second run stops within it', async () => {
+    const { own, gsProcess, finish } = await debuggerThenSecondRun();
+
+    const closed = closeDebugger(own, gsProcess);
+    finish();
+    await closed;
+
+    await markerSet(own, 'debuggerEnsure');
+  }, 60_000);
+
+  it('releases the objects it was handed once the late clear is done, not before', async () => {
+    const { own, gsProcess, exception, finish } = await debuggerThenSecondRun();
+    await stoppedRunLetGo(own);
+    const releases = vi.spyOn(own, 'GciTsReleaseObjs');
+    const released = () => releases.mock.calls.some(([oops]) => oops.includes(exception));
+
+    await clearInBackground(own, gsProcess, undefined, [], {
+      waitForRun: true,
+      release: [exception],
+    });
+    expect(released()).toBe(false);
+    finish();
+
+    await markerSet(own, 'debuggerEnsure');
+    expect(released()).toBe(true);
   }, 60_000);
 
   it('clears it the same way when closed during the first wait, and the second run takes longer to stop', async () => {
@@ -100,14 +154,7 @@ describe('closing a debugger while a second run on its session is still stopping
     // it does once background polling has stopped.
     finish();
     blockFor(500);
-    const next = runNbCall(
-      own,
-      () => own.GciTsNbExecute('3 + 4', OOP_CLASS_UTF8, OOP_ILLEGAL, OOP_NIL, 0, 0),
-      () => own.GciTsNbResult().result,
-      { suppressNotification: true },
-    );
-
-    await expect(next).resolves.toBe(OOP_SEVEN);
+    await expect(nextRun(own)).resolves.toBe(OOP_SEVEN);
     await markerSet(own, 'debuggerEnsure');
   }, 60_000);
 
@@ -117,12 +164,7 @@ describe('closing a debugger while a second run on its session is still stopping
     await closeDebugger(own, gsProcess);
     finish();
     blockFor(500);
-    await runNbCall(
-      own,
-      () => own.GciTsNbExecute('3 + 4', OOP_CLASS_UTF8, OOP_ILLEGAL, OOP_NIL, 0, 0),
-      () => own.GciTsNbResult().result,
-      { suppressNotification: true },
-    );
+    await nextRun(own);
 
     await markerSet(own, 'debuggerEnsure');
     await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -150,6 +192,41 @@ describe('closing a debugger while a second run on its session is still stopping
     finish();
 
     await markerSet(own, 'debuggerEnsure');
+  }, 60_000);
+
+  it('clears it once a hold on the session ends, even with no call on the session to end it', async () => {
+    const own = armedSession();
+    const { gsProcess } = await pausedProcess(
+      own,
+      'SessionTemps current at: #debuggerEnsure put: true',
+    );
+    let settle = () => {};
+    void holdSessionUntilSettled(own, new Promise<void>((resolve) => (settle = resolve)));
+
+    await closeDebugger(own, gsProcess);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    settle();
+
+    await markerSet(own, 'debuggerEnsure');
+  }, 60_000);
+
+  it("waits for another process's clear that is still running before letting its caller go on", async () => {
+    const own = armedSession();
+    const slow = await pausedProcess(
+      own,
+      '(Delay forMilliseconds: 1500) wait. SessionTemps current at: #slowEnsure put: true',
+    );
+    const { gsProcess } = await pausedProcess(
+      own,
+      'SessionTemps current at: #debuggerEnsure put: true',
+    );
+    void clearInBackground(own, slow.gsProcess);
+
+    await closeDebugger(own, gsProcess);
+
+    expect(marker(own, 'slowEnsure')).toBe('true');
+    expect(marker(own, 'debuggerEnsure')).toBe('true');
+    await expect(nextRun(own)).resolves.toBe(OOP_SEVEN);
   }, 60_000);
 
   it('gives up at a logout: tells its caller once, and never sends the clear', async () => {
