@@ -152,13 +152,10 @@ export type InspectWhat = { oop: string } | { classOop: string; targetOop: strin
 /** The most referring classes a reference graph draws; Table and Text in Chat list them all. */
 export const REFERENCE_GRAPH_LIMIT = 40;
 
-/** A row of a table, and the class or method it opens, when it stands for one; a method opens
- *  with `focus`, code copied from its source, selected when it is there. */
+/** A row of a table, and the class or method it opens, when it stands for one. */
 export interface TableRow {
   cells: readonly string[];
-  opens?:
-    | { kind: 'class'; entry: ClassNameEntry }
-    | { kind: 'method'; method: MethodSearchResult; focus?: string };
+  opens?: { kind: 'class'; entry: ClassNameEntry } | { kind: 'method'; method: MethodSearchResult };
 }
 
 export type AnswerFormat =
@@ -950,7 +947,7 @@ export interface CallGraphChart {
  *  class that sends the message to the class whose method runs. */
 export interface ChartFrame {
   kind: SequenceFrame['kind'];
-  sections: (SequenceFrame['sections'][number] & { in?: string; inMethod?: MethodSearchResult })[];
+  sections: (SequenceFrame['sections'][number] & { in?: string })[];
 }
 
 export interface SequenceChart {
@@ -974,7 +971,7 @@ export interface SequenceChart {
     method: MethodSearchResult;
   }[];
   /** Boxes around steps that loop, branch, happen only sometimes or exit early, each section
-   *  naming the method that holds its loop or choice (`in`), to open at its `code`. */
+   *  naming the method that holds its loop or choice (`in`). */
   frames?: ChartFrame[];
   /** One stop per step, lighting its arrow, when some step answers the user's question:
    *  the tab opens on the first of those, `tourStart`. */
@@ -1393,7 +1390,7 @@ function chartFrame(data: Extract<AnswerData, { kind: 'sequence' }>, f: Sequence
     kind: f.kind,
     sections: f.sections.map((sec) => {
       const m = sec.holder === undefined ? undefined : data.methods[sec.holder]?.method;
-      return m ? { ...sec, in: plainMethodName(m), inMethod: m } : { ...sec };
+      return m ? { ...sec, in: plainMethodName(m) } : { ...sec };
     }),
   };
 }

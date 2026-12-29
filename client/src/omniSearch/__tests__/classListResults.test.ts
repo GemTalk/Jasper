@@ -277,21 +277,6 @@ describe('a table', () => {
     expect(rows[2].cells).toEqual(['gem 4', 'idle']);
   });
 
-  it("opens a row's method at the code it names, when it names some", () => {
-    const rows = tableResults(
-      [
-        {
-          cells: ['rebuild'],
-          opens: { kind: 'method', method: method('Dictionary', 'rebuild'), focus: 'tally > 3' },
-        },
-        { cells: ['add:'], opens: { kind: 'method', method: method('Dictionary', 'add:') } },
-      ],
-      7,
-    );
-
-    expect(rows.map((r) => r.focus)).toEqual(['tally > 3', undefined]);
-  });
-
   it('shows a list of methods as a table, a row each', () => {
     const rows = answerResults(
       { kind: 'methods', title: 'M', methods: [method('Library', 'lend:to:')] },

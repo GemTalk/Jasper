@@ -1945,6 +1945,14 @@
           placeTip(ev);
         });
         tag.addEventListener('mouseleave', hideTip);
+        var tagStep = holderStep(f.sections[0]);
+        if (tagStep >= 0) {
+          tag.style.cursor = 'pointer';
+          tag.addEventListener('click', function () {
+            if (dragged) return;
+            goToHolder(tagStep);
+          });
+        }
         // A choice made in one method names it once, on the header; otherwise each branch does.
         var oneHolder = f.sections.every(function (sec) {
           return sec.in === f.sections[0].in;
@@ -1969,19 +1977,21 @@
             link.remove();
             return;
           }
+          var k = holderStep(sec);
+          if (k < 0) return;
           link.style.cursor = 'pointer';
           link.addEventListener('mousemove', function (ev) {
             tipLines(
               sec.in,
               ['Where this ' + f.kind + (f.kind === 'loop' ? ' runs' : ' is decided')],
-              sec.code ? 'Click to open it at the condition' : 'Click to open it',
+              'Click to go to step ' + (k + 1),
             );
             placeTip(ev);
           });
           link.addEventListener('mouseleave', hideTip);
           link.addEventListener('click', function () {
             if (dragged) return;
-            vscode.postMessage({ command: 'openHolder', frame: f.index, section: n });
+            goToHolder(k);
           });
         };
         var cond = function (x, yAt, sec, n) {
@@ -2014,6 +2024,26 @@
           cond(left + 8, div.y + 15, div.section, f.sections.indexOf(div.section));
         });
       });
+    }
+
+    /** The step where the method holding a frame's section runs: the last one before the section's
+     *  first step, or else any; -1 when none does. */
+    function holderStep(sec) {
+      if (!sec.in) return -1;
+      var any = -1;
+      for (var k = chart.steps.length - 1; k >= 0; k--) {
+        if (chart.steps[k].name !== sec.in) continue;
+        if (k < sec.first) return k;
+        any = k;
+      }
+      return any;
+    }
+
+    /** Go to step `k` as a click on its arrow does, scrolling to it, since it may be far off. */
+    function goToHolder(k) {
+      if (tourAt !== null && chart.tour) return goToStop(k);
+      lightStep(k);
+      vscode.postMessage({ command: 'open', index: k });
     }
 
     // What each UML frame tag means, for its hover.

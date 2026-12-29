@@ -412,10 +412,9 @@ export function askAboutContext(
   return { label: `${tab.label}: ${about}`, context: lines.join('\n') };
 }
 
-/** `result`, opening with the cursor on its focus (code of interest: a trail step's, or a frame's
- *  condition) when its method's source holds it. Opening selects a result's first match, counted
- *  as the stone counts characters. */
-export function atFocus(result: OmniResult, deps: OmniPanelDeps): OmniResult {
+/** `result`, opening with the cursor on its focus (a trail step's code of interest) when its method's
+ *  source holds it. Opening selects a result's first match, counted as the stone counts characters. */
+function atFocus(result: OmniResult, deps: OmniPanelDeps): OmniResult {
   if (!result.focus || result.action.kind !== 'openMethod') return result;
   const source = previewSource(deps, result);
   const found = findFocus(source, result.focus);

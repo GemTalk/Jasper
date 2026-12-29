@@ -286,33 +286,6 @@ describe('the chart tabs', () => {
       ]);
     });
 
-    it('opens the method that holds a frame, at the code of its condition', async () => {
-      charts = new ChartPanels({ openRow, openWorkspace, editPrompt });
-      charts.show(
-        {
-          ...story,
-          frames: [
-            {
-              kind: 'alt' as const,
-              sections: [
-                { condition: 'valid', first: 0, last: 0, in: 'X>>a', inMethod: m('a'), code: 'ok' },
-                { condition: 'else', first: 1, last: 1, in: 'X>>b', inMethod: m('b') },
-              ],
-            },
-          ],
-        },
-        'DataCurator on gs64stone',
-      );
-
-      await lastPanel().send({ command: 'openHolder', frame: 0, section: 0 });
-      await lastPanel().send({ command: 'openHolder', frame: 0, section: 1 });
-
-      expect(openRow.mock.calls).toEqual([
-        [{ cells: [], opens: { kind: 'method', method: m('a'), focus: 'ok' } }],
-        [{ cells: [], opens: { kind: 'method', method: m('b') } }],
-      ]);
-    });
-
     it('lights the arrow of the step picked in its list, and leaves other charts alone', () => {
       charts.show(chart, 'DataCurator on gs64stone');
       const bars = lastPanel().panel;

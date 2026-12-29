@@ -1032,13 +1032,13 @@ describe('a sequence of steps', () => {
         ],
       };
 
-      it('gives the diagram the method and the code to open it at', () => {
+      it('gives the diagram the method that holds each frame, and the code of its condition', () => {
         const chart = answerChart(held, 'sequenceDiagram');
         const sections = chart?.type === 'sequence' ? chart.frames![0].sections : [];
 
-        expect(sections.map((sec) => [sec.in, sec.inMethod?.selector, sec.code])).toEqual([
-          ['Order>>receive', 'receive', 'self isValid'],
-          ['Order>>receive', 'receive', undefined],
+        expect(sections.map((sec) => [sec.in, sec.code])).toEqual([
+          ['Order>>receive', 'self isValid'],
+          ['Order>>receive', undefined],
         ]);
       });
 

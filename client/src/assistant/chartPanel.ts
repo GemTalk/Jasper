@@ -30,7 +30,6 @@ type Inbound =
   | { command: 'ready' }
   | { command: 'open'; index: number }
   | { command: 'openLane'; index: number }
-  | { command: 'openHolder'; frame: number; section: number }
   | { command: 'stepPicked'; index: number }
   | { command: 'save'; format: 'svg' | 'png'; data: string }
   | { command: 'saveFailed' }
@@ -185,21 +184,6 @@ export class ChartPanels {
           if (lane && !lane.outside && lane.group !== undefined) {
             const classEntry = { dictIndex: 0, dictName: lane.group, className: lane.name };
             await this.deps.openRow({ cells: [], opens: { kind: 'class', entry: classEntry } });
-          }
-          return;
-        }
-        case 'openHolder': {
-          const sec =
-            entry.chart.type === 'sequence'
-              ? entry.chart.frames?.[m.frame]?.sections[m.section]
-              : undefined;
-          if (sec?.inMethod) {
-            const opens = {
-              kind: 'method' as const,
-              method: sec.inMethod,
-              ...(sec.code ? { focus: sec.code } : {}),
-            };
-            await this.deps.openRow({ cells: [], opens });
           }
           return;
         }

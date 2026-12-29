@@ -1725,14 +1725,6 @@ describe('a sequence diagram in its own tab', () => {
     });
 
     describe('naming the method that holds each loop or choice', () => {
-      const meth = (selector: string) => ({
-        dictName: 'UserGlobals',
-        className: 'Order',
-        isMeta: false,
-        selector,
-        category: 'x',
-        environmentId: 0,
-      });
       const held = (elseIn: string) =>
         ({
           ...framed,
@@ -1744,8 +1736,7 @@ describe('a sequence diagram in its own tab', () => {
                   condition: 'each line',
                   first: 1,
                   last: 3,
-                  in: 'Order>>ship',
-                  inMethod: meth('ship'),
+                  in: 'Order>>receive',
                   code: 'lines do:',
                 },
               ],
@@ -1758,9 +1749,8 @@ describe('a sequence diagram in its own tab', () => {
                   first: 2,
                   last: 2,
                   in: 'Order>>load',
-                  inMethod: meth('load'),
                 },
-                { condition: 'else', first: 3, last: 3, in: elseIn, inMethod: meth('x') },
+                { condition: 'else', first: 3, last: 3, in: elseIn },
               ],
             },
           ],
@@ -1768,15 +1758,23 @@ describe('a sequence diagram in its own tab', () => {
       const holders = (kind: string) =>
         [...frame(kind).querySelectorAll('.frame-holder')].map((t) => t.textContent);
 
-      it('says after the condition which method holds it, and opens that method when clicked', () => {
+      it("says after the condition which method holds it, and goes to that method's step when the name or the tag is clicked", () => {
         mount(held('Order>>load'));
+        const opened = () => posted.filter((p) => p.command === 'open');
 
         (frame('loop').querySelector('.frame-holder') as SVGElement).dispatchEvent(
           new MouseEvent('click', { bubbles: true }),
         );
+        (frame('loop').querySelector('.frame-tag') as SVGElement).dispatchEvent(
+          new MouseEvent('click', { bubbles: true }),
+        );
 
-        expect(holders('loop')).toEqual(['in Order>>ship']);
-        expect(posted).toContainEqual({ command: 'openHolder', frame: 0, section: 0 });
+        expect(holders('loop')).toEqual(['in Order>>receive']);
+        expect(opened()).toEqual([
+          { command: 'open', index: 0 },
+          { command: 'open', index: 0 },
+        ]);
+        expect(posted).not.toContainEqual(expect.objectContaining({ command: 'openHolder' }));
       });
 
       it('names the method once for a choice made in one method, and per branch otherwise', () => {
@@ -1795,7 +1793,7 @@ describe('a sequence diagram in its own tab', () => {
           .querySelector('.frame-tag')!
           .dispatchEvent(new MouseEvent('mousemove', { clientX: 5, clientY: 5 }));
 
-        expect(document.getElementById('tip')!.textContent).toContain('In Order>>ship');
+        expect(document.getElementById('tip')!.textContent).toContain('In Order>>receive');
       });
     });
 
