@@ -12,6 +12,7 @@ import {
 import { logError, logInfo } from './gciLog';
 import {
   clearInBackground,
+  processToClear,
   discardStoppedProcess,
   NbCancelledError,
   NbSessionBusyError,
@@ -560,7 +561,7 @@ async function fetchStringNonBlocking(
             throw endings.stopped(msg, err.number);
           }
           // Awaited, so the next query finds the session free rather than refused.
-          await clearInBackground(session, err.context);
+          await clearInBackground(session, processToClear(session, err.context));
           throw queryFailed(session, msg, err.number);
         }
         try {

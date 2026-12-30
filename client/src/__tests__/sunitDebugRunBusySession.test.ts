@@ -11,7 +11,9 @@ vi.mock('../transcriptChannel', () => ({
   showTranscript: vi.fn(),
 }));
 vi.mock('../socketPoll', () => ({ pollReadable: vi.fn(() => 1) }));
-vi.mock('../debugger/debuggerPanel', () => ({ DebuggerPanel: { create: vi.fn() } }));
+vi.mock('../debugger/debuggerPanel', () => ({
+  DebuggerPanel: { create: vi.fn(), owns: vi.fn(() => false) },
+}));
 vi.mock('../sunitQueries', () => ({
   discoverTestClasses: vi.fn(() => [
     { dictName: 'UserGlobals', className: 'MyTestCase', testCount: 2 },

@@ -16,6 +16,7 @@ import { explainGciError, GciLibraryError } from '../gciLibraryError';
 import {
   ClearOptions,
   clearInBackground,
+  processToClear,
   discardStoppedProcess,
   runNbCall,
   NbRunOptions,
@@ -1536,7 +1537,9 @@ export async function evaluateInFrameNb(
     async () => {
       const { result, err } = session.GciTsNbResult();
       if (err.number !== 0) {
-        if (!discardStoppedProcess(session, err)) await clearInBackground(session, err.context);
+        if (!discardStoppedProcess(session, err)) {
+          await clearInBackground(session, processToClear(session, err.context));
+        }
         throw new Error(
           withSelfUnavailableNote(
             explainGciError(err) || `GCI error ${err.number} in ${selector}`,

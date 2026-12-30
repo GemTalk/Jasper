@@ -431,7 +431,8 @@ export const STOP_CALLS_WAIT_MS = 2000;
  * The process the result names is cleared, then unexported with its exception
  * (and the result itself, if `NbRunOptions.disposableResult`), only when the
  * caller declared it disposable (see
- * `NbRunOptions.disposableProcess`): clearing is what releases
+ * `NbRunOptions.disposableProcess`), and never while an open Debugger owns it
+ * (see {@link keepProcessesWhere}): clearing is what releases
  * the Transcript semaphore a suspended writer holds, and is destructive to a
  * process the user is debugging. This code cannot tell the two apart — the
  * caller that chose the receiver can.
@@ -460,9 +461,10 @@ function drainAbandonedCall(
         const { err } = collected;
         if (disposableProcess) {
           runHook(session, onCollected);
-          void clearInBackground(session, err?.context, undefined, [
+          const process = processToClear(session, err?.context);
+          void clearInBackground(session, process, undefined, [
             disposableResult ? collected.result : undefined,
-            err?.context,
+            process,
             err?.exceptionObj,
           ]);
         } else {
@@ -1179,6 +1181,29 @@ function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** Answers whether something else (an open Debugger) holds `process`; see {@link keepProcessesWhere}. */
+let processKept: (sessionId: number, process: bigint) => boolean = () => false;
+
+/**
+ * Name the processes a stopped run's answer must never clear. GemStone can answer a run
+ * with a process an open Debugger shows (issue #1127); clearing it would unwind that
+ * Debugger's stack. Set by the Debugger, which this module must not import.
+ */
+export function keepProcessesWhere(kept: (sessionId: number, process: bigint) => boolean): void {
+  processKept = kept;
+}
+
+/**
+ * `context`, unless it is a process something else holds: then nothing to clear. Every
+ * clear of a process a run's answer names asks this first; a Debugger clearing its own
+ * process doesn't, which is why the check is not inside {@link clearInBackground}.
+ */
+export function processToClear(session: ActiveSession, context: unknown): unknown {
+  if (!isProcess(context) || !processKept(session.id, BigInt(context))) return context;
+  logInfo(`[Session ${session.id}] Kept process ${context}: an open Debugger owns it.`);
+  return undefined;
+}
+
 /** Whether a GCI error's `context` names a process. */
 function isProcess(context: unknown): context is bigint | number {
   if (typeof context !== 'bigint' && typeof context !== 'number') return false;
@@ -1338,7 +1363,7 @@ async function clearOnceStoppedRunLetsGo(
 }
 
 /** Unexport what a stopped run left behind. Best-effort: a failure is logged, never thrown. */
-function releaseExports(session: ActiveSession, oops: readonly unknown[]): void {
+export function releaseExports(session: ActiveSession, oops: readonly unknown[]): void {
   const exported = exportedOops(session, oops);
   if (exported.length === 0) return;
   try {
@@ -1396,7 +1421,8 @@ export function answersStopRequest(session: ActiveSession, errorNumber: number):
 /**
  * For an `onReady` whose call the runner stopped with a soft break: whether
  * `err` is the gem's answer to that break, and if so, clear the call's process
- * and unexport it with its exception. A call that didn't declare its process
+ * and unexport it with its exception; a process an open Debugger owns is kept
+ * (see {@link keepProcessesWhere}). A call that didn't declare its process
  * disposable (see `NbRunOptions.disposableProcess`) gets `false`, and so does an
  * `onReady` the runner stopped waiting for, since the runner has already given
  * up on it.
@@ -1415,7 +1441,8 @@ export function discardStoppedProcess(session: ActiveSession, err: GciError): bo
   ) {
     return false;
   }
-  void clearInBackground(session, err.context, undefined, [err.context, err.exceptionObj]);
+  const process = processToClear(session, err.context);
+  void clearInBackground(session, process, undefined, [process, err.exceptionObj]);
   return true;
 }
 

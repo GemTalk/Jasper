@@ -27,6 +27,7 @@ import {
   NbCancelledError,
   NbRunOptions,
   NbSessionBusyError,
+  keepProcessesWhere,
   sayStillRunningUnlessItEnds,
   stoppedRunHolds,
   whenNoStoppedRunHolds,
@@ -935,6 +936,8 @@ export function filterStack(raws: RawFrame[]): RawFrame[] {
 
 export class DebuggerPanel {
   private static panels = new Map<number, Set<DebuggerPanel>>();
+  /** sessionId → processes of closed Debuggers whose clear has not finished. */
+  private static processesBeingCleared = new Map<number, Set<bigint>>();
   /**
    * Highlight for the selected frame's current step point in the companion
    * source editor — the standard debugger "focused stack frame" colour, boxed
@@ -1772,6 +1775,18 @@ export class DebuggerPanel {
     this.activeNbCancel = cancel;
     this.setCancellable(true);
     if (this.closeRequested) this.cancelActiveOp();
+  }
+
+  /**
+   * Whether a Debugger on the session owns `gsProcess`: one open, or one closed whose clear
+   * of it has not finished (the clear waits out a run, and would end a new Debugger's process).
+   */
+  static owns(sessionId: number, gsProcess: bigint): boolean {
+    if (DebuggerPanel.processesBeingCleared.get(sessionId)?.has(gsProcess)) return true;
+    for (const dbg of DebuggerPanel.panels.get(sessionId) ?? []) {
+      if (dbg.gsProcess === gsProcess) return true;
+    }
+    return false;
   }
 
   static disposeForSession(sessionId: number): void {
@@ -5639,8 +5654,14 @@ export class DebuggerPanel {
       // dismissing the error notifier); best-effort, the session may be gone.
       const cleared = this.onCleared;
       if (!this.processReleasedByCaller) {
+        const { sessionId, gsProcess } = this;
+        const beingCleared =
+          DebuggerPanel.processesBeingCleared.get(sessionId) ?? new Set<bigint>();
+        DebuggerPanel.processesBeingCleared.set(sessionId, beingCleared.add(gsProcess));
+        // Not when the promise settles: behind a stopped run it settles before the clear runs.
+        const clearRan = (): void => void beingCleared.delete(gsProcess);
         void debug
-          .clearStack(this.session, this.gsProcess, undefined, { waitForRun: true })
+          .clearStack(this.session, gsProcess, clearRan, { waitForRun: true })
           .then(cleared, cleared);
       }
     }
@@ -5810,3 +5831,5 @@ export class DebuggerPanel {
     return Promise.all(closing);
   }
 }
+
+keepProcessesWhere((sessionId, process) => DebuggerPanel.owns(sessionId, process));

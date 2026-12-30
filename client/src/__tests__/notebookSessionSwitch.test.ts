@@ -59,6 +59,7 @@ vi.mock('../nbRunner', () => ({
   // Logout asks whether a run is on the session; none is, here.
   isRunning: vi.fn(() => false),
   stoppedRunHolds: vi.fn(() => false),
+  keepProcessesWhere: vi.fn(),
 }));
 
 import { window, notebooks, __setConfig, __resetConfig } from '../__mocks__/vscode';
