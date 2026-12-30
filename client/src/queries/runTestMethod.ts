@@ -1,5 +1,6 @@
 import { QueryExecutor } from './types';
 import { classLookupOrRaiseExpr, escapeString } from './util';
+import { SOFT_BREAK_ERROR } from '../gciConstants';
 
 export interface TestRunResult {
   className: string;
@@ -30,6 +31,40 @@ export const FAILING_LINE_BLOCK = `[:testMethod | | line i arr fm |
       ifTrue: [line := fm _lineNumberForIp: (arr at: 2)].
     i := i + 1]] on: Error do: [:x | line := 0].
   line]`;
+
+/**
+ * Smalltalk block `[:tc :whileRaised | …]` that runs one test the way SUnit's `runCase`
+ * does, but answers the exception it raised (nil when it passed) instead of swallowing it.
+ * `tearDown` always runs, even when `setUp` or the test raised, so a failing test never leaves
+ * its fixture behind; the test body is skipped when `setUp` raised. A `tearDown` exception is
+ * answered only when nothing earlier raised.
+ *
+ * A stop arrives as a Break with the soft break's number, SOFT_BREAK_ERROR. One caught in
+ * `setUp` or the test, or resumed in `tearDown` (any Break there is resumed, so the cleanup isn't
+ * cut short), is signalled again once `tearDown` has finished: the stop still ends the whole run,
+ * rather than becoming one test's error while a class carries on re-running the rest.
+ * Re-signalling the caught instance keeps that number, which is how the runner tells a stop from
+ * code that failed. A Break the test raises itself keeps its verdict.
+ *
+ * `whileRaised` gets the test body's exception inside the handler, before the stack unwinds,
+ * which is where FAILING_LINE_BLOCK has to run.
+ */
+export const RUN_TEST_CASE_BLOCK = `[:tc :whileRaised | | captured tdEx stop isStop |
+  captured := nil.
+  [tc setUp] on: AbstractException do: [:e | captured := e].
+  captured isNil ifTrue: [
+    [tc perform: tc selector] on: AbstractException do: [:e |
+      captured := e.
+      whileRaised value: e]].
+  isStop := [:e | (e isKindOf: Break) and: [e number = ${SOFT_BREAK_ERROR}]].
+  stop := (isStop value: captured) ifTrue: [captured] ifFalse: [nil].
+  tdEx := nil.
+  [[tc tearDown] on: Break do: [:e |
+    (stop isNil and: [isStop value: e]) ifTrue: [stop := e].
+    e resume]]
+    on: AbstractException do: [:e | tdEx := e].
+  stop isNil ifFalse: [stop signal].
+  captured isNil ifTrue: [tdEx] ifFalse: [captured]]`;
 
 /** Smalltalk expression for the compiled method `selectorExpr` runs on an
  *  instance of `classExpr`, inherited or not; nil when there is none. */
@@ -71,34 +106,24 @@ export function runTestMethodCode(className: string, selector: string, dictName?
   // name can resolve to the wrong same-named class in another dictionary.
   //
   // Capture the live exception's class + messageText instead of the SUnit framework's
-  // post-run TestCase printString (which is just the debug recipe). We
-  // bypass `testCase run` and replicate setUp / perform / tearDown with our
-  // own AbstractException handler — same pattern as describe_test_failure.
-  // The TestFailure-vs-other-Exception kind discriminates failed/error.
-  //
-  // tearDown resumes any Break, so a stop never cuts the test's cleanup short.
+  // post-run TestCase printString (which is just the debug recipe): run through
+  // RUN_TEST_CASE_BLOCK, not `testCase run`. The TestFailure-vs-other-Exception kind
+  // discriminates failed/error.
   //
   // Output is built through a String-class WriteStream (which widens
   // transparently for non-ASCII codepoints) and converted to Utf8 once at
   // the boundary. See python.ts for the encoding-model rationale.
-  const code = `| cls testCase testMethod captured line tdEx ws status startMs endMs failingLine oneLine |
+  const code = `| cls testCase testMethod captured line ws status startMs endMs failingLine oneLine |
 ${classLookupOrRaiseExpr(className, dictName)}
 testCase := cls selector: #'${sel}'.
 testMethod := ${testMethodExpr('cls', `#'${sel}'`)}.
 failingLine := ${FAILING_LINE_BLOCK}.
 oneLine := ${ONE_LINE_BLOCK}.
 startMs := Time millisecondClockValue.
-captured := nil.
 line := 0.
-[testCase setUp] on: AbstractException do: [:e | captured := e].
-captured isNil ifTrue: [
-  [testCase perform: #'${sel}'] on: AbstractException do: [:e |
-    captured := e.
-    line := failingLine value: testMethod].
-  tdEx := nil.
-  [[testCase tearDown] on: Break do: [:e | e resume]]
-    on: AbstractException do: [:e | tdEx := e].
-  (captured isNil and: [tdEx notNil]) ifTrue: [captured := tdEx]].
+captured := ${RUN_TEST_CASE_BLOCK}
+  value: testCase
+  value: [:e | line := failingLine value: testMethod].
 endMs := Time millisecondClockValue.
 
 ws := WriteStream on: Unicode7 new.

@@ -1,6 +1,6 @@
 import { QueryExecutor } from './types';
 import { escapeString, splitLines } from './util';
-import { TestRunResult } from './runTestMethod';
+import { RUN_TEST_CASE_BLOCK, TestRunResult } from './runTestMethod';
 
 // Per-message printString cap. Single-method runs use 4096 because there's
 // only one entry; batched runs across many TestCases need a tighter cap, since
@@ -61,8 +61,8 @@ export function runFailingTests(
   // `t testCase`: the wrappers don't respond to it, and a real failure
   // would DNU. Use `t class name` / `t selector` directly.
   //
-  // Round-2 enhancement: re-run each failing/erroring test with our own
-  // AbstractException handler to capture the real messageText. Without this
+  // Re-run each failing/erroring test through RUN_TEST_CASE_BLOCK to capture
+  // the real messageText. Without this
   // the message column is just `t printString` — the SUnit debug recipe
   // ("ClassTestCase debug: #testFooBar"), which says *which* test failed
   // but nothing about *why*. Re-running doubles the cost for failing tests
@@ -75,18 +75,16 @@ export function runFailingTests(
   // once at the boundary. See python.ts for the full encoding rationale —
   // both prior misfires (round-2 Unicode16 leak, round-3 Utf8 immutability)
   // came from treating a transfer protocol as if it were storage.
-  const code = `| ws classes captureMessage |
+  const code = `| ws classes captureMessage runCase |
 classes := ${classesExpr}.
 classes size > ${MAX_RUN_CLASSES} ifTrue: [
   ^Error signal: 'runFailingTests: ', classes size printString,
     ' test classes selected - too many to run in one blocking call (limit ${MAX_RUN_CLASSES}). ',
     'Narrow the run with classNamePattern (e.g. ''MyApp*'') or pass explicit classNames.'].
+runCase := ${RUN_TEST_CASE_BLOCK}.
 captureMessage := [:t |
   | captured |
-  captured := nil.
-  [t setUp.
-   t perform: t selector.
-   t tearDown] on: AbstractException do: [:e | captured := e].
+  captured := runCase value: t value: [:e | ].
   captured isNil
     ifTrue: ['(no exception on re-run)']
     ifFalse: [

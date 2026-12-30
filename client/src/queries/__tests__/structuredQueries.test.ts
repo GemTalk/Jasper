@@ -8,6 +8,7 @@ import { getClassHierarchy } from '../getClassHierarchy';
 import { getMethodList } from '../getMethodList';
 import { getStepPointSelectorRanges } from '../../debugger/queries/getStepPointSelectorRanges';
 import { runFailingTests, globToPatternArray } from '../runFailingTests';
+import { RUN_TEST_CASE_BLOCK } from '../runTestMethod';
 import { describeTestFailure } from '../describeTestFailure';
 import { evalPython, evalPythonInScope, resetPythonScope, compilePython } from '../python';
 import { getGrailStubReflection, parseGrailStubReflection } from '../grailStubReflection';
@@ -448,9 +449,8 @@ describe('runFailingTests', () => {
     runFailingTests(exec);
     const code = exec.mock.calls[0][0];
     expect(code).toContain('on: AbstractException');
-    expect(code).toContain('t setUp');
-    expect(code).toContain('t perform: t selector');
-    expect(code).toContain('t tearDown');
+    expect(code).toContain(RUN_TEST_CASE_BLOCK);
+    expect(code).toContain('runCase value: t');
     expect(code).toContain('captured class name');
     expect(code).toContain('captured messageText');
   });
@@ -626,9 +626,7 @@ describe('describeTestFailure', () => {
     const exec = vi.fn<QueryExecutor>(() => 'status: passed\n');
     describeTestFailure(exec, 'ArrayTest', 'testGood');
     const code = exec.mock.calls[0][0];
-    expect(code).toContain('tc setUp');
-    expect(code).toContain('tc perform:');
-    expect(code).toContain('tc tearDown');
+    expect(code).toContain(RUN_TEST_CASE_BLOCK);
     expect(code).not.toMatch(/tc run\b/);
   });
 

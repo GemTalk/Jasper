@@ -10,6 +10,7 @@ import { SESSION_BUSY_MESSAGE } from '../gciLibraryError';
 import { ActiveSession } from '../sessionManager';
 import * as sunit from '../sunitQueries';
 import { sessionOn, startNonBlockingCall } from './fakeActiveSession';
+import { RUN_TEST_CASE_BLOCK } from '../queries/runTestMethod';
 
 function createMockGci(executeFetchData = '') {
   return {
@@ -229,8 +230,8 @@ describe('sunitQueries', () => {
       expect(result.durationMs).toBe(0);
     });
 
-    // Bypass `testCase run` and run setUp / perform / tearDown
-    // manually with our own AbstractException handler, so the message column
+    // Bypass `testCase run` and run setUp / perform / tearDown through the shared
+    // test-case block with our own AbstractException handler, so the message column
     // carries the live exception's class + messageText (not the SUnit
     // post-run debug recipe). Build through a String-class WriteStream and
     // call encodeAsUTF8 at the boundary; that's the canonical GemStone pattern
@@ -241,9 +242,8 @@ describe('sunitQueries', () => {
       sunit.runTestMethod(session, 'MyTestCase', 'testBad');
       const code = gci.executeAndFetchString.mock.calls[0][1];
       expect(code).toContain('on: AbstractException');
-      expect(code).toContain('testCase setUp');
-      expect(code).toContain('testCase perform:');
-      expect(code).toContain('testCase tearDown');
+      expect(code).toContain(RUN_TEST_CASE_BLOCK);
+      expect(code).toContain('value: testCase');
       expect(code).toContain('captured class name');
       expect(code).toContain('captured messageText');
       expect(code).toContain('WriteStream on: Unicode7 new');
@@ -344,9 +344,8 @@ describe('sunitQueries', () => {
       const code = gci.executeAndFetchString.mock.calls[0][1];
       expect(code).toContain('captureMessage');
       expect(code).toContain('on: AbstractException');
-      expect(code).toContain('t setUp');
-      expect(code).toContain('t perform: t selector');
-      expect(code).toContain('t tearDown');
+      expect(code).toContain(RUN_TEST_CASE_BLOCK);
+      expect(code).toContain('runCase value: t');
       expect(code).toContain('captured class name');
       expect(code).toContain('captured messageText');
       expect(code).toContain('WriteStream on: Unicode7 new');

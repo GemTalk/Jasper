@@ -3,6 +3,7 @@ import { classLookupOrRaiseExpr, splitLines } from './util';
 import {
   FAILING_LINE_BLOCK,
   ONE_LINE_BLOCK,
+  RUN_TEST_CASE_BLOCK,
   TestRunResult,
   parseFailingLine,
   readableTestMessage,
@@ -29,7 +30,7 @@ export function runTestClassCode(className: string, dictName?: string): string {
   // and on a real failure that branch would DNU. The TestCase instance
   // already carries `class name` and `selector`, same as the passed branch.
   //
-  // For failures and errors we re-run the test with our own AbstractException handler to capture
+  // For failures and errors we re-run the test through RUN_TEST_CASE_BLOCK to capture
   // the live exception's class + messageText, instead of emitting the
   // post-run TestCase printString (which is just the SUnit debug recipe).
   // Doubles cost only for failing/erroring tests; passed tests don't re-run.
@@ -37,23 +38,19 @@ export function runTestClassCode(className: string, dictName?: string): string {
   // Output is built through a String-class WriteStream (widens for
   // non-ASCII codepoints) and converted to Utf8 once at the boundary.
   // See python.ts for the encoding-model rationale.
-  const code = `| cls suite result ws captureMessage failingLine oneLine |
+  const code = `| cls suite result ws captureMessage failingLine oneLine runCase |
 ${classLookupOrRaiseExpr(className, dictName)}
 suite := cls suite.
 result := suite run.
 ws := WriteStream on: Unicode7 new.
 failingLine := ${FAILING_LINE_BLOCK}.
 oneLine := ${ONE_LINE_BLOCK}.
+runCase := ${RUN_TEST_CASE_BLOCK}.
 captureMessage := [:t |
   | captured line testMethod |
-  captured := nil.
   line := 0.
   testMethod := ${testMethodExpr('t class', 't selector')}.
-  [t setUp.
-   t perform: t selector.
-   t tearDown] on: AbstractException do: [:e |
-     captured := e.
-     line := failingLine value: testMethod].
+  captured := runCase value: t value: [:e | line := failingLine value: testMethod].
   captured isNil
     ifFalse: [
       ws nextPutAll: captured class name asString.
