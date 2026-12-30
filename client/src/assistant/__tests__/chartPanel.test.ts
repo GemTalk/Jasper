@@ -758,17 +758,22 @@ describe('saving a chart as a picture', () => {
     return options!.defaultUri!.fsPath;
   }
 
+  // As VS Code spells it: a Windows drive letter in lower case.
+  function asUri(file: string): string {
+    return vscode.Uri.file(file).fsPath;
+  }
+
   it('suggests the workspace folder, never the root of the disk', async () => {
     await saveAs('svg');
 
-    expect(suggested()).toBe(path.join('/work/project', 'Methods per class.svg'));
+    expect(suggested()).toBe(asUri(path.join('/work/project', 'Methods per class.svg')));
   });
 
   it('suggests the home folder when no folder is open', async () => {
     __setWorkspaceFolders(undefined);
     await saveAs('png');
 
-    expect(suggested()).toBe(path.join(os.homedir(), 'Methods per class.png'));
+    expect(suggested()).toBe(asUri(path.join(os.homedir(), 'Methods per class.png')));
   });
 
   it('suggests the folder the last chart, file-in or file-out used', async () => {
@@ -779,7 +784,7 @@ describe('saving a chart as a picture', () => {
 
     await saveAs('svg');
 
-    expect(suggested()).toBe(path.join(last, 'Methods per class.svg'));
+    expect(suggested()).toBe(asUri(path.join(last, 'Methods per class.svg')));
   });
 
   // A real read-only folder: Windows ignores a folder's read-only bit, and root writes anywhere.
@@ -795,7 +800,7 @@ describe('saving a chart as a picture', () => {
 
         await saveAs('svg');
 
-        expect(suggested()).toBe(path.join('/work/project', 'Methods per class.svg'));
+        expect(suggested()).toBe(asUri(path.join('/work/project', 'Methods per class.svg')));
       } finally {
         fs.chmodSync(readOnly, 0o755);
         fs.rmdirSync(readOnly);
