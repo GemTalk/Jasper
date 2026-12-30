@@ -76,7 +76,11 @@ vi.mock('../debugQueries', () => ({
   stepThruNb: vi.fn(async () => ({ completed: false })),
   trimStackToLevel: vi.fn(),
   trimStackToLevelNb: vi.fn(async () => {}),
-  clearStack: vi.fn(() => Promise.resolve()),
+  // Runs `then` as the real clear does once it has run, so a closed Debugger lets its process go.
+  clearStack: vi.fn((_session: unknown, _process: bigint, then?: () => void) => {
+    then?.();
+    return Promise.resolve();
+  }),
   // Create-method-from-DNU detection — defaults to "not a DNU" (no Create button).
   getDoesNotUnderstandInfo: vi.fn(() => undefined),
   // Implement-in-receiver (override): the receiver's inheritance chain (default
@@ -139,11 +143,11 @@ vi.mock('../../basicInspector/basicInspector', () => ({
   BasicInspector: { create: vi.fn(() => ({ close: vi.fn() })) },
 }));
 
-// A cancelled run has ended unless a test says it is still going.
 // What the Debugger tells the runner to keep when it loads; see keepProcessesWhere.
 const runner = vi.hoisted(() => ({
   keeps: undefined as ((sessionId: number, process: bigint) => boolean) | undefined,
 }));
+// A cancelled run has ended unless a test says it is still going.
 vi.mock('../../nbRunner', async (orig) => ({
   ...(await orig<typeof import('../../nbRunner')>()),
   stoppedRunHolds: vi.fn(() => false),
@@ -995,11 +999,12 @@ describe('DebuggerPanel', () => {
     expect(DebuggerPanel.owns(4243, GS_PROCESS)).toBe(false);
   });
 
-  it("keeps owning a closed Debugger's process until its clear is done, and still owns the other open ones", async () => {
-    let finishClear!: () => void;
-    vi.mocked(debug.clearStack).mockReturnValueOnce(
-      new Promise<void>((resolve) => (finishClear = resolve)),
-    );
+  it("keeps owning a closed Debugger's process until its clear has run, even once the clear's promise settles", () => {
+    let clearRan!: () => void;
+    vi.mocked(debug.clearStack).mockImplementationOnce((_session, _process, then) => {
+      clearRan = then!;
+      return Promise.resolve(); // settles at once, as it does behind a stopped run
+    });
     DebuggerPanel.create(makeSession(4242), GS_PROCESS, ERROR_MSG);
     const first = lastPanel();
     DebuggerPanel.create(makeSession(4242), 0x456n, 'a second halt');
@@ -1007,8 +1012,8 @@ describe('DebuggerPanel', () => {
     closePanel(first);
     expect(DebuggerPanel.owns(4242, GS_PROCESS)).toBe(true);
 
-    finishClear();
-    await vi.waitFor(() => expect(DebuggerPanel.owns(4242, GS_PROCESS)).toBe(false));
+    clearRan();
+    expect(DebuggerPanel.owns(4242, GS_PROCESS)).toBe(false);
     expect(DebuggerPanel.owns(4242, 0x456n)).toBe(true);
   });
 
@@ -3292,7 +3297,7 @@ describe('DebuggerPanel', () => {
     expect(debug.clearStack).not.toHaveBeenCalled();
     closePanel(panel);
     // Waiting out any run that holds the session: GemStone would refuse the clear.
-    expect(debug.clearStack).toHaveBeenCalledWith(session, GS_PROCESS, undefined, {
+    expect(debug.clearStack).toHaveBeenCalledWith(session, GS_PROCESS, expect.any(Function), {
       waitForRun: true,
     });
   });

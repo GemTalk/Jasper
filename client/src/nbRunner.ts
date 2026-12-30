@@ -1145,7 +1145,6 @@ function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/** Whether a GCI error's `context` names a process. */
 /** Answers whether something else (an open Debugger) holds `process`; see {@link keepProcessesWhere}. */
 let processKept: (sessionId: number, process: bigint) => boolean = () => false;
 
@@ -1158,13 +1157,18 @@ export function keepProcessesWhere(kept: (sessionId: number, process: bigint) =>
   processKept = kept;
 }
 
-/** `context`, unless it is a process something else holds: then nothing to clear. */
-function processToClear(session: ActiveSession, context: unknown): unknown {
+/**
+ * `context`, unless it is a process something else holds: then nothing to clear. Every
+ * clear of a process a run's answer names asks this first; a Debugger clearing its own
+ * process doesn't, which is why the check is not inside {@link clearInBackground}.
+ */
+export function processToClear(session: ActiveSession, context: unknown): unknown {
   if (!isProcess(context) || !processKept(session.id, BigInt(context))) return context;
   logInfo(`[Session ${session.id}] Kept process ${context}: an open Debugger owns it.`);
   return undefined;
 }
 
+/** Whether a GCI error's `context` names a process. */
 function isProcess(context: unknown): context is bigint | number {
   if (typeof context !== 'bigint' && typeof context !== 'number') return false;
   const oop = BigInt(context);

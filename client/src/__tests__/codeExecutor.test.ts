@@ -74,7 +74,7 @@ import { __resetConfig, __setConfig } from '../__mocks__/vscode';
 import { appendTranscript, appendTranscriptOutput, showTranscript } from '../transcriptChannel';
 import { pollReadable } from '../socketPoll';
 import { appendLogpoint, showLogpointChannel } from '../debugger/logpointChannel';
-import { NbCancelledError } from '../nbRunner';
+import { NbCancelledError, keepProcessesWhere } from '../nbRunner';
 import {
   GCI_PERFORM_FLAG_ENABLE_DEBUG,
   GCI_PERFORM_FLAG_SINGLE_STEP,
@@ -1115,6 +1115,35 @@ describe('CodeExecutor', () => {
         );
       },
     );
+
+    it("warns, and resumes nothing, when a Debugger's process writes to the Transcript", async () => {
+      setup({
+        result: 0x01n,
+        err: {
+          number: 2336,
+          message: 'clientForwarderSend',
+          context: DEBUGGERS_PROCESS,
+          argCount: 4,
+          args: [0x10n, 0x11n, 0x12n, 0x13n],
+        },
+      });
+      const resume = vi.fn();
+      Object.assign(gci, { GciTsContinueWithAsync: resume });
+      // As the Debugger registers itself with the runner when it loads (mocked out here).
+      keepProcessesWhere((_id, p) => p === DEBUGGERS_PROCESS);
+
+      try {
+        await executor.executeIt();
+      } finally {
+        keepProcessesWhere(() => false);
+      }
+
+      expect(resume).not.toHaveBeenCalled();
+      expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(
+        expect.stringContaining('may still be going'),
+      );
+      expect(DebuggerPanel.create).not.toHaveBeenCalled();
+    });
 
     it("runs none of a breakpoint's rules on a Debugger's process that stopped at it", async () => {
       setup({
