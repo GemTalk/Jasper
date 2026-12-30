@@ -46,7 +46,16 @@ describe('editor/context menu', () => {
       'gemstone.breakpoints.clearMethod',
       'gemstone.breakpoints.toggleStepPoints',
       'gemstone.fileInFile',
+      'jasper.askAboutSelection',
     ]);
+  });
+
+  it('offers Ask the Assistant in Smalltalk code, selected or not, with the Assistant on', () => {
+    const ask = editorContext.find((item) => item.command === 'jasper.askAboutSelection')!;
+
+    expect(ask.when).toContain('jasper.mcpAvailable');
+    expect(ask.when).not.toContain('editorHasSelection');
+    expect(ask.when).toContain('resourceLangId == gemstone-method');
   });
 
   it('does not add the RB refactorings as top-level context items (they live under Refactor…)', () => {

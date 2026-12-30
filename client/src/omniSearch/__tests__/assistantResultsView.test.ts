@@ -244,18 +244,6 @@ describe('the Assistant Results view', () => {
     expect(results.selectByTitle('Closed long ago')).toBe(false);
   });
 
-  it('opens the chat to ask about the selected row', async () => {
-    const { results, send } = mount();
-    await results.open(deps(), trail);
-
-    await send({ command: 'askAbout', ids: [0] });
-
-    expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
-      'jasper.askAbout',
-      expect.objectContaining({ label: 'Results 1: Library>>lend:to:' }),
-    );
-  });
-
   it('copies the right-clicked rows by name, a method by its class and selector', async () => {
     const { results, send } = mount();
     await results.open(deps(), library);
@@ -353,19 +341,7 @@ describe('what Ask about this tells the assistant', () => {
     expect(context).toContain('They have "Library>>isOnLoan" selected.');
   });
 
-  it('asks for a trail into a method only when the question is about the whole method', () => {
-    const { context } = askAboutContext(
-      { label: 'Results 1', title: 'How lending works', results: steps },
-      [steps[0]],
-    );
-
-    expect(context).toContain('show a trail into it with show_trail_in_search');
-    expect(context).toContain('Only if their question is about how that method works as a whole');
-    expect(context).toContain('A question about one detail of it');
-    expect(context).toContain('"Inside Library>>lend:to:"');
-  });
-
-  it('sends a table with its headings, a row as all its cells, and asks for no trail', () => {
+  it('sends a table with its headings, and a row as all its cells', () => {
     const row = {
       ...method('lend:to:'),
       label: 'Library>>lend:to: · 120',
@@ -379,30 +355,6 @@ describe('what Ask about this tells the assistant', () => {
 
     expect(label).toBe('Results 4: Library>>lend:to: · 120');
     expect(context).toContain('Its rows, with columns Method · Bytes:');
-    expect(context).not.toContain('show_trail_in_search');
-  });
-
-  it('asks for no trail into a class', () => {
-    const cls = {
-      categoryId: 'classes' as const,
-      label: 'Library',
-      score: 0,
-      ranges: [],
-      action: {
-        kind: 'openClass' as const,
-        sessionId: 1,
-        dictName: 'UserGlobals',
-        className: 'Library',
-        dictIndex: 1,
-      },
-    };
-
-    const { context } = askAboutContext(
-      { label: 'Results 1', title: 'Classes created', results: [cls] },
-      [cls],
-    );
-
-    expect(context).not.toContain('show_trail_in_search');
   });
 
   it('names a method listed under its class with that class', () => {
@@ -438,7 +390,6 @@ describe('what Ask about this tells the assistant', () => {
     expect(context).toContain(
       'They have these selected:\n- Library>>lend:to:\n- Library>>isOnLoan',
     );
-    expect(context).not.toContain('show_trail_in_search');
   });
 });
 

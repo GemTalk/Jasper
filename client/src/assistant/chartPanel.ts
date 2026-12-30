@@ -4,6 +4,13 @@ import type { AskAbout } from './assistantPanel';
 import { chartHtml } from './chartPage';
 import { ASK_ABOUT_COMMAND } from '../omniSearch/assistantResultsView';
 import { type MeasuredMethod, type MethodMeasures, measureKey } from './queries/methodMeasures';
+import {
+  type QuickAsk,
+  type QuickMessage,
+  isQuickMessage,
+  onQuickMessage,
+  selectedLine,
+} from './quickAsk';
 
 export interface ChartPanelDeps {
   /** Open the class or method a bar, frame, event or call graph box stands for. */
@@ -24,6 +31,9 @@ export interface ChartPanelDeps {
   canAsk?(): boolean;
   /** Read what a graph's boxes are coloured by, for `methods`, in session `sessionId`. */
   measure?(sessionId: number, methods: MeasuredMethod[]): Promise<MethodMeasures>;
+  /** What answers a question asked in the tab's Ask pop-up; undefined while the Jasper
+   *  Assistant is off. */
+  quickAsk?(): QuickAsk | undefined;
 }
 
 type Inbound =
@@ -38,6 +48,7 @@ type Inbound =
   | { command: 'copyPrompt' }
   | { command: 'editPrompt' }
   | { command: 'measure' }
+  | QuickMessage
   | {
       command: 'markMenu';
       action: 'copy' | 'ask' | 'openClass' | 'inspectClass';
@@ -93,6 +104,7 @@ export class ChartPanels {
     panel.webview.html = chartHtml();
     panel.webview.onDidReceiveMessage((m: Inbound) => void this.onMessage(entry, m));
     panel.onDidDispose(() => {
+      this.deps.quickAsk?.()?.stop(entry);
       if (this.open.get(subject) === entry) this.open.delete(subject);
     });
   }
@@ -156,6 +168,17 @@ export class ChartPanels {
   }
 
   private async onMessage(entry: OpenChart, m: Inbound): Promise<void> {
+    if (isQuickMessage(m)) {
+      const about = m.command === 'quickStop' ? '' : chartAbout(entry, m.selection);
+      return onQuickMessage(
+        this.deps.quickAsk?.(),
+        entry,
+        m,
+        about,
+        entry.chart.title,
+        (r) => void entry.panel.webview.postMessage(r),
+      );
+    }
     try {
       switch (m.command) {
         case 'ready':
@@ -318,6 +341,18 @@ export function markName(chart: Chart, kind: MarkKind, index: number): string | 
 
 /** What the chat is told when the user asks about `name` from the chart in `entry`: the chart, the
  *  prompt that made it, and what the chart says about that one thing. */
+/** The most of a chart's data a quick question carries. */
+const CHART_DATA_LIMIT = 6000;
+
+/** What Claude is told a chart tab shows, for a quick question asked in it. */
+function chartAbout(entry: OpenChart, selection?: string): string {
+  const data = JSON.stringify(entry.chart);
+  const cut =
+    data.length > CHART_DATA_LIMIT ? data.slice(0, CHART_DATA_LIMIT) + '... (cut short)' : data;
+  const asked = entry.prompt ? `\nIt answers the prompt: ${entry.prompt}` : '';
+  return `The user is looking at a ${entry.chart.type} chart titled "${entry.chart.title}", from ${entry.source}.${asked}\nIts data: ${cut}${selectedLine(selection)}`;
+}
+
 function askAboutMark(entry: OpenChart, kind: MarkKind, index: number, name: string): AskAbout {
   const { chart } = entry;
   const facts: string[] = [];

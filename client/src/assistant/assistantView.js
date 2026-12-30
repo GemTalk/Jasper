@@ -18,6 +18,7 @@
     'profile_in_jasper',
     'show_call_graph_in_jasper',
     'show_sequence_diagram_in_jasper',
+    'show_method_cards_in_jasper',
     'show_class_diagram_in_jasper',
     'propose_changes_in_jasper',
     'highlight_code_in_jasper',
@@ -59,6 +60,7 @@
     profile_in_jasper: () => 'profile',
     show_call_graph_in_jasper: () => 'callGraph',
     show_sequence_diagram_in_jasper: () => 'sequence',
+    show_method_cards_in_jasper: () => 'cards',
     show_class_diagram_in_jasper: () => 'classDiagram',
     propose_changes_in_jasper: () => 'changes',
     highlight_code_in_jasper: () => 'highlights',
@@ -115,6 +117,8 @@
     '- Ask about call chains ("what calls OrderLine>>price?", "how does commit reach the transaction log?") and they open as a call graph in an editor tab: a box for each method, an arrow from each caller to what it calls. Hover a box or an arrow for its note; click a box to open the method. Drag the graph to move it around when it is bigger than the tab, zoom with **-**, **Fit** and **+** above it (or Ctrl and the mouse wheel, or type a zoom level), and switch between **Left to right** and **Top down**. A dashed arrow is a call Jasper could not find in the caller\'s code.',
     "- Ask to be walked through what happens (\"walk me through an order, from receiving it to its payment\") and the steps open as a sequence diagram in an editor tab: a column for each class, and a numbered arrow for each step, in order, from the class that sends the message to the class whose method runs, labelled with what happens and, under it, the method. Classes of one dictionary sit under its name when the story crosses dictionaries, its exception classes on the right. The same steps are listed in Assistant Results: click an arrow to go to its step there, whose source shows beside it, and picking a step lights its arrow; open the method from the step. Click a column's head to open its class. Hover an arrow for its note. Boxes mark steps that repeat (**loop**), branch (**alt**, a dotted line between branches), happen only sometimes (**opt**) or end the story early (**break**, drawn in red), each with its condition and the method that holds it (click the method or the tag to go to the step where that method runs; hover a box's tag for what it means); a red arrow back shows what a step answers, where that matters, and every step inside a loop is drawn as a fan of arrows (a loop of a single step has only the fan, no box). A band marks where the story waits, and a dashed arrow is a send Jasper could not find in the caller's code.",
     '- Ask for a class diagram ("draw the warehouse classes", "how do these new classes fit together?") and it opens in an editor tab: a box for each class, with lines for what it inherits from, holds and uses. It draws classes the assistant has proposed before you apply them, marked **new** or **changed**; click one to see its changes. The **Class Diagram** button on a tab of proposed changes draws them too.',
+    "- In any diagram the Assistant opens, click **Ask** (or press ?) to ask a question about it without leaving it, or select some text and click **Ask about this**. The answer shows as text in a small pop-up; its **Move to chat** arrow brings the question and answer here, and your next question follows on from them. **Ask about this** in Assistant Results opens the pop-up too. Selecting text in GemStone Search or Assistant Results offers the same chip; each method card has its own **Ask** for the method as a whole. In a method's editor, **Ask the Assistant about this method** over its first line asks about all of it, and with code selected the light bulb or right-click menu asks about the selection; the answer shows in the editor.",
+    '- Ask to see methods side by side ("lay out the methods that price an order", "what would I touch to add a discount?") and they open as cards on a canvas in an editor tab, each with its code and a note, numbered in reading order with card 1 marked **Start here**, a colour for each class, and a line for each send between them, labelled where it arrives. A key above the cards says how many methods and classes are shown and what each kind of line means. Click a message in a card\'s code to open the method it runs as a new card beside it, numbered next, with a line from where you clicked, so the path you read stays on screen; when several methods implement it, pick one from the list. Click a card\'s name to mark, in every card that sends to it, the messages that do, each scrolled into view, with their lines picked out; click it again or press Escape to clear. Drag a card by its title, drag the background to move around, and zoom with Ctrl and the mouse wheel or the toolbar. **Open** opens a card\'s method in an editor; **x** takes the card away.',
     '- Ask where something happens ("where do orders get saved?", "where does a commit get logged?") and the answer opens as a sequence diagram of the steps that lead there, opened on the step where it happens, its number ringed and the rest faded a little (pointing at any of it brings it back to full strength), with the same steps in Assistant Results and the code beside them. The three move together: **Next** and **Back** above the diagram, a click on an arrow, or a step picked in the list all go to the same step. **Show all** lights every step. Asked where data lives, or which class does a job, the answer is a class diagram or call graph with a tour of the boxes that answer it instead.',
     '- On a call graph or class diagram, **Colour by** picks out methods by what Jasper reads from the stone: **Times changed** (versions in the method history), **No senders**, or **Length in lines**. A box is shaded the more it has, a class by its highest method, with a key under the graph; hover a box for its value. Ask "which of these change most?" or "what\'s dead here?" and the assistant opens the diagram already coloured.',
     '- Ask for new classes, a fix, a change to your code or a deletion ("create a class for order lines", "fix the rounding in Order>>total", "delete OrderLine") and the assistant proposes it rather than compiling it, even when you ask it to make the change: an editor tab lists each new, changed or deleted method, class definition and class comment, and each deleted class, with its diff. Click a change to see its diff or its name to open it, untick what you do not want and press **Apply**, or press **Open diff in new tab** on one to edit it in the diff editor and apply it from the ' +
@@ -893,6 +897,16 @@
           return;
         case 'user':
           appendUser(msg.text, msg.about);
+          return;
+        case 'carried':
+          append(
+            'user',
+            '<div class="about-line">Asked in: ' +
+              escapeHtml(msg.about) +
+              '</div>' +
+              escapeHtml(msg.question),
+          );
+          append('assistant', renderMarkdown(msg.answer || '(no answer yet)'));
           return;
         case 'about':
           showAbout(msg.label);

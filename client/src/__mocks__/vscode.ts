@@ -961,9 +961,29 @@ export const languages = {
   registerCompletionItemProvider: vi.fn(() => ({ dispose: () => {} })),
   registerCodeLensProvider: vi.fn(() => ({ dispose: () => {} })),
   registerInlayHintsProvider: vi.fn(() => ({ dispose: () => {} })),
+  registerCodeActionsProvider: vi.fn(() => ({ dispose: () => {} })),
   setTextDocumentLanguage: vi.fn(),
   createDiagnosticCollection: vi.fn((_name?: string) => createMockDiagnosticCollection()),
   getDiagnostics: vi.fn((_uri?: unknown) => [] as Diagnostic[]),
+};
+
+// ── Comments mock ───────────────────────────────────────────
+
+export const CommentMode = { Editing: 0, Preview: 1 };
+export const CommentThreadCollapsibleState = { Collapsed: 0, Expanded: 1 };
+
+export const comments = {
+  createCommentController: vi.fn((id: string, label: string) => ({
+    id,
+    label,
+    threads: [] as Record<string, unknown>[],
+    createCommentThread(uri: unknown, range: unknown, comments: unknown[]) {
+      const thread = { uri, range, comments, dispose: vi.fn() };
+      this.threads.push(thread);
+      return thread;
+    },
+    dispose: vi.fn(),
+  })),
 };
 
 // ── Diagnostic mock ─────────────────────────────────────────

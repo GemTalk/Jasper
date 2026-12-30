@@ -8,6 +8,7 @@
 import * as crypto from 'crypto';
 import { codePointMatchesToUtf16 } from '../matchOffsets';
 import { readWebviewScript } from '../webviewAssets';
+import { ASK_POPUP_CSS, askPopupJs } from '../assistant/askPopupPage';
 import { CATEGORY_BY_ID, OmniCategory, OmniCategoryId, OmniConfig, OmniResult } from './omniTypes';
 import { MatchMode } from './omniMatch';
 import { OmniEngine, OmniEngineDeps, OmniViewData } from './omniEngine';
@@ -887,6 +888,7 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
       color: inherit;
       border-radius: 2px;
     }
+${ASK_POPUP_CSS}
   </style>
 </head>
 <body${opts.resultsOnly ? ' class="results-only"' : ''}>
@@ -946,6 +948,7 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
       ${renderSymbolLegendHtml('search', 'up', opts.resultsOnly ? [] : searchControls(opts.showPin))}
     </div>
   </div>
+  <script nonce="${nonce}">${askPopupJs}</script>
   <script nonce="${nonce}">${script}</script>
 </body>
 </html>`;

@@ -229,6 +229,8 @@ import { readMethodMeasures } from './assistant/queries/methodMeasures';
 import { methodHistoryLines, readMethodHistory } from './methodHistory/readMethodHistory';
 import { gemConfiguration, stoneConfiguration } from './configuration/queries/configurationReport';
 import { ChartPanels } from './assistant/chartPanel';
+import { CardPanels } from './assistant/cardsPanel';
+import { implementorsNear, readCard } from './assistant/queries/methodCards';
 import { ProposalPanels, proposalSessionGone } from './assistant/proposalPanel';
 import { CodeHighlights } from './assistant/codeHighlights';
 import {
@@ -241,7 +243,11 @@ import { fetchObjectHeaderAsync } from './basicInspector/queries/basicInspectorQ
 import { INSPECTED_PRINT_LIMIT } from './assistant/queries/objectFromCode';
 import { scanExecutor } from './assistant/queries/scanExecutor';
 import { highlightsReply } from './assistant/highlightPlaces';
-import { assistantCodeExecutor, classDiagramExecutor } from './assistant/queries/scanExecutor';
+import {
+  assistantCodeExecutor,
+  classDiagramExecutor,
+  methodCardsExecutor,
+} from './assistant/queries/scanExecutor';
 import { proposalApplyDeps, rereadWhenFree, whileFree } from './assistant/proposalApply';
 import { rereadProposal, rereadProposalNb } from './assistant/queries/proposalSources';
 import { connectedTo, proposalClasses, readClassDiagram } from './assistant/queries/classDiagram';
@@ -356,8 +362,16 @@ import {
   AssistantPanel,
   AssistantPanelDeps,
   AskAbout,
+  searchForClaude,
   showsResultsInJasper,
 } from './assistant/assistantPanel';
+import {
+  CARRY_QUICK_ANSWER_COMMAND,
+  type CarriedAnswer,
+  QuickAsk,
+  setQuickAsk,
+} from './assistant/quickAsk';
+import { registerEditorAsk } from './assistant/editorAsk';
 import {
   ASK_ABOUT_COMMAND,
   EDIT_PROMPT_COMMAND,
@@ -3830,6 +3844,8 @@ export function activate(context: vscode.ExtensionContext) {
   // Set once the Jasper Assistant exists (jasper.mcp.enabled): a chart's Edit Prompt puts the
   // prompt in its box, and its Ask about this asks there.
   let draftAssistantPrompt: ((prompt: string) => void) | undefined;
+  // Set with it: what answers the questions asked in a diagram's Ask pop-up.
+  let quickAsk: QuickAsk | undefined;
   // The graphs Show References and Show Path to Root open from the Inspectors, with or without
   // the Assistant; the Assistant opens its charts here too.
   const charts = new ChartPanels({
@@ -3841,6 +3857,7 @@ export function activate(context: vscode.ExtensionContext) {
       ),
     editPrompt: (prompt) => draftAssistantPrompt?.(prompt),
     canAsk: () => draftAssistantPrompt !== undefined,
+    quickAsk: () => quickAsk,
     showStep: (title, index) => omniSearch.showAnswerRow(title, index),
     measure: async (sessionId, methods) => {
       const session = sessionManager.getSession(sessionId);
@@ -3869,6 +3886,19 @@ export function activate(context: vscode.ExtensionContext) {
     },
   });
   omniSearch.onAnswerRowPicked((title, index) => charts.lightStep(title, index));
+  const cardSession = (sessionId: number) => {
+    const session = sessionManager.getSession(sessionId);
+    if (!session) throw new Error('The session these cards came from has logged out.');
+    return session;
+  };
+  const cardPanels = new CardPanels({
+    openMethod: (_sessionId, method) =>
+      omniSearch.openAnswerRow({ cells: [], opens: { kind: 'method', method } }),
+    implementors: (sessionId, selector, near) =>
+      implementorsNear(methodCardsExecutor(cardSession(sessionId)), selector, near),
+    readCard: (sessionId, method) => readCard(methodCardsExecutor(cardSession(sessionId)), method),
+    quickAsk: () => quickAsk,
+  });
   setReferenceScanRunner((session, scan, oop, label) =>
     showReferenceScan(
       {
@@ -3949,6 +3979,13 @@ export function activate(context: vscode.ExtensionContext) {
     omniSearch.setQuestionSource(() => heldDisplay.question ?? reshownQuestion);
     const answers = new AnswerStore();
     draftAssistantPrompt = (prompt) => AssistantPanel.draft(assistantDeps(), prompt);
+    quickAsk = new QuickAsk({
+      findClaude: () => searchForClaude(undefined, true),
+      proxyScriptPath: proxyScriptPath(context.extensionPath),
+      socketPath: () => assistantDeps().socketPath(),
+    });
+    setQuickAsk(quickAsk);
+    context.subscriptions.push(registerEditorAsk(() => quickAsk));
     context.subscriptions.push(AssistantPanel.reviveWith(() => assistantDeps()));
     // A proposal's changes were read from one session, and are applied to that one alone.
     const proposalSession = (sessionId: number) => {
@@ -4140,6 +4177,7 @@ export function activate(context: vscode.ExtensionContext) {
       selectAnswerTab: (title) => void omniSearch.selectAnswerTab(title),
       revealChart: (title, format) => {
         if (format === 'changes') return proposals.reveal(title);
+        if (format === 'methodCards') return cardPanels.reveal(title);
         const ofProposal = format === 'classDiagram' && answers.get(title)?.kind === 'changes';
         return charts.reveal(ofProposal ? proposalDiagramTitle(title) : title);
       },
@@ -4163,6 +4201,10 @@ export function activate(context: vscode.ExtensionContext) {
           return await showHighlights(data);
         }
         if (format === 'frames' && data.kind === 'frames') return showFrames(data);
+        if (format === 'methodCards' && data.kind === 'cards') {
+          const { kind: _kind, ...shown } = data;
+          return cardPanels.show(shown, chartSource());
+        }
         if (format === 'changes' && data.kind === 'changes') {
           return proposals.show(
             rereadProposal(
@@ -4404,6 +4446,17 @@ export function activate(context: vscode.ExtensionContext) {
           if ('error' in listed) {
             return `Showing ${what} in an editor tab titled "${title}"; its steps could not be listed: ${listed.error}`;
           }
+          return `Showing ${what} ${inTab}.`;
+        }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
+      },
+      showMethodCards: async (title, subtitle, cards, sessionId) => {
+        const data: AnswerData = { kind: 'cards', title, subtitle, sessionId, ...cards };
+        answers.remember(data, heldDisplay.question);
+        const n = cards.cards.length;
+        const what = `${n} ${n === 1 ? 'method' : 'methods'} as cards`;
+        const inTab = `in an editor tab titled "${title}"`;
+        return await heldDisplay.show(async () => {
+          cardPanels.show({ title, subtitle, sessionId, ...cards }, chartSource());
           return `Showing ${what} ${inTab}.`;
         }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
       },
@@ -4809,6 +4862,9 @@ export function activate(context: vscode.ExtensionContext) {
           );
         }
       }),
+      vscode.commands.registerCommand(CARRY_QUICK_ANSWER_COMMAND, (carried: CarriedAnswer) =>
+        AssistantPanel.carryQuickAnswer(assistantDeps(), carried),
+      ),
       vscode.commands.registerCommand(ASK_ABOUT_COMMAND, (about: AskAbout) =>
         AssistantPanel.askAbout(assistantDeps(), about),
       ),

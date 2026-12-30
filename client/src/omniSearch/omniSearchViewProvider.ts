@@ -49,6 +49,8 @@ import {
   OmniEngine,
   OmniViewData,
 } from './omniEngine';
+import { isQuickMessage } from '../assistant/quickAsk';
+import { onSearchQuestion } from './searchAsk';
 import { OmniPanelDeps } from './omniSearchPanel';
 import { revealTestForResult } from './omniActions';
 import { methodRowsToResults } from './references';
@@ -583,6 +585,18 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
       // Searching stale corpora would show deleted classes / miss new ones: pay the deferred rebuild.
       await this.flushPendingSync();
       const engine = this.engine!;
+      if (isQuickMessage(m)) {
+        const term = engine.state().term;
+        return await onSearchQuestion(
+          this,
+          m,
+          `The user is looking at Jasper's GemStone Search${term ? `, searching for "${term}"` : ''}.`,
+          'GemStone Search',
+          (id) => engine.resultFor(id),
+          (r) => readPreviewSource(this.deps!, r),
+          (r) => this.post(r as Record<string, unknown>),
+        );
+      }
 
       // Leaving the Settings tab can load every corpus first; show that it is working meanwhile.
       const mayReload = engine.reloadOwed();
@@ -688,6 +702,7 @@ export function answerResults(
     case 'timeline':
     case 'callGraph':
     case 'sequenceDiagram':
+    case 'methodCards':
     case 'classDiagram':
     case 'referenceGraph':
     case 'rootPath':
@@ -697,7 +712,8 @@ export function answerResults(
     case 'inspector':
     case 'historyPanel':
     case 'configPanel':
-      // A chart opens in a chart tab of its own (see chartPanel.ts), a panel in its own panel,
+      // A chart opens in a chart tab of its own (see chartPanel.ts), cards in theirs (see
+      // cardsPanel.ts), a panel in its own panel,
       // highlights in the method's editor, frames in the Debugger, and an object in the Inspector;
       // their rows here are their table.
       return tableResults(answerTable(data).rows, sessionId);

@@ -2587,6 +2587,21 @@
         "title": "Stop Seaside Server",
         "category": "GemStone",
         "icon": "$(circle-slash)"
+      },
+      {
+        "command": "jasper.askAboutSelection",
+        "title": "Ask the Assistant About This",
+        "category": "GemStone"
+      },
+      {
+        "command": "jasper.askThreadToChat",
+        "title": "Continue in the Chat",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "jasper.askThreadClose",
+        "title": "Close",
+        "icon": "$(close)"
       }
     ],
     "menus": {
@@ -3151,6 +3166,18 @@
         },
         {
           "command": "gemstone.runWorkspaceSample",
+          "when": "false"
+        },
+        {
+          "command": "jasper.askAboutSelection",
+          "when": "jasper.mcpAvailable && (resourceLangId == gemstone-smalltalk || resourceLangId == gemstone-method || resourceLangId == gemstone-topaz || resourceLangId == gemstone-tonel)"
+        },
+        {
+          "command": "jasper.askThreadToChat",
+          "when": "false"
+        },
+        {
+          "command": "jasper.askThreadClose",
           "when": "false"
         }
       ],
@@ -4253,6 +4280,23 @@
           "command": "gemstone.fileInFile",
           "when": "(resourceLangId == gemstone-topaz || resourceLangId == gemstone-tonel) && resourceScheme == file",
           "group": "1_gemstone@6"
+        },
+        {
+          "command": "jasper.askAboutSelection",
+          "when": "jasper.mcpAvailable && (resourceLangId == gemstone-smalltalk || resourceLangId == gemstone-method || resourceLangId == gemstone-topaz || resourceLangId == gemstone-tonel)",
+          "group": "1_gemstone@9"
+        }
+      ],
+      "comments/commentThread/title": [
+        {
+          "command": "jasper.askThreadToChat",
+          "group": "navigation@1",
+          "when": "commentController == jasper.ask"
+        },
+        {
+          "command": "jasper.askThreadClose",
+          "group": "navigation@2",
+          "when": "commentController == jasper.ask"
         }
       ]
     },

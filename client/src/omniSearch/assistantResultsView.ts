@@ -1,4 +1,6 @@
 import * as vscode from 'vscode';
+import { isQuickMessage } from '../assistant/quickAsk';
+import { type SearchQuestion, onSearchQuestion } from './searchAsk';
 import { codePointMatchesToUtf16 } from '../matchOffsets';
 import { OmniResult } from './omniTypes';
 import { findFocus } from '../assistant/queries/trail';
@@ -260,6 +262,21 @@ export class AssistantResultsView implements vscode.WebviewViewProvider {
 
   private async onListMessage(tab: ResultTab, m: Inbound): Promise<void> {
     const { engine, deps } = tab;
+    if (isQuickMessage(m)) {
+      const asked = tab.question ? `, which answered "${tab.question}"` : '';
+      const picked = ((m as SearchQuestion).rows ?? []).flatMap((id) => engine.resultFor(id) ?? []);
+      return await onSearchQuestion(
+        this,
+        m,
+        picked.length
+          ? askAboutContext(tab, picked).context
+          : `The user is looking at a list in Jasper's Assistant Results panel titled "${tab.title}"${asked}.`,
+        tab.title,
+        (id) => engine.resultFor(id),
+        (r) => readPreviewSource(deps, r),
+        (r) => this.post(r as Record<string, unknown>),
+      );
+    }
     switch (m.command) {
       case 'query':
       case 'submit': {
@@ -322,12 +339,6 @@ export class AssistantResultsView implements vscode.WebviewViewProvider {
           names.length === 1 ? `Copied ${names[0]}` : `Copied ${names.length} names`,
           3000,
         );
-        return;
-      }
-      case 'askAbout': {
-        const picked = (m.ids ?? []).flatMap((id) => engine.resultFor(id) ?? []);
-        if (picked.length === 0) return;
-        await vscode.commands.executeCommand(ASK_ABOUT_COMMAND, askAboutContext(tab, picked));
         return;
       }
       case 'openReference': {
@@ -402,16 +413,6 @@ export function askAboutContext(
           ...picked.map((r) => `- ${rowName(r)}`),
           'Answer about those, together, reading their source with your tools as needed.',
         ]),
-    ...(one?.action.kind === 'openMethod' && !one.cells
-      ? [
-          'Only if their question is about how that method works as a whole (for example "tell me more ' +
-            `about this" or "how does this work"), then show a trail into it with show_trail_in_search, titled ` +
-            `for example "Inside ${rowName(one)}": start at that method and follow the methods it sends, ` +
-            'into other classes too, so the user can go a level deeper; if it sends nothing worth following ' +
-            '(only primitives or basic messages), say so instead. A question about one detail of it (a ' +
-            'variable, a line, a value) gets an answer in the chat and no trail.',
-        ]
-      : []),
   ];
   const about = one ? rowName(one) : `${picked.length} rows (${picked.map(rowName).join(', ')})`;
   return { label: `${tab.label}: ${about}`, context: lines.join('\n') };
