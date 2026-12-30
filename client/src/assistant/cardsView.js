@@ -10,6 +10,11 @@
   var COLUMN_GAP = 190;
   var CLASS_COLOURS = ['#3a86c8', '#2a9d8f', '#d08c1f', '#8e6cc4', '#c45a8f', '#6f9a35'];
   var ROW_GAP = 28;
+  /** The code box's height a card opens with, and the least a resize leaves of a card: the
+   *  max-height and min-width cardsPage.ts gives them. */
+  var CODE_HEIGHT = 270;
+  var CARD_MIN_WIDTH = 300;
+  var CODE_MIN_HEIGHT = 60;
   var READABLE_ZOOM = 0.75;
   var ZOOM_MIN = 0.2;
   var ZOOM_MAX = 2;
@@ -240,6 +245,7 @@
     var view = { x: 24, y: 24, z: 1 };
     var lastClick = null;
     var shown = null;
+    var shownLink = null;
     var top = 1;
     var classColours = {};
 
@@ -496,6 +502,9 @@
         pre.scrollTop = Math.max(0, focusEl.offsetTop - pre.offsetTop - 40);
       }
       pre.addEventListener('scroll', drawLines);
+      var grip = el('div', 'card-resize', c.el);
+      grip.title = 'Drag to resize this card';
+      resizeCard(c, pre, grip);
       grabCard(c, head, function (ev) {
         if (ev.target.closest && ev.target.closest('.card-title')) showSenders(c);
       });
@@ -508,6 +517,7 @@
 
     function clearSenders() {
       shown = null;
+      shownLink = null;
       world.querySelectorAll('.sender-hit').forEach(function (s) {
         s.classList.remove('sender-hit');
       });
@@ -572,10 +582,65 @@
       );
     }
 
+    /** Marks both ends of line `l`: the message it leaves from, scrolled into view in its code,
+     *  and the card it arrives at; brings the end out of view into view. A second click clears. */
+    function showLink(l) {
+      var again = shownLink === l;
+      clearSenders();
+      drawLines();
+      if (again) return say('');
+      var from = cards[l.from];
+      var to = cards[l.to];
+      if (!from || !to) return;
+      shownLink = l;
+      to.el.classList.add('called');
+      var span = l.span && l.span.isConnected ? l.span : null;
+      var start = { x: from.x + width(from) / 2, y: from.y + 30 };
+      if (span) {
+        span.classList.add('sender-hit');
+        var pre = span.parentNode;
+        pre.scrollTop = Math.max(0, span.offsetTop - pre.offsetTop - pre.clientHeight / 3);
+        start = { x: from.x + (span.offsetLeft || 0), y: from.y + anchorY(from, { span: span }) };
+      }
+      var end = { x: to.x + width(to) / 2, y: to.y + 30 };
+      var r = canvas.getBoundingClientRect();
+      var endShown =
+        view.x + to.x * view.z >= 0 &&
+        view.y + to.y * view.z >= 0 &&
+        view.x + end.x * view.z <= (r.width || 800) &&
+        view.y + end.y * view.z <= (r.height || 600);
+      showBox(
+        {
+          l: Math.min(from.x, to.x),
+          t: Math.min(start.y, to.y) - 30,
+          r: Math.max(from.x + width(from), to.x + width(to)),
+          b: Math.max(start.y, end.y) + 30,
+        },
+        endShown ? start : end,
+      );
+      drawLines();
+      var fromName = nameParts(from.name).selector;
+      var toName = nameParts(to.name).selector;
+      say(
+        (l.selector
+          ? '#' +
+            l.selector +
+            ' is sent from ' +
+            fromName +
+            (span ? ' (marked in its code)' : ', though not found in its code') +
+            ' and runs '
+          : 'This line goes from ' + fromName + ' to ') +
+          toName +
+          '. Click the line again to clear.',
+      );
+    }
+
     function removeCard(id) {
       var c = cards[id];
       if (!c) return;
-      if (shown === c) clearSenders();
+      if (shown === c || (shownLink && (shownLink.from === id || shownLink.to === id))) {
+        clearSenders();
+      }
       c.el.remove();
       delete cards[id];
       order = order.filter(function (k) {
@@ -677,7 +742,7 @@
               ',' +
               e.y2;
         var kind = l.followed ? 'followed' : 'muted';
-        var lit = shown && l.to === shown.id ? ' lit' : '';
+        var lit = (shown && l.to === shown.id) || l === shownLink ? ' lit' : '';
         var g = svg(
           'g',
           {
@@ -689,6 +754,12 @@
         );
         var arrow = lit ? 'lit' : kind;
         svg('path', { d: d, class: 'link-line', 'marker-end': 'url(#arrow-' + arrow + ')' }, g);
+        // A wide, unseen stroke along the line, so a click needn't land on its 2px.
+        svg('path', { d: d, class: 'link-hit' }, g);
+        g.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          showLink(l);
+        });
         var note = l.followed ? '' : l.note || '';
         var selector = l.selector ? '#' + l.selector : '';
         if (l.found === false) selector = (selector ? selector + ' ' : '') + '(not in its code)';
@@ -972,6 +1043,33 @@
       }
     }
 
+    /** Resizes card `c` by dragging `grip`, its bottom-right corner: the card's width and its
+     *  code's height, past the limits a card opens with. */
+    function resizeCard(c, pre, grip) {
+      grip.addEventListener('mousedown', function (ev) {
+        if (ev.button !== 0) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        c.el.style.zIndex = String(++top);
+        var sx = ev.clientX;
+        var sy = ev.clientY;
+        var w = width(c);
+        var h = pre.clientHeight || CODE_HEIGHT;
+        var move = function (e) {
+          c.el.style.maxWidth = 'none';
+          c.el.style.width = Math.max(CARD_MIN_WIDTH, w + (e.clientX - sx) / view.z) + 'px';
+          pre.style.maxHeight = Math.max(CODE_MIN_HEIGHT, h + (e.clientY - sy) / view.z) + 'px';
+          drawLines();
+        };
+        var up = function () {
+          doc.removeEventListener('mousemove', move);
+          doc.removeEventListener('mouseup', up);
+        };
+        doc.addEventListener('mousemove', move);
+        doc.addEventListener('mouseup', up);
+      });
+    }
+
     /** Drags card `c` by `handle`; a press that doesn't move is a click, passed to `onClick`. */
     function grabCard(c, handle, onClick) {
       handle.addEventListener('mousedown', function (ev) {
@@ -1060,6 +1158,7 @@
       if (ev.key !== 'Escape') return;
       hideMenu();
       if (shown) showSenders(shown);
+      else if (shownLink) showLink(shownLink);
     });
     doc.addEventListener('mousedown', function (ev) {
       if (!menu.hidden && !menu.contains(ev.target)) hideMenu();

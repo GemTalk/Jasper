@@ -5,9 +5,10 @@ import { ASK_POPUP_CSS, askPopupJs } from './askPopupPage';
 const cardsViewJs = readWebviewScript('cardsView.js', 'assistant');
 
 const HINT =
-  "Click a message in a card's code to open the method it runs as a card. Click a card's name to " +
-  'mark where the other cards send it, or its Ask to ask the Assistant about it. Drag a card by ' +
-  'its title, the background to move around; Ctrl and the mouse wheel zoom.';
+  "Click a message in a card's code to open the method it runs as a card, a line to see both its " +
+  "ends, a card's name to mark where the other cards send it, or its Ask to ask the Assistant " +
+  'about it. Drag a card by its title or its corner to move or resize it, the background to ' +
+  'move around; Ctrl and the mouse wheel zoom.';
 
 /** The method cards' page: a toolbar above a canvas, which cardsView.js fills. */
 export function cardsHtml(): string {
@@ -50,6 +51,8 @@ export function cardsHtml(): string {
     .link.muted .link-line { stroke: var(--vscode-descriptionForeground, #888); }
     .link.followed .link-line { stroke: var(--vscode-focusBorder, #0078d4); stroke-width: 2; }
     .link.unfound .link-line { stroke-dasharray: 6 4; }
+    .link-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
+    .link-label, .link-selector { pointer-events: auto; cursor: pointer; }
     .link.lit .link-line { stroke: #d08c1f; stroke-width: 3; }
     .arrow-lit { fill: #d08c1f; }
     .arrow-muted { fill: var(--vscode-descriptionForeground, #888); }
@@ -68,6 +71,8 @@ export function cardsHtml(): string {
     .card.start { border-width: 2px 2px 2px 4px; border-color: var(--class-colour, #888); }
     .card.start::before { content: 'Start here'; position: absolute; top: -20px; left: 0; font-size: 11px; font-weight: 600; color: var(--class-colour, #888); }
     .card-head button { background: transparent; color: inherit; border: 1px solid transparent; border-radius: 3px; padding: 1px 6px; font: inherit; font-size: 12px; cursor: pointer; }
+    .card-resize { position: absolute; right: 0; bottom: 0; width: 14px; height: 14px; cursor: nwse-resize; background: linear-gradient(135deg, transparent 50%, var(--vscode-descriptionForeground, #888) 50%, transparent 60%, transparent 70%, var(--vscode-descriptionForeground, #888) 70%, transparent 80%); opacity: 0.6; border-bottom-right-radius: 6px; }
+    .card-resize:hover { opacity: 1; }
     .card-head .card-ask { color: var(--vscode-textLink-foreground, #3794ff); font-weight: 600; }
     .card-head button:hover { border-color: var(--vscode-widget-border, #8886); background: var(--vscode-toolbar-hoverBackground, #8882); }
     .card-note { padding: 7px 10px 0; max-width: 560px; }

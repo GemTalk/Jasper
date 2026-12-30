@@ -358,6 +358,101 @@ describe("clicking a card's name", () => {
   });
 });
 
+describe('clicking a line', () => {
+  const line = () => document.querySelector<SVGGElement>('#lines g.link')!;
+  const clickLine = () => line().dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  const marked = () => [...document.querySelectorAll('.sender-hit')].map((s) => s.textContent);
+  const status = () => document.getElementById('status')!.textContent;
+
+  it('marks the message it leaves from and the card it arrives at, and lights the line', () => {
+    mount(undefined, [{ from: 0, to: 1, found: true }]);
+
+    clickLine();
+
+    expect(marked()).toEqual(['check']);
+    expect(document.querySelector('[data-card="1"]')!.classList.contains('called')).toBe(true);
+    expect(line().classList.contains('lit')).toBe(true);
+    expect(status()).toBe(
+      '#check is sent from receive (marked in its code) and runs check. Click the line again to clear.',
+    );
+  });
+
+  it('clears on a second click, or on Escape', () => {
+    mount();
+    clickLine();
+    clickLine();
+    expect(marked()).toEqual([]);
+    expect(line().classList.contains('lit')).toBe(false);
+
+    clickLine();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+
+    expect(marked()).toEqual([]);
+    expect(document.querySelector('.card.called')).toBeNull();
+  });
+
+  it('says so when the message is not in the code it leaves from', () => {
+    mount(undefined, [{ from: 1, to: 0, found: false }]);
+
+    clickLine();
+
+    expect(marked()).toEqual([]);
+    expect(status()).toContain('from check, though not found in its code and runs receive');
+  });
+
+  it('can be clicked anywhere near it, not only on its thin stroke', () => {
+    mount();
+
+    expect(line().querySelector('.link-hit')).not.toBeNull();
+  });
+});
+
+describe('resizing a card by its corner', () => {
+  function dragCorner(id: number, dx: number, dy: number): void {
+    const grip = document.querySelector(`[data-card="${id}"] .card-resize`)!;
+    grip.dispatchEvent(
+      new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 100, clientY: 100 }),
+    );
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 100 + dx, clientY: 100 + dy }));
+    document.dispatchEvent(new MouseEvent('mouseup', {}));
+  }
+  const card = (id: number) => document.querySelector<HTMLElement>(`[data-card="${id}"]`)!;
+  const code = (id: number) => card(id).querySelector<HTMLElement>('.card-code')!;
+
+  it('widens the card and lengthens its code past the size it opened with, at full size', () => {
+    mount();
+    const zoom = document.querySelector<HTMLInputElement>('#zoomLevel')!;
+    zoom.value = '100';
+    zoom.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+
+    dragCorner(0, 200, 150);
+
+    expect(card(0).style.width).toBe('580px');
+    expect(card(0).style.maxWidth).toBe('none');
+    expect(code(0).style.maxHeight).toBe('420px');
+  });
+
+  it('never shrinks a card below a readable size', () => {
+    mount();
+
+    dragCorner(0, -1000, -1000);
+
+    expect(card(0).style.width).toBe('300px');
+    expect(code(0).style.maxHeight).toBe('60px');
+  });
+
+  it('redraws the lines as the card changes size, and moves nothing else', () => {
+    mount();
+    const before = api.state();
+    document.getElementById('lines')!.innerHTML = '';
+
+    dragCorner(0, 50, 50);
+
+    expect(document.querySelectorAll('#lines g.link')).toHaveLength(1);
+    expect(api.state().cards).toEqual(before.cards);
+  });
+});
+
 describe('right-clicking in the tab', () => {
   it("shows no Cut, Copy and Paste menu of VS Code's own", () => {
     const body = cardsHtml().match(/<body[^>]*>/)![0];
