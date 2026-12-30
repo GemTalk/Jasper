@@ -37,6 +37,7 @@ import {
   sayWhatHolds,
   stopOnCancel,
   stoppedRunLetGo,
+  whenNoStoppedRunHolds,
   READ_WAIT_MS,
   queuedReadHolds,
 } from '../nbRunner';
@@ -1620,6 +1621,130 @@ describe('a session whose stopped call is still being drained', () => {
       await expect(second).rejects.toThrow(/still in progress/);
       await expect(first).resolves.toBe('first');
       expect(starts).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('waiting until no stopped run holds the session', () => {
+  /** Watch a wait, so a test can see whether it has settled yet. */
+  function watch(wait: Promise<void>): { settled: () => boolean } {
+    let settled = false;
+    void wait.then(() => (settled = true));
+    return { settled: () => settled };
+  }
+
+  it('lasts past the background polling limit, and ends once the stopped call finishes', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, gci } = makeSession([{ result: 0 }]);
+      const poll = gci.GciTsNbPoll as ReturnType<typeof vi.fn>;
+      poll.mockReturnValue({ result: 0, err: noErr });
+      await stopRun(session);
+      const wait = watch(whenNoStoppedRunHolds(session));
+
+      await vi.advanceTimersByTimeAsync(LATE_COLLECT_LIMIT_MS + 60_000);
+      expect(wait.settled()).toBe(false);
+
+      poll.mockReturnValue({ result: 1, err: noErr });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(wait.settled()).toBe(true);
+      expect(gci.GciTsNbResult).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it('ends once collecting the stopped call gives up', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, gci } = makeSession([{ result: 0 }]);
+      const poll = gci.GciTsNbPoll as ReturnType<typeof vi.fn>;
+      poll.mockReturnValue({ result: 0, err: noErr });
+      await stopRun(session);
+      const wait = watch(whenNoStoppedRunHolds(session));
+
+      poll.mockReturnValue({ result: -1, err: { number: 9, message: 'poll err' } });
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(wait.settled()).toBe(true);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits out the clear of a stopped call's own process, not just its collection", async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, gci } = makeSession([{ result: 0 }]);
+      const poll = gci.GciTsNbPoll as ReturnType<typeof vi.fn>;
+      poll.mockReturnValue({ result: 0, err: noErr });
+      await stopRun(session, { disposableProcess: true });
+      const wait = watch(whenNoStoppedRunHolds(session));
+      let finishClear: () => void = () => {};
+      gci.GciTsClearStackAsync.mockReturnValueOnce(
+        new Promise(
+          (resolve) => (finishClear = () => resolve({ success: true, err: noErr })),
+        ) as never,
+      );
+      vi.mocked(gci.GciTsNbResult).mockReturnValue({
+        result: 0,
+        err: { ...noErr, number: 6010, context: 0x4242n } as never,
+      });
+
+      poll.mockReturnValue({ result: 1, err: noErr });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(gci.GciTsClearStackAsync).toHaveBeenCalled();
+      expect(wait.settled()).toBe(false);
+
+      finishClear();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(wait.settled()).toBe(true);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it('ends when the session logs out, while the stopped call never finishes', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, gci } = makeSession([{ result: 0 }]);
+      (gci.GciTsNbPoll as ReturnType<typeof vi.fn>).mockReturnValue({ result: 0, err: noErr });
+      await stopRun(session);
+      const wait = watch(whenNoStoppedRunHolds(session));
+      await vi.advanceTimersByTimeAsync(LATE_COLLECT_LIMIT_MS + 60_000);
+      expect(wait.settled()).toBe(false);
+
+      session.logout();
+      forgetSession(session);
+      await vi.advanceTimersByTimeAsync(1000);
+
+      expect(wait.settled()).toBe(true);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it('ends at once when its stop fires, while the stopped call goes on', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, gci } = makeSession([{ result: 0 }]);
+      (gci.GciTsNbPoll as ReturnType<typeof vi.fn>).mockReturnValue({ result: 0, err: noErr });
+      await stopRun(session);
+      const stop = new AbortController();
+      const wait = watch(whenNoStoppedRunHolds(session, stop.signal));
+
+      stop.abort();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(wait.settled()).toBe(true);
+      expect(stoppedRunHolds(session)).toBe(true);
     } finally {
       vi.clearAllTimers();
       vi.useRealTimers();
