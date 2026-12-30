@@ -14,9 +14,6 @@ vi.mock('../../browserQueries', async (orig) => ({
   ...(await orig()),
   getClassesWithCategory: vi.fn(() => []),
   getClassEnvironments: vi.fn(() => []),
-  getDefinedInstVarCounts: vi.fn(() => new Map()),
-  getDefinedClassVarCounts: vi.fn(() => new Map()),
-  getClassVersions: vi.fn(() => new Map()),
   getDictionaryListingAsync: vi.fn(),
   getClassEnvironmentsAsync: vi.fn(),
   getClassHierarchyAsync: vi.fn(),
@@ -136,8 +133,9 @@ beforeEach(() => {
   vi.mocked(getDictionaryListingAsync).mockImplementation((_s, d, click) =>
     waitedFor(click, () => listingOf(d as number)),
   );
-  vi.mocked(getClassEnvironmentsAsync).mockImplementation((_s, _d, _n, _m, click) =>
-    waitedFor(click, () => []),
+  // A jump reads a class's methods without blocking; tests set them on the blocking mock.
+  vi.mocked(getClassEnvironmentsAsync).mockImplementation((s, d, n, m, click) =>
+    waitedFor(click, () => vi.mocked(getClassEnvironments)(s, d, n, m)),
   );
   vi.mocked(getClassHierarchyAsync).mockImplementation((_s, _n, _d, click) =>
     waitedFor(click, () => []),
@@ -160,19 +158,20 @@ function switchSessionTo(_ctl: ExplorerController, id: number) {
   selected = { id } as ActiveSession;
 }
 
-function controllerOnAlpha() {
+async function controllerOnAlpha() {
   selected = { id: 1 } as ActiveSession;
   const sessionManager = { getSelectedSession: () => selected } as unknown as SessionManager;
   const ctl = new ExplorerController(sessionManager);
   const views = fakeViews();
   ctl.setViews(views as never);
-  ctl.selectDict(ALPHA);
+  await ctl.selectDict(ALPHA);
+  vi.mocked(getDictionaryListingAsync).mockClear();
   return { ctl, ...views };
 }
 
 describe('a dictionary click made while a run holds the session', () => {
   it('selects the dictionary once the run ends, without being clicked again', async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     const holding = startRun();
 
     const click = ctl.selectDictFromTree(BETA);
@@ -186,7 +185,7 @@ describe('a dictionary click made while a run holds the session', () => {
   });
 
   it("shows the Dictionaries pane's progress bar until the dictionary is selected", async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     const { bars, settled } = progressBars();
     const holding = startRun();
 
@@ -201,7 +200,7 @@ describe('a dictionary click made while a run holds the session', () => {
   });
 
   it('shows no progress bar when the session is free', async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     const { bars } = progressBars();
 
     await ctl.selectDictFromTree(BETA);
@@ -210,7 +209,7 @@ describe('a dictionary click made while a run holds the session', () => {
   });
 
   it("shows no progress bar while only one of Jasper's own short reads holds the session", async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     const { bars } = progressBars();
     vi.mocked(runHolds).mockReturnValue(true);
     vi.mocked(queuedReadHolds).mockReturnValue(true);
@@ -221,7 +220,7 @@ describe('a dictionary click made while a run holds the session', () => {
   });
 
   it('gives way to a later click: only the last dictionary clicked loads', async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     const { bars, settled } = progressBars();
     const holding = startRun();
 
@@ -239,7 +238,7 @@ describe('a dictionary click made while a run holds the session', () => {
   });
 
   it('is taken back, with its progress bar, when the user clicks back to the selected dictionary', async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     const { bars, settled } = progressBars();
     startRun();
 
@@ -255,7 +254,7 @@ describe('a dictionary click made while a run holds the session', () => {
 
 describe('a class click made while a run holds the session', () => {
   it('selects the class once the run ends, without being clicked again', async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     const holding = startRun();
 
     const click = ctl.selectClassFromTree(new ClassItem('Class1'));
@@ -268,7 +267,7 @@ describe('a class click made while a run holds the session', () => {
   });
 
   it("shows the Classes pane's progress bar until the class is selected", async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     const { bars, settled } = progressBars();
     const holding = startRun();
 
@@ -284,7 +283,7 @@ describe('a class click made while a run holds the session', () => {
 
 describe('a class click taken back while it waits', () => {
   it('is withdrawn, with its progress bar, when the user clicks back to the selected class', async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     ctl.selectClass(new ClassItem('Class1'), false);
     const { bars, settled } = progressBars();
     startRun();
@@ -307,7 +306,7 @@ describe('a class click taken back while it waits', () => {
 
 describe('a click queued behind another click that waits for a run', () => {
   it("shows its own pane's progress bar while it waits its turn", async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     const { bars } = progressBars();
     startRun();
 
@@ -322,7 +321,7 @@ describe('a click queued behind another click that waits for a run', () => {
 
 describe('a class row expanded while a run holds the session', () => {
   it('fills in once the run ends, without being expanded again', async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     const holding = startRun();
 
     const row = ctl.classRow('Class1');
@@ -333,7 +332,7 @@ describe('a class row expanded while a run holds the session', () => {
   });
 
   it("shows the Classes pane's progress bar while it waits", async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     const { bars, settled } = progressBars();
     const holding = startRun();
 
@@ -346,17 +345,20 @@ describe('a class row expanded while a run holds the session', () => {
     expect(await settled(bars[0])).toBe(true);
   });
 
-  it('is taken back when the class list reloads, and is read again when next expanded', async () => {
-    const { ctl } = controllerOnAlpha();
+  // Every reload of the list now waits for the run too, so only a session switch empties it
+  // while the row still waits.
+  it('is taken back when the class list is emptied, and is read again when next expanded', async () => {
+    const { ctl } = await controllerOnAlpha();
     const holding = startRun();
 
     const row = ctl.classRow('Class1');
     await settle();
-    ctl.selectDict(BETA);
+    ctl.reset();
     await row;
     holding.end();
+    await settle();
 
-    await expect(ctl.classRow('Class2')).resolves.toEqual(ROW);
+    await expect(ctl.classRow('Class1')).resolves.toEqual(ROW);
     expect(
       vi.mocked(classRowContents).mock.calls.at(0)?.[3]?.withdraw.isCancellationRequested,
     ).toBe(true);
@@ -367,7 +369,7 @@ describe('a Hierarchy-pane click made while a run holds the session', () => {
   const node = () => new HierarchyItem('Class2', 'BetaDict', 'subclass', -1, false, undefined, 2);
 
   it('selects the class once the run ends, without being clicked again', async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     const holding = startRun();
 
     const click = ctl.selectHierarchyNode(node());
@@ -380,7 +382,7 @@ describe('a Hierarchy-pane click made while a run holds the session', () => {
   });
 
   it("shows the Hierarchy pane's progress bar until the class is selected", async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     const { bars, settled } = progressBars();
     const holding = startRun();
 
@@ -399,8 +401,8 @@ describe('a method click made while a run holds the session', () => {
     const info = { selector, category: 'accessing', overrideBits: 0, sessionBit: 0 };
     return new MethodItem(false, info, info.category);
   };
-  function onClass() {
-    const views = controllerOnAlpha();
+  async function onClass() {
+    const views = await controllerOnAlpha();
     views.ctl.state.className = 'Class1';
     return views;
   }
@@ -410,7 +412,7 @@ describe('a method click made while a run holds the session', () => {
       .mock.calls.map((c) => String(c[0]).split('?')[0].split('/').pop());
 
   it('opens the method once the run ends, without being clicked again', async () => {
-    const { ctl } = onClass();
+    const { ctl } = await onClass();
     const holding = startRun();
 
     const click = ctl.openClickedMethod(method('size'));
@@ -423,7 +425,7 @@ describe('a method click made while a run holds the session', () => {
   });
 
   it("shows the Methods pane's progress bar until the method opens", async () => {
-    const { ctl } = onClass();
+    const { ctl } = await onClass();
     const { bars, settled } = progressBars();
     const holding = startRun();
 
@@ -437,7 +439,7 @@ describe('a method click made while a run holds the session', () => {
   });
 
   it('waits once for both of the reports VS Code makes of one click', async () => {
-    const { ctl } = onClass();
+    const { ctl } = await onClass();
     const holding = startRun();
 
     const reports = [ctl.openClickedMethod(method('size')), ctl.openClickedMethod(method('size'))];
@@ -450,7 +452,7 @@ describe('a method click made while a run holds the session', () => {
   });
 
   it('gives way to a later method click: only the last method clicked opens', async () => {
-    const { ctl } = onClass();
+    const { ctl } = await onClass();
     const holding = startRun();
 
     const first = ctl.openClickedMethod(method('size'));
@@ -464,7 +466,7 @@ describe('a method click made while a run holds the session', () => {
   });
 
   it('takes back a class click still waiting, without sending its reads, so the method of the class shown opens', async () => {
-    const { ctl } = onClass();
+    const { ctl } = await onClass();
     const holding = startRun();
 
     const classClick = ctl.selectClassFromTree(new ClassItem('Other'));
@@ -480,7 +482,7 @@ describe('a method click made while a run holds the session', () => {
   });
 
   it('gives way to a dictionary click', async () => {
-    const { ctl } = onClass();
+    const { ctl } = await onClass();
     const holding = startRun();
 
     const methodClick = ctl.openClickedMethod(method('size'));
@@ -497,7 +499,7 @@ describe('a method click made while a run holds the session', () => {
 
 describe('a class category click made while a run holds the session', () => {
   it('filters the Classes pane at once, since it reads nothing from GemStone', async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     const { bars } = progressBars();
     startRun();
     vi.mocked(getDictionaryListingAsync).mockClear();
@@ -512,8 +514,8 @@ describe('a class category click made while a run holds the session', () => {
 });
 
 describe('a jump in the Actions & Navigation pane made while a run holds the session', () => {
-  function withHistory() {
-    const views = controllerOnAlpha();
+  async function withHistory() {
+    const views = await controllerOnAlpha();
     // Method landings: coarser ones next to each other fold into one entry.
     const at = (dictName: string, dictIndex: number, className: string) => ({
       sessionId: 1,
@@ -535,7 +537,7 @@ describe('a jump in the Actions & Navigation pane made while a run holds the ses
   }
 
   it('goes there once the run ends, without being clicked again', async () => {
-    const { ctl, beta, count } = withHistory();
+    const { ctl, beta, count } = await withHistory();
     const holding = startRun();
 
     const jump = ctl.history.goToIndex(beta);
@@ -549,7 +551,7 @@ describe('a jump in the Actions & Navigation pane made while a run holds the ses
   });
 
   it('keeps the pane marking where the panes are until the jump lands', async () => {
-    const { ctl, beta } = withHistory();
+    const { ctl, beta } = await withHistory();
     const setState = vi.fn();
     (ctl as unknown as { navigation: { setState: typeof setState } }).navigation = { setState };
     const holding = startRun();
@@ -565,7 +567,7 @@ describe('a jump in the Actions & Navigation pane made while a run holds the ses
   });
 
   it("shows the Actions & Navigation pane's progress bar while it waits", async () => {
-    const { ctl, beta } = withHistory();
+    const { ctl, beta } = await withHistory();
     const { bars, settled } = progressBars();
     const holding = startRun();
 
@@ -579,7 +581,7 @@ describe('a jump in the Actions & Navigation pane made while a run holds the ses
   });
 
   it('goes Back once the run ends, as a click on the entry does', async () => {
-    const { ctl } = withHistory();
+    const { ctl } = await withHistory();
     const holding = startRun();
 
     const back = ctl.history.back();
@@ -592,7 +594,7 @@ describe('a jump in the Actions & Navigation pane made while a run holds the ses
   });
 
   it('keeps a class category picked while a jump waits in the history, and takes the jump back', async () => {
-    const { ctl, beta, count } = withHistory();
+    const { ctl, beta, count } = await withHistory();
     const holding = startRun();
 
     const jump = ctl.history.goToIndex(beta);
@@ -610,7 +612,7 @@ describe('a jump in the Actions & Navigation pane made while a run holds the ses
   });
 
   it('takes back a method click still waiting, so the jump is the last word', async () => {
-    const { ctl, beta } = withHistory();
+    const { ctl, beta } = await withHistory();
     ctl.state.className = 'Class1';
     const holding = startRun();
     const info = { selector: 'size', category: 'accessing', overrideBits: 0, sessionBit: 0 };
@@ -627,7 +629,7 @@ describe('a jump in the Actions & Navigation pane made while a run holds the ses
   });
 
   it('does not land in another session the user switched to while it waited', async () => {
-    const views = withHistory();
+    const views = await withHistory();
     const { ctl, beta, cursor } = views;
     const holding = startRun();
 
@@ -642,7 +644,7 @@ describe('a jump in the Actions & Navigation pane made while a run holds the ses
   });
 
   it('is taken back when the user clicks the class already selected, meaning to stay', async () => {
-    const { ctl, beta } = withHistory();
+    const { ctl, beta } = await withHistory();
     ctl.selectClass(new ClassItem('Class1'), false);
     const holding = startRun();
 
@@ -656,7 +658,7 @@ describe('a jump in the Actions & Navigation pane made while a run holds the ses
   });
 
   it("warns when the jump's method can't be opened for a reason other than a busy session or a later click", async () => {
-    const { ctl, beta } = withHistory();
+    const { ctl, beta } = await withHistory();
     vi.mocked(getClassEnvironments).mockReturnValue([
       { isMeta: false, envId: 0, category: 'accessing', selectors: ['size'] },
     ]);
@@ -673,7 +675,7 @@ describe('a jump in the Actions & Navigation pane made while a run holds the ses
   });
 
   it('keeps the entry when the session refuses the jump', async () => {
-    const { ctl, beta, count, cursor } = withHistory();
+    const { ctl, beta, count, cursor } = await withHistory();
     vi.mocked(getDictionaryNames).mockImplementation(() => {
       throw new BrowserQueryError('busy', GCI_ERR_OP_IN_PROGRESS);
     });
@@ -686,7 +688,7 @@ describe('a jump in the Actions & Navigation pane made while a run holds the ses
   });
 
   it('is taken back when the user clears the history, so the panes stay where they are', async () => {
-    const { ctl, beta } = withHistory();
+    const { ctl, beta } = await withHistory();
     const holding = startRun();
 
     const jump = ctl.history.goToIndex(beta);
@@ -700,7 +702,7 @@ describe('a jump in the Actions & Navigation pane made while a run holds the ses
   });
 
   it('still goes there when another session logs out while it waits', async () => {
-    const { ctl, beta } = withHistory();
+    const { ctl, beta } = await withHistory();
     const holding = startRun();
 
     const jump = ctl.history.goToIndex(beta);
@@ -714,7 +716,7 @@ describe('a jump in the Actions & Navigation pane made while a run holds the ses
   });
 
   it('is taken back when the user picks the entry the panes are on', async () => {
-    const { ctl, beta, cursor } = withHistory();
+    const { ctl, beta, cursor } = await withHistory();
     const holding = startRun();
 
     const jump = ctl.history.goToIndex(beta);
@@ -728,20 +730,21 @@ describe('a jump in the Actions & Navigation pane made while a run holds the ses
   });
 
   it('is taken back when the user goes to another method tab', async () => {
-    const { ctl, beta } = withHistory();
+    const { ctl, beta } = await withHistory();
     const holding = startRun();
 
     const jump = ctl.history.goToIndex(beta);
     await settle();
-    await ctl.syncToEditor(Uri.parse('gemstone://1/AlphaDict/Class1/definition?dict=1'));
+    const sync = ctl.syncToEditor(Uri.parse('gemstone://1/AlphaDict/Class1/definition?dict=1'));
     holding.end();
     await jump;
+    await sync;
 
     expect(ctl.state).toMatchObject({ dictName: 'AlphaDict', className: 'Class1' });
   });
 
   it('leaves Recent Locations marking where the panes are, as the pane does', async () => {
-    const { ctl, beta } = withHistory();
+    const { ctl, beta } = await withHistory();
     const holding = startRun();
 
     const jump = ctl.history.goToIndex(beta);
@@ -758,7 +761,7 @@ describe('a jump in the Actions & Navigation pane made while a run holds the ses
   });
 
   it('gives way to a dictionary click, keeping its entry', async () => {
-    const { ctl, beta } = withHistory();
+    const { ctl, beta } = await withHistory();
     const holding = startRun();
 
     const jump = ctl.history.goToIndex(beta);
@@ -775,7 +778,7 @@ describe('a jump in the Actions & Navigation pane made while a run holds the ses
 
 describe('a jump made while an earlier jump is still landing', () => {
   it('lands where it was sent, the earlier one finishing first leaving the trail in order', async () => {
-    const { ctl, klass } = controllerOnAlpha();
+    const { ctl, klass } = await controllerOnAlpha();
     const at = (dictName: string, dictIndex: number, className: string) => ({
       sessionId: 1,
       dictName,
@@ -826,8 +829,8 @@ describe('a jump in the Actions & Navigation pane that goes wrong', () => {
     selector: 'size',
     isMeta: false,
   });
-  function withHistory() {
-    const views = controllerOnAlpha();
+  async function withHistory() {
+    const views = await controllerOnAlpha();
     views.ctl.history.record(at('BetaDict', 2, 'Class2'));
     views.ctl.history.record(at('AlphaDict', 1, 'Class1'));
     const entries = views.ctl.history.entries();
@@ -840,7 +843,7 @@ describe('a jump in the Actions & Navigation pane that goes wrong', () => {
   }
 
   it('takes back a class click still waiting, without sending its reads, as any later click does', async () => {
-    const { ctl, beta } = withHistory();
+    const { ctl, beta } = await withHistory();
     const holding = startRun();
 
     const classClick = ctl.selectClassFromTree(new ClassItem('Other'));
@@ -851,11 +854,11 @@ describe('a jump in the Actions & Navigation pane that goes wrong', () => {
     await Promise.all([classClick, jump]);
 
     expect(ctl.state).toMatchObject({ dictName: 'BetaDict', className: 'Class2' });
-    expect(getClassHierarchyAsync).not.toHaveBeenCalled();
+    expect(vi.mocked(getClassHierarchyAsync).mock.calls.map((c) => c[1])).not.toContain('Other');
   });
 
   it('still lands when another read takes the session just as the run ends', async () => {
-    const { ctl, beta } = withHistory();
+    const { ctl, beta } = await withHistory();
     let holds = 2;
     vi.mocked(runHolds).mockImplementation(() => holds > 0);
     vi.mocked(waitForRunToEnd).mockImplementation(async () => {
@@ -872,7 +875,7 @@ describe('a jump in the Actions & Navigation pane that goes wrong', () => {
   });
 
   it('keeps the entry, and says why, when the jump fails for a reason other than a busy session', async () => {
-    const { ctl, beta, count, cursor } = withHistory();
+    const { ctl, beta, count, cursor } = await withHistory();
     vi.mocked(getDictionaryNames).mockImplementation(() => {
       throw new BrowserQueryError('the stone answered garbage');
     });
@@ -887,10 +890,10 @@ describe('a jump in the Actions & Navigation pane that goes wrong', () => {
   });
 
   it('still warns, and keeps the entry, when the class cannot be opened because the session is busy', async () => {
-    const { ctl, beta, count, cursor } = withHistory();
-    vi.mocked(getClassesWithCategory).mockImplementation(() => {
-      throw new BrowserQueryError('busy', GCI_ERR_OP_IN_PROGRESS);
-    });
+    const { ctl, beta, count, cursor } = await withHistory();
+    vi.mocked(getDictionaryListingAsync).mockRejectedValue(
+      new BrowserQueryError('busy', GCI_ERR_OP_IN_PROGRESS),
+    );
 
     await ctl.history.goToIndex(beta);
 
@@ -902,11 +905,17 @@ describe('a jump in the Actions & Navigation pane that goes wrong', () => {
   });
 
   it('stays on the entry when its class was reached but opening the method was taken back', async () => {
-    const { ctl, beta } = withHistory();
-    vi.mocked(getClassEnvironments).mockImplementation(() => {
-      startRun();
-      return [{ isMeta: false, envId: 0, category: 'accessing', selectors: ['size'] }];
-    });
+    const { ctl, beta } = await withHistory();
+    vi.mocked(getClassEnvironments).mockReturnValue([
+      { isMeta: false, envId: 0, category: 'accessing', selectors: ['size'] },
+    ]);
+    // The run starts once the class is read, so it holds up only the method's opening.
+    vi.mocked(getClassHierarchyAsync).mockImplementation((_s, _n, _d, click) =>
+      waitedFor(click, () => {
+        startRun();
+        return [];
+      }),
+    );
 
     const jump = ctl.history.goToIndex(beta);
     await settle();

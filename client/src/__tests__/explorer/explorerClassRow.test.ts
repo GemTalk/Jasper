@@ -4,10 +4,11 @@ vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 vi.mock('../../browserQueries', () => ({
   classRowContents: vi.fn(),
   isBusyRefusal: vi.fn(() => false),
-  getDefinedInstVarCounts: vi.fn(() => new Map<string, number>()),
-  getDefinedClassVarCounts: vi.fn(() => new Map<string, number>()),
-  getClassVersions: vi.fn(() => new Map()),
   getClassesWithCategory: vi.fn(() => []),
+  getDictionaryListingAsync: vi.fn((s: never, dict: number) =>
+    import('./nonBlockingClassReads.js').then((m) => m.listingOfClassesWithCategory(s, dict)),
+  ),
+  getDictionaryNamesAsync: vi.fn(async () => ['UserGlobals']),
 }));
 
 import { ExplorerController, ClassItem, VarSideItem } from '../../gemstoneExplorer';
@@ -18,19 +19,12 @@ import type { SessionManager, ActiveSession } from '../../sessionManager';
 const CLASS = 'Foo';
 const ROW = { instVarNames: ['count'], classVarNames: ['Registry'], ivarsCanMoveDown: true };
 
-function makeController(): ExplorerController {
-  const sessionManager = {
-    getSelectedSession: () => ({}) as ActiveSession,
-  } as unknown as SessionManager;
+async function makeController(): Promise<ExplorerController> {
+  const session = {} as ActiveSession;
+  const sessionManager = { getSelectedSession: () => session } as unknown as SessionManager;
   const ctl = new ExplorerController(sessionManager);
-  ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 1 });
+  await ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 1 });
   return ctl;
-}
-
-function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((r) => (resolve = r));
-  return { promise, resolve };
 }
 
 beforeEach(() => {
@@ -40,7 +34,7 @@ beforeEach(() => {
 describe('what an expanded class row shows', () => {
   it('asks GemStone once for a class row and the two side rows under it', async () => {
     vi.mocked(queries.classRowContents).mockResolvedValue(ROW);
-    const ctl = makeController();
+    const ctl = await makeController();
 
     await Promise.all([
       ctl.classProvider.getChildren(new ClassItem(CLASS, true)),
@@ -53,7 +47,7 @@ describe('what an expanded class row shows', () => {
 
   it('remembers a class row once answered', async () => {
     vi.mocked(queries.classRowContents).mockResolvedValue(ROW);
-    const ctl = makeController();
+    const ctl = await makeController();
     await ctl.classRow(CLASS);
 
     const row = await ctl.classRow(CLASS);
@@ -64,9 +58,9 @@ describe('what an expanded class row shows', () => {
 
   it('asks again after the class list reloads', async () => {
     vi.mocked(queries.classRowContents).mockResolvedValue(ROW);
-    const ctl = makeController();
+    const ctl = await makeController();
     await ctl.classRow(CLASS);
-    ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 1 });
+    await ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 1 });
 
     await ctl.classRow(CLASS);
 
@@ -74,14 +68,16 @@ describe('what an expanded class row shows', () => {
   });
 
   it('does not keep an answer that arrives after the class list reloaded', async () => {
-    const stale = deferred<typeof ROW>();
+    const stale = Promise.withResolvers<typeof ROW>();
     vi.mocked(queries.classRowContents).mockReturnValueOnce(stale.promise).mockResolvedValue(ROW);
-    const ctl = makeController();
+    const ctl = await makeController();
     const early = ctl.classRow(CLASS);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 1 });
+    // A session switch empties the class list at once; a dictionary selection reads in turn.
+    ctl.reset();
     stale.resolve({ instVarNames: ['old'], classVarNames: [], ivarsCanMoveDown: false });
     await early;
+    await ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 1 });
 
     const row = await ctl.classRow(CLASS);
 
@@ -89,9 +85,9 @@ describe('what an expanded class row shows', () => {
   });
 
   it("asks for another class's row only once the one before it answers", async () => {
-    const first = deferred<typeof ROW>();
+    const first = Promise.withResolvers<typeof ROW>();
     vi.mocked(queries.classRowContents).mockReturnValueOnce(first.promise).mockResolvedValue(ROW);
-    const ctl = makeController();
+    const ctl = await makeController();
     const rows = [ctl.classRow('Foo'), ctl.classRow('Bar')];
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(queries.classRowContents).toHaveBeenCalledTimes(1);
@@ -103,14 +99,15 @@ describe('what an expanded class row shows', () => {
   });
 
   it('skips a row still waiting its turn when the class list reloads', async () => {
-    const first = deferred<typeof ROW>();
+    const first = Promise.withResolvers<typeof ROW>();
     vi.mocked(queries.classRowContents).mockReturnValueOnce(first.promise).mockResolvedValue(ROW);
-    const ctl = makeController();
+    const ctl = await makeController();
     const before = [ctl.classRow('Foo'), ctl.classRow('Bar')];
     await new Promise((resolve) => setTimeout(resolve, 0));
-    ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 1 });
+    ctl.reset();
     first.resolve(ROW);
     await Promise.all(before);
+    await ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 1 });
 
     await ctl.classRow('Bar');
 
@@ -124,7 +121,7 @@ describe('what an expanded class row shows', () => {
     vi.mocked(queries.classRowContents)
       .mockRejectedValueOnce(new Error('compile error'))
       .mockResolvedValue(ROW);
-    const ctl = makeController();
+    const ctl = await makeController();
 
     const [, bar] = await Promise.all([ctl.classRow('Foo'), ctl.classRow('Bar')]);
 
@@ -138,7 +135,7 @@ describe('what an expanded class row shows', () => {
     'offers pushing an instance variable down only to a class with subclasses (has subclasses: %s)',
     async (ivarsCanMoveDown, contextValue) => {
       vi.mocked(queries.classRowContents).mockResolvedValue({ ...ROW, ivarsCanMoveDown });
-      const ctl = makeController();
+      const ctl = await makeController();
 
       const ivars = await ctl.classProvider.getChildren(new VarSideItem(CLASS, false));
 
@@ -150,7 +147,7 @@ describe('what an expanded class row shows', () => {
     vi.mocked(queries.classRowContents)
       .mockRejectedValueOnce(new NbCancelledError())
       .mockResolvedValue(ROW);
-    const ctl = makeController();
+    const ctl = await makeController();
     await ctl.classRow(CLASS);
 
     const row = await ctl.classRow(CLASS);
@@ -164,7 +161,7 @@ describe('what an expanded class row shows', () => {
     vi.mocked(queries.classRowContents)
       .mockRejectedValueOnce(new Error('session busy'))
       .mockResolvedValue(ROW);
-    const ctl = makeController();
+    const ctl = await makeController();
     await ctl.classRow(CLASS);
 
     const row = await ctl.classRow(CLASS);
@@ -177,7 +174,7 @@ describe('what an expanded class row shows', () => {
     vi.mocked(queries.classRowContents)
       .mockRejectedValueOnce(new Error('compile error'))
       .mockResolvedValue(ROW);
-    const ctl = makeController();
+    const ctl = await makeController();
     await ctl.classRow(CLASS);
 
     await ctl.classRow(CLASS);

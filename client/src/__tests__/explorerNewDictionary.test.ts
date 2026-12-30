@@ -5,6 +5,15 @@ vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 vi.mock('../browserQueries', () => ({
   addDictionary: vi.fn(),
   getDictionaryNames: vi.fn(() => ['UserGlobals', 'Globals', 'Reports']),
+  getDictionaryNamesAsync: vi.fn(async () => queries.getDictionaryNames({} as never)),
+  getDictionaryListingAsync: vi.fn(async () => ({
+    entries: [],
+    definedIvarCounts: new Map(),
+    definedClassVarCounts: new Map(),
+    classVersions: new Map(),
+  })),
+  isBusyRefusal: () => false,
+  isQuietEnding: () => false,
   defaultQueryExecutorUsing: vi.fn(() => () => ''),
 }));
 // The undo recorder's symbol-list read — mocked so the flow records without a stone (#434).
@@ -30,9 +39,7 @@ function makeController(session: ActiveSession | null = { id: 1 } as ActiveSessi
   const sessionManager = {
     getSelectedSession: () => session ?? undefined,
   } as unknown as SessionManager;
-  const ctl = new ExplorerController(sessionManager);
-  vi.spyOn(ctl, 'selectDict').mockImplementation(() => {});
-  return ctl;
+  return new ExplorerController(sessionManager);
 }
 
 beforeEach(() => {

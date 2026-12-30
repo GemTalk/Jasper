@@ -819,6 +819,20 @@ foo
         expect(redraws).toBe(0);
       });
 
+      it('does not count again, or redraw, when the session frees up after a lookup that failed', () => {
+        (queries.sendersOf as ReturnType<typeof vi.fn>).mockImplementation(() => {
+          throw new Error('the query failed');
+        });
+        resolveCount(methodLenses(provider.provideCodeLenses(doc()))[0]);
+        redraws = 0;
+
+        freeUp(session.id);
+        freeUp(session.id);
+
+        expect(redraws).toBe(0);
+        expect(queries.sendersOf).toHaveBeenCalledTimes(1);
+      });
+
       it('redraws once a session that was busy again frees up for good', () => {
         refuseOneLens();
         const busy = vi.spyOn(session, 'isBusy').mockReturnValue(true);

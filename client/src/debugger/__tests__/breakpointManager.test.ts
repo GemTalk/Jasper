@@ -3067,6 +3067,34 @@ describe('BreakpointManager', () => {
       expect(mockRemoveAll).toHaveBeenCalledTimes(1);
     });
 
+    it('does not sweep again, once the session is free, after a Remove All that failed for another reason', () => {
+      const manager = managerOverBusySession();
+      mockRemoveAll.mockImplementation(() => {
+        throw new Error('the gem could not remove its breakpoints');
+      });
+      manager.removeAll();
+
+      endRun();
+      endRun();
+
+      expect(mockRemoveAll).toHaveBeenCalledTimes(1);
+      expect(window.showErrorMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not set a breakpoint again, once the session is free, after the gem refused it for another reason', () => {
+      const manager = managerOverBusySession();
+      mockSetBreakAtStepPoint.mockImplementation(() => {
+        throw new Error('no step point there');
+      });
+      applyWith(manager, METHOD_URI, [{ line: 1 }]);
+      const attempts = mockSetBreakAtStepPoint.mock.calls.length;
+
+      endRun();
+      endRun();
+
+      expect(mockSetBreakAtStepPoint).toHaveBeenCalledTimes(attempts);
+    });
+
     it('applies a breakpoint set after Remove All during the same run, after the sweep', () => {
       const manager = managerOverBusySession();
       busy = true;

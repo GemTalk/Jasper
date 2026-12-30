@@ -36,10 +36,10 @@ function makeController(session: ActiveSession | undefined) {
   ctl.state.dictIndex = 7;
   const refresh = vi
     .spyOn(
-      ctl as unknown as { refreshAfterClassReshape: (c: string) => Promise<void> },
+      ctl as unknown as { refreshAfterClassReshape: (c: string) => Promise<boolean> },
       'refreshAfterClassReshape',
     )
-    .mockResolvedValue();
+    .mockResolvedValue(true);
   return { ctl, refresh };
 }
 

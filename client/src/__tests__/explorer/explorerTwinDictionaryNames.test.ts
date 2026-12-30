@@ -17,13 +17,10 @@ vi.mock('../../browserQueries', () => {
     getClassEnvironments: vi.fn(() => []),
     getDictionaryNames: vi.fn(() => []),
     getAllClassNames: vi.fn(() => []),
-    getDefinedInstVarCounts: vi.fn(() => new Map()),
-    getDefinedClassVarCounts: vi.fn(() => new Map()),
     getClassHierarchy: vi.fn(() => []),
     getClassDescendantNames: vi.fn(() => []),
     getMethodInstVarAccess: vi.fn(() => []),
     isKernelClass: vi.fn(() => false),
-    getClassVersions: vi.fn(() => new Map()),
   };
   const answeredLike =
     <A extends unknown[], R>(read: (...args: A) => R) =>
@@ -39,9 +36,9 @@ vi.mock('../../browserQueries', () => {
       const read = (blockingRead: (...a: unknown[]) => unknown) => blockingRead(...args);
       return {
         entries: read(blocking.getClassesWithCategory),
-        definedIvarCounts: read(blocking.getDefinedInstVarCounts),
-        definedClassVarCounts: read(blocking.getDefinedClassVarCounts),
-        classVersions: read(blocking.getClassVersions),
+        definedIvarCounts: new Map(),
+        definedClassVarCounts: new Map(),
+        classVersions: new Map(),
       };
     }),
     getClassEnvironmentsAsync: vi.fn(answeredLike(blocking.getClassEnvironments)),
@@ -90,8 +87,8 @@ function makeController(): ExplorerController {
 }
 
 /** Put the panes on `Shadowed` in the `Shared` dictionary at `dictIndex`. */
-function selectShadowedIn(ctl: ExplorerController, dictIndex: number): void {
-  ctl.selectDict({ dictName: 'Shared', dictIndex });
+async function selectShadowedIn(ctl: ExplorerController, dictIndex: number): Promise<void> {
+  await ctl.selectDict({ dictName: 'Shared', dictIndex });
   ctl.selectClass({ className: CLASS });
 }
 
@@ -121,7 +118,7 @@ beforeEach(() => {
 describe('an editor tab moves the Explorer to the dictionary its URI names by position', () => {
   it('lands on the second `Shared` when the tab carries its index', async () => {
     const ctl = makeController();
-    ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 2 });
+    await ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 2 });
 
     await ctl.syncToEditor(buildClassDefinitionUri(1, 'Shared', CLASS, SECOND));
 
@@ -132,7 +129,7 @@ describe('an editor tab moves the Explorer to the dictionary its URI names by po
     // Showing Shadowed in the FIRST Shared, the tab is the SECOND one's. Same class name, same
     // dictionary name -- still a different class, so the Explorer has to move.
     const ctl = makeController();
-    selectShadowedIn(ctl, FIRST);
+    await selectShadowedIn(ctl, FIRST);
 
     await ctl.syncToEditor(buildClassDefinitionUri(1, 'Shared', CLASS, SECOND));
 
@@ -143,9 +140,9 @@ describe('an editor tab moves the Explorer to the dictionary its URI names by po
 describe('a class compiled from a definition editor is revealed where it was compiled', () => {
   it('lands on the second `Shared` even though the selected first one binds the name too', async () => {
     const ctl = makeController();
-    selectShadowedIn(ctl, FIRST);
+    await selectShadowedIn(ctl, FIRST);
 
-    ctl.onExternalClassCompiled(1, CLASS, 'Shared', SECOND);
+    await ctl.onExternalClassCompiled(1, CLASS, 'Shared', SECOND);
     await settle();
 
     expect(ctl.state.dictIndex).toBe(SECOND);
@@ -155,7 +152,7 @@ describe('a class compiled from a definition editor is revealed where it was com
 describe('a GemStone Search category result opens the dictionary it was found in', () => {
   it('lands on the second `Shared` when the result carries its index', async () => {
     const ctl = makeController();
-    ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 2 });
+    await ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 2 });
 
     await ctl.revealCategoryByPath('Shared', 'Kernel', undefined, SECOND);
 
@@ -166,7 +163,7 @@ describe('a GemStone Search category result opens the dictionary it was found in
 describe('Refresh keeps the dictionary the user had selected', () => {
   it('stays on the second `Shared`', async () => {
     const ctl = makeController();
-    selectShadowedIn(ctl, SECOND);
+    await selectShadowedIn(ctl, SECOND);
 
     await ctl.refreshRetainingSelection({ reveal: false });
 
@@ -175,7 +172,7 @@ describe('Refresh keeps the dictionary the user had selected', () => {
 
   it('still follows a dictionary whose position shifted under it', async () => {
     const ctl = makeController();
-    ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 2 });
+    await ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 2 });
     vi.mocked(queries.getDictionaryNames).mockReturnValue(['Globals', ...SYMBOL_LIST]);
 
     await ctl.refreshRetainingSelection({ reveal: false });
@@ -187,7 +184,7 @@ describe('Refresh keeps the dictionary the user had selected', () => {
 describe('a Hierarchy node knows which dictionary its class is in', () => {
   it('navigates to the second `Shared` from a node that carries its index', async () => {
     const ctl = makeController();
-    ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 2 });
+    await ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 2 });
     const node = new HierarchyItem(CLASS, 'Shared', 'ancestor', 0, true, undefined, SECOND);
 
     await ctl.selectHierarchyNode(node);
@@ -208,10 +205,10 @@ describe('a Hierarchy node knows which dictionary its class is in', () => {
 describe('Go Back returns to the dictionary a landing was recorded in', () => {
   it('lands on the second `Shared`, not the first of that name', async () => {
     const ctl = makeController();
-    selectShadowedIn(ctl, SECOND);
+    await selectShadowedIn(ctl, SECOND);
     await ctl.openMethod(balance());
     // Somewhere else, so Back has a landing to return to.
-    selectShadowedIn(ctl, FIRST);
+    await selectShadowedIn(ctl, FIRST);
     await ctl.openMethod(balance());
     expect(ctl.history.entries()).toHaveLength(2);
 

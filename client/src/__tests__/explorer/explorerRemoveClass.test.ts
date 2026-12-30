@@ -6,6 +6,12 @@ vi.mock('../../browserQueries', async (orig) => ({
   canClassBeWritten: vi.fn(() => true),
   getClassDescendantNames: vi.fn(() => []),
   getClassesWithCategory: vi.fn(() => []),
+  getDictionaryListingAsync: vi.fn(async () => ({
+    entries: [],
+    definedIvarCounts: new Map(),
+    definedClassVarCounts: new Map(),
+    classVersions: new Map(),
+  })),
   deleteClass: vi.fn(() => 'Deleted class: X'),
   defaultQueryExecutorUsing: vi.fn(() => () => ''),
   referencesToClassInDictAsync: vi.fn(() => []),
@@ -34,8 +40,9 @@ import { ExplorerController } from '../../gemstoneExplorer';
 import {
   canClassBeWritten,
   getClassDescendantNames,
-  deleteClass,
   getClassesWithCategory,
+  getDictionaryListingAsync,
+  deleteClass,
   referencesToClassInDictAsync,
 } from '../../browserQueries';
 import { captureClassSlots } from '../../undo/queries/classSlotQueries';
@@ -113,6 +120,25 @@ beforeEach(() => {
   // clearAllMocks keeps implementations, so an undo capture stubbed by one describe would
   // otherwise leak into another and put a button on a notice that test asserts is plain.
   vi.mocked(captureClassSlots).mockReset();
+});
+
+describe('the Classes pane after a class is removed', () => {
+  it('lists what the dictionary still holds, read without blocking VS Code', async () => {
+    const ctl = makeController();
+    vi.mocked(getDictionaryListingAsync).mockResolvedValueOnce({
+      entries: [{ className: 'Survivor', category: 'Kernel', hasComment: false }],
+      definedIvarCounts: new Map([['Survivor', 1]]),
+      definedClassVarCounts: new Map(),
+      classVersions: new Map(),
+    });
+
+    await ctl.removeClass();
+
+    expect(getDictionaryListingAsync).toHaveBeenCalledWith(expect.anything(), 1, expect.anything());
+    expect(getClassesWithCategory).not.toHaveBeenCalled();
+    expect(ctl.classNames()).toEqual(['Survivor']);
+    expect(ctl.classHasDefinedVars('Survivor')).toBe(true);
+  });
 });
 
 describe('ExplorerController.removeClass — nothing references the class', () => {
@@ -736,9 +762,7 @@ describe('ExplorerController.removeClass — what the user did during the search
       listed('Doomed'),
       listed('Keep'),
     ];
-    vi.mocked(getClassesWithCategory).mockImplementationOnce(() => {
-      throw new Error('session busy');
-    });
+    vi.mocked(getDictionaryListingAsync).mockRejectedValueOnce(new Error('connection lost'));
 
     await ctl.removeClass();
 
@@ -768,9 +792,7 @@ describe('ExplorerController.removeClass — what the user did during the search
     warn.mockResolvedValue('Remove');
     const onClassRemoved = vi.fn();
     const ctl = makeController(onClassRemoved);
-    vi.mocked(getClassesWithCategory).mockImplementationOnce(() => {
-      throw new Error('session busy');
-    });
+    vi.mocked(getDictionaryListingAsync).mockRejectedValueOnce(new Error('connection lost'));
 
     await ctl.removeClass();
 
@@ -799,7 +821,7 @@ describe('ExplorerController.removeClass — what the user did during the search
     await ctl.removeClass();
 
     expect(deleteClassMock).toHaveBeenCalledWith(first, 1, 'Doomed');
-    expect(getClassesWithCategory).not.toHaveBeenCalled();
+    expect(getDictionaryListingAsync).not.toHaveBeenCalled();
     expect(ctl.state.className).toBe('Doomed');
   });
 

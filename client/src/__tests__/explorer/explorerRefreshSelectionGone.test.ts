@@ -2,17 +2,20 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 // refreshRetainingSelection re-resolves the selected dictionary by name and, when
-// present, reloads its classes and the selected class's methods. Stub just those three
-// reads; the ivar-count and hierarchy reloads swallow their own query errors, so the rest
-// can stay unmocked.
+// present, reloads its classes and the selected class's methods. Its two reads without
+// blocking answer what the blocking ones below do, which the reset path still uses.
 vi.mock('../../browserQueries', () => ({
   getDictionaryNames: vi.fn(() => [] as string[]),
   getClassesWithCategory: vi.fn(() => [] as unknown[]),
+  getDictionaryNamesAsync: vi.fn(async () => queries.getDictionaryNames({} as never)),
+  getDictionaryListingAsync: vi.fn(async (session: never, dict: number) => ({
+    entries: queries.getClassesWithCategory(session, dict),
+    definedIvarCounts: new Map(),
+    definedClassVarCounts: new Map(),
+    classVersions: new Map(),
+  })),
   getClassEnvironments: vi.fn(() => [] as unknown[]),
   getClassHierarchy: vi.fn(() => [] as unknown[]),
-  getDefinedInstVarCounts: vi.fn(() => new Map()),
-  getDefinedClassVarCounts: vi.fn(() => new Map()),
-  getClassVersions: vi.fn(() => new Map()),
   isBusyRefusal: vi.fn(() => false),
 }));
 

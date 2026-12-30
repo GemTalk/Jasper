@@ -198,6 +198,22 @@ describe('watchTonelAvailability', () => {
     expect(lastContext()).toBe(true);
   });
 
+  it('does not ask again when the session frees up after the probe failed for another reason', async () => {
+    vi.mocked(queries.tonelCapability).mockImplementationOnce(() => {
+      throw new Error('the probe failed');
+    });
+    watch();
+    vi.mocked(queries.tonelCapability).mockClear();
+
+    freed.fire(1);
+    await vi.runAllTimersAsync();
+    freed.fire(1);
+    await vi.runAllTimersAsync();
+
+    expect(queries.tonelCapability).not.toHaveBeenCalled();
+    expect(lastContext()).toBe(false);
+  });
+
   it('asks on selection without raising the busy notice, since the user asked for nothing', () => {
     watch();
 
