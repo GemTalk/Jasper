@@ -12,6 +12,7 @@ import {
 import { logError, logInfo } from './gciLog';
 import {
   clearInBackground,
+  processToClear,
   discardStoppedProcess,
   NbCancelledError,
   NbSessionBusyError,
@@ -122,18 +123,12 @@ import {
   ShadowingHolder,
 } from './refactoring/queries/dictionariesShadowedByRename';
 export type { ShadowingHolder };
-import { getDefinedInstVarCounts as sharedGetDefinedInstVarCounts } from './queries/getDefinedInstVarCounts';
 import {
   classRowContents as sharedClassRowContents,
   type ClassRowContents,
 } from './queries/classRowContents';
 import { getDefinedClassVarNames as sharedGetDefinedClassVarNames } from './refactoring/queries/getDefinedClassVarNames';
 import { getVisibleClassVarNames as sharedGetVisibleClassVarNames } from './refactoring/queries/getVisibleClassVarNames';
-import { getDefinedClassVarCounts as sharedGetDefinedClassVarCounts } from './refactoring/queries/getDefinedClassVarCounts';
-import {
-  getClassVersions as sharedGetClassVersions,
-  ClassVersionInfo,
-} from './refactoring/queries/getClassVersions';
 import {
   startRenameInstVarPreview as sharedStartRenameInstVarPreview,
   applyRenameInstVar as sharedApplyRenameInstVar,
@@ -566,7 +561,7 @@ async function fetchStringNonBlocking(
             throw endings.stopped(msg, err.number);
           }
           // Awaited, so the next query finds the session free rather than refused.
-          await clearInBackground(session, err.context);
+          await clearInBackground(session, processToClear(session, err.context));
           throw queryFailed(session, msg, err.number);
         }
         try {
@@ -1678,13 +1673,6 @@ export function classRowContents(
   );
 }
 
-export function getDefinedInstVarCounts(
-  session: ActiveSession,
-  dict: number | string,
-): Map<string, number> {
-  return sharedGetDefinedInstVarCounts(defaultQueryExecutorUsing(session), dict);
-}
-
 export function getDefiningClassOfInstVar(
   session: ActiveSession,
   className: string,
@@ -1776,20 +1764,6 @@ export function getVisibleClassVarNames(
   dict?: number | string,
 ): string[] {
   return sharedGetVisibleClassVarNames(defaultQueryExecutorUsing(session), className, dict);
-}
-
-export function getDefinedClassVarCounts(
-  session: ActiveSession,
-  dict: number | string,
-): Map<string, number> {
-  return sharedGetDefinedClassVarCounts(defaultQueryExecutorUsing(session), dict);
-}
-
-export function getClassVersions(
-  session: ActiveSession,
-  dict: number | string,
-): Map<string, ClassVersionInfo> {
-  return sharedGetClassVersions(defaultQueryExecutorUsing(session), dict);
 }
 
 export function startRenameInstVarPreview(

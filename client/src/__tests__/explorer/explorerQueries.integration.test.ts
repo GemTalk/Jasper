@@ -232,7 +232,7 @@ describe('explorer queries (integration)', () => {
   describe('the dictionary listing a click reads in one round trip', () => {
     const listing = () => getDictionaryListingAsync(async (code) => exec(code), userIndex());
 
-    it('answers what the separate class, variable and version reads answer', async () => {
+    it('answers the classes the separate class read answers, with their variable counts and versions', async () => {
       const define = (ivars: string) =>
         q.compileClassDefinition(
           session(),
@@ -251,11 +251,6 @@ describe('explorer queries (integration)', () => {
       const merged = await listing();
 
       expect(merged.entries).toEqual(q.getClassesWithCategory(session(), userIndex()));
-      expect(merged.definedIvarCounts).toEqual(q.getDefinedInstVarCounts(session(), userIndex()));
-      expect(merged.definedClassVarCounts).toEqual(
-        q.getDefinedClassVarCounts(session(), userIndex()),
-      );
-      expect(merged.classVersions).toEqual(q.getClassVersions(session(), userIndex()));
       // Guard: the fixture really has every detail, so the comparison can't pass on empties.
       expect(merged.entries.find((e) => e.className === WIDGET)).toEqual({
         className: WIDGET,
@@ -321,9 +316,8 @@ describe('explorer queries (integration)', () => {
       });
       expect(merged.classVersions.has(WIDGET)).toBe(false);
       expect(merged.entries.some((e) => e.className === GADGET)).toBe(true);
-      // The blocking reads share these guards.
+      // The blocking class read shares the category's guard.
       expect(categoryOf(WIDGET)).toBe('as yet unclassified');
-      expect(q.getClassVersions(session(), userIndex()).has(WIDGET)).toBe(false);
     });
 
     // An answer that reads fine but is the wrong kind of object would otherwise fail later,

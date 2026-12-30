@@ -22,13 +22,10 @@ vi.mock('../../browserQueries', () => {
     getClassesWithCategory: vi.fn(() => []),
     getClassEnvironments: vi.fn(() => []),
     getDictionaryNames: vi.fn(() => ['UserGlobals']),
-    getDefinedInstVarCounts: vi.fn(() => new Map()),
-    getDefinedClassVarCounts: vi.fn(() => new Map()),
     getClassHierarchy: vi.fn(() => []),
     getClassDescendantNames: vi.fn(() => []),
     getMethodInstVarAccess: vi.fn(() => []),
     isKernelClass: vi.fn(() => false),
-    getClassVersions: vi.fn(() => new Map()),
   };
   const answeredLike =
     <A extends unknown[], R>(read: (...args: A) => R) =>
@@ -45,9 +42,9 @@ vi.mock('../../browserQueries', () => {
       const read = (blockingRead: (...a: unknown[]) => unknown) => blockingRead(...args);
       return {
         entries: read(blocking.getClassesWithCategory),
-        definedIvarCounts: read(blocking.getDefinedInstVarCounts),
-        definedClassVarCounts: read(blocking.getDefinedClassVarCounts),
-        classVersions: read(blocking.getClassVersions),
+        definedIvarCounts: new Map(),
+        definedClassVarCounts: new Map(),
+        classVersions: new Map(),
       };
     }),
     getClassEnvironmentsAsync: vi.fn(answeredLike(blocking.getClassEnvironments)),
@@ -202,7 +199,7 @@ describe('a cascade navigation leaves closed panes closed', () => {
   // dictionary — a coarser landing inside the same one folds into the first.
   async function twoLandings(ctl: ExplorerController) {
     await ctl.findClass(CLASS, SESSION_ID, DICT, { selector: 'balance', isMeta: false });
-    ctl.selectDict({ dictName: OTHER_DICT, dictIndex: 2 });
+    await ctl.selectDict({ dictName: OTHER_DICT, dictIndex: 2 });
     expect(ctl.history.canGoBack()).toBe(true);
   }
 

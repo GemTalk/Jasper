@@ -17,11 +17,14 @@ vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 // The controller imports browserQueries (→ native GCI). Only the two calls these reveal
 // paths make need answering; every other query in selectDict is try/caught to an empty map.
 vi.mock('../../browserQueries', () => ({
+  getDictionaryNamesAsync: vi.fn(async () =>
+    (await import('../../browserQueries.js')).getDictionaryNames({} as never),
+  ),
+  getDictionaryListingAsync: vi.fn((s: never, dict: number) =>
+    import('./nonBlockingClassReads.js').then((m) => m.listingOfClassesWithCategory(s, dict)),
+  ),
   getClassesWithCategory: vi.fn(() => []),
   getDictionaryNames: vi.fn(() => ['UserGlobals']),
-  getDefinedInstVarCounts: vi.fn(() => new Map()),
-  getDefinedClassVarCounts: vi.fn(() => new Map()),
-  getClassVersions: vi.fn(() => new Map()),
 }));
 vi.mock('../../gciLog', () => ({
   logInfo: vi.fn(),

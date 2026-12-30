@@ -15,6 +15,10 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 vi.mock('../../browserQueries', async () => ({
+  ...(await import('./nonBlockingClassReads.js')).nonBlockingClassSelectionReads(),
+  getDictionaryListingAsync: vi.fn((s: never, dict: number) =>
+    import('./nonBlockingClassReads.js').then((m) => m.listingOfClassesWithCategory(s, dict)),
+  ),
   quietly: <T>(query: () => T): T => query(),
   isBusyRefusal: () => false,
   getAllClassNames: vi.fn(() => []),
@@ -22,8 +26,6 @@ vi.mock('../../browserQueries', async () => ({
   getClassesWithCategory: vi.fn(() => []),
   getClassEnvironments: vi.fn(() => []),
   getDictionaryNames: vi.fn(() => ['UserGlobals', 'Legacy']),
-  getDefinedInstVarCounts: vi.fn(() => new Map()),
-  getDefinedClassVarCounts: vi.fn(() => new Map()),
   getClassHierarchy: vi.fn(() => []),
   getClassDescendantNames: vi.fn(() => []),
   getMethodInstVarAccess: vi.fn(() => []),

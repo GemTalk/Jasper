@@ -239,7 +239,7 @@ export const RUN_HOLDS_DICTIONARIES_MESSAGE =
   'To stop the run, use its progress notification or the debugger.';
 
 /** A read a run refused, read again once the session is free. */
-type RefusedRead = 'dictionaries' | 'defaultDictionary' | 'rowDetails' | 'hierarchy' | 'refresh';
+type RefusedRead = 'dictionaries' | 'defaultDictionary' | 'hierarchy' | 'refresh';
 
 // Button on a rename-failure notification; reveals the channel holding the full list.
 
@@ -1227,6 +1227,13 @@ function logClickFailure(e: unknown, sessionLeft: boolean): void {
   logWarning(`Explorer click failed: ${e instanceof Error ? e.message : String(e)}`);
 }
 
+// Tells the user a command's read failed, unless the busy notice already said why, the read
+// was taken back, or the user left the session.
+function warnUnlessQuiet(e: unknown, what: string, sessionLeft: boolean): void {
+  if (sessionLeft || queries.isQuietEnding(e)) return;
+  void vscode.window.showWarningMessage(`${what}: ${e instanceof Error ? e.message : String(e)}`);
+}
+
 /** How a refused or cancelled read reads once VS Code has passed it back to `openTextDocument`. */
 const QUIET_OPEN_FAILURES = [
   SESSION_BUSY_MESSAGE,
@@ -1267,7 +1274,22 @@ interface RevealOptions {
   /** Select the class's own category, overriding the rule in commitReveal. Only a class
    *  just created from the New Class template asks for it. */
   selectOwnCategory?: boolean;
+  /** The dictionary's classes and row details, when the caller has just read them. */
+  listing?: DictSelection;
+  /** Takes back the reveal's reads while they wait for a run; by default a session switch does. */
+  withdraw?: vscode.CancellationToken;
+  /** When the command revealing it started, if before this call; see overtakes. */
+  since?: CommandStart;
 }
+
+/** What a command started against, so a newer click or a move of the dictionaries overtakes it. */
+interface CommandStart {
+  clicks: number;
+  moves: number;
+}
+
+/** How a command's dictionary selection ended. */
+type DictOutcome = 'selected' | 'missing' | 'busy' | 'failed' | 'overtaken';
 
 /** A row click whose reads haven't answered yet. */
 interface PendingClick {
@@ -1324,22 +1346,14 @@ function readOrKeep<T>(
   }
 }
 
-// `read`'s answer, or an empty map when it fails for any reason but a busy session. A
-// busy refusal says nothing about the answer, so it is thrown for the caller to keep what
-// it has.
-function mapUnlessBusy<K, V>(read: () => Map<K, V>): Map<K, V> {
-  try {
-    return read();
-  } catch (e) {
-    if (queries.isBusyRefusal(e)) throw e;
-    return new Map();
-  }
-}
-
 /** What selecting a dictionary shows: its classes and the details on their rows. */
 interface DictSelection {
   entries: queries.ClassCategoryEntry[];
   metadata: ClassRowMetadata;
+}
+
+function selectionOf({ entries, ...metadata }: queries.DictionaryListing): DictSelection {
+  return { entries, metadata };
 }
 
 /** What a refactoring editor says above the assistant's suggestion. */
@@ -1398,6 +1412,11 @@ export class ExplorerController {
   private classRowsCleared = 0;
   // Takes back the row reads still waiting for a run when the class list reloads.
   private classRowsWithdraw = new vscode.CancellationTokenSource();
+  // Takes back a refresh's reads still waiting for a run when a newer refresh or a session
+  // switch makes them pointless.
+  private refreshWithdraw = new vscode.CancellationTokenSource();
+  // Takes back a command's or an edit's reads still waiting for a run when the session changes.
+  private sessionWithdraw = new vscode.CancellationTokenSource();
   // Takes back a Back, Forward or history jump still waiting for a run.
   private landingWithdraw = new vscode.CancellationTokenSource();
   // How many jumps, their wait over, drive the panes: the clicks they make are their own,
@@ -1417,8 +1436,15 @@ export class ExplorerController {
   }
   // The latest row click dropped, and when, so its second report is not read as a new click.
   private droppedClick: { item: ClickedRow; at: number } | undefined;
-  // Counts refreshes. A dictionary click reads by the clicked row's index, which a refresh
-  // can shift to another dictionary, so a click that read across one is dropped.
+  // Counts the refreshes that found the dictionaries at new positions. A dictionary click reads
+  // by the clicked row's index, which such a refresh shifts to another dictionary, so a click
+  // that read across one is dropped.
+  private dictionaryMoves = 0;
+  // Counts the user's clicks on a new row, so a command that read across one gives way to it.
+  // A click on the row already selected isn't counted: VS Code reports the Explorer's own
+  // reveals that way too.
+  private clicksMade = 0;
+  // Counts refreshes, so an older one still reading knows a newer one has started.
   private refreshes = 0;
   // Rows being highlighted again because the pane highlights another row (a dropped
   // click's move-back, or a committed click's row after one). The move fires the pane's
@@ -2100,6 +2126,14 @@ export class ExplorerController {
 
   // Called when the active session changes: reset everything and reload dicts.
   reset(): void {
+    this.refreshWithdraw = renewed(this.refreshWithdraw);
+    this.sessionWithdraw = renewed(this.sessionWithdraw);
+    this.clearPanes();
+  }
+
+  // Clears the panes and selects a default dictionary, leaving queued reads alone: a refresh
+  // that finds its dictionary gone does this, and a command queued behind it still lands.
+  private clearPanes(): void {
     this.pendingClick = undefined;
     this.state.dictName = undefined;
     this.state.dictIndex = undefined;
@@ -2129,7 +2163,7 @@ export class ExplorerController {
     // it here, not through the dictionary pane's selection handler: the reveal at the end
     // does fire that handler, but only after a round trip to the window, by which time
     // the dictionary is already selected and the handler skips it.
-    this.autoSelectDefaultDict();
+    this.selectDefaultDictInBackground();
   }
 
   // Select a sensible default dictionary (UserGlobals if present, else the first)
@@ -2139,23 +2173,30 @@ export class ExplorerController {
   // which does NOT call this). Lets a freshly-connected session land on a populated
   // dictionary instead of empty class/category panes. No-op without a session or
   // dictionaries. A run refusing it selects one once the run ends, unless the user has.
-  private autoSelectDefaultDict(): void {
+  // Nothing awaits it, so a failure is logged rather than left unhandled.
+  private selectDefaultDictInBackground(): void {
+    this.autoSelectDefaultDict().catch((e: unknown) =>
+      logWarning(`Explorer could not select a default dictionary: ${messageOf(e)}`),
+    );
+  }
+
+  // Reads without blocking VS Code, so a selection the user makes meanwhile wins.
+  private async autoSelectDefaultDict(): Promise<void> {
     const session = this.session();
     if (session === undefined) return;
-    let names: string[];
-    try {
-      names = queries.getDictionaryNames(session);
-    } catch (e) {
-      if (queries.isBusyRefusal(e)) this.readAgainOnceFree('defaultDictionary');
-      return;
-    }
-    const i = defaultDictionaryIndex(names);
-    if (i < 0) return;
-    const item = new DictItem(names[i], i + 1);
-    if (!this.unlessBusy(() => this.selectDict(item))) {
-      this.readAgainOnceFree('defaultDictionary');
-      return;
-    }
+    const untouched = () => this.session() === session && this.state.dictName === undefined;
+    let item: DictItem | undefined;
+    const outcome = await this.selectDictChosen(
+      (names) => {
+        const i = defaultDictionaryIndex(names);
+        return (item = i < 0 ? undefined : new DictItem(names[i], i + 1));
+      },
+      { stillApplies: untouched },
+    );
+    // Only a busy session is worth asking again: any other failure would fail again, and the
+    // read's own end frees the session, so it would be asked again at once, and again.
+    if (outcome === 'busy' && untouched()) this.readAgainOnceFree('defaultDictionary');
+    if (outcome !== 'selected' || !item) return;
     // A cascade: selecting the dictionary above is what populates the panes, and
     // the reveal only scrolls the row into sight -- worth nothing to someone not
     // looking at it, and worth less than the sidebar being yanked away from what
@@ -2179,23 +2220,23 @@ export class ExplorerController {
   // selection highlighted across a data refresh on its own (stable row ids), so
   // skipping reveal loses nothing but the unwanted jump.
   async refreshRetainingSelection({ reveal = true }: { reveal?: boolean } = {}): Promise<void> {
-    this.refreshes++;
+    const refreshes = ++this.refreshes;
     // Before anything is re-read, not after: a refresh means what is held is suspect.
     this.onImageReread?.();
     const session = this.session();
-    const { dictName, dictIndex } = this.state;
     // Remember the method row currently selected so it can be re-revealed.
     const selectedMethod = this.views?.method.selection.find((n) => n instanceof MethodItem);
     const revealMethod = selectedMethod
       ? { selector: selectedMethod.info.selector, isMeta: selectedMethod.isMeta }
       : undefined;
-
-    if (!session || dictName === undefined || dictIndex === undefined) {
-      // Nothing meaningful selected — just reload the dictionary list.
+    // The class it belongs to: a click that lands before the refresh's turn selects another,
+    // whose method of the same name was never selected.
+    const methodsClass = this.state.className;
+    const reloadDictionaryList = () => {
       this.dictProvider.refresh();
       this.syncTitles();
-      return;
-    }
+    };
+    if (!session) return reloadDictionaryList();
 
     // Re-resolve the selected dictionary. A commit elsewhere can remove it or shift
     // every dictionary's index — e.g. uninstalling the server plugin drops
@@ -2206,58 +2247,70 @@ export class ExplorerController {
     // The retained index is kept while the dictionary there still has the name: two
     // dictionaries can share one, and a plain name lookup moved a selection on the
     // second of them to the first (#396).
-    let currentDictIndex = dictIndex;
+    //
+    // Both reads wait out a run, as a dictionary click does. The selection is taken when the
+    // refresh's turn comes, so a click that read before it lands, and is checked by it. A newer
+    // refresh or a session switch made meanwhile drops what they read.
+    this.refreshWithdraw = renewed(this.refreshWithdraw);
+    let landed: boolean | 'nothing selected';
     try {
-      const pos = resolveDictionaryIndex(queries.getDictionaryNames(session), dictName, dictIndex);
-      if (pos === 0) {
-        this.reset();
-        return;
-      }
-      currentDictIndex = pos;
-      this.state.dictIndex = currentDictIndex;
-      // The same dictionary at a new position: what was read for it still describes it.
-      if (this.rowDetailsDictIndex === dictIndex) this.rowDetailsDictIndex = pos;
-      if (this.hierarchyFor.dictIndex === dictIndex)
-        this.hierarchyFor = { ...this.hierarchyFor, dictIndex: pos };
-    } catch {
-      /* keep the retained index if the dictionary list can't be read */
-    }
-
-    // Reload the dictionary's class listing (+ ivar counts) and, when a class is
-    // selected, its method environment and hierarchy. Keep stale data on a failed
-    // fetch rather than blanking the tree out from under the user.
-    let listingRead = true;
-    try {
-      this.classCategoryEntries = queries.getClassesWithCategory(session, currentDictIndex);
-      this.readSinceRefused('refresh');
+      landed = await this.inReadOrderWaiting(
+        VIEW_CLASSES,
+        this.refreshWithdraw.token,
+        async (wait) => {
+          const { dictName, dictIndex } = this.state;
+          if (dictName === undefined || dictIndex === undefined) return 'nothing selected';
+          const overtaken = () =>
+            this.refreshes !== refreshes ||
+            this.session() !== session ||
+            this.state.dictName !== dictName ||
+            this.state.dictIndex !== dictIndex;
+          let currentDictIndex = dictIndex;
+          let names: string[] | undefined;
+          try {
+            names = await queries.getDictionaryNamesAsync(session, wait);
+            currentDictIndex = resolveDictionaryIndex(names, dictName, dictIndex);
+          } catch (e) {
+            if (e instanceof NbCancelledError) throw e;
+            /* keep the retained index if the dictionary list can't be read */
+          }
+          if (overtaken()) return false;
+          let listing: queries.DictionaryListing | undefined;
+          let listingRefused = false;
+          if (currentDictIndex !== 0) {
+            try {
+              listing = await queries.getDictionaryListingAsync(session, currentDictIndex, wait);
+            } catch (e) {
+              if (e instanceof NbCancelledError) throw e;
+              listingRefused = queries.isBusyRefusal(e);
+            }
+            if (overtaken()) return false;
+          }
+          // Committed in turn, so a read queued behind this one reads the index it leaves.
+          if (names) this.noteDictionaryNames(session, names);
+          if (currentDictIndex === 0) {
+            this.clearPanes();
+            return false;
+          }
+          this.commitRefresh(dictIndex, currentDictIndex, listing, listingRefused);
+          const className = this.state.className;
+          if (className !== undefined)
+            await this.refreshSelectedClass(
+              session,
+              className,
+              currentDictIndex,
+              wait,
+              () => this.refreshes === refreshes && this.session() === session,
+            );
+          return true;
+        },
+      );
     } catch (e) {
-      listingRead = false; /* keep stale on failure */
-      if (queries.isBusyRefusal(e)) this.readAgainOnceFree('refresh');
+      if (!(e instanceof NbCancelledError)) logWarning(`Explorer refresh failed: ${messageOf(e)}`);
+      return;
     }
-    // Expanded class rows are read again when next expanded, whatever the reads below find:
-    // what they remembered is exactly what a refresh distrusts.
-    this.forgetClassRows();
-    if (listingRead) {
-      // The rows' details describe the listing, so they are re-read only with it.
-      this.loadClassRowMetadata();
-      // Only against a listing that was actually re-read: a failed fetch leaves the stale
-      // one, which says nothing about what is bound now.
-      this.dropVanishedSelection();
-    }
-    const stillSelected = this.state.className;
-    if (stillSelected !== undefined) {
-      try {
-        this.envLines = queries.getClassEnvironments(
-          session,
-          currentDictIndex,
-          stillSelected,
-          this.maxEnv(),
-        );
-      } catch {
-        /* keep stale on failure */
-      }
-      this.loadHierarchy();
-    }
+    if (landed === 'nothing selected') return reloadDictionaryList();
+    if (!landed) return;
 
     this.dictProvider.refresh();
     this.categoryProvider.refresh();
@@ -2265,8 +2318,80 @@ export class ExplorerController {
     this.hierarchyProvider.refresh();
     this.methodProvider.refresh();
 
-    if (reveal) await this.revealRetainedSelection(revealMethod);
+    if (reveal)
+      await this.revealRetainedSelection(
+        this.state.className === methodsClass ? revealMethod : undefined,
+      );
     this.syncTitles();
+  }
+
+  // Records the dictionary names a refresh read. Only names at new positions, or a list the
+  // Dictionaries pane hasn't shown, move a click's dictionary index; a click made meanwhile
+  // still lands otherwise.
+  private noteDictionaryNames(session: ActiveSession, names: string[]): void {
+    const shown =
+      this.shownDictionaries?.sessionId === session.id ? this.shownDictionaries.names : undefined;
+    if (!shown || shown.length !== names.length || shown.some((name, i) => name !== names[i]))
+      this.dictionaryMoves++;
+    this.shownDictionaries = { sessionId: session.id, names };
+  }
+
+  // What a refresh read, put in place. A failed listing read keeps the stale data rather than
+  // blanking the tree out from under the user.
+  private commitRefresh(
+    dictIndex: number,
+    currentDictIndex: number,
+    listing: queries.DictionaryListing | undefined,
+    listingRefused: boolean,
+  ): void {
+    this.state.dictIndex = currentDictIndex;
+    // The same dictionary at a new position: what was read for it still describes it.
+    if (this.rowDetailsDictIndex === dictIndex) this.rowDetailsDictIndex = currentDictIndex;
+    if (this.hierarchyFor.dictIndex === dictIndex)
+      this.hierarchyFor = { ...this.hierarchyFor, dictIndex: currentDictIndex };
+    if (listing) {
+      this.commitListing(listing, currentDictIndex);
+      this.readSinceRefused('refresh');
+    } else if (listingRefused) {
+      this.readAgainOnceFree('refresh');
+    }
+    // Expanded class rows are read again when next expanded, whatever the reads below find:
+    // what they remembered is exactly what a refresh distrusts.
+    this.forgetClassRows();
+    // Only against a listing that was actually re-read: a failed read leaves the stale one,
+    // which says nothing about what is bound now.
+    if (listing) this.dropVanishedSelection();
+  }
+
+  // Reads the selected class's methods and hierarchy again for a refresh, as a class click
+  // reads them, in the refresh's turn. A busy session reads the whole refresh again once it is
+  // free; any other failure keeps what the panes showed.
+  private async refreshSelectedClass(
+    session: ActiveSession,
+    className: string,
+    dictIndex: number,
+    wait: queries.ClickWait,
+    refreshApplies: () => boolean,
+  ): Promise<void> {
+    const stillApplies = () =>
+      refreshApplies() &&
+      this.session() === session &&
+      this.state.className === className &&
+      this.state.dictIndex === dictIndex;
+    try {
+      const klass = await this.readClassSelection(
+        new ClassItem(className),
+        dictIndex,
+        stillApplies,
+        wait,
+      );
+      if (!klass || !stillApplies()) return;
+      this.envLines = klass.envLines;
+      this.commitHierarchy(klass.hierarchy, className, dictIndex);
+    } catch (e) {
+      if (e instanceof NbCancelledError) throw e;
+      if (queries.isBusyRefusal(e)) this.readAgainOnceFree('refresh');
+    }
   }
 
   // Drop a retained selection the stone no longer holds, once the class listing has been
@@ -2346,14 +2471,100 @@ export class ExplorerController {
     void this.refreshRetainingSelection({ reveal: false });
   }
 
-  selectDict(item: DictItem): void {
-    // Read everything before changing anything: a failed read throws with the previous
-    // dictionary still selected, its classes still listed, and nothing the user set up
-    // (filters, new categories, a method being written) thrown away (#843).
+  /**
+   * Selects dictionary `item` for a command, reading it as a dictionary click does. False
+   * when the read failed or the user switched sessions meanwhile; a failure the user wasn't
+   * already told about gets a warning.
+   *
+   * Everything is read before anything changes, so a failed read leaves the previous
+   * dictionary selected and nothing the user set up (filters, new categories, a method being
+   * written) thrown away (#843).
+   */
+  async selectDict(
+    item: DictItem,
+    options: { withdraw?: vscode.CancellationToken; since?: CommandStart } = {},
+  ): Promise<boolean> {
+    return (await this.selectDictChosen(item, options)) === 'selected';
+  }
+
+  /** Where the user and the dictionaries are as a command starts; see overtakes. */
+  private commandStart(): CommandStart {
+    return { clicks: this.clicksMade, moves: this.dictionaryMoves };
+  }
+
+  // A click made since the command started is newer than it. So is a refresh that found the
+  // dictionaries moved, when the command chose its dictionary by an index read before it.
+  private overtakes(since: CommandStart, { byIndex = true } = {}): boolean {
+    return this.clicksMade !== since.clicks || (byIndex && this.dictionaryMoves !== since.moves);
+  }
+
+  /**
+   * Selects dictionary `pick` for a command, reading it as a dictionary click does. A pick
+   * made from the names (a function) reads them in the same turn, so no Refresh can move the
+   * dictionaries between them. A failure the user wasn't already told about gets a warning.
+   */
+  private async selectDictChosen(
+    pick: DictItem | ((names: string[]) => DictItem | undefined),
+    {
+      stillApplies = () => true,
+      withdraw = this.sessionWithdraw.token,
+      since = this.commandStart(),
+    }: {
+      stillApplies?: () => boolean;
+      withdraw?: vscode.CancellationToken;
+      since?: CommandStart;
+    } = {},
+  ): Promise<DictOutcome> {
+    const fromNames = typeof pick === 'function';
     const session = this.session();
-    const entries = session ? queries.getClassesWithCategory(session, item.dictIndex) : [];
-    const metadata = this.fetchClassRowMetadata(item.dictIndex);
-    this.commitDictSelection(item, { entries, metadata });
+    if (!session) return 'failed';
+    const applies = () =>
+      this.session() === session &&
+      stillApplies() &&
+      !this.overtakes(since, { byIndex: !fromNames });
+    const startedWith = this.pendingClick;
+    let chosen: DictItem | undefined;
+    try {
+      return await this.inReadOrderWaiting(VIEW_DICTS, withdraw, async (wait) => {
+        chosen = fromNames ? pick(await queries.getDictionaryNamesAsync(session, wait)) : pick;
+        if (!chosen) return 'missing';
+        const item = chosen;
+        const selection = await this.readDictSelection(item, applies, wait);
+        if (!selection || !applies()) return 'overtaken';
+        this.commitForCommand(startedWith, () => this.commitDictSelection(item, selection));
+        return 'selected';
+      });
+    } catch (e) {
+      if (queries.isBusyRefusal(e)) return 'busy';
+      const what = chosen ? `Couldn't open ${chosen.dictName}` : "Couldn't read the dictionaries";
+      warnUnlessQuiet(e, what, this.session() !== session);
+      return 'failed';
+    }
+  }
+
+  // The dictionary names for a command, read as a click reads: without blocking VS Code, in
+  // read order, waiting out a run with the Dictionaries pane's progress bar.
+  private dictionaryNamesInTurn(
+    session: ActiveSession,
+    withdraw = this.sessionWithdraw.token,
+  ): Promise<string[]> {
+    return this.inReadOrderWaiting(VIEW_DICTS, withdraw, (wait) =>
+      queries.getDictionaryNamesAsync(session, wait),
+    );
+  }
+
+  /**
+   * Runs a command's `commit`, which takes off any row click still pending, but puts back a
+   * click made after the command started: that click reads after the command's reads, so it
+   * lands after it. `startedWith` is the click pending when the command started.
+   */
+  private commitForCommand<T>(startedWith: PendingClick | undefined, commit: () => T): T {
+    const later = this.pendingClick !== startedWith ? this.pendingClick : undefined;
+    // Set aside past the setter, which would withdraw it.
+    if (later) this.currentClick = undefined;
+    const result = commit();
+    if (later) this.currentClick = later;
+    return result;
   }
 
   private commitDictSelection(item: DictItem, { entries, metadata }: DictSelection): void {
@@ -2387,6 +2598,7 @@ export class ExplorerController {
     // A row click still reading would commit over this choice: a class the category may
     // filter out of the Classes pane, or a dictionary whose commit clears the category.
     this.pendingClick = undefined;
+    this.clicksMade++;
     this.withdrawWaitingClicks();
     this.state.classCategory = item.fullPath;
     // A category node keeps showing (and the classes pane keeps highlighting) a
@@ -2691,18 +2903,19 @@ export class ExplorerController {
     const session = this.session();
     const isSelected = () =>
       item.dictName === this.state.dictName && item.dictIndex === this.state.dictIndex;
-    const refreshes = this.refreshes;
+    const moves = this.dictionaryMoves;
     return this.startClick(item, isSelected(), async (isLatest, withdraw) => {
-      const stillApplies = () => isLatest() && this.refreshes === refreshes;
+      const stillApplies = () => isLatest() && this.dictionaryMoves === moves;
       const waiting = clickWait(VIEW_DICTS, withdraw, session);
       try {
-        const selection = await this.inReadOrder(() =>
-          this.readDictSelection(item, stillApplies, waiting.wait),
-        );
-        if (selection && stillApplies())
-          return this.commitClick(this.views?.dict, item, () =>
-            this.commitDictSelection(item, selection),
-          );
+        // Committed in turn, so a read queued behind this one reads the dictionary it leaves.
+        const committed = await this.inReadOrder(async () => {
+          const selection = await this.readDictSelection(item, stillApplies, waiting.wait);
+          if (!selection || !stillApplies()) return false;
+          this.commitClick(this.views?.dict, item, () => this.commitDictSelection(item, selection));
+          return true;
+        });
+        if (committed) return;
       } catch (e) {
         logClickFailure(e, this.session() !== session);
         if (isSelected()) return;
@@ -2715,9 +2928,7 @@ export class ExplorerController {
     });
   }
 
-  // What selecting `item` would show, or undefined once the click no longer applies. The
-  // row details come from getDictionaryListing, which mirrors fetchClassRowMetadata's
-  // queries: a detail added to one must be added to the other.
+  // What selecting `item` would show, or undefined once the click no longer applies.
   private async readDictSelection(
     item: DictItem,
     stillApplies: () => boolean,
@@ -2726,12 +2937,7 @@ export class ExplorerController {
     const session = this.session();
     if (!stillApplies()) return undefined;
     if (!session) return { entries: [], metadata: noClassRowMetadata() };
-    const { entries, ...metadata } = await queries.getDictionaryListingAsync(
-      session,
-      item.dictIndex,
-      click,
-    );
-    return { entries, metadata };
+    return selectionOf(await queries.getDictionaryListingAsync(session, item.dictIndex, click));
   }
 
   /**
@@ -2762,13 +2968,21 @@ export class ExplorerController {
         const stillApplies = () => isLatest() && this.state.dictIndex === dictIndex;
         const waiting = clickWait(VIEW_CLASSES, withdraw, session);
         try {
-          const selection = await this.inReadOrder(() =>
-            this.readClassSelection(item, dictIndex, stillApplies, waiting.wait),
-          );
-          if (selection && stillApplies())
-            return this.commitClick(this.views?.klass, item, () =>
+          // Committed in turn, as a dictionary click is.
+          const committed = await this.inReadOrder(async () => {
+            const selection = await this.readClassSelection(
+              item,
+              dictIndex,
+              stillApplies,
+              waiting.wait,
+            );
+            if (!selection || !stillApplies()) return false;
+            this.commitClick(this.views?.klass, item, () =>
               this.commitClassSelection(item, selection, true),
             );
+            return true;
+          });
+          if (committed) return;
         } catch (e) {
           logClickFailure(e, this.session() !== session);
           if (this.state.className === item.className) return;
@@ -2807,6 +3021,28 @@ export class ExplorerController {
       envLines,
       hierarchy: await this.fetchHierarchyAsync(session, item.className, dictIndex, click),
     };
+  }
+
+  // What revealing `className` in dictionary `dictIndex` shows: `known` when the caller has just
+  // read the dictionary, else read with the class, without blocking VS Code. Undefined once
+  // `stillApplies` no longer holds.
+  private async readRevealSelection(
+    { dictName, dictIndex, className }: RevealTarget,
+    stillApplies: () => boolean,
+    click?: queries.ClickWait,
+    known?: DictSelection,
+  ): Promise<(DictSelection & ClassSelection) | undefined> {
+    const dict =
+      known ??
+      (await this.readDictSelection(new DictItem(dictName, dictIndex), stillApplies, click));
+    if (!dict) return undefined;
+    const klass = await this.readClassSelection(
+      new ClassItem(className),
+      dictIndex,
+      stillApplies,
+      click,
+    );
+    return klass && { ...dict, ...klass };
   }
 
   // Runs a row click, unless it repeats the one still pending or just dropped (VS Code
@@ -2851,6 +3087,7 @@ export class ExplorerController {
       withdraw: new vscode.CancellationTokenSource(),
     };
     this.pendingClick = click;
+    this.clicksMade++;
     this.withdrawWaitingClicks();
     click.done = run(() => this.pendingClick === click, click.withdraw.token);
     void click.done.finally(() => click.withdraw.dispose());
@@ -3451,14 +3688,17 @@ export class ExplorerController {
   ): Promise<void> {
     const session = this.session();
     // A refresh can move the dictionary the node resolved to to another index.
-    const refreshes = this.refreshes;
-    const stillApplies = () => isLatest() && this.refreshes === refreshes;
+    const moves = this.dictionaryMoves;
+    const stillApplies = () => isLatest() && this.dictionaryMoves === moves;
     const waiting = clickWait(VIEW_HIERARCHY, withdraw, session);
     try {
-      const read = await this.inReadOrder(() =>
-        this.readHierarchyNode(item, stillApplies, waiting.wait),
-      );
-      if (read && stillApplies()) return await this.commitReveal(read.target, read.selection);
+      // Committed in turn, as a dictionary click is; commitReveal commits before its first await.
+      const read = await this.inReadOrder(async () => {
+        const found = await this.readHierarchyNode(item, stillApplies, waiting.wait);
+        if (!found || !stillApplies()) return found === null ? null : undefined;
+        return { committed: this.commitReveal(found.target, found.selection) };
+      });
+      if (read) return await read.committed;
       if (read === null && stillApplies())
         void vscode.window.showWarningMessage(`Can't locate class ${item.className}.`);
     } catch (e) {
@@ -3489,20 +3729,9 @@ export class ExplorerController {
     );
     if (!where) return null;
     if (!stillApplies()) return undefined;
-    const dict = await this.readDictSelection(
-      new DictItem(where.dictName, where.dictIndex),
-      stillApplies,
-      click,
-    );
-    if (!dict) return undefined;
-    const klass = await this.readClassSelection(
-      new ClassItem(item.className),
-      where.dictIndex,
-      stillApplies,
-      click,
-    );
-    if (!klass) return undefined;
-    return { target: { ...where, className: item.className }, selection: { ...dict, ...klass } };
+    const target = { ...where, className: item.className };
+    const selection = await this.readRevealSelection(target, stillApplies, click);
+    return selection && { target, selection };
   }
 
   // All distinct category paths in the current dictionary (incl. just-created).
@@ -3557,52 +3786,60 @@ export class ExplorerController {
 
   // ── Instance-variable sub-tree (Classes pane) ────────────────────────────────
 
-  // Reload the per-class Classes-pane row metadata for the current dictionary
-  // (defined-variable counts and version numbers, one round trip each) and drop any
-  // memoized name lists. Called wherever the class listing itself is (re)loaded.
-  // A failed probe leaves the maps empty rather than breaking navigation — classes
-  // just render flat and untagged.
-  private loadClassRowMetadata(): void {
-    const { dictIndex } = this.state;
-    const rowDetails = this.readClassRowMetadata(dictIndex);
-    this.commitClassRowMetadata(rowDetails.value, dictIndex);
-    if (rowDetails.refused) this.readAgainOnceFree('rowDetails');
+  /**
+   * Reads dictionary `dictIndex`'s classes and row details again after an edit, as a Refresh
+   * does: without blocking VS Code, in read order, waiting out a run with the Classes pane's
+   * progress bar. Undefined when the read failed, which the panes survive with what they
+   * showed, or `stillApplies` no longer holds once it answers.
+   */
+  private async readListingAfterEdit(
+    session: ActiveSession,
+    dictIndex: number,
+    stillApplies: () => boolean,
+  ): Promise<queries.DictionaryListing | undefined> {
+    try {
+      return await this.inReadOrderWaiting(
+        VIEW_CLASSES,
+        this.sessionWithdraw.token,
+        async (wait) => {
+          if (!stillApplies()) return undefined;
+          const listing = await queries.getDictionaryListingAsync(session, dictIndex, wait);
+          return stillApplies() ? listing : undefined;
+        },
+      );
+    } catch (e) {
+      if (queries.isBusyRefusal(e)) this.readAgainOnceFree('refresh');
+      else logClickFailure(e, this.session() !== session);
+      // The edit may have changed an expanded class's variables, listing or not.
+      this.forgetClassRows();
+      return undefined;
+    }
   }
 
-  // Dictionary `dictIndex`'s row metadata; see readOrKeep.
-  private readClassRowMetadata(dictIndex: number | undefined) {
-    return readOrKeep(
-      () => this.fetchClassRowMetadata(dictIndex),
-      () =>
-        this.rowDetailsDictIndex === dictIndex
-          ? {
-              definedIvarCounts: this.definedIvarCounts,
-              definedClassVarCounts: this.definedClassVarCounts,
-              classVersions: this.classVersions,
-            }
-          : undefined,
-      noClassRowMetadata,
+  // Reads the shown dictionary's classes again after an edit, and puts them in the Classes pane
+  // unless the user moved to another dictionary or session meanwhile. Answers what it read.
+  private async reloadShownListing(
+    session: ActiveSession,
+  ): Promise<queries.DictionaryListing | undefined> {
+    const shown = this.state.dictIndex;
+    if (shown === undefined) return undefined;
+    const listing = await this.readListingAfterEdit(
+      session,
+      shown,
+      () => this.session() === session && this.state.dictIndex === shown,
     );
+    if (listing) this.commitListing(listing, shown);
+    return listing;
   }
 
-  // The row metadata of dictionary `dictIndex`. A read a busy session refused is thrown;
-  // any other failure leaves that map empty. getDictionaryListing reads the same details
-  // without blocking, for readDictSelection: a detail added here must be added there too.
-  private fetchClassRowMetadata(dictIndex: number | undefined): ClassRowMetadata {
-    const session = this.session();
-    if (!session || dictIndex === undefined) return noClassRowMetadata();
-    return {
-      definedIvarCounts: mapUnlessBusy(() => queries.getDefinedInstVarCounts(session, dictIndex)),
-      definedClassVarCounts: mapUnlessBusy(() =>
-        queries.getDefinedClassVarCounts(session, dictIndex),
-      ),
-      classVersions: mapUnlessBusy(() => queries.getClassVersions(session, dictIndex)),
-    };
+  // Puts dictionary `dictIndex`'s re-read classes and row details in the Classes pane.
+  private commitListing({ entries, ...rowDetails }: queries.DictionaryListing, dictIndex: number) {
+    this.classCategoryEntries = entries;
+    this.commitClassRowMetadata(rowDetails, dictIndex);
   }
 
   private commitClassRowMetadata(metadata: ClassRowMetadata, dictIndex: number | undefined): void {
     this.rowDetailsDictIndex = dictIndex;
-    this.readSinceRefused('rowDetails');
     this.forgetClassRows();
     this.definedIvarCounts = metadata.definedIvarCounts;
     this.definedClassVarCounts = metadata.definedClassVarCounts;
@@ -3720,13 +3957,32 @@ export class ExplorerController {
    * Runs `read` once every read queued before it has settled. Each query
    * already waits its turn on the session, so this isn't what keeps rows from
    * refusing each other. The session orders single queries; this orders whole
-   * reads, which may be several queries (a dictionary click runs four), so no
+   * reads, which may be several queries (a class click runs two), so no
    * other read lands between them, and `readAgain` reads for the selection the
    * click queued before it leaves. It also lets a row read decide whether it is
    * still wanted when its turn comes rather than when it was asked for.
    */
   private inReadOrder<T>(read: () => Promise<T>): Promise<T> {
     return this.reads.run(read);
+  }
+
+  /**
+   * Runs `step` in read order, its reads waiting out a run as a click's do: without blocking VS
+   * Code, with `viewId`'s progress bar while they wait. `step` puts in place what it read
+   * itself, so a read queued behind it reads what it leaves. Cancelling `withdraw` takes back
+   * reads still waiting.
+   */
+  private async inReadOrderWaiting<T>(
+    viewId: string,
+    withdraw: vscode.CancellationToken,
+    step: (wait: queries.ClickWait) => Promise<T>,
+  ): Promise<T> {
+    const waiting = clickWait(viewId, withdraw, this.session());
+    try {
+      return await this.inReadOrder(() => step(waiting.wait));
+    } finally {
+      waiting.done();
+    }
   }
 
   /**
@@ -3783,17 +4039,17 @@ export class ExplorerController {
       this.refusedReads.delete(id);
       if (!reads || this.session()?.id !== id) return;
       // A Refresh reads everything below again, and the dictionaries with it.
+      // Not awaited: the refresh reads in this same order, so awaiting it here would deadlock.
       if (reads.has('refresh')) {
-        await queries.quietly(() => this.refreshRetainingSelection({ reveal: false }));
+        this.refreshRetainingSelection({ reveal: false }).catch((e: unknown) =>
+          logWarning(`Explorer read after a run failed: ${messageOf(e)}`),
+        );
         return;
       }
       queries.quietly(() => {
+        // Not awaited: it reads in this same order.
         if (reads.has('defaultDictionary') && this.state.dictName === undefined)
-          this.autoSelectDefaultDict();
-        if (reads.has('rowDetails')) {
-          this.loadClassRowMetadata();
-          this.classProvider.refresh();
-        }
+          this.selectDefaultDictInBackground();
         if (reads.has('hierarchy')) {
           this.loadHierarchy();
           this.hierarchyProvider.refresh();
@@ -3885,24 +4141,26 @@ export class ExplorerController {
     });
     if (outcome) {
       this.claimNextEditorActivation();
-      await this.refreshAfterClassReshape(className);
+      const landed = await this.refreshAfterClassReshape(className);
       // Select the newly-added instance variable: refreshAfterClassReshape re-reveals
       // the CLASS, which would otherwise steal the selection, so re-reveal the new
       // ivar row last. Best-effort — the row (and its instance-side parent) must be in
       // the rebuilt tree, else fall back to the instance-variable side node.
-      try {
-        await this.views?.klass.reveal(new IvarItem(className, name), {
-          select: true,
-          focus: false,
-        });
-      } catch {
+      if (landed) {
         try {
-          await this.views?.klass.reveal(new VarSideItem(className, false), {
+          await this.views?.klass.reveal(new IvarItem(className, name), {
             select: true,
             focus: false,
           });
         } catch {
-          /* best-effort — leave the class selected if neither row can be revealed */
+          try {
+            await this.views?.klass.reveal(new VarSideItem(className, false), {
+              select: true,
+              focus: false,
+            });
+          } catch {
+            /* best-effort — leave the class selected if neither row can be revealed */
+          }
         }
       }
       // Accessors (if requested) were compiled inside the apply's transaction, so they are
@@ -4044,22 +4302,24 @@ export class ExplorerController {
 
         // Adding a class variable does NOT reshape the class (no new version); this is
         // just the general "class members changed" pane refresh, reused despite its name.
-        await this.refreshAfterClassReshape(className);
+        const landed = await this.refreshAfterClassReshape(className);
         // Select the newly-added class variable (its row is under the "class" side); fall
         // back to the class-variable side node, then leave the class selected.
-        try {
-          await this.views?.klass.reveal(new ClassVarItem(className, name), {
-            select: true,
-            focus: false,
-          });
-        } catch {
+        if (landed) {
           try {
-            await this.views?.klass.reveal(new VarSideItem(className, true), {
+            await this.views?.klass.reveal(new ClassVarItem(className, name), {
               select: true,
               focus: false,
             });
           } catch {
-            /* best-effort — leave the class selected if neither row can be revealed */
+            try {
+              await this.views?.klass.reveal(new VarSideItem(className, true), {
+                select: true,
+                focus: false,
+              });
+            } catch {
+              /* best-effort — leave the class selected if neither row can be revealed */
+            }
           }
         }
         if (
@@ -4397,11 +4657,11 @@ export class ExplorerController {
     );
     if (!applied) return;
     this.claimNextEditorActivation();
-    await this.refreshAfterClassReshape(className);
+    const landed = await this.refreshAfterClassReshape(className);
     // Select the moved variable on its first destination. Best-effort: reveal rejects if the
     // row isn't in the rebuilt tree, which we ignore.
     const target = targets[0]?.className;
-    if (target) {
+    if (landed && target) {
       const { ivarsCanMoveDown } = await this.classRow(target);
       this.views?.klass
         .reveal(new IvarItem(target, ivarName, ivarsCanMoveDown), {
@@ -4726,19 +4986,19 @@ export class ExplorerController {
     // cached method environment is stale. Do a full reshape refresh keyed on the
     // DEFINING class: it re-fetches the environment and re-selects that class (not a
     // subclass) via revealClass, so the method pane shows the carried-forward methods
-    // of the right class rather than re-rendering stale data.
-    this.loadClassRowMetadata();
+    // of the right class rather than re-rendering stale data. It reads the rows' details too.
     this.claimNextEditorActivation();
-    await this.refreshAfterClassReshape(className, classDict);
     // Land on the renamed variable's row on the defining class. Best-effort: reveal
     // rejects if the row isn't in the rebuilt tree, which we ignore.
-    const { ivarsCanMoveDown } = await this.classRow(className);
-    this.views?.klass
-      .reveal(new IvarItem(className, newName, ivarsCanMoveDown), {
-        select: true,
-        focus: true,
-      })
-      .then(undefined, () => {});
+    if (await this.refreshAfterClassReshape(className, classDict)) {
+      const { ivarsCanMoveDown } = await this.classRow(className);
+      this.views?.klass
+        .reveal(new IvarItem(className, newName, ivarsCanMoveDown), {
+          select: true,
+          focus: true,
+        })
+        .then(undefined, () => {});
+    }
 
     if (result.error !== undefined) {
       void vscode.window.showErrorMessage(`Rename failed: ${result.error}`);
@@ -5131,7 +5391,8 @@ export class ExplorerController {
   // Re-cascade the class panes onto a (renamed or reshaped) class so the Classes
   // and Hierarchy panes show the new name / version tag. When the class is in the
   // current dictionary, revealClass does the full reload+reveal; otherwise reload
-  // what we can from the current view.
+  // what we can from the current view. Answers false when the user clicked elsewhere, or
+  // switched sessions, meanwhile, so the caller leaves the selection where the user put it.
   private async refreshAfterClassReshape(
     className: string,
     // The dictionary the reshaped class lives in, when the caller knows it to be something
@@ -5145,15 +5406,30 @@ export class ExplorerController {
     // could not place), and is placed on the selection when the selection carries it, else on
     // its first match.
     inDict?: number | string,
+  ): Promise<boolean> {
+    const since = this.commandStart();
+    const session = this.session();
+    await this.reloadAfterClassReshape(className, inDict, since);
+    // A caller selects a row of the reshaped class next, which must not pull the user back.
+    return this.session() === session && !this.overtakes(since);
+  }
+
+  private async reloadAfterClassReshape(
+    className: string,
+    inDict: number | string | undefined,
+    since: CommandStart,
   ): Promise<void> {
     this.onClassNamesChanged?.();
     const session = this.session();
     let { dictName, dictIndex } = this.state;
+    const shown = dictIndex;
+    // The user moving to another dictionary or session meanwhile is a newer choice than this.
+    const stillShown = () => this.session() === session && this.state.dictIndex === shown;
     const isSelection = typeof inDict === 'number' ? inDict === dictIndex : inDict === dictName;
     if (inDict !== undefined && !isSelection) {
       let names: string[] = [];
       try {
-        names = session ? queries.getDictionaryNames(session) : [];
+        names = session ? await this.dictionaryNamesInTurn(session) : [];
       } catch {
         /* the symbol list could not be read; fall through to the no-row path */
       }
@@ -5178,20 +5454,21 @@ export class ExplorerController {
       this.hierarchyProvider.refresh();
       return;
     }
-    let entries: queries.ClassCategoryEntry[];
-    try {
-      entries = queries.getClassesWithCategory(session, dictIndex);
-    } catch {
+    const readDict = dictIndex;
+    const listing = await this.readListingAfterEdit(session, readDict, stillShown);
+    if (!listing) {
       this.classProvider.refresh();
       this.hierarchyProvider.refresh();
       return;
     }
-    if (entries.some((e) => e.className === className)) {
-      await this.revealClass(dictName, dictIndex, className);
+    if (listing.entries.some((e) => e.className === className)) {
+      await this.revealClass(dictName, readDict, className, {
+        listing: selectionOf(listing),
+        since,
+      });
       return;
     }
-    this.classCategoryEntries = entries;
-    this.loadClassRowMetadata();
+    this.commitListing(listing, readDict);
     this.loadHierarchy();
     this.categoryProvider.refresh();
     this.classProvider.refresh();
@@ -5575,27 +5852,29 @@ export class ExplorerController {
     // The class variable and any referencing methods changed (the class name and
     // its [n] version tag do NOT — a class-variable change makes no new version).
     this.claimNextEditorActivation();
-    await this.refreshAfterClassReshape(className, dict);
+    const landed = await this.refreshAfterClassReshape(className, dict);
     // Keep the (now-renamed) class variable selected: refreshAfterClassReshape
     // re-reveals the CLASS, which would otherwise steal the selection, so re-reveal
     // the renamed class-variable row last. Best-effort — the row must be in the
     // rebuilt tree (same dictionary), else this is a no-op.
-    try {
-      await this.views?.klass.reveal(new ClassVarItem(className, newName), {
-        select: true,
-        focus: false,
-      });
-    } catch {
-      // The renamed leaf resolves through two getParent hops (class → class-side →
-      // row); if it can't be revealed, fall back to selecting the "class" side node
-      // so focus at least lands near the renamed variable.
+    if (landed) {
       try {
-        await this.views?.klass.reveal(new VarSideItem(className, true), {
+        await this.views?.klass.reveal(new ClassVarItem(className, newName), {
           select: true,
           focus: false,
         });
       } catch {
-        /* best-effort — leave the class selected if neither row can be revealed */
+        // The renamed leaf resolves through two getParent hops (class → class-side →
+        // row); if it can't be revealed, fall back to selecting the "class" side node
+        // so focus at least lands near the renamed variable.
+        try {
+          await this.views?.klass.reveal(new VarSideItem(className, true), {
+            select: true,
+            focus: false,
+          });
+        } catch {
+          /* best-effort — leave the class selected if neither row can be revealed */
+        }
       }
     }
 
@@ -6433,6 +6712,7 @@ export class ExplorerController {
     };
     // A row click still waiting would load over the method's class.
     this.pendingClick = undefined;
+    this.clicksMade++;
     this.withdrawWaitingClicks();
     this.methodOpening = opening;
     // VS Code reads the source through the document provider, which every method tab shares,
@@ -7376,16 +7656,20 @@ export class ExplorerController {
   // Search). Resolves the 1-based symbol-list index from the live list, cascades
   // the panes to that dictionary, and highlights its row. Warns on an unknown name.
   async revealDictionaryByName(name: string, sessionId?: number): Promise<void> {
+    const since = this.commandStart();
     const session = await this.resolveSessionFor(sessionId);
     if (!session) return;
-    const names = queries.getDictionaryNames(session);
-    const idx = names.indexOf(name);
-    if (idx < 0) {
+    let item: DictItem | undefined;
+    const outcome = await this.selectDictChosen(
+      (names) => {
+        const idx = names.indexOf(name);
+        return (item = idx < 0 ? undefined : new DictItem(name, idx + 1));
+      },
+      { since },
+    );
+    if (outcome === 'missing')
       void vscode.window.showWarningMessage(`No dictionary matching "${name}".`);
-      return;
-    }
-    const item = new DictItem(name, idx + 1);
-    this.selectDict(item);
+    if (outcome !== 'selected' || !item) return;
     // Deliberately NOT a cascade (revealCascade): asking GemStone Search to take
     // you to a dictionary is asking to see it, so this one opens its pane, exactly
     // as the category jump below does.
@@ -7411,18 +7695,23 @@ export class ExplorerController {
     // does): two dictionaries can share a name, and the name alone finds the first (#396).
     dictIndex?: number,
   ): Promise<void> {
+    const since = this.commandStart();
     const session = await this.resolveSessionFor(sessionId);
     if (!session) return;
-    const names = queries.getDictionaryNames(session);
-    const idx = resolveDictionaryIndex(names, dictName, dictIndex) - 1;
-    if (idx < 0) {
+    let item: DictItem | undefined;
+    const outcome = await this.selectDictChosen(
+      (names) => {
+        const idx = resolveDictionaryIndex(names, dictName, dictIndex);
+        return (item = idx <= 0 ? undefined : new DictItem(dictName, idx));
+      },
+      { since },
+    );
+    if (outcome === 'missing')
       void vscode.window.showWarningMessage(`No dictionary matching "${dictName}".`);
-      return;
-    }
-    this.selectDict(new DictItem(dictName, idx + 1));
+    if (outcome !== 'selected' || !item) return;
 
     // Check the category actually exists in this dictionary's loaded forest BEFORE mutating the
-    // category/classes panes. selectDict has just (synchronously) loaded classCategoryEntries, so
+    // category/classes panes. The selection above has just loaded classCategoryEntries, so
     // allCategoryPaths() is valid here. Note the dictionary selection above has ALREADY been applied
     // and is meant to stick — landing on the home dictionary is still useful. Doing the check first
     // means a missing category leaves only the category/classes panes untouched instead of scrolling
@@ -7454,7 +7743,7 @@ export class ExplorerController {
       /* the view id may be absent in some hosts — fall through to the best-effort reveal */
     }
     try {
-      await this.views?.dict.reveal(new DictItem(dictName, idx + 1), { select: true });
+      await this.views?.dict.reveal(item, { select: true });
       await this.views?.category.reveal(catItem, { select: true, focus: true, expand: true });
     } catch (e) {
       // No longer swallowed silently: log it so a future failure is diagnosable from the GCI log.
@@ -7664,13 +7953,15 @@ export class ExplorerController {
       return false;
     }
     // The history has already made this the newest jump; take back the rest.
+    this.clicksMade++;
     this.pendingClick = undefined;
     this.methodOpening?.withdraw.cancel();
     this.withdrawWaitingLanding();
     const waiting = clickWait(NAVIGATION_VIEW_ID, this.landingWithdraw.token, session);
     try {
-      // The jump's reads block, so nothing must take the session between the check and
-      // them; a read waiting beside this one can, as the run ends, so look again.
+      // The jump's first read, of the dictionary names, blocks, so nothing must take the
+      // session between the check and it; a read waiting beside this one can, as the run
+      // ends, so look again.
       while (runHolds(session))
         await queries.waitForRunToEnd(session, waiting.wait, { untilFree: true });
     } catch {
@@ -7716,7 +8007,10 @@ export class ExplorerController {
     }
 
     if (landing.className === undefined) {
-      this.selectDict(new DictItem(landing.dictName, dictIndex));
+      // Not proof the place is gone, so the entry stays.
+      const item = new DictItem(landing.dictName, dictIndex);
+      if (!(await this.selectDict(item, { withdraw: this.landingWithdraw.token })))
+        return 'refused';
       // Highlight only -- the panes are already correct from state, and Go
       // Back/Forward is not a request to be shown a pane. Cascade, so a closed
       // pane stays closed; see revealCascade.
@@ -7737,6 +8031,7 @@ export class ExplorerController {
         : undefined;
     const revealed = await this.revealClass(landing.dictName, dictIndex, landing.className, {
       revealMethod,
+      withdraw: this.landingWithdraw.token,
     });
     if (revealed === 'refused') return 'refused';
     // revealClass leaves state untouched when its queries fail (it warns itself).
@@ -7794,30 +8089,40 @@ export class ExplorerController {
     // Fetch first, commit second: if a query fails (e.g. the class can't be
     // resolved in that dictionary), warn and leave the current state intact
     // rather than half-updating it — a half-update was breaking later syncs.
-    // Answers 'refused' when the session was busy, which says nothing about whether the class
-    // is still there.
-    let entries: queries.ClassCategoryEntry[];
-    let envLines: queries.EnvCategoryLine[];
+    // Answers 'refused' when the session was busy, or the user switched sessions while the
+    // dictionary was read, which says nothing about whether the class is still there.
+    //
+    // Read as a Hierarchy-pane click reads, without blocking VS Code, waiting out a run.
+    const since = opts.since ?? this.commandStart();
+    const sameSession = () => this.session() === session;
+    const applies = () => sameSession() && !this.overtakes(since);
+    const startedWith = this.pendingClick;
+    const target = { dictName, dictIndex, className };
+    let reveal: { committed: Promise<void> } | 'refused' | undefined;
     try {
-      entries = queries.getClassesWithCategory(session, dictIndex);
-      envLines = queries.getClassEnvironments(session, dictIndex, className, this.maxEnv());
+      reveal = await this.inReadOrderWaiting(
+        VIEW_CLASSES,
+        opts.withdraw ?? this.sessionWithdraw.token,
+        async (wait) => {
+          const selection = await this.readRevealSelection(target, applies, wait, opts.listing);
+          if (!selection || !applies()) return 'refused';
+          // In turn, so a read queued behind this one reads the panes it leaves. The commit is
+          // done before commitReveal's first await, and takes off what it reads.
+          const committed = this.commitForCommand(startedWith, () =>
+            this.commitReveal(target, selection, opts),
+          );
+          return { committed };
+        },
+      );
     } catch (e) {
+      if (!sameSession() || e instanceof NbCancelledError) return 'refused';
       void vscode.window.showWarningMessage(
         `Couldn't open ${className}: ${e instanceof Error ? e.message : String(e)}`,
       );
       return queries.isBusyRefusal(e) ? 'refused' : undefined;
     }
-    const rowDetails = this.readClassRowMetadata(dictIndex);
-    const lineage = this.readHierarchy(className, dictIndex);
-    const committed = this.commitReveal(
-      { dictName, dictIndex, className },
-      { entries, metadata: rowDetails.value, envLines, hierarchy: lineage.value },
-      opts,
-    );
-    // After the commit, which takes off what it reads; it commits before its first await.
-    if (rowDetails.refused) this.readAgainOnceFree('rowDetails');
-    if (lineage.refused) this.readAgainOnceFree('hierarchy');
-    await committed;
+    if (reveal === 'refused') return 'refused';
+    await reveal?.committed;
   }
 
   // Puts the panes on a class whose reads are done, and highlights it across them.
@@ -8037,6 +8342,7 @@ export class ExplorerController {
       })
     )?.trim();
     if (!name) return;
+    const since = this.commandStart();
     queries.addDictionary(session, name);
     this.dictProvider.refresh();
     this.onSymbolListChanged?.(session.id);
@@ -8045,11 +8351,15 @@ export class ExplorerController {
     notifyUndoable(`Added dictionary ${name}`, recordDictionaryAdd(session, name));
     // Select the new dictionary so its (empty) categories/classes cascade, and
     // highlight its row.
-    const names = queries.getDictionaryNames(session);
-    const idx = names.indexOf(name);
-    if (idx >= 0) {
-      const item = new DictItem(name, idx + 1);
-      this.selectDict(item);
+    let item: DictItem | undefined;
+    const outcome = await this.selectDictChosen(
+      (names) => {
+        const idx = names.indexOf(name);
+        return (item = idx < 0 ? undefined : new DictItem(name, idx + 1));
+      },
+      { since },
+    );
+    if (outcome === 'selected' && item) {
       try {
         await this.views?.dict.reveal(item, { select: true, focus: true });
       } catch {
@@ -8728,18 +9038,14 @@ export class ExplorerController {
 
     // After Undo and the announcements, which a failed reload must not cost: a read the user
     // queued while browsing can hold the session by now.
-    if (stillShown && this.state.dictIndex !== undefined) {
-      try {
-        this.classCategoryEntries = queries.getClassesWithCategory(session, this.state.dictIndex);
-        this.loadClassRowMetadata();
-      } catch {
+    const shownDict = this.state.dictIndex;
+    if (stillShown && shownDict !== undefined) {
+      const listing = await this.reloadShownListing(session);
+      if (!listing && this.session() === session && this.state.dictIndex === shownDict)
         this.classCategoryEntries = this.classCategoryEntries.filter(
           (e) =>
-            !removedTargets.some(
-              (t) => t.className === e.className && t.dictIndex === this.state.dictIndex,
-            ),
+            !removedTargets.some((t) => t.className === e.className && t.dictIndex === shownDict),
         );
-      }
     }
     this.categoryProvider.refresh();
     this.classProvider.refresh();
@@ -10131,7 +10437,7 @@ export class ExplorerController {
     this.classProvider.refresh();
   }
 
-  onExternalClassCompiled(
+  async onExternalClassCompiled(
     sessionId: number,
     className: string,
     dictName?: string,
@@ -10140,11 +10446,13 @@ export class ExplorerController {
     // Saved from the New Class template: select the class's own category, so the new class
     // shows up where the user filed it.
     fromNewClassTemplate = false,
-  ): void {
+  ): Promise<void> {
+    const since = this.commandStart();
     const session = this.session();
-    if (!session || session.id !== sessionId || this.state.dictIndex === undefined) return;
-    this.classCategoryEntries = queries.getClassesWithCategory(session, this.state.dictIndex);
-    this.loadClassRowMetadata();
+    const shownDict = this.state.dictIndex;
+    if (!session || session.id !== sessionId || shownDict === undefined) return;
+    const listing = await this.reloadShownListing(session);
+    if (this.session() !== session || this.state.dictIndex !== shownDict) return;
     this.categoryProvider.refresh();
     this.classProvider.refresh();
     // If the compiled class lives in the current dictionary, select it so the
@@ -10161,8 +10469,10 @@ export class ExplorerController {
       this.classCategoryEntries.some((e) => e.className === className) &&
       this.state.dictName !== undefined
     ) {
-      void this.revealClass(this.state.dictName, this.state.dictIndex, className, {
+      void this.revealClass(this.state.dictName, shownDict, className, {
+        since,
         selectOwnCategory: fromNewClassTemplate,
+        listing: listing && selectionOf(listing),
       });
       return;
     }
@@ -10181,6 +10491,7 @@ export class ExplorerController {
         }
         if (resolved) {
           void this.revealClass(resolved.dictName, resolved.dictIndex, className, {
+            since,
             selectOwnCategory: fromNewClassTemplate,
           });
         } else {
@@ -11549,8 +11860,11 @@ export function registerGemStoneExplorer(
   return {
     onMethodCompiled: (sessionId, className, selector) =>
       ctl.onExternalMethodCompiled(sessionId, className, selector),
-    onClassCompiled: (sessionId, className, dictName, dictIndex, fromNewClassTemplate) =>
-      ctl.onExternalClassCompiled(sessionId, className, dictName, dictIndex, fromNewClassTemplate),
+    onClassCompiled: (sessionId, className, dictName, dictIndex, fromNewClassTemplate) => {
+      ctl
+        .onExternalClassCompiled(sessionId, className, dictName, dictIndex, fromNewClassTemplate)
+        .catch((e: unknown) => logWarning(`Explorer reload after a save failed: ${messageOf(e)}`));
+    },
     onClassCommentSaved: (sessionId, dictName, className, hasComment) =>
       ctl.onClassCommentSaved(sessionId, dictName, className, hasComment),
     onSessionAborted: (sessionId) => ctl.onSessionAborted(sessionId),

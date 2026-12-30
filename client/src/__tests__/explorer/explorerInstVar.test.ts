@@ -48,10 +48,10 @@ function makeController(session: ActiveSession | undefined) {
   ctl.state.dictIndex = 1;
   const refresh = vi
     .spyOn(
-      ctl as unknown as { refreshAfterClassReshape: () => Promise<void> },
+      ctl as unknown as { refreshAfterClassReshape: () => Promise<boolean> },
       'refreshAfterClassReshape',
     )
-    .mockResolvedValue();
+    .mockResolvedValue(true);
   const reveal = vi.fn().mockResolvedValue(undefined);
   ctl.setViews({
     dict: {},

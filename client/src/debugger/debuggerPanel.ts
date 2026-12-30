@@ -23,7 +23,15 @@ import { buildLineStarts, stepPointAtOffset, StepPointInfo } from './stepPointMo
 import { routeInspect, InspectorHandle } from '../inspectRouter';
 import { logError, logInfo, logWarning } from '../gciLog';
 import { buildMethodUri } from '../gemstoneFileSystemProvider';
-import { NbCancelledError, NbRunOptions, NbSessionBusyError, stoppedRunHolds } from '../nbRunner';
+import {
+  NbCancelledError,
+  NbRunOptions,
+  NbSessionBusyError,
+  keepProcessesWhere,
+  sayStillRunningUnlessItEnds,
+  stoppedRunHolds,
+  whenNoStoppedRunHolds,
+} from '../nbRunner';
 import { SESSION_SIGNAL_ERROR } from '../forceStop';
 import { resumeOnWorker } from './conditionalBreakpoints';
 import {
@@ -928,6 +936,8 @@ export function filterStack(raws: RawFrame[]): RawFrame[] {
 
 export class DebuggerPanel {
   private static panels = new Map<number, Set<DebuggerPanel>>();
+  /** sessionId → processes of closed Debuggers whose clear has not finished. */
+  private static processesBeingCleared = new Map<number, Set<bigint>>();
   /**
    * Highlight for the selected frame's current step point in the companion
    * source editor — the standard debugger "focused stack frame" colour, boxed
@@ -1607,6 +1617,15 @@ export class DebuggerPanel {
   private closeRequested = false;
   /** Fired by close(): an op still waiting for the session is then never started. */
   private readonly closing = new AbortController();
+  /** Fired by dispose(): ends a wait to close. */
+  private readonly gone = new AbortController();
+  /** A close is waiting for a stopped run to let go of the session. */
+  private waitingToClose = false;
+  /**
+   * A stopped Resume has yet to report how it ended. It reports a turn after letting go of the
+   * session, and closing in between would leave Run to Cursor's breakpoint set.
+   */
+  private resumeEndToCome = false;
   /** Set when `create` fails part-way: its caller releases the process, so dispose leaves it. */
   private processReleasedByCaller = false;
   /** Set in dispose() so an in-flight Nb op's continuation skips touching a dead panel. */
@@ -1722,10 +1741,33 @@ export class DebuggerPanel {
 
   private closeIfRequested(): void {
     if (!this.closeRequested || this.disposed || this.nbBusy) return;
-    // Retried when the stopped run ends: afterStoppedRunEnded for a Resume, the
-    // runner's onAbandonedCollected for any other op.
-    if (stoppedRunHolds(this.session)) return;
+    if (stoppedRunHolds(this.session)) {
+      this.closeOnceStoppedRunLetsGo();
+      return;
+    }
+    if (this.resumeEndToCome) return;
     this.panel.dispose();
+  }
+
+  /**
+   * Not the runner's onAbandonedCollected: that never comes once it stops polling, or gives
+   * up, and a notebook cell's Stop calls close() only once. No time limit: closing while the
+   * stopped code runs would leave its process behind, since GemStone refuses the clear.
+   */
+  private closeOnceStoppedRunLetsGo(): void {
+    if (this.waitingToClose) return;
+    this.waitingToClose = true;
+    this.panel.webview.postMessage({
+      command: 'banner',
+      text:
+        'Closing once the code you stopped ends. It is still running on the server: ' +
+        'use Force Stop in the notice to end it now.',
+    });
+    sayStillRunningUnlessItEnds(this.session);
+    void whenNoStoppedRunHolds(this.session, this.gone.signal).then(() => {
+      this.waitingToClose = false;
+      this.closeIfRequested();
+    });
   }
 
   /** The nb options' `onStart`: wire the in-panel Cancel, and honour a close already asked for. */
@@ -1735,10 +1777,17 @@ export class DebuggerPanel {
     if (this.closeRequested) this.cancelActiveOp();
   }
 
-  /** The nb options' `onAbandonedCollected`; a turn later, once the drain has let go of the session. */
-  private readonly closeOnceCollected = (): void => {
-    setTimeout(() => this.closeIfRequested(), 0);
-  };
+  /**
+   * Whether a Debugger on the session owns `gsProcess`: one open, or one closed whose clear
+   * of it has not finished (the clear waits out a run, and would end a new Debugger's process).
+   */
+  static owns(sessionId: number, gsProcess: bigint): boolean {
+    if (DebuggerPanel.processesBeingCleared.get(sessionId)?.has(gsProcess)) return true;
+    for (const dbg of DebuggerPanel.panels.get(sessionId) ?? []) {
+      if (dbg.gsProcess === gsProcess) return true;
+    }
+    return false;
+  }
 
   static disposeForSession(sessionId: number): void {
     const set = DebuggerPanel.panels.get(sessionId);
@@ -3074,7 +3123,6 @@ export class DebuggerPanel {
       value = await debug.evaluateInFrameNb(this.session, this.gsProcess, expr, serverLevel, {
         suppressNotification: true,
         onStart: (cancel) => this.armCancel(cancel),
-        onAbandonedCollected: this.closeOnceCollected,
         stopWhileWaitingForSession: this.closing.signal,
       });
     } catch (e: unknown) {
@@ -3409,6 +3457,7 @@ export class DebuggerPanel {
           onStart: opts.onStart,
           onTranscript: (text) => appendTranscriptOutput(text),
           onGivenUpSettled: (ended) => {
+            this.resumeEndToCome = false;
             if (afterWhenRunEnds) after?.();
             this.afterStoppedRunEnded(ended);
           },
@@ -3421,6 +3470,7 @@ export class DebuggerPanel {
         // variables. Both are reloaded once the run ends.
         if (!(e instanceof NbCancelledError && stoppedRunHolds(this.session))) throw e;
         afterWhenRunEnds = true;
+        this.resumeEndToCome = true;
         if (this.disposed) return;
         this.errorMessage =
           `${action} cancelled, but the run is still going. ` +
@@ -3922,7 +3972,6 @@ export class DebuggerPanel {
     const opts: NbRunOptions = {
       suppressNotification: true,
       onStart: (cancel) => this.armCancel(cancel),
-      onAbandonedCollected: this.closeOnceCollected,
       stopWhileWaitingForSession: this.closing.signal,
     };
     try {
@@ -5589,6 +5638,7 @@ export class DebuggerPanel {
 
   private dispose(): void {
     this.disposed = true; // an in-flight Nb step/trim continuation must skip the dead panel
+    this.gone.abort();
     // Leave the registry FIRST. This method runs as an event listener, so
     // anything it throws is swallowed by VS Code and the rest of it is skipped —
     // and a panel left in `panels` after that is not merely leaked state: the
@@ -5604,8 +5654,14 @@ export class DebuggerPanel {
       // dismissing the error notifier); best-effort, the session may be gone.
       const cleared = this.onCleared;
       if (!this.processReleasedByCaller) {
+        const { sessionId, gsProcess } = this;
+        const beingCleared =
+          DebuggerPanel.processesBeingCleared.get(sessionId) ?? new Set<bigint>();
+        DebuggerPanel.processesBeingCleared.set(sessionId, beingCleared.add(gsProcess));
+        // Not when the promise settles: behind a stopped run it settles before the clear runs.
+        const clearRan = (): void => void beingCleared.delete(gsProcess);
         void debug
-          .clearStack(this.session, this.gsProcess, undefined, { waitForRun: true })
+          .clearStack(this.session, gsProcess, clearRan, { waitForRun: true })
           .then(cleared, cleared);
       }
     }
@@ -5775,3 +5831,5 @@ export class DebuggerPanel {
     return Promise.all(closing);
   }
 }
+
+keepProcessesWhere((sessionId, process) => DebuggerPanel.owns(sessionId, process));

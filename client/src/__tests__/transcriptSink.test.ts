@@ -23,6 +23,7 @@ import type { ActiveSession } from '../sessionManager';
 import type { GciError } from '../gciLibrary';
 import { GciLibraryError } from '../gciLibraryError';
 import { fakeActiveSession } from './fakeActiveSession';
+import { keepProcessesWhere } from '../nbRunner';
 
 const OOP_ILLEGAL = 0x01n;
 
@@ -374,6 +375,30 @@ describe('transcriptSink', () => {
       expect(gci.GciTsContinueWithAsync).not.toHaveBeenCalled();
     });
 
+    it('hands back, without resuming, a write from a process an open Debugger owns', async () => {
+      keepProcessesWhere((_id, process) => process === 0x4242n);
+      try {
+        const debuggersWrite = forwarderError({ context: 0x4242n });
+        const gci = makeGci({
+          GciTsNbResult: vi.fn(() => ({ result: OOP_ILLEGAL, err: debuggersWrite })),
+        });
+        const onTranscript = vi.fn();
+
+        const { err } = await settleNbResult(makeSession(gci), onTranscript);
+
+        expect(err).toBe(debuggersWrite);
+        expect(onTranscript).not.toHaveBeenCalled();
+        expect(gci.GciTsContinueWithAsync).not.toHaveBeenCalled();
+        expect(gci.GciTsClearStackAsync).not.toHaveBeenCalled();
+        expect(gci.GciTsReleaseObjsAsync).not.toHaveBeenCalledWith(
+          expect.anything(),
+          expect.arrayContaining([0x4242n]),
+        );
+      } finally {
+        keepProcessesWhere(() => false);
+      }
+    });
+
     describe('once the runner has given up on the run', () => {
       // The caller has already been handed NbCancelledError, so whatever the
       // break stopped is this loop's to clean up. A process stopped inside a
@@ -393,6 +418,31 @@ describe('transcriptSink', () => {
         await settleNbResult(makeSession(gci), vi.fn(), cancelled.signal);
 
         expect(gci.GciTsClearStackAsync).toHaveBeenCalledWith(expect.anything(), 0x4242n);
+      });
+
+      it('keeps, and leaves exported, a stopped process an open Debugger owns', async () => {
+        keepProcessesWhere((_id, process) => process === 0x4242n);
+        try {
+          const cancelled = new AbortController();
+          const brokenErr = { number: 6003, context: 0x4242n, message: 'soft break', args: [] };
+          const gci = makeGci({
+            GciTsNbResult: vi.fn(() => ({ result: OOP_ILLEGAL, err: forwarderError() })),
+            GciTsContinueWithAsync: vi.fn(async () => {
+              cancelled.abort();
+              return { result: OOP_ILLEGAL, err: brokenErr };
+            }),
+          });
+
+          await settleNbResult(makeSession(gci), vi.fn(), cancelled.signal);
+
+          expect(gci.GciTsClearStackAsync).not.toHaveBeenCalled();
+          expect(gci.GciTsReleaseObjsAsync).not.toHaveBeenCalledWith(
+            expect.anything(),
+            expect.arrayContaining([0x4242n]),
+          );
+        } finally {
+          keepProcessesWhere(() => false);
+        }
       });
 
       it('clears a suspended writer instead of resuming it', async () => {

@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { getDictionaryListingAsync } from '../getDictionaryListing';
 
 // What the stone writes for one class: name, comment flag, defined instance and class
@@ -46,5 +46,41 @@ describe('a dictionary listing', () => {
 
     expect(listing.entries).toEqual([]);
     expect(listing.definedIvarCounts.size).toBe(0);
+  });
+
+  it('counts a variable count it cannot read as 0', async () => {
+    const listing = await answering('Widget\t0\tx\t?\t0\t0\tKernel');
+
+    expect(listing.definedIvarCounts.get('Widget')).toBe(0);
+    expect(listing.definedClassVarCounts.get('Widget')).toBe(0);
+  });
+});
+
+describe('the code a dictionary listing runs', () => {
+  const codeFor = async (dict: number | string) => {
+    const execute = vi.fn(async (_code: string) => '');
+    await getDictionaryListingAsync(execute, dict);
+    return execute.mock.calls[0][0];
+  };
+
+  it('finds the dictionary by its 1-based position, or by name', async () => {
+    expect(await codeFor(3)).toContain('System myUserProfile symbolList at: 3');
+    expect(await codeFor('UserGlobals')).toContain("objectNamed: #'UserGlobals'");
+  });
+
+  it("counts each class's own variables, not the ones it inherits", async () => {
+    const code = await codeFor(1);
+
+    expect(code).toContain('instVarNames size');
+    expect(code).toContain('classVarNames size');
+    expect(code).not.toContain('allInstVarNames');
+  });
+
+  it("reads a class's place in its class history only when it has more than one version", async () => {
+    const code = await codeFor(1);
+
+    expect(code).toContain('classHistory');
+    expect(code).toContain('n > 1');
+    expect(code).toContain('hist indexOf: v');
   });
 });

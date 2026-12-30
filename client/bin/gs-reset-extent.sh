@@ -48,6 +48,10 @@ if [[ ! -f "$SOURCE_EXTENT" ]]; then
   echo "GemStone ${VERSION} does not ship ${EXTENT} (looked in ${GEMSTONE}/bin)." >&2
   echo "Available extents:" >&2
   ls -1 "${GEMSTONE}/bin"/extent*.dbf 2>/dev/null | sed 's|.*/|  |' >&2 || echo "  (none)" >&2
+  if [[ -f "${GEMSTONE}/SLIM-INSTALL" ]]; then
+    echo "This install was made with GS_INSTALL_SLIM=1, which leaves out the other extents." >&2
+    echo "Delete ${GEMSTONE} and start again without it." >&2
+  fi
   exit 1
 fi
 

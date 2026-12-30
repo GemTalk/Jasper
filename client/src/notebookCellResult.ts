@@ -1,6 +1,6 @@
 import type { ActiveSession } from './activeSession';
 import type { GciError } from './gciLibrary';
-import { clearInBackground } from './nbRunner';
+import { clearInBackground, processToClear } from './nbRunner';
 import { GciLibraryError } from './gciLibraryError';
 import { RESULT_PRINT_MAX_CHARS } from './queries/resultPrint';
 
@@ -17,7 +17,7 @@ export const MAX_CELL_RESULT = (RESULT_PRINT_MAX_CHARS + 64) * 4;
  * the debugger, so this is a stop nothing else will own.
  */
 export async function failCell(session: ActiveSession, err: GciError): Promise<never> {
-  await clearInBackground(session, err.context);
+  await clearInBackground(session, processToClear(session, err.context));
   // With its number, so Run All can tell a session that can't run the next cell.
   throw GciLibraryError.fromGciError({
     number: err.number,

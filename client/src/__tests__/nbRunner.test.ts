@@ -12,6 +12,7 @@ import {
   clearInBackground,
   isRunning,
   discardStoppedProcess,
+  keepProcessesWhere,
   NbRunOptions,
   runNbCall,
   pollNbResultReady,
@@ -37,6 +38,7 @@ import {
   sayWhatHolds,
   stopOnCancel,
   stoppedRunLetGo,
+  whenNoStoppedRunHolds,
   READ_WAIT_MS,
   queuedReadHolds,
 } from '../nbRunner';
@@ -1192,6 +1194,32 @@ describe('a stopped call the gem takes longer than the drain budget to finish', 
     }
   });
 
+  it("keeps an open Debugger's process when a stopped call's late answer names it", async () => {
+    vi.useFakeTimers();
+    keepProcessesWhere((_id, process) => process === 0x4242n);
+    try {
+      const { session, gci, handle } = makeSession([{ result: 0 }]);
+      const poll = gci.GciTsNbPoll as ReturnType<typeof vi.fn>;
+      poll.mockReturnValue({ result: 0, err: noErr });
+      await stopRun(session, { disposableProcess: true });
+      await vi.advanceTimersByTimeAsync(PAST_DRAIN_BUDGET_MS);
+
+      poll.mockReturnValue({ result: 1, err: noErr });
+      vi.mocked(gci.GciTsNbResult).mockReturnValue({
+        result: 0,
+        err: { ...noErr, number: 6003, context: 0x4242n, exceptionObj: 0x4343n } as never,
+      });
+      await vi.waitFor(() => expect(stoppedRunHolds(session)).toBe(false));
+
+      expect(gci.GciTsClearStackAsync).not.toHaveBeenCalled();
+      expect(gci.GciTsReleaseObjs).toHaveBeenCalledWith(handle, [0x4343n]);
+    } finally {
+      keepProcessesWhere(() => false);
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
   it('collects the result when the next run starts, if it is ready by then', async () => {
     vi.useFakeTimers();
     try {
@@ -1620,6 +1648,130 @@ describe('a session whose stopped call is still being drained', () => {
       await expect(second).rejects.toThrow(/still in progress/);
       await expect(first).resolves.toBe('first');
       expect(starts).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('waiting until no stopped run holds the session', () => {
+  /** Watch a wait, so a test can see whether it has settled yet. */
+  function watch(wait: Promise<void>): { settled: () => boolean } {
+    let settled = false;
+    void wait.then(() => (settled = true));
+    return { settled: () => settled };
+  }
+
+  it('lasts past the background polling limit, and ends once the stopped call finishes', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, gci } = makeSession([{ result: 0 }]);
+      const poll = gci.GciTsNbPoll as ReturnType<typeof vi.fn>;
+      poll.mockReturnValue({ result: 0, err: noErr });
+      await stopRun(session);
+      const wait = watch(whenNoStoppedRunHolds(session));
+
+      await vi.advanceTimersByTimeAsync(LATE_COLLECT_LIMIT_MS + 60_000);
+      expect(wait.settled()).toBe(false);
+
+      poll.mockReturnValue({ result: 1, err: noErr });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(wait.settled()).toBe(true);
+      expect(gci.GciTsNbResult).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it('ends once collecting the stopped call gives up', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, gci } = makeSession([{ result: 0 }]);
+      const poll = gci.GciTsNbPoll as ReturnType<typeof vi.fn>;
+      poll.mockReturnValue({ result: 0, err: noErr });
+      await stopRun(session);
+      const wait = watch(whenNoStoppedRunHolds(session));
+
+      poll.mockReturnValue({ result: -1, err: { number: 9, message: 'poll err' } });
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(wait.settled()).toBe(true);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits out the clear of a stopped call's own process, not just its collection", async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, gci } = makeSession([{ result: 0 }]);
+      const poll = gci.GciTsNbPoll as ReturnType<typeof vi.fn>;
+      poll.mockReturnValue({ result: 0, err: noErr });
+      await stopRun(session, { disposableProcess: true });
+      const wait = watch(whenNoStoppedRunHolds(session));
+      let finishClear: () => void = () => {};
+      gci.GciTsClearStackAsync.mockReturnValueOnce(
+        new Promise(
+          (resolve) => (finishClear = () => resolve({ success: true, err: noErr })),
+        ) as never,
+      );
+      vi.mocked(gci.GciTsNbResult).mockReturnValue({
+        result: 0,
+        err: { ...noErr, number: 6010, context: 0x4242n } as never,
+      });
+
+      poll.mockReturnValue({ result: 1, err: noErr });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(gci.GciTsClearStackAsync).toHaveBeenCalled();
+      expect(wait.settled()).toBe(false);
+
+      finishClear();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(wait.settled()).toBe(true);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it('ends when the session logs out, while the stopped call never finishes', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, gci } = makeSession([{ result: 0 }]);
+      (gci.GciTsNbPoll as ReturnType<typeof vi.fn>).mockReturnValue({ result: 0, err: noErr });
+      await stopRun(session);
+      const wait = watch(whenNoStoppedRunHolds(session));
+      await vi.advanceTimersByTimeAsync(LATE_COLLECT_LIMIT_MS + 60_000);
+      expect(wait.settled()).toBe(false);
+
+      session.logout();
+      forgetSession(session);
+      await vi.advanceTimersByTimeAsync(1000);
+
+      expect(wait.settled()).toBe(true);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it('ends at once when its stop fires, while the stopped call goes on', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, gci } = makeSession([{ result: 0 }]);
+      (gci.GciTsNbPoll as ReturnType<typeof vi.fn>).mockReturnValue({ result: 0, err: noErr });
+      await stopRun(session);
+      const stop = new AbortController();
+      const wait = watch(whenNoStoppedRunHolds(session, stop.signal));
+
+      stop.abort();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(wait.settled()).toBe(true);
+      expect(stoppedRunHolds(session)).toBe(true);
     } finally {
       vi.clearAllTimers();
       vi.useRealTimers();
@@ -3157,6 +3309,37 @@ describe('discarding a process the user stopped', () => {
       expect(gci.GciTsClearStackAsync).toHaveBeenCalledWith(sameObject(handle), 0x4242n);
       expect(gci.GciTsReleaseObjs).toHaveBeenCalledWith(handle, [0x4242n, 0x4343n]);
     } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it("unexports the exception but keeps the process when the gem answers the cancel with an open Debugger's", async () => {
+    vi.useFakeTimers();
+    keepProcessesWhere((_id, process) => process === 0x4242n);
+    try {
+      const { session, gci, handle } = readyWith({
+        number: 6003,
+        context: 0x4242n,
+        exceptionObj: 0x4343n,
+      });
+      const poll = gci.GciTsNbPoll as ReturnType<typeof vi.fn>;
+      poll.mockReturnValue({ result: 0, err: noErr });
+      const run = runNbCall(
+        session,
+        () => ({ success: true, err: noErr as never }),
+        () => discardStoppedProcess(session, session.GciTsNbResult().err),
+        { suppressNotification: true, disposableProcess: true, onStart: (cancel) => cancel() },
+      );
+
+      poll.mockReturnValue({ result: 1, err: noErr });
+      await vi.advanceTimersByTimeAsync(500);
+
+      await expect(run).resolves.toBe(true);
+      expect(gci.GciTsClearStackAsync).not.toHaveBeenCalled();
+      expect(gci.GciTsReleaseObjs).toHaveBeenCalledWith(handle, [0x4343n]);
+    } finally {
+      keepProcessesWhere(() => false);
       vi.clearAllTimers();
       vi.useRealTimers();
     }

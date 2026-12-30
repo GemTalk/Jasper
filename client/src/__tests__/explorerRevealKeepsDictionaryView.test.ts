@@ -3,12 +3,17 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 vi.mock('../browserQueries', async (orig) => ({
   ...(await orig()),
+  ...(await import('./explorer/nonBlockingClassReads.js')).nonBlockingClassSelectionReads(),
   getClassesWithCategory: vi.fn(() => []),
   getClassEnvironments: vi.fn(() => []),
   getDictionaryNames: vi.fn(() => ['Globals']),
   getAllClassNames: vi.fn(() => []),
-  getDefinedIvarCounts: vi.fn(() => []),
   getClassHierarchy: vi.fn(() => []),
+  getDictionaryListingAsync: vi.fn((s: never, dict: number) =>
+    import('./explorer/nonBlockingClassReads.js').then((m) =>
+      m.listingOfClassesWithCategory(s, dict),
+    ),
+  ),
 }));
 
 import { ExplorerController } from '../gemstoneExplorer';

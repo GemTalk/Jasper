@@ -1,17 +1,14 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
-// The per-class row read builds the side rows; the two per-dictionary
-// variable-COUNT reads feed the class row's chevron. Both are needed because the
+// The per-class row read builds the side rows; the dictionary listing's two
+// variable counts feed the class row's chevron. Both are needed because the
 // invariant under test is that they agree. The rest of a class load is stubbed away
 // so the Classes-pane tree can be asked for its rows.
 vi.mock('../../browserQueries', () => ({
   classRowContents: vi.fn(),
-  getDefinedInstVarCounts: vi.fn(() => new Map<string, number>()),
-  getDefinedClassVarCounts: vi.fn(() => new Map<string, number>()),
-  getClassVersions: vi.fn(() => new Map()),
-  getClassesWithCategory: vi.fn(() => []),
   getClassHierarchy: vi.fn(() => ''),
+  getDictionaryListingAsync: vi.fn(),
 }));
 
 import * as vscode from 'vscode';
@@ -36,24 +33,27 @@ import type { SessionManager, ActiveSession } from '../../sessionManager';
 const CLASS = 'Foo';
 
 // One fixture, wired to every query the two sides of the invariant read: the NAME
-// reads the side rows are built from, and the per-dictionary COUNT reads the class
+// reads the side rows are built from, and the dictionary listing's COUNTS the class
 // row's chevron is gated on. Feeding them from the same two lists is the point —
 // a controller whose counts disagreed with its names could not catch a divergence.
-function makeController(ivars: string[], classVars: string[]) {
+async function makeController(ivars: string[], classVars: string[]) {
   vi.mocked(queries.classRowContents).mockResolvedValue({
     instVarNames: ivars,
     classVarNames: classVars,
     ivarsCanMoveDown: false,
   });
-  vi.mocked(queries.getDefinedInstVarCounts).mockReturnValue(new Map([[CLASS, ivars.length]]));
-  vi.mocked(queries.getDefinedClassVarCounts).mockReturnValue(new Map([[CLASS, classVars.length]]));
-  const sessionManager = {
-    getSelectedSession: () => ({}) as ActiveSession,
-  } as unknown as SessionManager;
+  vi.mocked(queries.getDictionaryListingAsync).mockResolvedValue({
+    entries: [],
+    definedIvarCounts: new Map([[CLASS, ivars.length]]),
+    definedClassVarCounts: new Map([[CLASS, classVars.length]]),
+    classVersions: new Map(),
+  });
+  const session = {} as ActiveSession;
+  const sessionManager = { getSelectedSession: () => session } as unknown as SessionManager;
   const ctl = new ExplorerController(sessionManager);
   // Go in through selectDict so the counts are loaded the way a real dictionary
   // selection loads them, rather than by writing controller state directly.
-  ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 1 });
+  await ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 1 });
   return ctl;
 }
 
@@ -67,7 +67,7 @@ beforeEach(() => {
 
 describe('variable-side rows under a class', () => {
   it('shows both sides when the class has variables of only one kind', async () => {
-    const sides = await sidesOf(makeController(['count'], []));
+    const sides = await sidesOf(await makeController(['count'], []));
 
     expect(sides.map((s) => s.label)).toEqual(['instance variables', 'class variables']);
   });
@@ -75,7 +75,7 @@ describe('variable-side rows under a class', () => {
   it('keeps the "+" reachable on an empty side by reusing its contextValue', async () => {
     // The inline "+" menu clauses match these tokens exactly (package.json), so an
     // empty row must not carry a distinct one or the button disappears with it.
-    const sides = await sidesOf(makeController(['count'], []));
+    const sides = await sidesOf(await makeController(['count'], []));
 
     expect(sides.map((s) => s.contextValue)).toEqual([
       'explorerVarSide.instance',
@@ -84,14 +84,14 @@ describe('variable-side rows under a class', () => {
   });
 
   it('renders the empty side with no expansion chevron and a dimmed "(none)"', async () => {
-    const sides = await sidesOf(makeController(['count'], []));
+    const sides = await sidesOf(await makeController(['count'], []));
 
     expect(sides[1].collapsibleState).toBe(vscode.TreeItemCollapsibleState.None);
     expect(sides[1].description).toBe('(none)');
   });
 
   it('leaves a populated side expanded and undecorated', async () => {
-    const sides = await sidesOf(makeController(['count'], ['Registry']));
+    const sides = await sidesOf(await makeController(['count'], ['Registry']));
 
     for (const side of sides) {
       expect(side.collapsibleState).toBe(vscode.TreeItemCollapsibleState.Expanded);
@@ -100,7 +100,7 @@ describe('variable-side rows under a class', () => {
   });
 
   it('marks only the side that is actually empty', async () => {
-    const sides = await sidesOf(makeController([], ['Registry']));
+    const sides = await sidesOf(await makeController([], ['Registry']));
 
     expect(sides[0].description).toBe('(none)');
     expect(sides[0].collapsibleState).toBe(vscode.TreeItemCollapsibleState.None);
@@ -109,13 +109,13 @@ describe('variable-side rows under a class', () => {
   });
 
   it('says in the tooltip that an empty side has nothing in it', async () => {
-    const sides = await sidesOf(makeController(['count'], []));
+    const sides = await sidesOf(await makeController(['count'], []));
 
     expect(sides[1].tooltip).toBe('No class variables defined in Foo');
   });
 
   it('shows no side rows at all for a class with no variables', async () => {
-    expect(await sidesOf(makeController([], []))).toEqual([]);
+    expect(await sidesOf(await makeController([], []))).toEqual([]);
   });
 
   it('gives a class an expansion chevron only when it has variables to reveal', () => {
@@ -160,8 +160,8 @@ describe('variable-side rows under a class', () => {
     [[], ['Registry']],
     [['count'], ['Registry']],
   ])('with ivars %j and class vars %j', (ivars, classVars) => {
-    it('gates the chevron on exactly what decides whether there are rows', () => {
-      const ctl = makeController(ivars, classVars);
+    it('gates the chevron on exactly what decides whether there are rows', async () => {
+      const ctl = await makeController(ivars, classVars);
 
       expect(ctl.classHasDefinedVars(CLASS)).toBe(variableSides(ivars, classVars).length > 0);
     });
@@ -169,7 +169,7 @@ describe('variable-side rows under a class', () => {
     it('never draws a chevron the children cannot fill, or hides children behind none', async () => {
       // The same agreement, read off the rendered tree rather than the predicates:
       // a collapsible class row must have side rows under it, and a flat one none.
-      const ctl = makeController(ivars, classVars);
+      const ctl = await makeController(ivars, classVars);
       const row = new ClassItem(CLASS, ctl.classHasDefinedVars(CLASS));
 
       const collapsible = row.collapsibleState !== vscode.TreeItemCollapsibleState.None;

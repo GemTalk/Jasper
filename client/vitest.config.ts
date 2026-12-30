@@ -13,6 +13,15 @@ console.log(
 // Every project uses this, so a new project can't leave the seed out.
 const projectSequence = { shuffle: true, seed: shuffleSeed };
 
+function testMaxWorkers(): number {
+  const text = process.env.JASPER_TEST_MAX_WORKERS ?? '';
+  const workers = Number(text);
+  if (!Number.isInteger(workers) || workers < 1) {
+    throw new Error(`JASPER_TEST_MAX_WORKERS is '${text}'; expected a whole number of at least 1`);
+  }
+  return workers;
+}
+
 // Small seeded PRNG (mulberry32) for a deterministic file shuffle.
 function mulberry32(seed: number): () => number {
   let a = seed | 0;
@@ -76,6 +85,10 @@ export default defineConfig({
     // A file waiting longer at the session gate fails, naming who holds the
     // sessions. useIntegrationTest's beforeAll timeout is this plus 10 s.
     provide: { sessionGateWaitLimitMs: 60_000 },
+    // health-check.yml raises this above vitest's default (CPUs - 1). Not
+    // VITEST_MAX_WORKERS: vitest applies that after its fileParallelism clamp,
+    // so it would run the gci project's files in parallel too.
+    ...(process.env.JASPER_TEST_MAX_WORKERS ? { maxWorkers: testMaxWorkers() } : {}),
     // CI sets VITEST_JSON_OUTPUT (an absolute path — workspaces run in their
     // own cwd, so a relative outputFile resolved against the config dir would
     // be fragile) to also emit a machine-readable JSON report alongside the

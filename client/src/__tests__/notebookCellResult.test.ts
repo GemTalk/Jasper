@@ -1,8 +1,13 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 
-vi.mock('../nbRunner', () => ({ clearInBackground: vi.fn() }));
+vi.mock('vscode', () => import('../__mocks__/vscode.js'));
+vi.mock('../nbRunner', async (orig) => ({
+  ...(await orig<typeof import('../nbRunner')>()),
+  clearInBackground: vi.fn(),
+}));
 
 import { failCell, fetchCellResult } from '../notebookCellResult';
+import { clearInBackground, keepProcessesWhere } from '../nbRunner';
 import { GciLibraryError } from '../gciLibraryError';
 import { GS_ERR_SESSION_SHUTDOWN, NET_ERROR } from '../gciConstants';
 import { ERR_GEM_AUTO_ABORT } from '../queries/transactionMode';
@@ -29,6 +34,29 @@ describe('a cell that ends in a GemStone error', () => {
     await expect(
       failCell(session, gciError(ERR_GEM_AUTO_ABORT, 'a TransactionBacklog occurred')),
     ).rejects.toThrow(/did not run, so try it again/);
+  });
+
+  describe('answered with a stopped process', () => {
+    const answered = {
+      number: 6003,
+      message: 'soft break',
+      context: 0x5150n,
+    } as unknown as GciError;
+    afterEach(() => keepProcessesWhere(() => false));
+
+    it("clears it when it is the cell's own", async () => {
+      await failCell(session, answered).catch(() => {});
+
+      expect(clearInBackground).toHaveBeenLastCalledWith(session, 0x5150n);
+    });
+
+    it("keeps it when an open Debugger owns it, so that Debugger's stack survives", async () => {
+      keepProcessesWhere((_id, process) => process === 0x5150n);
+
+      await failCell(session, answered).catch(() => {});
+
+      expect(clearInBackground).toHaveBeenLastCalledWith(session, undefined);
+    });
   });
 
   it("keeps GemStone's error number when fetching the result fails", () => {

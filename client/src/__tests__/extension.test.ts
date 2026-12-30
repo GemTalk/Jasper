@@ -1473,17 +1473,9 @@ describe('transactionModeSwitchDetail', () => {
 describe('withLoginGuard', () => {
   const item = { login: DEFAULT_LOGIN } as unknown as GemStoneLoginItem;
 
-  function deferred<T>() {
-    let resolve!: (value: T) => void;
-    const promise = new Promise<T>((res) => {
-      resolve = res;
-    });
-    return { promise, resolve };
-  }
-
   it('ignores a repeat connect for the same target while one is in flight', async () => {
     const guard = new InFlightGuard();
-    const inFlight = deferred<void>();
+    const inFlight = Promise.withResolvers<void>();
     const handler = vi.fn(() => inFlight.promise);
     const guarded = extension.withLoginGuard(guard, handler);
 
