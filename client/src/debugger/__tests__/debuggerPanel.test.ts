@@ -719,6 +719,12 @@ describe('DebuggerPanel', () => {
     // executeCommand mock, which mockEditorGrid and the layout tests override.
     vi.mocked(vscode.commands.executeCommand).mockReset();
     restoreDebugDefaults();
+    // Several tests queue a one-shot answer they don't always use, and clearAllMocks() leaves it
+    // queued for the next test.
+    vi.mocked(stoppedRunHolds).mockReset().mockReturnValue(false);
+    vi.mocked(whenNoStoppedRunHolds)
+      .mockReset()
+      .mockImplementation(() => new Promise<void>(() => {}));
     // The read-only content provider is registered once per module lifetime
     // (guarded by the static providerRegistered flag); reset it (and the backing
     // source map) so every test re-registers as needed instead of depending on
