@@ -83,7 +83,8 @@ export const openCellDebugger: OpenCellDebugger = (session, gsProcess, message) 
       }
     };
     // Settled only once the clear has let go of the session, so the kernel's
-    // own clean-up after the cell isn't refused by it.
+    // own clean-up after the cell isn't refused by it; at once while the clear
+    // waits for a stopped run, which holds the session anyway.
     const onCleared = (): void => {
       if (answer === undefined) reject(new NbCancelledError());
       else if ('value' in answer) resolve(answer.value);
