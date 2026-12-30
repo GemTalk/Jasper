@@ -223,6 +223,37 @@ describe('BreakpointTreeProvider', () => {
     });
   });
 
+  it('does not read the gem again, once the session is free, after a read that failed for another reason', async () => {
+    vi.useFakeTimers();
+    try {
+      mockGetAll.mockRejectedValue(new Error('the breakpoint query failed'));
+      vi.mocked(isBusyRefusal).mockReturnValue(false);
+      const freed = new EventEmitter<number>();
+      const sessionManager = makeSessionManager();
+      const session = sessionManager.getSelectedSession()!;
+      vi.spyOn(session, 'isBusy').mockReturnValue(false);
+      Object.assign(sessionManager, {
+        getSelectedSession: () => session,
+        getSession: () => session,
+        onDidFreeSession: freed.event,
+      });
+      const provider = new BreakpointTreeProvider(sessionManager, manager);
+      const fired = vi.fn();
+      provider.onDidChangeTreeData(fired);
+
+      await provider.getChildren();
+      for (let i = 0; i < 2; i++) {
+        freed.fire(session.id);
+        vi.advanceTimersByTime(RETRY_AFTER_FREE_MS + 50);
+      }
+
+      expect(fired).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(isBusyRefusal).mockReset();
+      vi.useRealTimers();
+    }
+  });
+
   it('reads the gem again once the run that refused it ends', async () => {
     // Nothing else redraws the view when a run ends, so without this it would
     // keep showing the refusal over breakpoints the gem may hold.

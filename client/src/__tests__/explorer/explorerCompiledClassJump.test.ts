@@ -50,10 +50,15 @@ describe('onExternalClassCompiled reveals the compiled class in the right dictio
     await ctl.onExternalClassCompiled(1, 'Foo');
 
     // With the listing just read, so the reveal doesn't read the dictionary a second time.
-    expect(reveal).toHaveBeenCalledWith('Globals', 1, 'Foo', {
-      selectOwnCategory: false,
-      listing: expect.objectContaining({ entries: [{ className: 'Foo', category: '' }] }),
-    });
+    expect(reveal).toHaveBeenCalledWith(
+      'Globals',
+      1,
+      'Foo',
+      expect.objectContaining({
+        selectOwnCategory: false,
+        listing: expect.objectContaining({ entries: [{ className: 'Foo', category: '' }] }),
+      }),
+    );
   });
 
   it('jumps to the dictionary the class was created in when it is not in the current one', async () => {
@@ -68,7 +73,12 @@ describe('onExternalClassCompiled reveals the compiled class in the right dictio
 
     // Finding the other dictionary doesn't block, so the jump lands a moment later.
     await vi.waitFor(() =>
-      expect(reveal).toHaveBeenCalledWith('OtherDict', 2, 'Foo', { selectOwnCategory: false }),
+      expect(reveal).toHaveBeenCalledWith(
+        'OtherDict',
+        2,
+        'Foo',
+        expect.objectContaining({ selectOwnCategory: false }),
+      ),
     );
   });
 

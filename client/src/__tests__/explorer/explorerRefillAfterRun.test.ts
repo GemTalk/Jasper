@@ -505,15 +505,20 @@ describe('the Hierarchy pane reloaded while a run holds the session', () => {
     expect(h.hierarchyRedraws()).toBe(before + 1);
   });
 
-  it('reads it again once a run that refused only it during a Refresh ends', async () => {
+  it('reads it again, with the whole Refresh, once a run that refused it during a Refresh ends', async () => {
     const h = await onAlpha();
-    hierarchyBusy = true;
+    vi.mocked(getClassHierarchyAsync).mockRejectedValueOnce(busy());
     await h.ctl.refreshRetainingSelection({ reveal: false });
-    hierarchyBusy = false;
+    vi.mocked(getClassHierarchyAsync).mockClear();
 
     await h.freeUp();
 
-    expect(quietReads).toContain('hierarchy of Alpha');
+    expect(getClassHierarchyAsync).toHaveBeenCalledWith(
+      expect.anything(),
+      'Alpha',
+      expect.anything(),
+      expect.anything(),
+    );
   });
 
   // The reveal reads the hierarchy without blocking, waiting out a run, so the refusal the
@@ -573,9 +578,11 @@ describe('a Refresh pressed while a run holds the session', () => {
 
     await h.freeUp();
 
-    // The listing is read without blocking, which never gives the busy notice.
+    // Everything is read without blocking, which never gives the busy notice.
     expect(getDictionaryListingAsync).toHaveBeenCalledTimes(1);
-    expect(quietReads).toEqual(['methods of Alpha', 'hierarchy of Alpha']);
+    expect(getClassEnvironmentsAsync).toHaveBeenCalled();
+    expect(getClassHierarchyAsync).toHaveBeenCalled();
+    expect(quietReads).toEqual([]);
   });
 
   it('shows what changed in the stone during the run once the run ends', async () => {

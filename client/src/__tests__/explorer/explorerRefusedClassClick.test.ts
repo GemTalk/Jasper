@@ -543,7 +543,7 @@ describe('clicks made before the previous one answers', () => {
 
     expect(ctl.state.className).toBe('Alpha');
     expect(methodsReadFor()).not.toContain('Beta');
-    expect(hierarchyReadFor()).toEqual([]);
+    expect(hierarchyReadFor()).not.toContain('Beta');
   });
 
   it('are dropped when the Explorer resets for another session', async () => {

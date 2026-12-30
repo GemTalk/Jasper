@@ -9,6 +9,7 @@ vi.mock('../../browserQueries', async (orig) => ({
   getClassHierarchy: vi.fn(),
   classRowContents: vi.fn(),
   ...(await import('./nonBlockingClassReads.js')).nonBlockingClassReads(),
+  ...(await import('./nonBlockingClassReads.js')).nonBlockingClassSelectionReads(),
   getDictionaryListingAsync: vi.fn((s: never, dict: number) =>
     import('./nonBlockingClassReads.js').then((m) =>
       m.listingOfClassesWithCategory(s, dict, { definedIvarCounts: new Map([['Alpha', 1]]) }),
