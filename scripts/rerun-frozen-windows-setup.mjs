@@ -93,8 +93,13 @@ async function api(path, init = {}) {
       'x-github-api-version': '2022-11-28',
     },
   });
-  if (!response.ok) throw new Error(`${init.method ?? 'GET'} ${path}: HTTP ${response.status}`);
-  return response.status === 204 || response.status === 201 ? undefined : response.json();
+  if (!response.ok || response.status === 201 || response.status === 204) {
+    // An unread body keeps the connection open, and Node on Windows can then crash on exit.
+    await response.body?.cancel();
+    if (!response.ok) throw new Error(`${init.method ?? 'GET'} ${path}: HTTP ${response.status}`);
+    return undefined;
+  }
+  return response.json();
 }
 
 function summarize(text) {
@@ -106,7 +111,8 @@ async function main() {
   const { REPO, RUN_ID } = process.env;
   if (!REPO || !RUN_ID || !process.env.GH_TOKEN) {
     console.log('GH_TOKEN, REPO and RUN_ID must all be set.');
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
   const run = await api(`/repos/${REPO}/actions/runs/${RUN_ID}`);
   const skip = (why) => console.log(`Not rerunning run ${RUN_ID}: ${why}.`);
@@ -146,7 +152,8 @@ async function main() {
   }
 }
 
+// exitCode, not process.exit(): exiting while a request is still closing crashed Node on Windows.
 main().catch((e) => {
   console.log(e instanceof Error ? e.message : String(e));
-  process.exit(1);
+  process.exitCode = 1;
 });
