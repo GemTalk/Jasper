@@ -935,6 +935,11 @@ export const SYMBOLS = {
     color: 'symbolIcon.methodForeground',
     meaning: 'A method.',
   },
+  sourceLine: {
+    where: 'in the Explorer, under a method expanded in Methods Side by Side',
+    glyph: '│',
+    meaning: "A line of the method's source.",
+  },
   objectClassMethod: {
     where: 'in the Explorer',
     icon: 'symbol-method',
@@ -1064,6 +1069,7 @@ export const SYMBOL_AREAS: readonly SymbolArea[] = [
     'objectGlobal',
     'objectMethod',
     'objectClassMethod',
+    'sourceLine',
     'objectInstVar',
     'objectClassVar',
   ]),

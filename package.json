@@ -650,7 +650,8 @@
           "contextualTitle": "GemStone Instance Methods",
           "type": "tree",
           "icon": "$(symbol-method)",
-          "when": "gemstone.explorerActive && gemstone.explorer.sideBySide"
+          "when": "gemstone.explorerActive && gemstone.explorer.sideBySide",
+          "size": 1
         },
         {
           "id": "gemstoneExplorerClassMethods",
@@ -658,14 +659,16 @@
           "contextualTitle": "GemStone Class Methods",
           "type": "tree",
           "icon": "$(symbol-class)",
-          "when": "gemstone.explorerActive && gemstone.explorer.sideBySide"
+          "when": "gemstone.explorerActive && gemstone.explorer.sideBySide",
+          "size": 1
         },
         {
           "id": "gemstoneClassMethodSource",
           "name": "Source",
-          "contextualTitle": "GemStone Class Method Source",
+          "contextualTitle": "GemStone Method Source",
           "type": "webview",
-          "when": "gemstone.explorerActive && gemstone.explorer.sideBySide"
+          "when": "gemstone.explorerActive && gemstone.explorer.sideBySide",
+          "size": 1
         }
       ],
       "gemstoneExplorer": [
@@ -1928,18 +1931,6 @@
         "icon": "$(clear-all)"
       },
       {
-        "command": "gemstoneExplorerInstanceMethods.filter",
-        "title": "Filter",
-        "category": "GemStone",
-        "icon": "$(filter)"
-      },
-      {
-        "command": "gemstoneExplorerClassMethods.filter",
-        "title": "Filter",
-        "category": "GemStone",
-        "icon": "$(filter)"
-      },
-      {
         "command": "gemstone.explorer.clearFilterChip",
         "title": "Clear Filter",
         "category": "GemStone",
@@ -2715,14 +2706,6 @@
           "when": "false"
         },
         {
-          "command": "gemstoneExplorerInstanceMethods.filter",
-          "when": "gemstone.explorer.sideBySide"
-        },
-        {
-          "command": "gemstoneExplorerClassMethods.filter",
-          "when": "gemstone.explorer.sideBySide"
-        },
-        {
           "command": "gemstone.explorer.searchClassSideMethods",
           "when": "gemstone.explorer.sideBySide"
         },
@@ -3314,7 +3297,7 @@
       "view/title": [
         {
           "command": "gemstone.showSymbolGuide.explorer",
-          "when": "view == gemstoneExplorerDicts || view == gemstoneExplorerCategories || view == gemstoneExplorerClasses || view == gemstoneExplorerClassHierarchy || view == gemstoneExplorerMethods || view == gemstoneExplorerInstanceMethods || view == gemstoneExplorerClassMethods",
+          "when": "view == gemstoneExplorerDicts || view == gemstoneExplorerCategories || view == gemstoneExplorerClasses || view == gemstoneExplorerClassHierarchy || view == gemstoneExplorerMethods",
           "group": "navigation@99"
         },
         {
@@ -3449,11 +3432,6 @@
           "group": "navigation@1"
         },
         {
-          "command": "gemstone.explorer.closeMethodsSideBySide",
-          "when": "view == gemstoneExplorerInstanceMethods || view == gemstoneExplorerClassMethods",
-          "group": "navigation@6"
-        },
-        {
           "command": "gemstone.explorer.showMethodsFlat",
           "when": "view == gemstoneExplorerMethods && gemstone.explorer.methodsGrouped && !gemstone.explorer.sideBySide",
           "group": "navigation@2"
@@ -3477,11 +3455,6 @@
           "command": "gemstone.explorer.newMethod",
           "when": "view == gemstoneExplorerMethods",
           "group": "navigation@5"
-        },
-        {
-          "command": "gemstoneExplorerInstanceMethods.filter",
-          "when": "view == gemstoneExplorerInstanceMethods",
-          "group": "navigation@0"
         },
         {
           "command": "gemstone.explorer.refresh",
@@ -3512,11 +3485,6 @@
           "command": "gemstone.explorer.newInstanceMethod",
           "when": "view == gemstoneExplorerInstanceMethods",
           "group": "navigation@5"
-        },
-        {
-          "command": "gemstoneExplorerClassMethods.filter",
-          "when": "view == gemstoneExplorerClassMethods",
-          "group": "navigation@0"
         },
         {
           "command": "gemstone.explorer.searchClassSideMethods",

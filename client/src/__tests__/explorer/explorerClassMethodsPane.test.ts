@@ -221,7 +221,7 @@ describe('the side-by-side method panes', () => {
     [true, 'classMethod', 'new', 'instance creation'],
     [false, 'instanceMethod', 'at:', 'accessing'],
   ] as const)(
-    'select the row a jump lands on in the list for its side (class side: %s)',
+    'select and expand the row a jump lands on in the list for its side (class side: %s)',
     async (isMeta, pane, selector, category) => {
       const ctl = await openSideBySide();
       const views = attachViews(ctl);
@@ -234,6 +234,11 @@ describe('the side-by-side method panes', () => {
       await reveal(isMeta, info(selector, category));
 
       expect(views[pane].reveal).toHaveBeenCalledTimes(1);
+      // Expanded, so the method's source shows under it.
+      expect(views[pane].reveal).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ expand: true }),
+      );
       expect(views.method.reveal).not.toHaveBeenCalled();
       expect(ctl.showClassMethods).toBe(false);
     },
@@ -270,6 +275,82 @@ describe('the side-by-side method panes', () => {
     expect(views.method.reveal).toHaveBeenCalledTimes(1);
     expect(ctl.showClassMethods).toBe(true);
   });
+
+  it('select the current method again in a list that comes back into view', async () => {
+    const ctl = await openSideBySide();
+    const views = attachViews(ctl);
+    ctl.state.selectedSelector = 'new';
+    ctl.state.selectedIsMeta = true;
+
+    ctl.onSidePaneVisibilityChanged('class', true);
+    ctl.onSidePaneVisibilityChanged('instance', true);
+
+    await vi.waitFor(() => expect(views.classMethod.reveal).toHaveBeenCalledTimes(1));
+    expect(views.instanceMethod.reveal).not.toHaveBeenCalled();
+  });
+
+  it('show a new method category in the list for its side, grouping the lists if they were flat', async () => {
+    __setConfig('gemstone', 'explorer.groupMethodsByCategory', false);
+    const ctl = await openSideBySide();
+    await ctl.setSideBySideGrouped(false);
+    const views = attachViews(ctl);
+    vi.mocked(window.showInputBox).mockResolvedValue('converting');
+
+    await ctl.newMethodCategory(true);
+
+    expect(ctl.sideBySideGrouped()).toBe(true);
+    expect(ctl.groupMethodsByCategory()).toBe(false);
+    expect(window.showInformationMessage).toHaveBeenCalledWith(
+      expect.stringContaining('side-by-side methods'),
+    );
+    const [category] = views.classMethod.reveal.mock.calls[0] as unknown as [MethodCategoryItem];
+    expect(category).toEqual(expect.objectContaining({ isMeta: true, category: 'converting' }));
+    expect(views.method.reveal).not.toHaveBeenCalled();
+  });
+
+  // VS Code still opens its find box in a list from the keyboard (Ctrl+F, or typing).
+  it("close their find boxes too before a jump, so the row it lands on isn't hidden", async () => {
+    const ctl = await openSideBySide();
+    attachViews(ctl);
+    executeCommand.mockClear();
+
+    await ctl.closeMethodsFindBox();
+
+    const run = executeCommand.mock.calls.map((c) => c[0] as string);
+    expect(run).toEqual(
+      expect.arrayContaining([
+        'gemstoneExplorerInstanceMethods.focus',
+        'gemstoneExplorerClassMethods.focus',
+      ]),
+    );
+    expect(run.filter((c) => c === 'list.closeFind')).toHaveLength(3);
+  });
+
+  it('leave closed lists out of closing find boxes', async () => {
+    const ctl = makeController();
+    attachViews(ctl);
+
+    await ctl.closeMethodsFindBox();
+
+    const run = executeCommand.mock.calls.map((c) => c[0] as string);
+    expect(run).not.toContain('gemstoneExplorerClassMethods.focus');
+    expect(run.filter((c) => c === 'list.closeFind')).toHaveLength(1);
+  });
+
+  it.each([
+    [true, 'Demo class>>'],
+    [false, 'Demo>>'],
+  ] as const)(
+    "seed GemStone Search with each list's own side, whatever the Methods pane shows (class side: %s)",
+    async (isMeta, seed) => {
+      const ctl = await openSideBySide();
+      ctl.setMethodSide(!isMeta);
+
+      await ctl.searchClassMethods(isMeta);
+
+      expect(executeCommand).toHaveBeenCalledWith('gemstone.search', seed);
+    },
+  );
 
   it('redraw whenever the Methods pane redraws', () => {
     const ctl = makeController();
@@ -403,7 +484,7 @@ const pkg = JSON.parse(
 ) as {
   contributes: {
     menus: Record<string, MenuEntry[]>;
-    views: Record<string, { id: string; when?: string }[]>;
+    views: Record<string, { id: string; when?: string; size?: number }[]>;
     viewsWelcome: { view: string; contents: string; when?: string }[];
     keybindings: { command: string; when?: string; args?: unknown }[];
   };
@@ -431,7 +512,7 @@ describe('the side-by-side panes in the manifest', () => {
     }
   });
 
-  it('puts instance, class and source views side by side, shown only while open', () => {
+  it('puts the instance list, class list and Source view side by side, shown only while open', () => {
     const [container, views] = Object.entries(pkg.contributes.views).find(([, vs]) =>
       vs.some((v) => v.id === 'gemstoneExplorerClassMethods'),
     )!;
@@ -442,7 +523,11 @@ describe('the side-by-side panes in the manifest', () => {
       'gemstoneExplorerClassMethods',
       'gemstoneClassMethodSource',
     ]);
-    for (const view of views) expect(view.when).toContain('gemstone.explorer.sideBySide');
+    for (const view of views) {
+      expect(view.when).toContain('gemstone.explorer.sideBySide');
+      // Equal shares, so the views start out the same width.
+      expect(view.size).toBe(1);
+    }
   });
 
   it('puts instance-side New Method and New Method Category buttons on the Instance Methods title bar', () => {
@@ -450,9 +535,7 @@ describe('the side-by-side panes in the manifest', () => {
       expect.arrayContaining([
         'gemstone.explorer.newInstanceMethod',
         'gemstone.explorer.newInstanceMethodCategory',
-        'gemstoneExplorerInstanceMethods.filter',
         'gemstone.explorer.searchInstanceSideMethods',
-        'gemstone.explorer.closeMethodsSideBySide',
       ]),
     );
   });
@@ -465,8 +548,6 @@ describe('the side-by-side panes in the manifest', () => {
         'gemstone.explorer.newClassMethod',
         'gemstone.explorer.newClassMethodCategory',
         'gemstone.explorer.searchClassSideMethods',
-        'gemstoneExplorerClassMethods.filter',
-        'gemstone.explorer.closeMethodsSideBySide',
       ]),
     );
   });
@@ -498,6 +579,21 @@ describe('the side-by-side panes in the manifest', () => {
     "puts the Explorer's Refresh on %s, for methods an Execute It changed",
     (view) => {
       expect(titleCommands(view)).toContain('gemstone.explorer.refresh');
+    },
+  );
+
+  it.each(['gemstoneExplorerInstanceMethods', 'gemstoneExplorerClassMethods'])(
+    'leaves the Filter button off %s: a filter there hides methods whose source was read',
+    (view) => {
+      expect(titleCommands(view).filter((c) => c.endsWith('.filter'))).toEqual([]);
+    },
+  );
+
+  it.each(['gemstoneExplorerInstanceMethods', 'gemstoneExplorerClassMethods'])(
+    "keeps %s's title bar to its own buttons: closing is the Methods pane's, the Symbol Guide the Explorer's",
+    (view) => {
+      expect(titleCommands(view)).not.toContain('gemstone.explorer.closeMethodsSideBySide');
+      expect(titleCommands(view)).not.toContain('gemstone.showSymbolGuide.explorer');
     },
   );
 

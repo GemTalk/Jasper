@@ -58,7 +58,7 @@ work on `main`.
 | The **Breakpoints** view's read of the gem (see below)                                                           | E        | #1139      |
 | Class sync after a commit, an abort or a save: its check for changes and its class fetches                       | G        | #1155      |
 | An Inspector's edits wait for a run, with a notice whose Cancel takes them back (see below)                      | B        | #1166      |
-| The side-by-side **Source** view: a method's source, read on a click (new, so never blocked)                     | D        | issue #621 |
+| A method's source in the side-by-side lists and their Source view, read on a click (new, so never blocked)       | D        | issue #621 |
 | The Explorer's re-read of a class's methods after a method save, which a class sync refused                      | E        | issue #621 |
 | The Explorer's dictionary listing, read again after Refresh, a dictionary command, a class jump or a class edit  | D        | #1180      |
 | The auto-commit after an Inspector edit                                                                          | C        | #1166      |
