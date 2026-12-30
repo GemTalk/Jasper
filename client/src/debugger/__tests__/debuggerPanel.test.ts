@@ -4948,7 +4948,7 @@ describe('DebuggerPanel', () => {
       expect(panel.dispose).toHaveBeenCalled();
     });
 
-    it('close() during a Resume the runner gave up on closes only after the run has reported how it ended', async () => {
+    it('close() during a Resume the runner gave up on says it is waiting, and closes only after the run has reported how it ended', async () => {
       let ended: ((r: debug.StepResult) => void) | undefined;
       vi.mocked(resumeOnWorker).mockImplementationOnce(async (_s, _p, opts) => {
         opts?.onStart?.(vi.fn(), () => true);
@@ -4968,8 +4968,11 @@ describe('DebuggerPanel', () => {
       const panel = lastPanel();
       sendReady(panel);
       sendMessage(panel, { command: 'resume' });
+      await tick();
       handle.close();
       await tick();
+      expect(lastPosted(panel, 'banner').text).toMatch(/once the code you stopped ends/);
+      expect(whenNoStoppedRunHolds).toHaveBeenCalledTimes(1);
 
       // The run lets go of the session a turn before it reports how it ended.
       vi.mocked(stoppedRunHolds).mockReturnValue(false);

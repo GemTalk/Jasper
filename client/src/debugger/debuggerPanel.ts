@@ -1737,11 +1737,12 @@ export class DebuggerPanel {
   }
 
   private closeIfRequested(): void {
-    if (!this.closeRequested || this.disposed || this.nbBusy || this.resumeEndToCome) return;
+    if (!this.closeRequested || this.disposed || this.nbBusy) return;
     if (stoppedRunHolds(this.session)) {
       this.closeOnceStoppedRunLetsGo();
       return;
     }
+    if (this.resumeEndToCome) return;
     this.panel.dispose();
   }
 
