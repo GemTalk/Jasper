@@ -152,7 +152,10 @@ export interface NbRunOptions {
    * clientForwarder mode here: their own `finally` runs while the call is still
    * being collected, when GemStone refuses it (see transcriptSink.ts), and on
    * 3.7.5 a clean-up that writes to the Transcript while the mode is on stops at
-   * that write. Not called if collection gives up. Anything it throws is logged.
+   * that write. Not called if collection gives up, and not until something next
+   * looks at the session if the gem outlasts {@link LATE_COLLECT_LIMIT_MS}: to act
+   * once the session is free, wait with {@link whenNoStoppedRunHolds}. Anything it
+   * throws is logged.
    */
   onAbandonedCollected?: () => void;
   /**
@@ -786,16 +789,30 @@ function whenSessionFreeAfterAnyRun<T>(
     onWait?.();
   };
   return (async (): Promise<Awaited<T>> => {
-    while (held()) {
-      tellWaitingOnce();
-      if (stop?.aborted) throw new NbCancelledError();
-      // A stopped call's collection moves on only when asked, so look again now and then.
-      await runEndsWithin(session, WAIT_FOR_RUN_RECHECK_MS, stop);
-    }
+    await lookWhileHeld(session, held, stop, tellWaitingOnce);
     if (stop?.aborted) throw new NbCancelledError();
     ensureSessionFree(session);
     return await start();
   })();
+}
+
+/**
+ * Look at the session every `everyMs` until `held` answers false or `stop` fires, calling `onLook`
+ * before each wait. A stopped call's collection moves on only when asked, so it looks again now
+ * and then.
+ */
+async function lookWhileHeld(
+  session: ActiveSession,
+  held: () => boolean,
+  stop?: AbortSignal,
+  onLook?: () => void,
+  everyMs = WAIT_FOR_RUN_RECHECK_MS,
+): Promise<void> {
+  while (held()) {
+    onLook?.();
+    if (stop?.aborted) return;
+    await runEndsWithin(session, everyMs, stop);
+  }
 }
 
 /** Whether a call holds the session: one still being polled, or a stopped one still finishing. */
@@ -1101,6 +1118,25 @@ export async function stoppedRunLetGo(session: ActiveSession): Promise<void> {
   ) {
     await pending;
   }
+}
+
+/**
+ * Settles once no stopped run holds the session, however long its gem takes. Unlike
+ * {@link stoppedRunLetGo} it goes on past {@link LATE_COLLECT_LIMIT_MS}: each look collects a
+ * call that has finished since, as the next run's own check would, and looks no more often than
+ * background collection polls. `stop` ends the wait at once.
+ */
+export async function whenNoStoppedRunHolds(
+  session: ActiveSession,
+  stop?: AbortSignal,
+): Promise<void> {
+  await lookWhileHeld(
+    session,
+    () => !stop?.aborted && stoppedRunHolds(session),
+    stop,
+    undefined,
+    LATE_COLLECT_INTERVAL_MS,
+  );
 }
 
 /** Whether the session is held by a stopped run's clean-up rather than by a run. */

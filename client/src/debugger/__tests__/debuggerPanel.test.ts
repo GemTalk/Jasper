@@ -139,10 +139,12 @@ vi.mock('../../basicInspector/basicInspector', () => ({
   BasicInspector: { create: vi.fn(() => ({ close: vi.fn() })) },
 }));
 
-// A cancelled run has ended unless a test says it is still going.
+// A cancelled run has ended unless a test says it is still going; one that is still going lets
+// go of the session only when a test says so.
 vi.mock('../../nbRunner', async (orig) => ({
   ...(await orig<typeof import('../../nbRunner')>()),
   stoppedRunHolds: vi.fn(() => false),
+  whenNoStoppedRunHolds: vi.fn(() => new Promise<void>(() => {})),
 }));
 
 // Resume and Run to Cursor run on a worker thread; the run completes unless a test says otherwise.
@@ -215,7 +217,17 @@ import { OOP_NIL } from '../../gciConstants';
 import { fakeActiveSession } from '../../__tests__/fakeActiveSession';
 import { resumeOnWorker } from '../conditionalBreakpoints';
 import { buildMethodUri, parseUri } from '../../gemstoneFileSystemProvider';
-import { NbCancelledError, NbSessionBusyError, stoppedRunHolds } from '../../nbRunner';
+import {
+  LATE_COLLECT_INTERVAL_MS,
+  LATE_COLLECT_LIMIT_MS,
+  NbCancelledError,
+  NbSessionBusyError,
+  NbRunOptions,
+  runNbCall,
+  setStillRunningHandler,
+  stoppedRunHolds,
+  whenNoStoppedRunHolds,
+} from '../../nbRunner';
 import { autoCommitAfterWrite } from '../../autoCommit/autoCommitRunner';
 import {
   _resetAutoCommitStateForTests,
@@ -4930,11 +4942,49 @@ describe('DebuggerPanel', () => {
       expect(panel.dispose).toHaveBeenCalled();
     });
 
-    it('close() during a step the runner gave up on closes once the step is collected', async () => {
-      let collected: (() => void) | undefined;
+    it('close() during a Resume the runner gave up on closes only after the run has reported how it ended', async () => {
+      let ended: ((r: debug.StepResult) => void) | undefined;
+      vi.mocked(resumeOnWorker).mockImplementationOnce(async (_s, _p, opts) => {
+        opts?.onStart?.(vi.fn(), () => true);
+        ended = opts?.onGivenUpSettled;
+        throw new NbCancelledError();
+      });
+      let letGo: () => void = () => {};
+      vi.mocked(whenNoStoppedRunHolds).mockImplementationOnce(
+        () => new Promise<void>((resolve) => (letGo = resolve)),
+      );
+      vi.mocked(stoppedRunHolds).mockReturnValue(true);
+      onTestFinished(() => {
+        vi.mocked(stoppedRunHolds).mockReturnValue(false);
+      });
+      const onComplete = vi.fn();
+      const handle = DebuggerPanel.create(session, GS_PROCESS, ERROR_MSG, onComplete, vi.fn());
+      const panel = lastPanel();
+      sendReady(panel);
+      sendMessage(panel, { command: 'resume' });
+      handle.close();
+      await tick();
+
+      // The run lets go of the session a turn before it reports how it ended.
+      vi.mocked(stoppedRunHolds).mockReturnValue(false);
+      letGo();
+      await tick();
+      expect(panel.dispose).not.toHaveBeenCalled();
+
+      ended?.({ completed: true, resultOop: 0x55n });
+      await tick();
+
+      expect(onComplete).toHaveBeenCalledWith(0x55n);
+      expect(panel.dispose).toHaveBeenCalled();
+    });
+
+    it('close() during a step the runner gave up on closes once the step lets go of the session, waiting once however often it is pressed', async () => {
+      let letGo: () => void = () => {};
+      vi.mocked(whenNoStoppedRunHolds).mockImplementationOnce(
+        () => new Promise<void>((resolve) => (letGo = resolve)),
+      );
       vi.mocked(debug.stepOverNb).mockImplementationOnce(async (_s, _p, _l, opts) => {
         opts?.onStart?.(vi.fn(), () => true);
-        collected = opts?.onAbandonedCollected;
         throw new NbCancelledError();
       });
       vi.mocked(stoppedRunHolds).mockReturnValue(true);
@@ -4947,13 +4997,172 @@ describe('DebuggerPanel', () => {
       sendMessage(panel, { command: 'stepOver', level: 1 });
       handle.close();
       await tick();
+      handle.close();
+      await tick();
       expect(panel.dispose).not.toHaveBeenCalled();
+      expect(whenNoStoppedRunHolds).toHaveBeenCalledTimes(1);
 
       vi.mocked(stoppedRunHolds).mockReturnValue(false);
-      collected?.();
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      letGo();
+      await tick();
 
       expect(panel.dispose).toHaveBeenCalled();
+    });
+
+    // A notebook cell's Stop closes its Debugger once, and VS Code passes only the first press on,
+    // so the close must happen without being asked again. These run the real runner.
+    describe('close() while a stopped op still holds the session', () => {
+      const noErr = { number: 0 };
+      let gci: {
+        isAvailable: (name: string) => boolean;
+        GciTsNbPoll: ReturnType<typeof vi.fn>;
+        GciTsBreak: ReturnType<typeof vi.fn>;
+        GciTsSocket: ReturnType<typeof vi.fn>;
+        GciTsNbResult: ReturnType<typeof vi.fn>;
+        GciTsClearStackAsync: ReturnType<typeof vi.fn>;
+      };
+      let stopped: ActiveSession;
+      let nextHandle = 0;
+
+      beforeEach(async () => {
+        const real = await vi.importActual<typeof import('../../nbRunner')>('../../nbRunner');
+        vi.mocked(stoppedRunHolds).mockImplementation(real.stoppedRunHolds);
+        vi.mocked(whenNoStoppedRunHolds).mockImplementation(real.whenNoStoppedRunHolds);
+        vi.useFakeTimers();
+        gci = {
+          isAvailable: (name: string) => name === 'GciTsNbPoll',
+          GciTsNbPoll: vi.fn(() => ({ result: 0, err: noErr })),
+          GciTsBreak: vi.fn(() => ({ result: 0, err: noErr })),
+          GciTsSocket: vi.fn(() => ({ fd: 3, err: noErr })),
+          GciTsNbResult: vi.fn(() => ({ result: 0, err: noErr })),
+          GciTsClearStackAsync: vi.fn(async () => ({ success: true, err: noErr })),
+        };
+        // The runner keeps a stopped call per login, so each test gets a login of its own.
+        stopped = fakeActiveSession({
+          id: 1,
+          handle: { h: `stopped-${++nextHandle}` },
+          login: { label: 'Test', gs_user: 'DataCurator', stone: 'gs64stone', gem_host: 'devhost' },
+          stoneVersion: '3.7.2',
+          gci,
+        });
+      });
+
+      afterEach(() => {
+        vi.mocked(stoppedRunHolds).mockImplementation(() => false);
+        vi.mocked(whenNoStoppedRunHolds).mockImplementation(() => new Promise<void>(() => {}));
+        vi.clearAllTimers();
+        vi.useRealTimers();
+      });
+
+      /** Run the op on the real runner, against a gem that goes on until the test says. */
+      function onRealRunner<T>(answer: T, extra: Partial<NbRunOptions> = {}) {
+        return (s: ActiveSession, opts?: NbRunOptions): Promise<T> =>
+          runNbCall(
+            s,
+            () => ({ success: true, err: noErr as never }),
+            () => answer,
+            { ...opts, ...extra },
+          );
+      }
+
+      /** Open a Debugger on the stopped login, start `op`, and press close() while it runs. */
+      async function closeDuring(op: Record<string, unknown>) {
+        const handle = DebuggerPanel.create(stopped, GS_PROCESS, ERROR_MSG, vi.fn(), vi.fn());
+        const panel = lastPanel();
+        sendReady(panel);
+        sendMessage(panel, op);
+        await vi.advanceTimersByTimeAsync(100);
+        handle.close();
+        return panel;
+      }
+
+      it('closes once a step that ignores the stop ends, even after the runner has stopped polling for it', async () => {
+        vi.mocked(debug.stepOverNb).mockImplementationOnce((s, _p, _l, opts) =>
+          onRealRunner({ completed: true })(s, opts),
+        );
+        const panel = await closeDuring({ command: 'stepOver', level: 1 });
+
+        await vi.advanceTimersByTimeAsync(LATE_COLLECT_LIMIT_MS + 60_000);
+        expect(panel.dispose).not.toHaveBeenCalled();
+
+        gci.GciTsNbPoll.mockReturnValue({ result: 1, err: noErr });
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(panel.dispose).toHaveBeenCalled();
+      });
+
+      it('closes after a cancelled Evaluate once its own process is cleared, not before', async () => {
+        vi.mocked(debug.evaluateInFrameNb).mockImplementationOnce((s, _p, _e, _l, opts) =>
+          onRealRunner('1764', { disposableProcess: true })(s, opts),
+        );
+        let finishClear: () => void = () => {};
+        gci.GciTsClearStackAsync.mockReturnValueOnce(
+          new Promise((resolve) => (finishClear = () => resolve({ success: true, err: noErr }))),
+        );
+        const panel = await closeDuring({ command: 'evalInFrame', level: 1, expr: '42 * 42' });
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(panel.dispose).not.toHaveBeenCalled();
+
+        // The gem answers the stop with a process of the Evaluate's own, which is cleared.
+        gci.GciTsNbResult.mockReturnValue({ result: 0, err: { number: 6010, context: 0x4242n } });
+        gci.GciTsNbPoll.mockReturnValue({ result: 1, err: noErr });
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(gci.GciTsClearStackAsync).toHaveBeenCalledWith(expect.anything(), 0x4242n);
+        expect(panel.dispose).not.toHaveBeenCalled();
+
+        finishClear();
+        await vi.advanceTimersByTimeAsync(1000);
+
+        expect(panel.dispose).toHaveBeenCalled();
+      });
+
+      it('says it closes once the stopped code ends, and offers Force Stop', async () => {
+        const stillRunning = vi.fn();
+        setStillRunningHandler(stillRunning);
+        onTestFinished(() => setStillRunningHandler(undefined));
+        vi.mocked(debug.stepOverNb).mockImplementationOnce((s, _p, _l, opts) =>
+          onRealRunner({ completed: true })(s, opts),
+        );
+        const panel = await closeDuring({ command: 'stepOver', level: 1 });
+        await vi.advanceTimersByTimeAsync(5000);
+
+        expect(lastPosted(panel, 'banner').text).toMatch(
+          /once the code you stopped ends.*Force Stop/,
+        );
+        expect(stillRunning).toHaveBeenCalledWith(stopped);
+      });
+
+      it("looks at the session no more often than the runner's own background polling", async () => {
+        vi.mocked(debug.stepOverNb).mockImplementationOnce((s, _p, _l, opts) =>
+          onRealRunner({ completed: true })(s, opts),
+        );
+        await closeDuring({ command: 'stepOver', level: 1 });
+        await vi.advanceTimersByTimeAsync(LATE_COLLECT_LIMIT_MS + 60_000);
+        const polls = gci.GciTsNbPoll.mock.calls.length;
+
+        await vi.advanceTimersByTimeAsync(10_000);
+
+        expect(gci.GciTsNbPoll.mock.calls.length - polls).toBeLessThanOrEqual(
+          10_000 / LATE_COLLECT_INTERVAL_MS + 1,
+        );
+      });
+
+      it('stops looking at the session once the Debugger tab is closed by hand', async () => {
+        vi.mocked(debug.stepOverNb).mockImplementationOnce((s, _p, _l, opts) =>
+          onRealRunner({ completed: true })(s, opts),
+        );
+        const panel = await closeDuring({ command: 'stepOver', level: 1 });
+        await vi.advanceTimersByTimeAsync(LATE_COLLECT_LIMIT_MS + 60_000);
+        const polls = gci.GciTsNbPoll.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(gci.GciTsNbPoll.mock.calls.length).toBeGreaterThan(polls);
+
+        closePanel(panel);
+        const pollsWhenClosed = gci.GciTsNbPoll.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+
+        expect(gci.GciTsNbPoll.mock.calls.length).toBe(pollsWhenClosed);
+      });
     });
 
     it('close() before an op has started polling stops it as soon as it does', async () => {
