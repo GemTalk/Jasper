@@ -15,7 +15,14 @@ vi.mock('../../refactoring/refactoringAppliedToast', () => ({
   notifyRefactoringApplied: vi.fn(),
   armRefactoringUndo: vi.fn(),
 }));
-vi.mock('../../browserQueries', () => ({
+vi.mock('../../browserQueries', async () => ({
+  ...(await import('./nonBlockingClassReads.js')).nonBlockingClassSelectionReads(),
+  getDictionaryNamesAsync: vi.fn(async () =>
+    (await import('../../browserQueries.js')).getDictionaryNames({} as never),
+  ),
+  getDictionaryListingAsync: vi.fn((s: never, dict: number) =>
+    import('./nonBlockingClassReads.js').then((m) => m.listingOfClassesWithCategory(s, dict)),
+  ),
   quietly: <T>(query: () => T): T => query(),
   isBusyRefusal: () => false,
   isKernelClass: vi.fn(() => false),
@@ -29,8 +36,6 @@ vi.mock('../../browserQueries', () => ({
   getClassesWithCategory: vi.fn(() => []),
   getClassEnvironments: vi.fn(() => []),
   getDictionaryNames: vi.fn(() => []),
-  getDefinedInstVarCounts: vi.fn(() => new Map()),
-  getDefinedClassVarCounts: vi.fn(() => new Map()),
   getClassHierarchy: vi.fn(() => []),
   getClassDescendantNames: vi.fn(() => []),
   getMethodInstVarAccess: vi.fn(() => []),

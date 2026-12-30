@@ -60,9 +60,9 @@ function makeController() {
   ctl.state.dictIndex = 3;
   ctl.state.dictName = 'UserGlobals';
   vi.spyOn(
-    ctl as unknown as { refreshAfterClassReshape: () => Promise<void> },
+    ctl as unknown as { refreshAfterClassReshape: () => Promise<boolean> },
     'refreshAfterClassReshape',
-  ).mockResolvedValue();
+  ).mockResolvedValue(true);
   return ctl;
 }
 

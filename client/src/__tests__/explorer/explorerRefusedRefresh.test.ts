@@ -7,10 +7,14 @@ vi.mock('../../browserQueries', async (orig) => ({
   getClassesWithCategory: vi.fn(),
   getClassEnvironments: vi.fn(),
   getClassHierarchy: vi.fn(),
-  getDefinedInstVarCounts: vi.fn(),
-  getDefinedClassVarCounts: vi.fn(),
-  getClassVersions: vi.fn(),
   classRowContents: vi.fn(),
+  ...(await import('./nonBlockingClassReads.js')).nonBlockingClassReads(),
+  ...(await import('./nonBlockingClassReads.js')).nonBlockingClassSelectionReads(),
+  getDictionaryListingAsync: vi.fn((s: never, dict: number) =>
+    import('./nonBlockingClassReads.js').then((m) =>
+      m.listingOfClassesWithCategory(s, dict, { definedIvarCounts: new Map([['Alpha', 1]]) }),
+    ),
+  ),
 }));
 
 import { ExplorerController, ClassItem } from '../../gemstoneExplorer';
@@ -20,9 +24,7 @@ import {
   getClassesWithCategory,
   getClassEnvironments,
   getClassHierarchy,
-  getDefinedInstVarCounts,
-  getDefinedClassVarCounts,
-  getClassVersions,
+  getDictionaryListingAsync,
   classRowContents,
 } from '../../browserQueries';
 import { GCI_ERR_OP_IN_PROGRESS } from '../../gciConstants';
@@ -55,9 +57,6 @@ beforeEach(() => {
       },
     ]),
   );
-  vi.mocked(getDefinedInstVarCounts).mockImplementation(unlessBusy(() => new Map([['Alpha', 1]])));
-  vi.mocked(getDefinedClassVarCounts).mockImplementation(unlessBusy(() => new Map()));
-  vi.mocked(getClassVersions).mockImplementation(unlessBusy(() => new Map()));
   vi.mocked(classRowContents).mockResolvedValue({
     instVarNames: ['a'],
     classVarNames: [],
@@ -65,7 +64,7 @@ beforeEach(() => {
   });
 });
 
-function controllerOnAlpha(): ExplorerController {
+async function controllerOnAlpha(): Promise<ExplorerController> {
   const session = { id: 1 } as ActiveSession;
   const sessionManager = {
     getSelectedSession: () => session,
@@ -74,14 +73,14 @@ function controllerOnAlpha(): ExplorerController {
     onDidFreeSession: () => ({ dispose: () => {} }),
   } as unknown as SessionManager;
   const ctl = new ExplorerController(sessionManager);
-  ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 1 });
+  await ctl.selectDict({ dictName: 'UserGlobals', dictIndex: 1 });
   ctl.selectClass(new ClassItem('Alpha'), false);
   return ctl;
 }
 
 describe('refreshing while the session is busy', () => {
   it('keeps the Hierarchy pane', async () => {
-    const ctl = controllerOnAlpha();
+    const ctl = await controllerOnAlpha();
     sessionBusy = true;
 
     await ctl.refreshRetainingSelection({ reveal: false });
@@ -90,7 +89,7 @@ describe('refreshing while the session is busy', () => {
   });
 
   it("keeps the class rows' expand arrows", async () => {
-    const ctl = controllerOnAlpha();
+    const ctl = await controllerOnAlpha();
     sessionBusy = true;
 
     await ctl.refreshRetainingSelection({ reveal: false });
@@ -98,11 +97,9 @@ describe('refreshing while the session is busy', () => {
     expect(ctl.classHasDefinedVars('Alpha')).toBe(true);
   });
 
-  it("keeps the class rows' expand arrows when only their details are refused", async () => {
-    const ctl = controllerOnAlpha();
-    vi.mocked(getDefinedInstVarCounts).mockImplementation(() => {
-      throw busy();
-    });
+  it("keeps the class rows' expand arrows when only the class listing is refused", async () => {
+    const ctl = await controllerOnAlpha();
+    vi.mocked(getDictionaryListingAsync).mockRejectedValueOnce(busy());
 
     await ctl.refreshRetainingSelection({ reveal: false });
 
@@ -110,7 +107,7 @@ describe('refreshing while the session is busy', () => {
   });
 
   it("reads an expanded class's variables again the next time it is expanded", async () => {
-    const ctl = controllerOnAlpha();
+    const ctl = await controllerOnAlpha();
     await ctl.classRow('Alpha');
     sessionBusy = true;
     await ctl.refreshRetainingSelection({ reveal: false });
@@ -124,7 +121,7 @@ describe('refreshing while the session is busy', () => {
 
 describe('refreshing when the hierarchy fails for another reason', () => {
   it('empties the Hierarchy pane', async () => {
-    const ctl = controllerOnAlpha();
+    const ctl = await controllerOnAlpha();
     vi.mocked(getClassHierarchy).mockImplementation(() => {
       throw new BrowserQueryError('no such class');
     });

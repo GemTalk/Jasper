@@ -50,10 +50,10 @@ function makeController(session: ActiveSession | null = SESSION) {
   ctl.state.dictIndex = 1;
   const refresh = vi
     .spyOn(
-      ctl as unknown as { refreshAfterClassReshape: () => Promise<void> },
+      ctl as unknown as { refreshAfterClassReshape: () => Promise<boolean> },
       'refreshAfterClassReshape',
     )
-    .mockResolvedValue();
+    .mockResolvedValue(true);
   const reveal = vi.fn().mockResolvedValue(undefined);
   ctl.setViews({
     dict: {},
@@ -484,9 +484,9 @@ describe('ExplorerController.removeClassVar — what the user did during the sea
     ctl.state.dictName = 'UserGlobals';
     ctl.state.dictIndex = 1;
     vi.spyOn(
-      ctl as unknown as { refreshAfterClassReshape: () => Promise<void> },
+      ctl as unknown as { refreshAfterClassReshape: () => Promise<boolean> },
       'refreshAfterClassReshape',
-    ).mockResolvedValue();
+    ).mockResolvedValue(true);
     let finish: (rows: MethodSearchResult[]) => void = () => {};
     vi.mocked(queries.methodsAccessingClassVarAsync).mockImplementationOnce(
       () => new Promise((resolve) => (finish = resolve)),

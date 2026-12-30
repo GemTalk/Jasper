@@ -15,18 +15,22 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
-vi.mock('../../browserQueries', () => ({
+vi.mock('../../browserQueries', async () => ({
+  ...(await import('./nonBlockingClassReads.js')).nonBlockingClassSelectionReads(),
   getClassesWithCategory: vi.fn(() => []),
   getClassEnvironments: vi.fn(() => []),
   getDictionaryNames: vi.fn(() => ['UserGlobals']),
-  getDefinedInstVarCounts: vi.fn(() => new Map()),
-  getDefinedClassVarCounts: vi.fn(() => new Map()),
   getClassHierarchy: vi.fn(() => []),
   getClassDescendantNames: vi.fn(() => []),
   getMethodInstVarAccess: vi.fn(() => []),
   isKernelClass: vi.fn(() => false),
-  getClassVersions: vi.fn(() => new Map()),
   isBusyRefusal: vi.fn(() => false),
+  getDictionaryNamesAsync: vi.fn(async () =>
+    (await import('../../browserQueries.js')).getDictionaryNames({} as never),
+  ),
+  getDictionaryListingAsync: vi.fn((s: never, dict: number) =>
+    import('./nonBlockingClassReads.js').then((m) => m.listingOfClassesWithCategory(s, dict)),
+  ),
 }));
 vi.mock('../../gciLog', () => ({
   logInfo: vi.fn(),
@@ -125,7 +129,7 @@ describe('the Explorer records a landing where the panes actually land', () => {
   it('folds a drill-down from dictionary to class to method into the one place it reached', async () => {
     const { ctl, clickDict, clickClass, openMethod } = makeController();
 
-    clickDict();
+    await clickDict();
     clickClass();
     await openMethod('balance');
 
@@ -144,7 +148,7 @@ describe('the Explorer records a landing where the panes actually land', () => {
   it('records a second method in the same class as a landing of its own', async () => {
     const { ctl, clickDict, clickClass, openMethod } = makeController();
 
-    clickDict();
+    await clickDict();
     clickClass();
     await openMethod('balance');
     await openMethod('deposit:');
@@ -160,7 +164,7 @@ describe('the Explorer records a landing where the panes actually land', () => {
       { isMeta: true, envId: 0, category: 'instance creation', selectors: ['new'] },
     ]);
 
-    clickDict();
+    await clickDict();
     clickClass();
     await openMethod('new', false);
     await openMethod('new', true);
@@ -172,7 +176,7 @@ describe('the Explorer records a landing where the panes actually land', () => {
   it('does not record a category click that leaves the selected class where it is', async () => {
     const { ctl, clickDict, clickClass, clickCategory, openMethod } = makeController();
 
-    clickDict();
+    await clickDict();
     clickClass();
     await openMethod('balance');
     // The class stays selected (it lives under this category), so the panes are
@@ -183,11 +187,11 @@ describe('the Explorer records a landing where the panes actually land', () => {
     expect(ctl.history.current()).toMatchObject({ selector: 'balance' });
   });
 
-  it('records nothing while no session is selected', () => {
+  it('records nothing while no session is selected', async () => {
     const { ctl, holder, clickDict } = makeController();
     holder.session = undefined;
 
-    clickDict();
+    await clickDict();
 
     expect(ctl.history.entries()).toHaveLength(0);
   });
@@ -197,7 +201,7 @@ describe('Go Back puts the panes back on a landing, recomputed against the stone
   /** Drill in and open two methods, leaving a two-landing chain sat on the second. */
   async function seedTwoMethods() {
     const h = makeController();
-    h.clickDict();
+    await h.clickDict();
     h.clickClass();
     await h.openMethod('balance');
     await h.openMethod('deposit:');
@@ -319,7 +323,7 @@ describe('Recent Locations lists the trail', () => {
 
   it('lists the trail newest first and marks the landing being shown', async () => {
     const { ctl, clickDict, clickClass, openMethod } = makeController();
-    clickDict();
+    await clickDict();
     clickClass();
     await openMethod('balance');
     await openMethod('deposit:');
@@ -339,7 +343,7 @@ describe('Recent Locations lists the trail', () => {
 
   it('jumps to the landing that was picked', async () => {
     const { ctl, clickDict, clickClass, openMethod } = makeController();
-    clickDict();
+    await clickDict();
     clickClass();
     await openMethod('balance');
     await openMethod('deposit:');
@@ -478,21 +482,21 @@ describe('the navigation commands are actually registered, not just contributed'
 });
 
 describe('the pane draws methods; the dictionaries and classes stay on one pinned line', () => {
-  it('leaves a dictionary out of the trail and names it on the pinned line', () => {
+  it('leaves a dictionary out of the trail and names it on the pinned line', async () => {
     const { ctl, clickDict } = makeController();
     const pane = watchPane(ctl);
 
-    clickDict();
+    await clickDict();
 
     expect(pane.latest().trail).toEqual([]);
     expect(pane.latest().location).toBe(DICT);
   });
 
-  it('puts the class on the pinned line, still with no row of its own', () => {
+  it('puts the class on the pinned line, still with no row of its own', async () => {
     const { ctl, clickDict, clickClass } = makeController();
     const pane = watchPane(ctl);
 
-    clickDict();
+    await clickDict();
     clickClass();
 
     expect(pane.latest().trail).toEqual([]);
@@ -503,7 +507,7 @@ describe('the pane draws methods; the dictionaries and classes stay on one pinne
     const { ctl, clickDict, clickClass, openMethod } = makeController();
     const pane = watchPane(ctl);
 
-    clickDict();
+    await clickDict();
     clickClass();
     await openMethod('balance');
 
@@ -517,12 +521,12 @@ describe('the pane draws methods; the dictionaries and classes stay on one pinne
     const { ctl, clickDict, clickClass, openMethod } = makeController();
     const pane = watchPane(ctl);
 
-    clickDict();
+    await clickDict();
     clickClass();
     await openMethod('balance');
     await openMethod('deposit:');
     dictNames.mockReturnValue([DICT, 'Globals']);
-    ctl.selectDict({ dictName: 'Globals', dictIndex: 2 });
+    await ctl.selectDict({ dictName: 'Globals', dictIndex: 2 });
 
     // Three landings in the chain — Recent Locations lists all three — but only the
     // two methods get a row, and none of them is current, because the place we are
@@ -537,14 +541,14 @@ describe('the pane draws methods; the dictionaries and classes stay on one pinne
     expect(pane.latest().location).toBe('Globals');
   });
 
-  it('flips between two dictionaries without stacking a row each', () => {
+  it('flips between two dictionaries without stacking a row each', async () => {
     const { ctl, clickDict } = makeController();
     const pane = watchPane(ctl);
 
-    clickDict();
+    await clickDict();
     dictNames.mockReturnValue([DICT, 'Globals']);
-    ctl.selectDict({ dictName: 'Globals', dictIndex: 2 });
-    ctl.selectDict({ dictName: DICT, dictIndex: 1 });
+    await ctl.selectDict({ dictName: 'Globals', dictIndex: 2 });
+    await ctl.selectDict({ dictName: DICT, dictIndex: 1 });
 
     expect(ctl.history.entries()).toHaveLength(1);
     expect(pane.latest().location).toBe(DICT);
@@ -556,7 +560,7 @@ describe('the pane draws methods; the dictionaries and classes stay on one pinne
     const pane = watchPane(ctl);
     expect(pane.latest().clear).toBe(false);
 
-    clickDict();
+    await clickDict();
     clickClass();
     await openMethod('balance');
     expect(pane.latest().clear).toBe(true);
@@ -570,7 +574,7 @@ describe('the pane draws methods; the dictionaries and classes stay on one pinne
   it('empties the trail when the session it belongs to logs out', async () => {
     const { ctl, clickDict, clickClass, openMethod } = makeController();
     const pane = watchPane(ctl);
-    clickDict();
+    await clickDict();
     clickClass();
     await openMethod('balance');
 
@@ -583,7 +587,7 @@ describe('the pane draws methods; the dictionaries and classes stay on one pinne
   it('swaps the trail when the selected session changes', async () => {
     const { ctl, holder, clickDict, clickClass, openMethod } = makeController();
     const pane = watchPane(ctl);
-    clickDict();
+    await clickDict();
     clickClass();
     await openMethod('balance');
 
@@ -599,7 +603,7 @@ describe('the pane draws methods; the dictionaries and classes stay on one pinne
 describe('Go Back and the editor', () => {
   it('reopens the method’s tab, so walking back shows the source again', async () => {
     const { ctl, clickDict, clickClass, openMethod } = makeController();
-    clickDict();
+    await clickDict();
     clickClass();
     await openMethod('balance');
     await openMethod('deposit:');
@@ -616,7 +620,7 @@ describe('Go Back and the editor', () => {
   it('follows VS Code’s Back onto an earlier method instead of appending it again', async () => {
     const { ctl, clickDict, clickClass, openMethod } = makeController();
     const opened = vi.mocked(vscode.workspace.openTextDocument);
-    clickDict();
+    await clickDict();
     clickClass();
     await openMethod('balance');
     const balanceUri = opened.mock.calls.at(-1)![0] as vscode.Uri;
@@ -637,7 +641,7 @@ describe('Go Back and the editor', () => {
 
   it('hands a press with nowhere of ours to go to VS Code’s own history', async () => {
     const { ctl, clickDict, clickClass, openMethod } = makeController();
-    clickDict();
+    await clickDict();
     clickClass();
     await openMethod('balance');
     vi.mocked(vscode.commands.executeCommand).mockClear();
@@ -655,11 +659,11 @@ describe('Go Back and the editor', () => {
 describe('Recent Locations lists what the trail leaves out', () => {
   it('includes the dictionary and class landings, each spelled out in full', async () => {
     const { ctl, clickDict, clickClass, openMethod } = makeController();
-    clickDict();
+    await clickDict();
     clickClass();
     await openMethod('balance');
     dictNames.mockReturnValue([DICT, 'Globals']);
-    ctl.selectDict({ dictName: 'Globals', dictIndex: 2 });
+    await ctl.selectDict({ dictName: 'Globals', dictIndex: 2 });
     vi.mocked(vscode.window.showQuickPick).mockResolvedValue(undefined);
 
     await ctl.showHistory();
@@ -676,7 +680,7 @@ describe('Recent Locations lists what the trail leaves out', () => {
 describe('the trail label mode is a setting, not just a button', () => {
   async function readTwoMethods() {
     const h = makeController();
-    h.clickDict();
+    await h.clickDict();
     h.clickClass();
     await h.openMethod('balance');
     await h.openMethod('deposit:');
@@ -739,7 +743,7 @@ describe('Go Back gives up on a class the stone no longer has', () => {
       { className: CLASS, category: 'Kernel', hasComment: false },
       { className: 'Ledger', category: 'Kernel', hasComment: false },
     ]);
-    clickDict();
+    await clickDict();
     clickClass();
     await openMethod('balance');
     clickClass('Ledger');
@@ -776,7 +780,7 @@ describe('a deliberate reveal survives a panel closing', () => {
 
   it('ignores the activation that follows a post-refactoring reveal', async () => {
     const { ctl, clickDict, clickClass } = makeController();
-    clickDict();
+    await clickDict();
     clickClass();
     classesInDict.mockReturnValue([
       { className: CLASS, category: 'c' },
@@ -795,7 +799,7 @@ describe('a deliberate reveal survives a panel closing', () => {
 
   it('spends the claim once, so the next real editor click still navigates', async () => {
     const { ctl, clickDict, clickClass } = makeController();
-    clickDict();
+    await clickDict();
     clickClass();
     classesInDict.mockReturnValue([
       { className: CLASS, category: 'c' },
@@ -818,7 +822,7 @@ describe('a deliberate reveal survives a panel closing', () => {
     // made there has no stray activation to absorb, so the only thing it can swallow is the
     // user's next real click.
     const { ctl, clickDict, clickClass } = makeController();
-    clickDict();
+    await clickDict();
     clickClass();
     classesInDict.mockReturnValue([
       { className: CLASS, category: 'c' },
@@ -835,7 +839,7 @@ describe('a deliberate reveal survives a panel closing', () => {
     // Reveal in GemStone Explorer (and GemStone Search) exist to move the tree, and they mark
     // the open as theirs. A claim swallowing one meant the command appeared to do nothing.
     const { ctl, clickDict, clickClass } = makeController();
-    clickDict();
+    await clickDict();
     clickClass();
     classesInDict.mockReturnValue([
       { className: CLASS, category: 'c' },
@@ -868,7 +872,7 @@ describe('the registered entry points carry a dictionary position through', () =
   it('forwards a compiled class definition position, and whether it was a new class, to the Explorer', () => {
     const compiled = vi
       .spyOn(ExplorerController.prototype, 'onExternalClassCompiled')
-      .mockImplementation(() => {});
+      .mockResolvedValue(undefined);
     const { handle } = register();
 
     handle.onClassCompiled(1, 'Shadowed', 'Shared', 3, true);

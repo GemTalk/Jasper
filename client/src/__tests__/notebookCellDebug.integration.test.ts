@@ -6,10 +6,11 @@ vi.mock('../transcriptChannel', async (orig) => {
   return { ...actual, appendTranscriptOutput: vi.fn(actual.appendTranscriptOutput) };
 });
 
+import * as vscode from 'vscode';
 import type { ActiveSession } from '../activeSession';
 import { OOP_ILLEGAL } from '../gciConstants';
 import { fetchCellResult } from '../notebookCellResult';
-import { NbCancelledError } from '../nbRunner';
+import { LATE_COLLECT_LIMIT_MS, NbCancelledError, stoppedRunHolds } from '../nbRunner';
 import { installTranscriptSink } from '../transcriptSink';
 import { appendTranscriptOutput } from '../transcriptChannel';
 import * as queries from '../browserQueries';
@@ -59,6 +60,25 @@ function waitingDebugger(stops: Stop[]): OpenCellDebugger & { closeAll: () => vo
     return { result, close };
   };
   return Object.assign(open, { closeAll: () => closers.forEach((c) => c()) });
+}
+
+// Captured before any test fakes the clock: the gem runs on real time.
+const realSetTimeout = globalThis.setTimeout;
+const realSleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => realSetTimeout(resolve, ms));
+
+/**
+ * Move the faked clock along in small steps, with real time in between for the gem to answer,
+ * until `done` holds or `realMs` of real time has passed. Answers whether `done` held.
+ */
+async function fakeClockUntil(done: () => boolean, realMs: number): Promise<boolean> {
+  const giveUpAt = Date.now() + realMs;
+  while (!done()) {
+    if (Date.now() > giveUpAt) return false;
+    await vi.advanceTimersByTimeAsync(50);
+    await realSleep(20);
+  }
+  return true;
 }
 
 describe('debugging a Smalltalk notebook cell (integration)', () => {
@@ -240,4 +260,60 @@ describe('debugging a Smalltalk notebook cell (integration)', () => {
     expect(stopRequested()).toBe(true);
     await expect(evalSmalltalk(session, '3 + 4')).resolves.toBe('7');
   }, 30_000);
+
+  // A cell's Stop closes its Debugger once: VS Code passes only the first press on.
+  it("closes the cell's Debugger once a step the user stopped ends, even after the runner has stopped polling for it", async () => {
+    // Only the runner's clock is faked, so its 5-minute polling limit passes in moments;
+    // the loop ignores the soft break and runs 40s of real time on the gem.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const createPanel = vi.mocked(vscode.window.createWebviewPanel);
+    createPanel.mockClear();
+    let settled = false;
+    try {
+      let stopCell: (() => void) | undefined;
+      const run = evalSmalltalk(
+        session,
+        '| end | self halt. end := Time millisecondClockValue + 40000. ' +
+          '[[Time millisecondClockValue < end] whileTrue: [(Delay forMilliseconds: 50) wait]] ' +
+          'on: Break do: [:e | e resume]. 42',
+        (cancel) => (stopCell = cancel),
+      );
+      run.then(
+        () => (settled = true),
+        () => (settled = true),
+      );
+      expect(await fakeClockUntil(() => createPanel.mock.results.length > 0, 15_000)).toBe(true);
+      const panel = createPanel.mock.results[0].value;
+      const send = panel.webview.onDidReceiveMessage.mock.calls[0][0];
+      const stepsShown = (): number =>
+        panel.webview.postMessage.mock.calls.filter(
+          ([m]: [{ command: string }]) => m.command === 'init',
+        ).length;
+      send({ command: 'ready' });
+
+      // Step over until a step stays busy: that one runs the loop. The others answer in
+      // milliseconds; 5s leaves room for a slow machine.
+      let loopStepping = false;
+      for (let i = 0; i < 10 && !loopStepping; i++) {
+        const shown = stepsShown();
+        send({ command: 'stepOver', level: 1 });
+        loopStepping = !(await fakeClockUntil(() => stepsShown() > shown, 5000));
+      }
+      expect(loopStepping).toBe(true);
+
+      stopCell!();
+      await vi.advanceTimersByTimeAsync(LATE_COLLECT_LIMIT_MS + 60_000);
+      expect(stoppedRunHolds(session)).toBe(true); // still looping on the gem
+      expect(panel.dispose).not.toHaveBeenCalled();
+
+      expect(await fakeClockUntil(() => panel.dispose.mock.calls.length > 0, 60_000)).toBe(true);
+      expect(await fakeClockUntil(() => settled, 15_000)).toBe(true);
+      await expect(run).rejects.toBeInstanceOf(NbCancelledError);
+    } finally {
+      // Hand the session back to the next test, whatever happened above.
+      stoppedRunHolds(session);
+      await fakeClockUntil(() => settled, 15_000);
+      vi.useRealTimers();
+    }
+  }, 120_000);
 });

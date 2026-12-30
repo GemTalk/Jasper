@@ -424,6 +424,42 @@ describe('FunctionBreakpointResolver', () => {
     expect(removed()).toHaveBeenCalledWith([bp]);
   });
 
+  it('does not try again, once the session is free, after a failure other than a busy session', async () => {
+    vi.useFakeTimers();
+    try {
+      mockImplementors.mockImplementation(() => {
+        throw new Error('the implementors query failed');
+      });
+      const session = fakeActiveSession({
+        id: 1,
+        gci: {},
+        handle: 'h',
+        login: {},
+        stoneVersion: '3.7.5',
+      });
+      vi.spyOn(session, 'isBusy').mockReturnValue(false);
+      const freed = new EventEmitter<number>();
+      const sessionManager = {
+        getSelectedSession: () => session,
+        getSession: () => session,
+        onDidFreeSession: freed.event,
+      } as unknown as SessionManager;
+      const bp = new FunctionBreakpoint('balance');
+      debug.breakpoints = [bp];
+
+      await new FunctionBreakpointResolver(sessionManager).handle([bp]);
+      for (let i = 0; i < 2; i++) {
+        freed.fire(session.id);
+        await vi.advanceTimersByTimeAsync(RETRY_AFTER_FREE_MS);
+      }
+
+      expect(mockImplementors).toHaveBeenCalledTimes(1);
+      expect(warn()).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('leaves a blank name alone — the developer is still typing', async () => {
     // VS Code's + button creates the breakpoint empty and *then* opens it for
     // editing. Rejecting the blank deleted the row before it could be typed in.

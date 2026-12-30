@@ -8,7 +8,9 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
-vi.mock('../../browserQueries', () => ({
+vi.mock('../../browserQueries', async () => ({
+  ...(await import('./nonBlockingClassReads.js')).nonBlockingClassSelectionReads(),
+  BrowserQueryError: class extends Error {},
   quietly: <T>(query: () => T): T => query(),
   isBusyRefusal: (e: unknown) => e instanceof Error && e.message === 'busy',
   isQuietEnding: (e: unknown) =>
@@ -22,10 +24,9 @@ vi.mock('../../browserQueries', () => ({
   getDictionaryNamesAsync: vi.fn(),
   canClassBeWritten: vi.fn(() => false),
   getClassesWithCategory: vi.fn(() => []),
+  getDictionaryListingAsync: vi.fn(),
   getClassEnvironments: vi.fn(() => []),
   getDictionaryNames: vi.fn(() => ['UserGlobals', 'Legacy']),
-  getDefinedInstVarCounts: vi.fn(() => new Map()),
-  getDefinedClassVarCounts: vi.fn(() => new Map()),
   getClassHierarchy: vi.fn(() => []),
   getClassDescendantNames: vi.fn(() => []),
   getMethodInstVarAccess: vi.fn(() => []),
@@ -49,6 +50,7 @@ import {
   getClassesWithCategory,
   getClassEnvironments,
   getClassNameEntriesForAsync,
+  getDictionaryListingAsync,
   getDictionaryNamesAsync,
 } from '../../browserQueries';
 import { generateAndSaveGrailStub } from '../../grailStubGenerator';
@@ -121,6 +123,12 @@ beforeEach(() => {
   vi.mocked(getClassesWithCategory).mockReturnValue([
     { className: 'Account', category: 'Finance', hasComment: false },
   ]);
+  vi.mocked(getDictionaryListingAsync).mockImplementation(async (s, dict) => ({
+    entries: getClassesWithCategory(s, dict),
+    definedIvarCounts: new Map(),
+    definedClassVarCounts: new Map(),
+    classVersions: new Map(),
+  }));
   vi.mocked(getClassEnvironments).mockReturnValue([
     { isMeta: false, envId: 0, category: 'accessing', selectors: ['balance'] },
   ]);
@@ -492,7 +500,8 @@ describe('a class compiled into another dictionary', () => {
     const reveal = vi.spyOn(ctl as unknown as { revealClass: () => void }, 'revealClass');
     const titles = vi.spyOn(ctl as unknown as { syncTitles: () => void }, 'syncTitles');
 
-    ctl.onExternalClassCompiled(SESSION_ID, 'Account', 'Legacy', 2);
+    void ctl.onExternalClassCompiled(SESSION_ID, 'Account', 'Legacy', 2);
+    await vi.waitFor(() => expect(getDictionaryNamesAsync).toHaveBeenCalled());
     titles.mockClear();
     const otherSession = { id: SESSION_ID + 1 } as ActiveSession;
     // The jump looks at the selected session once the lookup answers; record when it does.
@@ -513,7 +522,8 @@ describe('a class compiled into another dictionary', () => {
     const reveal = vi.spyOn(ctl as unknown as { revealClass: () => void }, 'revealClass');
     const looked = vi.spyOn(ctl, 'session');
 
-    ctl.onExternalClassCompiled(SESSION_ID, 'Account', 'Legacy', 2);
+    void ctl.onExternalClassCompiled(SESSION_ID, 'Account', 'Legacy', 2);
+    await vi.waitFor(() => expect(getDictionaryNamesAsync).toHaveBeenCalled());
     ctl.state.className = 'Ledger'; // the user's click
     looked.mockClear();
     answer(['UserGlobals', 'Legacy']);
@@ -529,7 +539,7 @@ describe('a class compiled into another dictionary', () => {
     const reveal = vi.spyOn(ctl as unknown as { revealClass: () => void }, 'revealClass');
     const titles = vi.spyOn(ctl as unknown as { syncTitles: () => void }, 'syncTitles');
 
-    ctl.onExternalClassCompiled(SESSION_ID, 'Account', 'Legacy', 2);
+    void ctl.onExternalClassCompiled(SESSION_ID, 'Account', 'Legacy', 2);
 
     await vi.waitFor(() => expect(titles).toHaveBeenCalled());
     expect(reveal).not.toHaveBeenCalled();

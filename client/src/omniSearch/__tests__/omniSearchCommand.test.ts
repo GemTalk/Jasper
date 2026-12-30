@@ -850,6 +850,15 @@ describe('registerOmniSearch: a corpus load a run refused', () => {
       expect(deps.loadRefused?.(new BrowserQueryError('no such class'))).toBe(false);
     });
 
+    it('does not load again, once the session is free, after a load that failed for another reason', async () => {
+      (await depsFor()).loadRefused?.(new BrowserQueryError('no such class'));
+
+      await freeUp();
+      await freeUp();
+
+      expect(reloads).toEqual([]);
+    });
+
     it('is reloaded in both hosts once the session is free', async () => {
       (await depsFor()).loadRefused?.(busy());
 

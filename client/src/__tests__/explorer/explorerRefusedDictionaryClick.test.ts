@@ -4,15 +4,13 @@ vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 vi.mock('../../browserQueries', async (orig) => ({
   ...(await orig()),
   getClassesWithCategory: vi.fn(),
-  getDefinedInstVarCounts: vi.fn(),
-  getDefinedClassVarCounts: vi.fn(),
-  getClassVersions: vi.fn(),
   getDictionaryListingAsync: vi.fn(),
   getClassEnvironments: vi.fn(() => []),
   getClassHierarchy: vi.fn(() => []),
   getClassEnvironmentsAsync: vi.fn(),
   getClassHierarchyAsync: vi.fn(),
   getDictionaryNames: vi.fn(),
+  ...(await import('./nonBlockingClassReads.js')).nonBlockingClassReads(),
 }));
 vi.mock('../../gciLog', async (orig) => ({
   ...(await orig()),
@@ -24,9 +22,6 @@ import { ExplorerController, ClassItem, ClassCategoryItem, DictItem } from '../.
 import {
   BrowserQueryError,
   getClassesWithCategory,
-  getDefinedInstVarCounts,
-  getDefinedClassVarCounts,
-  getClassVersions,
   getDictionaryListingAsync,
   getClassEnvironmentsAsync,
   getClassHierarchyAsync,
@@ -64,9 +59,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   sessionBusy = false;
   vi.mocked(getClassesWithCategory).mockImplementation((_s, d) => classesOf(d as number));
-  vi.mocked(getDefinedInstVarCounts).mockImplementation((_s, d) => ivarCountsOf(d as number));
-  vi.mocked(getDefinedClassVarCounts).mockImplementation(() => new Map());
-  vi.mocked(getClassVersions).mockImplementation(() => new Map());
   vi.mocked(getDictionaryNames).mockReturnValue(['AlphaDict', 'BetaDict']);
   vi.mocked(getDictionaryListingAsync).mockImplementation(async (_s, d) => {
     if (sessionBusy) throw busy();
@@ -120,21 +112,22 @@ function methodsHeldBack(className: string) {
 
 const classesReadFor = () => vi.mocked(getDictionaryListingAsync).mock.calls.map((c) => c[1]);
 
-function controllerOnAlpha() {
+async function controllerOnAlpha() {
   const session = { id: 1 } as ActiveSession;
   const sessionManager = { getSelectedSession: () => session } as unknown as SessionManager;
   const ctl = new ExplorerController(sessionManager);
   const views = fakeViews();
   const { dict, klass } = views;
   ctl.setViews(views as never);
-  ctl.selectDict(ALPHA);
+  await ctl.selectDict(ALPHA);
+  vi.mocked(getDictionaryListingAsync).mockClear();
   dict.reveal.mockClear();
   return { ctl, dict, klass };
 }
 
 describe('a dictionary click', () => {
   it('selects the dictionary once its reads answer', async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
 
     await ctl.selectDictFromTree(BETA);
 
@@ -144,7 +137,7 @@ describe('a dictionary click', () => {
   });
 
   it("shows the class rows' class variables and versions from the same read", async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     vi.mocked(getDictionaryListingAsync).mockResolvedValue({
       ...listingOf(2),
       definedIvarCounts: new Map(),
@@ -158,25 +151,21 @@ describe('a dictionary click', () => {
     expect(ctl.classVersion('Class2')).toEqual({ current: 2, total: 3 });
   });
 
-  it('reads the dictionary without a call that blocks VS Code', async () => {
-    const { ctl } = controllerOnAlpha();
+  it('reads the dictionary in one round trip, without a call that blocks VS Code', async () => {
+    const { ctl } = await controllerOnAlpha();
     vi.mocked(getClassesWithCategory).mockClear();
-    vi.mocked(getDefinedInstVarCounts).mockClear();
-    vi.mocked(getDefinedClassVarCounts).mockClear();
-    vi.mocked(getClassVersions).mockClear();
+    vi.mocked(getDictionaryListingAsync).mockClear();
 
     await ctl.selectDictFromTree(BETA);
 
     expect(getClassesWithCategory).not.toHaveBeenCalled();
-    expect(getDefinedInstVarCounts).not.toHaveBeenCalled();
-    expect(getDefinedClassVarCounts).not.toHaveBeenCalled();
-    expect(getClassVersions).not.toHaveBeenCalled();
+    expect(getDictionaryListingAsync).toHaveBeenCalledTimes(1);
   });
 });
 
 describe('a dictionary click while the session is busy', () => {
   it('leaves the previous dictionary and its classes selected', async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     sessionBusy = true;
 
     await ctl.selectDictFromTree(BETA);
@@ -187,7 +176,7 @@ describe('a dictionary click while the session is busy', () => {
   });
 
   it('keeps a class category the user created but has not filed a class into', async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     vi.mocked(window.showInputBox).mockResolvedValue('Drafts');
     await ctl.newClassCategory();
     sessionBusy = true;
@@ -198,7 +187,7 @@ describe('a dictionary click while the session is busy', () => {
   });
 
   it("keeps the Classes pane's filter", async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     (ctl as unknown as { setFilterState: (view: string, p: string) => void }).setFilterState(
       'gemstoneExplorerClasses',
       'Cla',
@@ -211,7 +200,7 @@ describe('a dictionary click while the session is busy', () => {
   });
 
   it('moves the highlight back to the previous dictionary', async () => {
-    const { ctl, dict } = controllerOnAlpha();
+    const { ctl, dict } = await controllerOnAlpha();
     sessionBusy = true;
 
     await ctl.selectDictFromTree(BETA);
@@ -221,7 +210,7 @@ describe('a dictionary click while the session is busy', () => {
   });
 
   it('does not log the refusal again', async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     sessionBusy = true;
 
     await ctl.selectDictFromTree(BETA);
@@ -239,7 +228,7 @@ describe('a dictionary click refused before VS Code has reported it twice', () =
   beforeEach(() => vi.useFakeTimers({ toFake: ['Date'] }));
 
   it('reads the dictionary once', async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     sessionBusy = true;
 
     await ctl.selectDictFromTree(new DictItem('BetaDict', 2));
@@ -249,7 +238,7 @@ describe('a dictionary click refused before VS Code has reported it twice', () =
   });
 
   it('moves the highlight back once', async () => {
-    const { ctl, dict } = controllerOnAlpha();
+    const { ctl, dict } = await controllerOnAlpha();
     sessionBusy = true;
 
     await ctl.selectDictFromTree(new DictItem('BetaDict', 2));
@@ -305,7 +294,7 @@ describe('a dictionary click refused while no dictionary is selected', () => {
 
 describe('a dictionary click that fails once the dictionary is selected', () => {
   it('logs the failure instead of hiding it', async () => {
-    const { ctl, dict } = controllerOnAlpha();
+    const { ctl, dict } = await controllerOnAlpha();
     failTitleUpdates(dict);
 
     await ctl.selectDictFromTree(BETA);
@@ -314,7 +303,7 @@ describe('a dictionary click that fails once the dictionary is selected', () => 
   });
 
   it('leaves the highlight on the clicked dictionary', async () => {
-    const { ctl, dict } = controllerOnAlpha();
+    const { ctl, dict } = await controllerOnAlpha();
     failTitleUpdates(dict);
 
     await ctl.selectDictFromTree(BETA);
@@ -332,7 +321,7 @@ describe('a dictionary click whose read fails with a GemStone error', () => {
       .mockRejectedValue(new BrowserQueryError('a GemStone error'));
 
   it('leaves the previous dictionary and its classes selected', async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     readFails();
 
     await ctl.selectDictFromTree(BETA);
@@ -343,7 +332,7 @@ describe('a dictionary click whose read fails with a GemStone error', () => {
   });
 
   it('moves the highlight back to the previous dictionary', async () => {
-    const { ctl, dict } = controllerOnAlpha();
+    const { ctl, dict } = await controllerOnAlpha();
     readFails();
 
     await ctl.selectDictFromTree(BETA);
@@ -354,7 +343,7 @@ describe('a dictionary click whose read fails with a GemStone error', () => {
 
   // The query layer logs a GemStone error as it fails.
   it('does not log the error a second time', async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     readFails();
 
     await ctl.selectDictFromTree(BETA);
@@ -365,7 +354,7 @@ describe('a dictionary click whose read fails with a GemStone error', () => {
 
 describe('a dictionary click cancelled from its progress notification', () => {
   it('leaves the previous dictionary selected, with the highlight back on it, and logs nothing', async () => {
-    const { ctl, dict } = controllerOnAlpha();
+    const { ctl, dict } = await controllerOnAlpha();
     vi.mocked(getDictionaryListingAsync).mockRejectedValue(new NbCancelledError());
 
     await ctl.selectDictFromTree(BETA);
@@ -378,7 +367,7 @@ describe('a dictionary click cancelled from its progress notification', () => {
 
 describe('highlighting the dictionary already selected', () => {
   it('keeps the category chosen under it', async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     ctl.state.classCategory = 'Category1';
 
     await ctl.selectDictFromTree(ALPHA);
@@ -389,7 +378,7 @@ describe('highlighting the dictionary already selected', () => {
 
 describe('dictionary clicks made before the previous one answers', () => {
   it('select only the last dictionary clicked', async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     const beta = classesHeldBack(2);
     const first = ctl.selectDictFromTree(BETA);
     await settle();
@@ -403,7 +392,7 @@ describe('dictionary clicks made before the previous one answers', () => {
   });
 
   it('skip the read of a click replaced before it started', async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     const beta = classesHeldBack(2);
     const first = ctl.selectDictFromTree(BETA);
     await settle();
@@ -416,34 +405,42 @@ describe('dictionary clicks made before the previous one answers', () => {
   });
 
   it('keep a jump made while a click waits', async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     const beta = classesHeldBack(2);
     const click = ctl.selectDictFromTree(BETA);
     await settle();
-    ctl.selectDict(GAMMA);
+    const jump = ctl.selectDict(GAMMA);
 
     beta.answer();
     await click;
+    await jump;
 
     expect(ctl.state.dictName).toBe('GammaDict');
   });
 
-  it('are dropped when a refresh shifts the dictionaries', async () => {
-    const { ctl } = controllerOnAlpha();
+  // The click read first, so it lands; the refresh, checking after it, finds where it went.
+  it('land, then move with their dictionary, when a refresh pressed after them finds the dictionaries shifted', async () => {
+    const { ctl } = await controllerOnAlpha();
     const beta = classesHeldBack(BETA.dictIndex);
     const click = ctl.selectDictFromTree(BETA);
     await settle();
     vi.mocked(getDictionaryNames).mockReturnValue(['Other', 'AlphaDict', 'BetaDict']);
-    await ctl.refreshRetainingSelection();
+    const refreshing = ctl.refreshRetainingSelection();
 
     beta.answer();
     await click;
+    await refreshing;
 
-    expect(ctl.state.dictName).toBe('AlphaDict');
+    expect(ctl.state).toMatchObject({ dictName: 'BetaDict', dictIndex: 3 });
+    expect(getDictionaryListingAsync).toHaveBeenLastCalledWith(
+      expect.anything(),
+      3,
+      expect.anything(),
+    );
   });
 
   it('keep a class category chosen while a click waits', async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     const beta = classesHeldBack(2);
     const click = ctl.selectDictFromTree(BETA);
     await settle();
@@ -457,7 +454,7 @@ describe('dictionary clicks made before the previous one answers', () => {
   });
 
   it('leave the highlight to the later click when the replaced one is refused', async () => {
-    const { ctl, dict } = controllerOnAlpha();
+    const { ctl, dict } = await controllerOnAlpha();
     const beta = classesHeldBack(2);
     const first = ctl.selectDictFromTree(BETA);
     await settle();
@@ -475,7 +472,7 @@ describe('a dictionary clicked while a refused click moves the highlight back', 
   // Leaves a click on GammaDict reading while a refused click on BetaDict moves the
   // highlight back to AlphaDict.
   async function clickDuringMoveBack() {
-    const { ctl, dict } = controllerOnAlpha();
+    const { ctl, dict } = await controllerOnAlpha();
     const moveBack = highlightMoveHeldBack(dict);
     sessionBusy = true;
     await ctl.selectDictFromTree(BETA);
@@ -511,7 +508,7 @@ describe('a dictionary clicked while a refused click moves the highlight back', 
   });
 
   it('gives way to a click back to the previous dictionary once the move is done', async () => {
-    const { ctl, dict } = controllerOnAlpha();
+    const { ctl, dict } = await controllerOnAlpha();
     const moveBack = highlightMoveHeldBack(dict);
     sessionBusy = true;
     await ctl.selectDictFromTree(BETA);
@@ -532,7 +529,7 @@ describe('a dictionary clicked while a refused click moves the highlight back', 
 
 describe('a dictionary click replaced by a class click from the old list', () => {
   it('moves the dictionary highlight back and selects the class under the old dictionary', async () => {
-    const { ctl, dict } = controllerOnAlpha();
+    const { ctl, dict } = await controllerOnAlpha();
     const beta = classesHeldBack(2);
     const dictClick = ctl.selectDictFromTree(BETA);
     await settle();
@@ -550,7 +547,7 @@ describe('a dictionary click replaced by a class click from the old list', () =>
 
 describe('a class click replaced by a dictionary click', () => {
   it('moves the class highlight back and selects the new dictionary', async () => {
-    const { ctl, klass } = controllerOnAlpha();
+    const { ctl, klass } = await controllerOnAlpha();
     ctl.selectClass(new ClassItem('Class1'), false);
     klass.reveal.mockClear();
     const other = methodsHeldBack('Other');
@@ -569,7 +566,7 @@ describe('a class click replaced by a dictionary click', () => {
 
 describe('a dictionary click whose session the user leaves before it answers', () => {
   it('does not log its failure', async () => {
-    const { ctl } = controllerOnAlpha();
+    const { ctl } = await controllerOnAlpha();
     const beta = classesHeldBack(BETA.dictIndex);
     const click = ctl.selectDictFromTree(BETA);
     await settle();
