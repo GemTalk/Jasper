@@ -2,8 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
 import * as os from 'os';
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { ChartPanels } from '../chartPanel';
+import { LAST_DIRECTORY_KEY } from '../../fileTransfer/directory';
+import { __setWorkspaceFolders } from '../../__mocks__/vscode';
 import type { BarChart, Chart, TableRow, TimelineChart } from '../answerFormats';
 
 const chart: BarChart = {
@@ -722,12 +725,18 @@ describe('stepping through a sequence diagram from its tab', () => {
 
 describe('saving a chart as a picture', () => {
   const writeFile = vi.fn<(uri: vscode.Uri, bytes: Uint8Array) => Promise<void>>();
+  const store = {
+    get: vi.fn(),
+    update: vi.fn().mockResolvedValue(undefined),
+    keys: vi.fn(),
+  } as unknown as vscode.Memento;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(store.get).mockReturnValue(undefined);
     writeFile.mockReset().mockResolvedValue(undefined);
     (vscode.workspace as unknown as { fs: unknown }).fs = { writeFile };
-    vscode.__setWorkspaceFolders(['/work/project']);
+    __setWorkspaceFolders(['/work/project']);
   });
 
   async function saveAs(format: 'svg' | 'png'): Promise<void> {
@@ -735,6 +744,7 @@ describe('saving a chart as a picture', () => {
       openRow: vi.fn(),
       openWorkspace: vi.fn(),
       editPrompt: vi.fn(),
+      store,
     });
     charts.show(chart, 'DataCurator on gs64stone');
     await lastPanel().send({ command: 'save', format, data: 'PHN2Zy8+' });
@@ -750,28 +760,55 @@ describe('saving a chart as a picture', () => {
   it('suggests the workspace folder, never the root of the disk', async () => {
     await saveAs('svg');
 
-    expect(suggested()).toBe('/work/project/Methods per class.svg');
+    expect(suggested()).toBe(path.join('/work/project', 'Methods per class.svg'));
   });
 
   it('suggests the home folder when no folder is open', async () => {
-    vscode.__setWorkspaceFolders(undefined);
+    __setWorkspaceFolders(undefined);
     await saveAs('png');
 
-    expect(suggested()).toBe(`${os.homedir()}/Methods per class.png`);
+    expect(suggested()).toBe(path.join(os.homedir(), 'Methods per class.png'));
   });
 
-  it('says where it could not save the chart, and why, when the write fails', async () => {
+  it('suggests the folder the last chart, file-in or file-out used', async () => {
+    const last = os.tmpdir();
+    vi.mocked(store.get).mockImplementation((key: string) =>
+      key === LAST_DIRECTORY_KEY ? last : undefined,
+    );
+
+    await saveAs('svg');
+
+    expect(suggested()).toBe(path.join(last, 'Methods per class.svg'));
+  });
+
+  it('remembers the folder a chart is saved to, for the next chart, file-in or file-out', async () => {
+    vi.mocked(vscode.window.showSaveDialog).mockResolvedValue(
+      vscode.Uri.file('/pictures/charts/Methods per class.svg'),
+    );
+
+    await saveAs('svg');
+
+    expect(writeFile).toHaveBeenCalled();
+    expect(store.update).toHaveBeenCalledWith(
+      LAST_DIRECTORY_KEY,
+      path.normalize('/pictures/charts'),
+    );
+  });
+
+  it('says where it could not save the chart, and why, and does not remember that folder', async () => {
     vi.mocked(vscode.window.showSaveDialog).mockResolvedValue(
       vscode.Uri.file('/Methods per class.svg'),
     );
+    // How VS Code's file system words it on macOS: its message starts with "Error: ".
     writeFile.mockRejectedValue(
-      new Error("EROFS: read-only file system, open '/Methods per class.svg'"),
+      new Error("Error: EROFS: read-only file system, open '/Methods per class.svg'"),
     );
 
     await saveAs('svg');
 
     expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
-      "Could not save the chart to /Methods per class.svg: EROFS: read-only file system, open '/Methods per class.svg'",
+      `Could not save the chart to ${path.normalize('/Methods per class.svg')}: EROFS: read-only file system, open '/Methods per class.svg'`,
     );
+    expect(store.update).not.toHaveBeenCalled();
   });
 });

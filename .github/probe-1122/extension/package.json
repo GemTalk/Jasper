@@ -2,7 +2,7 @@
   "name": "probe-1122",
   "publisher": "probe",
   "version": "0.0.1",
-  "main": "extension.cjs",
+  "main": "out/probe.cjs",
   "engines": {
     "vscode": "^1.90.0"
   },

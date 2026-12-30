@@ -1,4 +1,4 @@
-# Temporary: reproduces issue 1122 on a real macOS runner. Delete before opening the PR.
+# Temporary: checks the issue 1122 fix on a real macOS runner. Delete before opening the PR.
 name: Probe issue 1122 on macOS
 
 on:
@@ -25,11 +25,16 @@ jobs:
         run: sw_vers
       - name: Write a file at the root of the disk, where the dialog suggests
         run: node -e "try { require('fs').writeFileSync('/Methods per class.svg', 'x'); console.log('saved') } catch (e) { console.log(e.message) }"
-      - name: The new chart-save tests (expected red on unfixed code)
+      - name: The chart-save tests
         working-directory: client
         run: npx vitest run src/assistant/__tests__/chartPanel.test.ts -t 'saving a chart'
-        continue-on-error: true
-      - name: Real VS Code, real save dialog, click Save
+      - name: Bundle Jasper's chart save into the probe extension
+        run: |
+          npx esbuild .github/probe-1122/entry.mjs --bundle --platform=node --format=cjs \
+            --external:vscode --outfile=.github/probe-1122/extension/out/probe.cjs
+          mkdir -p .github/probe-1122/extension/src/assistant
+          cp client/src/assistant/chartView.js .github/probe-1122/extension/src/assistant/
+      - name: Real VS Code, Jasper's chart save, click Save
         working-directory: .github/probe-1122
         env:
           PROBE_OUT: ${{ github.workspace }}/probe-out

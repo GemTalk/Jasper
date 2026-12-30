@@ -3841,6 +3841,7 @@ export function activate(context: vscode.ExtensionContext) {
       ),
     editPrompt: (prompt) => draftAssistantPrompt?.(prompt),
     canAsk: () => draftAssistantPrompt !== undefined,
+    store: context.globalState,
     showStep: (title, index) => omniSearch.showAnswerRow(title, index),
     measure: async (sessionId, methods) => {
       const session = sessionManager.getSession(sessionId);

@@ -1,5 +1,5 @@
-// Launches pinned VS Code with the probe extension, screenshots the native save dialog, presses
-// Return (Save, folder unchanged), then screenshots the result. Artifacts go to $PROBE_OUT.
+// Launches pinned VS Code with the probe extension (entry.mjs), screenshots the native save
+// dialog, presses Return (Save, folder unchanged), then screenshots the result. Artifacts go to $PROBE_OUT.
 import { downloadAndUnzipVSCode } from '@vscode/test-electron';
 import { spawn, execFileSync } from 'child_process';
 import * as fs from 'fs';
@@ -70,6 +70,11 @@ if (!(await waitFor(path.join(out, 'dialog-opening'), 120_000))) {
     await sleep(2000);
     shot('2-after-save.png');
     console.log(fs.readFileSync(path.join(out, 'result.json'), 'utf8'));
+    const result = JSON.parse(fs.readFileSync(path.join(out, 'result.json'), 'utf8'));
+    if (!result.saved) {
+      console.log('The chart was not saved.');
+      failed = true;
+    }
   } else {
     shot('2-no-result.png');
     console.log('No result: Return did not reach the dialog.');
