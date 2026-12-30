@@ -100,6 +100,8 @@ runs:
         # /p flag converts it to the equivalent /mnt/... path crossing
         # into the wsl-bash process below.
         WINDOWS_DOWNLOAD_CACHE_DIR: ${{ github.workspace }}\client\tmp\downloads
-        WSLENV: GEMSTONE_VERSION:GCI_LIBRARY_PATH:GEMSTONE_GLOBAL_DIR:WINDOWS_DOWNLOAD_CACHE_DIR/p
+        # Unzip only what the test stone uses (see gs-install.sh).
+        GS_INSTALL_SLIM: '1'
+        WSLENV: GEMSTONE_VERSION:GCI_LIBRARY_PATH:GEMSTONE_GLOBAL_DIR:GS_INSTALL_SLIM:WINDOWS_DOWNLOAD_CACHE_DIR/p
       shell: wsl-bash {0}
       run: client/bin/gs-test-setup-wsl.sh "$GEMSTONE_VERSION" 'windows-ci' "$GCI_LIBRARY_PATH" "$GEMSTONE_GLOBAL_DIR" "$WINDOWS_DOWNLOAD_CACHE_DIR"

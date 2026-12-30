@@ -5,13 +5,13 @@ import { useIntegrationTest } from '../../__tests__/useIntegrationTest';
 import { GciLibrary } from '../../gciLibrary';
 import * as q from '../../browserQueries';
 import { getDefinedClassVarNames } from '../queries/getDefinedClassVarNames';
-import { getDefinedClassVarCounts } from '../queries/getDefinedClassVarCounts';
+import { getDictionaryListingAsync } from '../../queries/getDictionaryListing';
 import type { ActiveSession } from '../../sessionManager';
 import { testActiveSession } from '../../__tests__/testActiveSession';
 
 /**
- * Automatic GCI integration test for the Explorer's class-variable row queries
- * (added for R4): getDefinedClassVarNames and getDefinedClassVarCounts. These
+ * Automatic GCI integration test for the Explorer's class-variable row queries:
+ * getDefinedClassVarNames, and the class-variable counts the dictionary listing reads. These
  * build Smalltalk that runs against the stone, so — like the other query
  * integration tests — they catch selector/behavior misfires the pure-string unit
  * tests can't (e.g. classVarNames returning Symbols vs Strings).
@@ -75,21 +75,25 @@ describe('class-variable Explorer queries (integration)', () => {
     expect(names).toHaveLength(0);
   });
 
-  it('counts the class variables defined in each class of a dictionary', () => {
+  const classVarCounts = async () =>
+    (await getDictionaryListingAsync(async (code) => exec(code), userIndex()))
+      .definedClassVarCounts;
+
+  it('counts the class variables defined in each class of a dictionary', async () => {
     defineFixture();
 
-    const counts = getDefinedClassVarCounts(exec, userIndex());
+    const counts = await classVarCounts();
 
     expect(counts.get(BASE)).toBe(2);
     expect(counts.get(SUB)).toBe(0);
   });
 
-  it('reads class-variable names as strings, never leaving the transaction dirtier than found', () => {
+  it('reads class-variable names as strings, never leaving the transaction dirtier than found', async () => {
     defineFixture();
     const before = exec('System needsCommit printString').trim();
 
     getDefinedClassVarNames(exec, BASE);
-    getDefinedClassVarCounts(exec, userIndex());
+    await classVarCounts();
 
     expect(exec('System needsCommit printString').trim()).toBe(before);
   });

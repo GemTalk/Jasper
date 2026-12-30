@@ -346,6 +346,45 @@ describe('SunitTestController', () => {
         ctrl.dispose();
       });
 
+      it('does not list the test classes again when the session frees up after listing them failed', async () => {
+        vi.mocked(sunit.discoverTestClasses).mockImplementationOnce(() => {
+          throw new Error('TestCase not found');
+        });
+        const ctrl = new SunitTestController(sessionManager());
+        const mockController = createdController();
+        await mockController.resolveHandler(undefined);
+
+        freed.fire(session.id);
+        await vi.runAllTimersAsync();
+        freed.fire(session.id);
+        await vi.runAllTimersAsync();
+
+        expect(sunit.discoverTestClasses).toHaveBeenCalledTimes(1);
+        expect(window.showErrorMessage).toHaveBeenCalledTimes(1);
+        ctrl.dispose();
+      });
+
+      it("does not list a class's methods again when the session frees up after listing them failed", async () => {
+        vi.mocked(sunit.discoverTestMethods).mockImplementationOnce(() => {
+          throw new Error('no such class');
+        });
+        const ctrl = new SunitTestController(sessionManager());
+        const mockController = createdController();
+        await mockController.resolveHandler(undefined);
+        const classItem = mockController.createTestItem.mock.results[0].value;
+        await mockController.resolveHandler(classItem);
+
+        freed.fire(session.id);
+        await vi.runAllTimersAsync();
+        freed.fire(session.id);
+        await vi.runAllTimersAsync();
+
+        expect(sunit.discoverTestMethods).toHaveBeenCalledTimes(1);
+        expect(classItem.children.size).toBe(0);
+        expect(String(classItem.error?.value ?? classItem.error)).toContain('no such class');
+        ctrl.dispose();
+      });
+
       it("running a class by name says only that the session is busy, not that it isn't a test class", async () => {
         vi.mocked(sunit.discoverTestClasses).mockImplementationOnce(() => {
           throw new BrowserQueryError('Session is busy', GCI_ERR_OP_IN_PROGRESS);

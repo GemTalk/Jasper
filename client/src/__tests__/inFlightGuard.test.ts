@@ -1,16 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { InFlightGuard } from '../inFlightGuard';
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
 describe('InFlightGuard', () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -26,7 +16,7 @@ describe('InFlightGuard', () => {
 
   it('drops a second call for the same key while the first is still running', async () => {
     const guard = new InFlightGuard();
-    const first = deferred<string>();
+    const first = Promise.withResolvers<string>();
     const firstFn = vi.fn(() => first.promise);
     const secondFn = vi.fn(async () => 'second');
 

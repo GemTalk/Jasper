@@ -40,7 +40,7 @@ function makeController(session: ActiveSession | undefined) {
   // selectDict / refreshRetainingSelection fan out into many queries against a live
   // session, and the tab sweep touches the tab API; stub them so the success path can
   // be asserted without that machinery.
-  const selectDict = vi.spyOn(ctl, 'selectDict').mockImplementation(() => {});
+  const selectDict = vi.spyOn(ctl, 'selectDict').mockResolvedValue(true);
   const refreshRetaining = vi.spyOn(ctl, 'refreshRetainingSelection').mockResolvedValue(undefined);
   const closeStaleTabs = vi
     .spyOn(

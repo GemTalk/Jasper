@@ -470,6 +470,37 @@ describe('RowanTreeProvider', () => {
       expect(item.underProvisionedMinKB).toBe(500000);
     });
 
+    it('does not ask for the loaded projects again when the session frees up after they failed', async () => {
+      listRowanProjectsMock.mockImplementation(() => {
+        throw new Error('the query failed');
+      });
+      const provider = watched(makeProvider(registry, fakeSession));
+      provider.loadedProjectNames();
+
+      await runEnds();
+      await runEnds();
+      provider.loadedProjectNames();
+
+      expect(redraws).toBe(0);
+      expect(listRowanProjectsMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not ask for the gem's cache size again when the session frees up after it failed", async () => {
+      await registry.add({ name: 'seaside', path: makeRepoDir(true, 'Seaside', 500000) });
+      getGemCacheKBMock.mockImplementation(() => {
+        throw new Error('the query failed');
+      });
+      const provider = watched(makeProvider(registry, fakeSession));
+      sectionChildren(provider, 'repositories');
+
+      await runEnds();
+      await runEnds();
+      sectionChildren(provider, 'repositories');
+
+      expect(redraws).toBe(0);
+      expect(getGemCacheKBMock).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps a failure that is not a refusal until the next refresh', async () => {
       listRowanProjectsMock.mockReturnValue({
         available: true,

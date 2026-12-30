@@ -3,13 +3,16 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 vi.mock('../../browserQueries', async (orig) => ({
   ...(await orig()),
+  ...(await import('./nonBlockingClassReads.js')).nonBlockingClassSelectionReads(),
   getClassesWithCategory: vi.fn(() => []),
   getClassEnvironments: vi.fn(() => []),
   getDictionaryNames: vi.fn(() => ['Globals', 'UserGlobals']),
   getAllClassNames: vi.fn(() => []),
   ...(await import('./nonBlockingClassReads.js')).nonBlockingClassReads(),
-  getDefinedIvarCounts: vi.fn(() => []),
   getClassHierarchy: vi.fn(() => []),
+  getDictionaryListingAsync: vi.fn((s: never, dict: number) =>
+    import('./nonBlockingClassReads.js').then((m) => m.listingOfClassesWithCategory(s, dict)),
+  ),
 }));
 
 import { ExplorerController } from '../../gemstoneExplorer';
@@ -45,17 +48,17 @@ beforeEach(() => {
 });
 
 describe('saving a new class selects its class category', () => {
-  it('selects the category when no category was selected before', () => {
+  it('selects the category when no category was selected before', async () => {
     const ctl = makeController(undefined);
-    ctl.onExternalClassCompiled(1, 'Issue744Probe', 'UserGlobals', undefined, true);
-    expect(ctl.state.className).toBe('Issue744Probe');
+    await ctl.onExternalClassCompiled(1, 'Issue744Probe', 'UserGlobals', undefined, true);
+    await vi.waitFor(() => expect(ctl.state.className).toBe('Issue744Probe'));
     expect(ctl.state.classCategory).toBe('Logical & Bits');
   });
 
-  it('replaces a different category that was selected before', () => {
+  it('replaces a different category that was selected before', async () => {
     const ctl = makeController('Other');
-    ctl.onExternalClassCompiled(1, 'Issue744Probe', 'UserGlobals', undefined, true);
-    expect(ctl.state.classCategory).toBe('Logical & Bits');
+    await ctl.onExternalClassCompiled(1, 'Issue744Probe', 'UserGlobals', undefined, true);
+    await vi.waitFor(() => expect(ctl.state.classCategory).toBe('Logical & Bits'));
   });
 
   it('selects the category when the class went into another dictionary', async () => {
@@ -65,7 +68,7 @@ describe('saving a new class selects its class category', () => {
     classesInDict.mockImplementation((_s: unknown, dictIndex: number) =>
       dictIndex === 2 ? [{ className: 'Issue744Probe', category: 'Logical & Bits' }] : [],
     );
-    ctl.onExternalClassCompiled(1, 'Issue744Probe', 'UserGlobals', undefined, true);
+    await ctl.onExternalClassCompiled(1, 'Issue744Probe', 'UserGlobals', undefined, true);
     // Finding the other dictionary doesn't block, so the jump lands a moment later.
     await vi.waitFor(() => expect(ctl.state.dictName).toBe('UserGlobals'));
     expect(ctl.state.classCategory).toBe('Logical & Bits');
@@ -80,24 +83,24 @@ describe('saving a new class selects its class category', () => {
         ? [{ className: 'Issue744Probe', category: 'Other' }]
         : [{ className: 'Issue744Probe', category: 'Logical & Bits' }],
     );
-    ctl.onExternalClassCompiled(1, 'Issue744Probe', 'UserGlobals', undefined, true);
+    await ctl.onExternalClassCompiled(1, 'Issue744Probe', 'UserGlobals', undefined, true);
     // Finding the other dictionary doesn't block, so the jump lands a moment later.
     await vi.waitFor(() => expect(ctl.state.dictName).toBe('UserGlobals'));
     expect(ctl.state.classCategory).toBe('Logical & Bits');
   });
 
-  it('leaves the category unselected when an existing class is redefined', () => {
+  it('leaves the category unselected when an existing class is redefined', async () => {
     const ctl = makeController(undefined);
-    ctl.onExternalClassCompiled(1, 'Issue744Probe', 'UserGlobals', 2, false);
-    expect(ctl.state.className).toBe('Issue744Probe');
+    await ctl.onExternalClassCompiled(1, 'Issue744Probe', 'UserGlobals', 2, false);
+    await vi.waitFor(() => expect(ctl.state.className).toBe('Issue744Probe'));
     expect(ctl.state.classCategory).toBeUndefined();
   });
 
-  it('selects no category for a new class that has none', () => {
+  it('selects no category for a new class that has none', async () => {
     classesInDict.mockReturnValue([{ className: 'Uncategorized', category: '' }]);
     const ctl = makeController(undefined);
-    ctl.onExternalClassCompiled(1, 'Uncategorized', 'UserGlobals', undefined, true);
-    expect(ctl.state.className).toBe('Uncategorized');
+    await ctl.onExternalClassCompiled(1, 'Uncategorized', 'UserGlobals', undefined, true);
+    await vi.waitFor(() => expect(ctl.state.className).toBe('Uncategorized'));
     expect(ctl.state.classCategory).toBeUndefined();
   });
 });

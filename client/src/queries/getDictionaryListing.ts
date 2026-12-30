@@ -14,10 +14,10 @@ export interface DictionaryListing {
   classVersions: Map<string, ClassVersionInfo>;
 }
 
-// The answers of getClassesWithCategory, getDefinedInstVarCounts,
-// getDefinedClassVarCounts and getClassVersions, from one walk of the dictionary in
-// one round trip. Each field is those queries' own guarded expression, so a class
-// whose field can't be read still lists, with only that field blank.
+// A dictionary's classes with their categories, comment flags, defined-variable counts and
+// class versions, from one walk of the dictionary in one round trip. Each field is its own
+// guarded expression, so a class whose field can't be read still lists, with only that
+// field blank.
 export async function getDictionaryListingAsync(
   execute: NbQueryExecutor,
   dict: number | string,

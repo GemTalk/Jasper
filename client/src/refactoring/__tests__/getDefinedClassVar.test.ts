@@ -1,6 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
 import { getDefinedClassVarNames } from '../queries/getDefinedClassVarNames';
-import { getDefinedClassVarCounts } from '../queries/getDefinedClassVarCounts';
 
 describe('getDefinedClassVarNames', () => {
   it('splits the newline-separated names the stone returns', () => {
@@ -32,42 +31,5 @@ describe('getDefinedClassVarNames', () => {
     getDefinedClassVarNames(execute, 'Account');
 
     expect(execute.mock.calls[0][0]).toContain("objectNamed: #'Account'");
-  });
-});
-
-describe('getDefinedClassVarCounts', () => {
-  it('builds a class→count map from tab-separated lines', () => {
-    const execute = vi.fn().mockReturnValue('Account\t2\nSavings\t0\n');
-
-    const counts = getDefinedClassVarCounts(execute, 3);
-
-    expect(counts.get('Account')).toBe(2);
-    expect(counts.get('Savings')).toBe(0);
-  });
-
-  it('skips malformed lines and coerces a non-numeric count to 0', () => {
-    const execute = vi.fn().mockReturnValue('Account\t2\nnoTabHere\nFoo\tx\n');
-
-    const counts = getDefinedClassVarCounts(execute, 3);
-
-    expect(counts.get('Account')).toBe(2);
-    expect(counts.has('noTabHere')).toBe(false);
-    expect(counts.get('Foo')).toBe(0);
-  });
-
-  it('returns an empty map for a nil dictionary (empty result)', () => {
-    const execute = vi.fn().mockReturnValue('');
-
-    expect(getDefinedClassVarCounts(execute, 3).size).toBe(0);
-  });
-
-  it('scopes by index or by name in the generated query', () => {
-    const byIndex = vi.fn().mockReturnValue('');
-    getDefinedClassVarCounts(byIndex, 4);
-    expect(byIndex.mock.calls[0][0]).toContain('symbolList at: 4');
-
-    const byName = vi.fn().mockReturnValue('');
-    getDefinedClassVarCounts(byName, 'MyDict');
-    expect(byName.mock.calls[0][0]).toContain("objectNamed: #'MyDict'");
   });
 });
