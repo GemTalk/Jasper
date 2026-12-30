@@ -1740,6 +1740,14 @@ export class DebuggerPanel {
     setTimeout(() => this.closeIfRequested(), 0);
   };
 
+  /** Whether a Debugger open on the session owns `gsProcess`. */
+  static owns(sessionId: number, gsProcess: bigint): boolean {
+    for (const dbg of DebuggerPanel.panels.get(sessionId) ?? []) {
+      if (dbg.gsProcess === gsProcess) return true;
+    }
+    return false;
+  }
+
   static disposeForSession(sessionId: number): void {
     const set = DebuggerPanel.panels.get(sessionId);
     if (set) {

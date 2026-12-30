@@ -19,7 +19,7 @@ vi.mock('../socketPoll', () => ({
 }));
 
 vi.mock('../debugger/debuggerPanel', () => ({
-  DebuggerPanel: { create: vi.fn() },
+  DebuggerPanel: { create: vi.fn(), owns: vi.fn(() => false) },
 }));
 
 vi.mock('../enhancedInspector/enhancedInspector', () => ({
@@ -1045,6 +1045,99 @@ describe('CodeExecutor', () => {
 
       // Nothing owns the process when the panel throws, so it must be released.
       expect(gci.GciTsClearStackAsync).toHaveBeenCalledWith(sameObject(handle), 0x123n);
+    });
+  });
+
+  // GemStone can answer a run with a Break naming a process an open Debugger owns, while the
+  // run goes on: after a cancelled step over a Delay, once that Delay's end time passes
+  // (issue #1127).
+  describe("a Break naming an open Debugger's process", () => {
+    const COMMANDS = [
+      { label: 'Execute It', run: 'executeIt' },
+      { label: 'Display It', run: 'displayIt' },
+      { label: 'Inspect It', run: 'inspectIt' },
+    ] as const;
+    const DEBUGGERS_PROCESS = 0x123n;
+    const STRAY_BREAK = {
+      result: 0x01n,
+      err: {
+        number: 6003,
+        message: 'A soft break was received.',
+        context: DEBUGGERS_PROCESS,
+        exceptionObj: 0x456n,
+      },
+    };
+
+    function setup(answer: Record<string, unknown> = STRAY_BREAK) {
+      gci = makeGci({
+        GciTsBreak: vi.fn(() => ({ success: true, err: { number: 0 } })),
+        GciTsReleaseObjs: vi.fn(() => ({ success: true, err: { number: 0 } })),
+      });
+      gci.GciTsNbResult.mockReturnValue(answer);
+      session = makeSession(gci, handle);
+      executor = executorWith(makeSessionManager(session), NO_CONDITIONS);
+      setActiveEditor(makeEditor('(Delay forSeconds: 1) wait'));
+      vi.mocked(DebuggerPanel.owns).mockImplementation((_id, p) => p === DEBUGGERS_PROCESS);
+    }
+
+    afterEach(() => {
+      vi.mocked(DebuggerPanel.owns).mockImplementation(() => false);
+    });
+
+    it.each(COMMANDS)(
+      '$label warns the run may still be going, and opens no second Debugger, when nobody pressed Cancel',
+      async ({ run }) => {
+        setup();
+
+        await executor[run]();
+
+        expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+        expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(
+          expect.stringContaining('may still be going'),
+        );
+        expect(DebuggerPanel.create).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(COMMANDS)(
+      '$label leaves the Debugger its process when nobody pressed Cancel',
+      async ({ run }) => {
+        setup();
+
+        await executor[run]();
+
+        expect(gci.GciTsClearStackAsync).not.toHaveBeenCalled();
+      },
+    );
+
+    it('warns the run may still be going, and leaves the Debugger its process, when it answers a Cancel', async () => {
+      setup();
+      gci.GciTsNbPoll.mockReturnValue({ result: 0, err: { number: 0 } });
+      const running = executor.executeIt();
+      await vi.waitFor(() => expect(cancelRunOn(session)).toBe(true));
+      gci.GciTsNbPoll.mockReturnValue({ result: 1, err: { number: 0 } });
+      await running;
+
+      expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(
+        expect.stringContaining('may still be going'),
+      );
+      expect(vscode.window.setStatusBarMessage).not.toHaveBeenCalledWith(
+        'GemStone: Stopped.',
+        3000,
+      );
+      expect(gci.GciTsClearStackAsync).not.toHaveBeenCalled();
+    });
+
+    it('still offers Debug for a Break naming a process no Debugger owns', async () => {
+      setup({ ...STRAY_BREAK, err: { ...STRAY_BREAK.err, context: 0x789n } });
+
+      await executor.executeIt();
+
+      expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+        expect.stringContaining('soft break'),
+        { modal: true },
+        'Debug',
+      );
     });
   });
 

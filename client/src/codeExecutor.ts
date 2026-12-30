@@ -115,6 +115,14 @@ const DISPLAY_RESULT_CONTEXT = 'gemstone.displayResultVisible';
 // is always available via the hover and the Expand action).
 const MAX_OVERLAY_PREVIEW = 100;
 
+/**
+ * GemStone can answer a run with a Break naming a process an open Debugger owns, while the
+ * run itself goes on; its answer then comes back as the answer to a later run (issue #1127).
+ */
+const STILL_RUNNING_WARNING =
+  'GemStone answered with the process an open Debugger shows, not with this run, which may ' +
+  'still be going. Its answer can come back as the answer to your next run.';
+
 class DebuggableError extends Error {
   constructor(
     message: string,
@@ -768,6 +776,13 @@ export class CodeExecutor {
    * stopped run's exception is unexported with its process.
    */
   private releaseProcess(session: ActiveSession, stopped: bigint | DebuggableError): void {
+    const process = typeof stopped === 'bigint' ? stopped : stopped.context;
+    if (DebuggerPanel.owns(session.id, process)) {
+      // GemStone can answer a run with an open Debugger's process (issue #1127); clearing it
+      // would unwind the stack that Debugger still shows.
+      logInfo(`[Session ${session.id}] Kept process ${process}: an open Debugger owns it.`);
+      return;
+    }
     const opts =
       typeof stopped === 'bigint'
         ? { waitForRun: true }
@@ -782,12 +797,18 @@ export class CodeExecutor {
   /**
    * Whether `e` ends a run the user stopped. One the gem answered is released
    * here, since nothing will debug it; it ends quietly, with no error prompt or
-   * Debug offer (decided on #811). Answers false for every other error.
+   * Debug offer (decided on #811). An answer naming an open Debugger's process is
+   * kept, with a warning instead (see STILL_RUNNING_WARNING). Answers false for
+   * every other error.
    */
   private endedByStop(session: ActiveSession, e: unknown): boolean {
     if (e instanceof NbCancelledError) return true;
     if (!(e instanceof DebuggableError && e.cancelled)) return false;
     logInfo(`[Session ${session.id}] Run stopped: ${e.message}`);
+    if (DebuggerPanel.owns(session.id, e.context)) {
+      vscode.window.showWarningMessage(STILL_RUNNING_WARNING);
+      return true;
+    }
     this.releaseProcess(session, e);
     vscode.window.setStatusBarMessage('GemStone: Stopped.', 3000);
     return true;
@@ -812,6 +833,12 @@ export class CodeExecutor {
     msg: string,
     onComplete?: (resultOop: bigint) => void,
   ): Promise<void> {
+    if (DebuggerPanel.owns(session.id, gsProcess)) {
+      // A second Debugger on the same process would only repeat the open one.
+      logInfo(`[Session ${session.id}] Answered with an open Debugger's process: ${msg}`);
+      vscode.window.showWarningMessage(STILL_RUNNING_WARNING);
+      return;
+    }
     const choice = await vscode.window.showErrorMessage(
       `GemStone error: ${msg}`,
       { modal: true },
