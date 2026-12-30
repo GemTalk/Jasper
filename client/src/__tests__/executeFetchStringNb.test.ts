@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 vi.mock('../gciLog', async (orig) => ({
@@ -16,7 +16,7 @@ import {
 } from '../browserQueries';
 import type { ActiveSession } from '../sessionManager';
 import { logError, logInfo } from '../gciLog';
-import { NbSessionBusyError } from '../nbRunner';
+import { NbSessionBusyError, keepProcessesWhere } from '../nbRunner';
 import { GCI_ERR_OP_IN_PROGRESS, SOFT_BREAK_ERROR } from '../gciConstants';
 import { fakeActiveSession, startNonBlockingCall } from './fakeActiveSession';
 
@@ -151,6 +151,34 @@ describe('executeFetchStringNb', () => {
     await expect(run).rejects.not.toBeInstanceOf(StoppedByBreakError);
     expect(logError).toHaveBeenCalled();
     expect(logInfo).not.toHaveBeenCalledWith(expect.stringContaining('Stopped:'));
+  });
+});
+
+describe('a failed query answered with a stopped process', () => {
+  async function queryAnsweredWithAProcess(): Promise<ReturnType<typeof vi.fn>> {
+    const clear = vi.fn(async () => ({ success: true, err: { number: 0 } }));
+    const session = fakeSession({
+      GciTsNbResult: vi.fn(() => ({
+        result: 0n,
+        err: { number: SOFT_BREAK_ERROR, message: 'a Break occurred', context: 0x4242n },
+      })),
+      GciTsClearStackAsync: clear,
+      GciTsReleaseObjs: vi.fn(() => ({ success: true, err: { number: 0 } })),
+    });
+    await executeFetchStringNb(session, 'test', 'code').catch(() => {});
+    return clear;
+  }
+
+  afterEach(() => keepProcessesWhere(() => false));
+
+  it("clears it when it is the query's own", async () => {
+    expect(await queryAnsweredWithAProcess()).toHaveBeenCalledWith(expect.anything(), 0x4242n);
+  });
+
+  it("keeps it when an open Debugger owns it, so that Debugger's stack survives", async () => {
+    keepProcessesWhere((_id, process) => process === 0x4242n);
+
+    expect(await queryAnsweredWithAProcess()).not.toHaveBeenCalled();
   });
 });
 

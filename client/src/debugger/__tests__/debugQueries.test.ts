@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { GCI_ERR_OP_IN_PROGRESS, OOP_ILLEGAL } from '../../gciConstants';
 
 vi.mock('vscode', () => ({
@@ -9,7 +9,12 @@ vi.mock('vscode', () => ({
 
 import { ActiveSession } from '../../sessionManager';
 import * as debug from '../debugQueries';
-import { runNbCall, NbSessionBusyError, type NbRunOptions } from '../../nbRunner';
+import {
+  keepProcessesWhere,
+  runNbCall,
+  NbSessionBusyError,
+  type NbRunOptions,
+} from '../../nbRunner';
 import { homeDictionaryNameExpr } from '../../queries/util';
 import { fakeActiveSession } from '../../__tests__/fakeActiveSession';
 import { sameObject } from '../../__tests__/support/sameObject';
@@ -1158,6 +1163,39 @@ describe('debugQueries', () => {
       await expect(
         debug.evaluateInFrameNb(session, GS_PROCESS, '[true] whileTrue', 3),
       ).rejects.toThrow(/the operation was interrupted/);
+    });
+
+    describe('a failed evaluation answered with a stopped process', () => {
+      const ANSWERED_PROCESS = 0x5150n;
+
+      async function evaluateAnsweredWithAProcess(): Promise<ReturnType<typeof vi.fn>> {
+        const { session, gci } = nbEvalSession();
+        const clear = vi.fn(async () => ({ err: { ...noErr } }));
+        Object.assign(gci, { GciTsClearStackAsync: clear });
+        (gci.GciTsNbResult as ReturnType<typeof vi.fn>).mockReturnValue({
+          result: 0n,
+          err: { ...noErr, number: 6003, message: 'soft break', context: ANSWERED_PROCESS },
+        });
+        await debug
+          .evaluateInFrameNb(session, GS_PROCESS, '(Delay forSeconds: 1) wait', 3)
+          .catch(() => {});
+        return clear;
+      }
+
+      afterEach(() => keepProcessesWhere(() => false));
+
+      it("clears it when it is the evaluation's own", async () => {
+        expect(await evaluateAnsweredWithAProcess()).toHaveBeenCalledWith(
+          expect.anything(),
+          ANSWERED_PROCESS,
+        );
+      });
+
+      it("keeps it when an open Debugger owns it, so that Debugger's stack survives", async () => {
+        keepProcessesWhere((_id, process) => process === ANSWERED_PROCESS);
+
+        expect(await evaluateAnsweredWithAProcess()).not.toHaveBeenCalled();
+      });
     });
 
     // When the frame has named temps, the nb eval must bind them via a symbol list

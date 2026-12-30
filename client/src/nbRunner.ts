@@ -152,7 +152,10 @@ export interface NbRunOptions {
    * clientForwarder mode here: their own `finally` runs while the call is still
    * being collected, when GemStone refuses it (see transcriptSink.ts), and on
    * 3.7.5 a clean-up that writes to the Transcript while the mode is on stops at
-   * that write. Not called if collection gives up. Anything it throws is logged.
+   * that write. Not called if collection gives up, and not until something next
+   * looks at the session if the gem outlasts {@link LATE_COLLECT_LIMIT_MS}: to act
+   * once the session is free, wait with {@link whenNoStoppedRunHolds}. Anything it
+   * throws is logged.
    */
   onAbandonedCollected?: () => void;
   /**
@@ -428,7 +431,8 @@ export const STOP_CALLS_WAIT_MS = 2000;
  * The process the result names is cleared, then unexported with its exception
  * (and the result itself, if `NbRunOptions.disposableResult`), only when the
  * caller declared it disposable (see
- * `NbRunOptions.disposableProcess`): clearing is what releases
+ * `NbRunOptions.disposableProcess`), and never while an open Debugger owns it
+ * (see {@link keepProcessesWhere}): clearing is what releases
  * the Transcript semaphore a suspended writer holds, and is destructive to a
  * process the user is debugging. This code cannot tell the two apart — the
  * caller that chose the receiver can.
@@ -457,9 +461,10 @@ function drainAbandonedCall(
         const { err } = collected;
         if (disposableProcess) {
           runHook(session, onCollected);
-          void clearInBackground(session, err?.context, undefined, [
+          const process = processToClear(session, err?.context);
+          void clearInBackground(session, process, undefined, [
             disposableResult ? collected.result : undefined,
-            err?.context,
+            process,
             err?.exceptionObj,
           ]);
         } else {
@@ -786,16 +791,30 @@ function whenSessionFreeAfterAnyRun<T>(
     onWait?.();
   };
   return (async (): Promise<Awaited<T>> => {
-    while (held()) {
-      tellWaitingOnce();
-      if (stop?.aborted) throw new NbCancelledError();
-      // A stopped call's collection moves on only when asked, so look again now and then.
-      await runEndsWithin(session, WAIT_FOR_RUN_RECHECK_MS, stop);
-    }
+    await lookWhileHeld(session, held, stop, tellWaitingOnce);
     if (stop?.aborted) throw new NbCancelledError();
     ensureSessionFree(session);
     return await start();
   })();
+}
+
+/**
+ * Look at the session every `everyMs` until `held` answers false or `stop` fires, calling `onLook`
+ * before each wait. A stopped call's collection moves on only when asked, so it looks again now
+ * and then.
+ */
+async function lookWhileHeld(
+  session: ActiveSession,
+  held: () => boolean,
+  stop?: AbortSignal,
+  onLook?: () => void,
+  everyMs = WAIT_FOR_RUN_RECHECK_MS,
+): Promise<void> {
+  while (held()) {
+    onLook?.();
+    if (stop?.aborted) return;
+    await runEndsWithin(session, everyMs, stop);
+  }
 }
 
 /** Whether a call holds the session: one still being polled, or a stopped one still finishing. */
@@ -1103,6 +1122,25 @@ export async function stoppedRunLetGo(session: ActiveSession): Promise<void> {
   }
 }
 
+/**
+ * Settles once no stopped run holds the session, however long its gem takes. Unlike
+ * {@link stoppedRunLetGo} it goes on past {@link LATE_COLLECT_LIMIT_MS}: each look collects a
+ * call that has finished since, as the next run's own check would, and looks no more often than
+ * background collection polls. `stop` ends the wait at once.
+ */
+export async function whenNoStoppedRunHolds(
+  session: ActiveSession,
+  stop?: AbortSignal,
+): Promise<void> {
+  await lookWhileHeld(
+    session,
+    () => !stop?.aborted && stoppedRunHolds(session),
+    stop,
+    undefined,
+    LATE_COLLECT_INTERVAL_MS,
+  );
+}
+
 /** Whether the session is held by a stopped run's clean-up rather than by a run. */
 export function clearHolds(session: ActiveSession): boolean {
   return clearing.has(session.connection);
@@ -1141,6 +1179,29 @@ function sendSoftBreak(session: ActiveSession, again: '' | ' again'): void {
 
 function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+/** Answers whether something else (an open Debugger) holds `process`; see {@link keepProcessesWhere}. */
+let processKept: (sessionId: number, process: bigint) => boolean = () => false;
+
+/**
+ * Name the processes a stopped run's answer must never clear. GemStone can answer a run
+ * with a process an open Debugger shows (issue #1127); clearing it would unwind that
+ * Debugger's stack. Set by the Debugger, which this module must not import.
+ */
+export function keepProcessesWhere(kept: (sessionId: number, process: bigint) => boolean): void {
+  processKept = kept;
+}
+
+/**
+ * `context`, unless it is a process something else holds: then nothing to clear. Every
+ * clear of a process a run's answer names asks this first; a Debugger clearing its own
+ * process doesn't, which is why the check is not inside {@link clearInBackground}.
+ */
+export function processToClear(session: ActiveSession, context: unknown): unknown {
+  if (!isProcess(context) || !processKept(session.id, BigInt(context))) return context;
+  logInfo(`[Session ${session.id}] Kept process ${context}: an open Debugger owns it.`);
+  return undefined;
 }
 
 /** Whether a GCI error's `context` names a process. */
@@ -1302,7 +1363,7 @@ async function clearOnceStoppedRunLetsGo(
 }
 
 /** Unexport what a stopped run left behind. Best-effort: a failure is logged, never thrown. */
-function releaseExports(session: ActiveSession, oops: readonly unknown[]): void {
+export function releaseExports(session: ActiveSession, oops: readonly unknown[]): void {
   const exported = exportedOops(session, oops);
   if (exported.length === 0) return;
   try {
@@ -1360,7 +1421,8 @@ export function answersStopRequest(session: ActiveSession, errorNumber: number):
 /**
  * For an `onReady` whose call the runner stopped with a soft break: whether
  * `err` is the gem's answer to that break, and if so, clear the call's process
- * and unexport it with its exception. A call that didn't declare its process
+ * and unexport it with its exception; a process an open Debugger owns is kept
+ * (see {@link keepProcessesWhere}). A call that didn't declare its process
  * disposable (see `NbRunOptions.disposableProcess`) gets `false`, and so does an
  * `onReady` the runner stopped waiting for, since the runner has already given
  * up on it.
@@ -1379,7 +1441,8 @@ export function discardStoppedProcess(session: ActiveSession, err: GciError): bo
   ) {
     return false;
   }
-  void clearInBackground(session, err.context, undefined, [err.context, err.exceptionObj]);
+  const process = processToClear(session, err.context);
+  void clearInBackground(session, process, undefined, [process, err.exceptionObj]);
   return true;
 }
 

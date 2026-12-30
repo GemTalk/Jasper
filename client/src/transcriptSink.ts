@@ -1,5 +1,5 @@
 import type { GciError } from './gciLibrary';
-import { clearInBackground, releaseExportsAsync } from './nbRunner';
+import { clearInBackground, processToClear, releaseExportsAsync } from './nbRunner';
 import type { ActiveSession } from './sessionManager';
 import { CLIENT_FORWARDER_SEND_ERR, OOP_ILLEGAL, toBigInt } from './gciConstants';
 import { logError, logInfo } from './gciLog';
@@ -435,7 +435,8 @@ export async function settleNbResult(
  * execution; its text is simply not displayed.
  *
  * Errors other than 2336 are returned to the caller untouched, preserving the
- * DebuggableError flow (halts, breaks) of the calling path.
+ * DebuggableError flow (halts, breaks) of the calling path. So is a 2336 from a
+ * process an open Debugger owns: it answers another run, and is not ours to resume.
  *
  * A throw anywhere in the loop clears the suspended process's stack before
  * rethrowing. The process we are resuming is, by construction, stopped INSIDE
@@ -489,6 +490,12 @@ export async function continueThroughForwarderSends(
   try {
     while (isForwarderSendError(err)) {
       const suspended = toBigInt(err.context);
+      // A write from an open Debugger's process answers another run (issue #1127): resuming or
+      // clearing it would move that Debugger's stack, so it goes back to the caller untouched.
+      if (processToClear(session, suspended) === undefined) {
+        sent.push(...exportedArgs(err));
+        return { result, err };
+      }
       writers.add(suspended);
       sent.push(err.exceptionObj, ...exportedArgs(err));
       if (abandoned?.aborted) {
@@ -514,9 +521,11 @@ export async function continueThroughForwarderSends(
       }
     }
     if (abandoned?.aborted && err.number !== 0) {
-      writers.add(toBigInt(err.context));
       sent.push(err.exceptionObj);
-      await clearSuspendedWriter(session, toBigInt(err.context));
+      if (processToClear(session, err.context) !== undefined) {
+        writers.add(toBigInt(err.context));
+        await clearSuspendedWriter(session, toBigInt(err.context));
+      }
     } else if (err.number !== 0) {
       forTheDebugger = toBigInt(err.context);
     }
