@@ -24,9 +24,13 @@ const filterEntries = viewTitle.filter(
 );
 
 describe('Explorer per-pane filter buttons', () => {
-  it('contributes a filter and clear-filter button for all four panes', () => {
+  // The side-by-side panes have no filter of their own to clear: their buttons open VS Code's
+  // find box, and the instance-variable filters apply to the Explorer's Methods pane alone.
+  it('contributes a filter and clear-filter button for every filterable pane', () => {
     expect(filterEntries.map((m) => m.command).sort()).toEqual(
       [
+        'gemstoneExplorerClassMethods.filter',
+        'gemstoneExplorerInstanceMethods.filter',
         'gemstoneExplorerCategories.clearFilter',
         'gemstoneExplorerCategories.filter',
         'gemstoneExplorerClasses.clearFilter',

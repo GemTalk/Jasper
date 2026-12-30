@@ -51,6 +51,7 @@ import {
 import { SESSION_BUSY_MESSAGE } from './gciLibraryError';
 import { RetryWhenFree } from './retryWhenFree';
 import { messageOf } from './messageOf';
+import { METHOD_PREVIEW_VIEW_ID, MethodPreviewViewProvider } from './explorerMethodPreview';
 import { ALL_METHODS_CATEGORY, SESSION_METHODS_CATEGORY } from './systemBrowser';
 import {
   escapeSelectorSlashes,
@@ -229,9 +230,21 @@ const VIEW_DICTS = 'gemstoneExplorerDicts';
 const VIEW_CATEGORIES = 'gemstoneExplorerCategories';
 const VIEW_CLASSES = 'gemstoneExplorerClasses';
 const VIEW_METHODS = 'gemstoneExplorerMethods';
+// The side-by-side panes, shown only while opened from the Methods pane (see sideBySideOpen).
+// They live in a Panel container of their own: a seventh Explorer pane pushes the sidebar past
+// the height at which VS Code stops drawing sashes.
+const VIEW_INSTANCE_METHODS = 'gemstoneExplorerInstanceMethods';
+const VIEW_CLASS_METHODS = 'gemstoneExplorerClassMethods';
 const VIEW_HIERARCHY = 'gemstoneExplorerClassHierarchy';
 // Panes that support the live filter (the Hierarchy pane doesn't).
-const EXPLORER_VIEWS = [VIEW_DICTS, VIEW_CATEGORIES, VIEW_CLASSES, VIEW_METHODS];
+const EXPLORER_VIEWS = [
+  VIEW_DICTS,
+  VIEW_CATEGORIES,
+  VIEW_CLASSES,
+  VIEW_METHODS,
+  VIEW_INSTANCE_METHODS,
+  VIEW_CLASS_METHODS,
+];
 
 /** Shown in the Dictionaries pane while a run refuses to let it be read. */
 export const RUN_HOLDS_DICTIONARIES_MESSAGE =
@@ -593,6 +606,8 @@ export class MethodCategoryItem extends vscode.TreeItem {
 }
 
 export class MethodItem extends vscode.TreeItem {
+  // Set on the rows of the side-by-side panes, whose click previews instead of opening.
+  inSideBySidePane = false;
   // `displayCategory` is the category node this row is shown *under* (a real
   // category, SESSION METHODS, or undefined when category grouping is off). It's
   // needed so MethodProvider.getParent can walk up for reveal().
@@ -669,6 +684,11 @@ export class MethodItem extends vscode.TreeItem {
       this.iconPath = new vscode.ThemeIcon(
         SYMBOLS.sessionMethodIcon.icon,
         new vscode.ThemeColor(SYMBOLS.sessionMethodIcon.color),
+      );
+    } else if (isMeta) {
+      this.iconPath = new vscode.ThemeIcon(
+        SYMBOLS.objectClassMethod.icon,
+        new vscode.ThemeColor(SYMBOLS.objectClassMethod.color),
       );
     } else {
       this.iconPath = new vscode.ThemeIcon(SYMBOLS.objectMethod.icon);
@@ -992,9 +1012,11 @@ interface ExplorerViews {
   klass: vscode.TreeView<ClassNode | FilterChipItem>;
   hierarchy: vscode.TreeView<HierarchyItem>;
   method: vscode.TreeView<MethodNode>;
+  instanceMethod?: vscode.TreeView<MethodNode>;
+  classMethod?: vscode.TreeView<MethodNode>;
 }
 
-// The five selection-bearing Explorer panes, named as `ExplorerViews` names them.
+// The selection-bearing Explorer panes, named as `ExplorerViews` names them.
 type ExplorerPane = keyof ExplorerViews;
 
 // Whether to fire the one-time "how to keep methods open" hint. It fires the first
@@ -1681,6 +1703,17 @@ export class ExplorerController {
   readonly classProvider = new ClassProvider(this);
   readonly hierarchyProvider = new HierarchyProvider(this);
   readonly methodProvider = new MethodProvider(this);
+  readonly instanceMethodProvider = new MethodProvider(this, false);
+  readonly classMethodProvider = new MethodProvider(this, true);
+  // Every redraw of the Methods pane is a redraw of the side-by-side panes too, so the many
+  // places that refresh the one don't each have to name the others.
+  private readonly sidePanesFollowMethods = this.methodProvider.onDidChangeTreeData(() => {
+    this.instanceMethodProvider.refresh();
+    this.classMethodProvider.refresh();
+  });
+  private readonly previewFollowsClassPane = this.classMethodProvider.onDidChangeTreeData(() =>
+    this.clearStalePreview(),
+  );
 
   // Selected class's lineage: [superclasses root-first…, self] and its subclasses.
   private hierChain: queries.ClassHierarchyEntry[] = [];
@@ -1927,6 +1960,22 @@ export class ExplorerController {
         });
         return;
       }
+      case 'instanceMethod':
+      case 'classMethod': {
+        if (selectedSelector === undefined) return;
+        const isMeta = this.state.selectedIsMeta === true;
+        if (isMeta !== (pane === 'classMethod')) return;
+        const info = this.selectorsFor(isMeta, ALL_METHODS_CATEGORY).find(
+          (i) => i.selector === selectedSelector,
+        );
+        if (!info) return;
+        await this.revealCascade(
+          this.views?.[pane],
+          this.methodRowNode(isMeta, info, this.sideBySideGrouped()),
+          { select: true, expand: true },
+        );
+        return;
+      }
     }
   }
 
@@ -1963,7 +2012,7 @@ export class ExplorerController {
     // grayed "instance · roll" just clutters, and the selection is already
     // highlighted in the tree). The active filter is shown by the filter-chip row
     // at the top of the tree (see MethodProvider), not in the header.
-    this.views.method.description = this._showClassMethods ? 'class' : 'instance';
+    this.views.method.description = this.showClassMethods ? 'class' : 'instance';
   }
 
   getFilter(viewId: string): string | undefined {
@@ -1978,6 +2027,10 @@ export class ExplorerController {
         return this.categoryProvider;
       case VIEW_CLASSES:
         return this.classProvider;
+      case VIEW_INSTANCE_METHODS:
+        return this.instanceMethodProvider;
+      case VIEW_CLASS_METHODS:
+        return this.classMethodProvider;
       default:
         return this.methodProvider;
     }
@@ -2036,12 +2089,21 @@ export class ExplorerController {
   // The Methods pane's find box (see openPaneFindWidget) can hide the row a GemStone Search jump
   // is about to reveal. Nothing tells us whether it is open, so a jump closes it regardless;
   // `list.closeFind` on a list with no box open does nothing. Skipped when the Methods pane is
-  // collapsed: focusing it would expand it.
+  // collapsed: focusing it would expand it. The side-by-side panes, when shown, have find boxes
+  // of their own.
   async closeMethodsFindBox(): Promise<void> {
     await this.showExplorerAndWait();
-    if (!this.views?.method.visible) return;
-    await vscode.commands.executeCommand(`${VIEW_METHODS}.focus`);
-    await vscode.commands.executeCommand('list.closeFind');
+    const sideBySide = this.sideBySideOpen;
+    const panes: [vscode.TreeView<MethodNode> | undefined, string][] = [
+      [sideBySide ? this.views?.instanceMethod : undefined, VIEW_INSTANCE_METHODS],
+      [sideBySide ? this.views?.classMethod : undefined, VIEW_CLASS_METHODS],
+      [this.views?.method, VIEW_METHODS],
+    ];
+    for (const [view, viewId] of panes) {
+      if (!view?.visible) continue;
+      await vscode.commands.executeCommand(`${viewId}.focus`);
+      await vscode.commands.executeCommand('list.closeFind');
+    }
   }
 
   // Open a live filter input for a pane: prefix match, '*' wildcard. Typing
@@ -2057,7 +2119,11 @@ export class ExplorerController {
   // Filter button looking like it did nothing. The other panes' work is all synchronous and the
   // promise they return is already resolved.
   async beginFilter(viewId: string): Promise<void> {
-    if (viewId === VIEW_METHODS) {
+    if (
+      viewId === VIEW_METHODS ||
+      viewId === VIEW_INSTANCE_METHODS ||
+      viewId === VIEW_CLASS_METHODS
+    ) {
       return await this.openPaneFindWidget(viewId);
     }
     // A box already open (another pane's funnel, say) no longer closes itself when focus moves
@@ -2225,7 +2291,9 @@ export class ExplorerController {
     this.onImageReread?.();
     const session = this.session();
     // Remember the method row currently selected so it can be re-revealed.
-    const selectedMethod = this.views?.method.selection.find((n) => n instanceof MethodItem);
+    const selectedMethod = this.methodRevealTarget(
+      this.state.selectedIsMeta === true,
+    ).view?.selection.find((n) => n instanceof MethodItem);
     const revealMethod = selectedMethod
       ? { selector: selectedMethod.info.selector, isMeta: selectedMethod.isMeta }
       : undefined;
@@ -3429,9 +3497,151 @@ export class ExplorerController {
   // and as the row's command (handleMethodClick), in no promised order: the second report
   // shares the first's open, which alone reports a failure.
   openClickedMethod(node: MethodItem, mode: OpenSourceMode = 'preview'): Promise<boolean> {
+    if (this.previewsInSourceView(node, mode)) return this.previewMethodSource(node);
     const opening = this.methodOpeningFor(node, mode);
     if (opening) return opening.done;
     return this.openFromExplorer(this.openMethod(node, mode));
+  }
+
+  // The Source view beside the side-by-side panes, once registered.
+  private methodPreview?: MethodPreviewViewProvider;
+  // The method it shows, for a double-click there to open.
+  private previewed?: {
+    node: MethodItem;
+    sessionId: number;
+    className: string;
+    dictIndex?: number;
+  };
+  // The read in flight, which the click's second report shares (see openClickedMethod).
+  private previewing?: { key: string; done: Promise<boolean> };
+  // The method whose source the view is showing now.
+  private previewedKey?: string;
+  private previewWithdraw = new vscode.CancellationTokenSource();
+
+  setMethodPreview(preview: MethodPreviewViewProvider): void {
+    this.methodPreview = preview;
+  }
+
+  // A single click in a side-by-side pane shows the method's source in the Source view beside
+  // them, as GemStone Search previews a result. Double-click and Ctrl+Enter still open an editor,
+  // and so does any click in the Explorer's own Methods pane.
+  private previewsInSourceView(node: MethodItem, mode: OpenSourceMode): boolean {
+    return (
+      mode === 'preview' &&
+      node.inSideBySidePane &&
+      this.methodPreview !== undefined &&
+      this.sideBySideOpen
+    );
+  }
+
+  // Answers whether the source was shown. A newer click withdraws an older one's read, so the
+  // view never ends on a method other than the last one clicked.
+  // `fromJump`: a jump that landed on the method (a trail row, Back, GemStone Search, another
+  // editor tab), which records its own trail entry, and needs no read when it is already shown.
+  private previewMethodSource(node: MethodItem, fromJump = false): Promise<boolean> {
+    const session = this.session();
+    const { className, dictIndex, dictName } = this.state;
+    if (!session || className === undefined || !this.methodPreview) return Promise.resolve(false);
+    const key = `${session.id}:${dictIndex}:${className}:${node.isMeta}:${node.info.selector}`;
+    if (this.previewing?.key === key) return this.previewing.done;
+    if (fromJump && this.previewedKey === key) return Promise.resolve(true);
+    this.previewWithdraw = renewed(this.previewWithdraw);
+    const withdraw = this.previewWithdraw.token;
+    const title = `${className}${node.isMeta ? ' class' : ''}>>${node.info.selector}`;
+    this.previewed = { node, sessionId: session.id, className, dictIndex };
+    this.state.selectedIsMeta = node.isMeta;
+    this.state.selectedSelector = node.info.selector;
+    this.methodPreview.show({ kind: 'reading', title });
+    const paneId = node.isMeta ? VIEW_CLASS_METHODS : VIEW_INSTANCE_METHODS;
+    const waiting = clickWait(paneId, withdraw, session);
+    // Recorded once the source is read, as an editor open is (see showMethod).
+    const recordLanding = fromJump
+      ? () => {}
+      : this.landingRecorder({ selector: node.info.selector, isMeta: node.isMeta });
+    const done = (async () => {
+      try {
+        const source = await queries.methodSource(
+          session,
+          className,
+          node.isMeta,
+          node.info.selector,
+          EXPLORER_METHOD_ENVIRONMENT,
+          dictIndex ?? dictName,
+          waiting.wait,
+        );
+        if (withdraw.isCancellationRequested) return false;
+        if (source) recordLanding();
+        this.previewedKey = source ? key : undefined;
+        this.methodPreview?.show(
+          source
+            ? { kind: 'source', title, source }
+            : { kind: 'problem', title, message: 'This method is no longer in the class.' },
+        );
+        return true;
+      } catch (e) {
+        if (withdraw.isCancellationRequested || e instanceof NbCancelledError) return false;
+        this.methodPreview?.show({
+          kind: 'problem',
+          title,
+          message: `Could not read the source: ${messageOf(e)}`,
+        });
+        return false;
+      } finally {
+        waiting.done();
+        if (this.previewing?.key === key) this.previewing = undefined;
+      }
+    })();
+    this.previewing = { key, done };
+    return done;
+  }
+
+  // Double-click in the Source view: open the method it shows for editing. Only while the
+  // Explorer is still on that class, since a row builds its source address from the class shown.
+  openPreviewedMethod(): void {
+    const shown = this.previewed;
+    if (shown && this.previewStillShown(shown)) void this.openClickedMethod(shown.node, 'keep');
+  }
+
+  private previewStillShown(shown: NonNullable<typeof this.previewed>): boolean {
+    return (
+      this.sideBySideOpen &&
+      shown.sessionId === this.session()?.id &&
+      shown.className === this.state.className &&
+      shown.dictIndex === this.state.dictIndex
+    );
+  }
+
+  // Called on every redraw of the side-by-side panes: a preview of a class the Explorer has
+  // moved off, or with the panes closed, goes blank rather than standing in for the new class.
+  private clearStalePreview(): void {
+    if (this.previewed && !this.previewStillShown(this.previewed)) {
+      this.previewed = undefined;
+      this.previewedKey = undefined;
+      this.previewWithdraw.cancel();
+      this.methodPreview?.show({ kind: 'empty' });
+    }
+  }
+
+  // A save of the method on show: read it again, so the view shows what was compiled.
+  private refreshPreviewAfterCompile(sessionId: number, className: string, selector?: string) {
+    const shown = this.previewed;
+    if (
+      shown &&
+      this.previewStillShown(shown) &&
+      shown.sessionId === sessionId &&
+      shown.className === className &&
+      (selector === undefined || selector === shown.node.info.selector)
+    )
+      this.rereadPreview();
+  }
+
+  // Read the method on show again, as it is now on the stone, adding nothing to the trail.
+  // After a save, and on Refresh: an Execute It can change a method unseen.
+  rereadPreview(): void {
+    const shown = this.previewed;
+    if (!shown || !this.previewStillShown(shown)) return;
+    this.previewedKey = undefined;
+    void this.previewMethodSource(shown.node, true);
   }
 
   openClickedDefinition(item?: ClassItem, pin = false): void {
@@ -4013,6 +4223,10 @@ export class ExplorerController {
 
   dispose(): void {
     this.retryWhenFree.dispose();
+    this.sidePanesFollowMethods.dispose();
+    this.previewFollowsClassPane.dispose();
+    this.previewWithdraw.dispose();
+    this.compileReload.dispose();
   }
 
   // The selected session refused `read` because a run holds it: read it again once it is free.
@@ -6514,6 +6728,84 @@ export class ExplorerController {
     return this._showClassMethods;
   }
 
+  // Whether the Instance Methods, Class Methods and Source views are open in the Panel. Not
+  // remembered across windows: they open from the Methods pane's button and close from their own.
+  private _sideBySideOpen = false;
+  get sideBySideOpen(): boolean {
+    return this._sideBySideOpen;
+  }
+
+  // Whether the side-by-side lists group methods under their categories. Their own choice,
+  // apart from the Methods pane's setting; until first chosen it follows that setting.
+  private static readonly SIDE_BY_SIDE_GROUPED_KEY = 'gemstone.explorer.sideBySideGrouped';
+  sideBySideGrouped(): boolean {
+    return (
+      this.globalState?.get<boolean>(ExplorerController.SIDE_BY_SIDE_GROUPED_KEY) ??
+      this.groupMethodsByCategory()
+    );
+  }
+
+  async setSideBySideGrouped(grouped: boolean): Promise<void> {
+    await this.globalState?.update(ExplorerController.SIDE_BY_SIDE_GROUPED_KEY, grouped);
+    await this.syncSideBySideGrouped();
+    this.instanceMethodProvider.refresh();
+    this.classMethodProvider.refresh();
+  }
+
+  // The context key that picks which grouping button the side-by-side title bars show.
+  private async syncSideBySideGrouped(): Promise<void> {
+    await vscode.commands.executeCommand(
+      'setContext',
+      'gemstone.explorer.sideBySideGrouped',
+      this.sideBySideGrouped(),
+    );
+  }
+
+  // Opening brings the views' Panel tab to the front, even when they are already open: with
+  // many Panel tabs, the button is the way to find them.
+  async setSideBySideOpen(open: boolean): Promise<void> {
+    if (this._sideBySideOpen !== open) {
+      this._sideBySideOpen = open;
+      if (open) await this.syncSideBySideGrouped();
+      await vscode.commands.executeCommand('setContext', 'gemstone.explorer.sideBySide', open);
+      // Redraws the side-by-side lists too (see sidePanesFollowMethods).
+      this.methodProvider.refresh();
+    }
+    if (open) {
+      await Promise.resolve(vscode.commands.executeCommand(`${VIEW_INSTANCE_METHODS}.focus`)).catch(
+        () => undefined,
+      );
+    }
+  }
+
+  // A jump made while another Panel tab covered a list highlights its row when it comes back.
+  onSidePaneVisibilityChanged(side: 'instance' | 'class', visible: boolean): void {
+    if (visible)
+      void this.reapplyPaneHighlight(side === 'class' ? 'classMethod' : 'instanceMethod');
+  }
+
+  // The Methods pane's button: pressed while the lists are open, when it puts the methods back
+  // in the Methods pane.
+  async toggleSideBySide(): Promise<void> {
+    await this.setSideBySideOpen(!this._sideBySideOpen);
+  }
+
+  // Where a method's row is revealed: the side-by-side list for its side while they are open,
+  // else the Methods pane. `grouped` is how that list groups, which the row's id
+  // depends on.
+  private methodRevealTarget(isMeta: boolean): {
+    view: vscode.TreeView<MethodNode> | undefined;
+    grouped: boolean;
+  } {
+    if (this.sideBySideOpen) {
+      return {
+        view: isMeta ? this.views?.classMethod : this.views?.instanceMethod,
+        grouped: this.sideBySideGrouped(),
+      };
+    }
+    return { view: this.views?.method, grouped: this.groupMethodsByCategory() };
+  }
+
   // Switch the pane to a side, re-rendering only when it actually changed. Called
   // by the title toggle and before revealing a row that lives on the other side.
   setMethodSide(isMeta: boolean): void {
@@ -6537,7 +6829,7 @@ export class ExplorerController {
     void vscode.commands.executeCommand(
       'setContext',
       'gemstone.explorer.methodSideIsClass',
-      this._showClassMethods,
+      this.showClassMethods,
     );
   }
 
@@ -6549,7 +6841,8 @@ export class ExplorerController {
     info: SelectorInfo,
     opts: { keepTreeFocus?: boolean } = {},
   ): Promise<void> {
-    this.setMethodSide(isMeta);
+    // The Methods pane, showing only its way back meanwhile, keeps the side it had.
+    if (!this.sideBySideOpen) this.setMethodSide(isMeta);
     // Record the selection BEFORE revealing, so a reveal the pane is not visible for
     // is genuinely deferred rather than lost: reapplyPaneHighlight rebuilds this
     // highlight from state when the pane reappears, and had nothing to rebuild from
@@ -6562,7 +6855,8 @@ export class ExplorerController {
       this.state.selectedMethodCategory = undefined;
     }
     this.state.selectedSelector = info.selector;
-    const item = this.methodRowNode(isMeta, info);
+    const target = this.methodRevealTarget(isMeta);
+    const item = this.methodRowNode(isMeta, info, target.grouped);
     // A focus:false reveal selects AND scrolls the row into view, so an editor-driven reveal
     // never takes the tree's focus and there is nothing to hand back. Only the explicit
     // Reveal in GemStone Explorer (keepTreeFocus) takes it: being put in the pane is what the
@@ -6574,11 +6868,15 @@ export class ExplorerController {
     // highlight must not re-open the pane -- least of all the passive background
     // resync, which the user did not ask for at all. Failures still log.
     await this.revealCascade(
-      this.views?.method,
+      target.view,
       item,
       { select: true, focus: takesFocus, expand: true },
       `Explorer method reveal failed for ${side} method ${info.selector}`,
     );
+    if (this._sideBySideOpen) {
+      item.inSideBySidePane = true;
+      void this.previewMethodSource(item, true);
+    }
   }
 
   // The environments OTHER than 0 in which this class implements `selector` on this side.
@@ -6622,11 +6920,15 @@ export class ExplorerController {
    * the pane reopens, and the open-the-source path — because a node built even
    * slightly differently silently fails to match its row rather than erroring.
    */
-  private methodRowNode(isMeta: boolean, info: SelectorInfo): MethodItem {
+  private methodRowNode(
+    isMeta: boolean,
+    info: SelectorInfo,
+    grouped = this.groupMethodsByCategory(),
+  ): MethodItem {
     return new MethodItem(
       isMeta,
       info,
-      this.groupMethodsByCategory() ? info.category : undefined,
+      grouped ? info.category : undefined,
       this.methodSourceUri(isMeta, info),
     );
   }
@@ -6718,7 +7020,12 @@ export class ExplorerController {
     // VS Code reads the source through the document provider, which every method tab shares,
     // so the click waits out a run here, before the open, rather than in that read.
     const session = this.session();
-    const waiting = clickWait(VIEW_METHODS, opening.withdraw.token, session);
+    const paneId = !node.inSideBySidePane
+      ? VIEW_METHODS
+      : node.isMeta
+        ? VIEW_CLASS_METHODS
+        : VIEW_INSTANCE_METHODS;
+    const waiting = clickWait(paneId, opening.withdraw.token, session);
     try {
       if (session && runHolds(session)) await queries.waitForRunToEnd(session, waiting.wait);
       waiting.done();
@@ -9159,10 +9466,9 @@ export class ExplorerController {
     }
     this.methodProvider.refresh();
     this.syncTitles();
-    // Select the new category (expanding the side node — the class side starts
-    // collapsed, so otherwise the fresh category would be created out of sight).
-    this.views?.method
-      .reveal(new MethodCategoryItem(isMeta, name, false), {
+    // Select the new category, so the user sees where it was made.
+    this.methodRevealTarget(isMeta)
+      .view?.reveal(new MethodCategoryItem(isMeta, name, false), {
         select: true,
         focus: true,
         expand: true,
@@ -9263,8 +9569,8 @@ export class ExplorerController {
       this.methodProvider.refresh();
       this.syncTitles();
     }
-    this.views?.method
-      .reveal(new MethodCategoryItem(item.isMeta, newCategory, false), {
+    this.methodRevealTarget(item.isMeta)
+      .view?.reveal(new MethodCategoryItem(item.isMeta, newCategory, false), {
         select: true,
         focus: true,
       })
@@ -9324,8 +9630,8 @@ export class ExplorerController {
     }
     this.methodProvider.refresh();
     this.syncTitles();
-    this.views?.method
-      .reveal(new MethodCategoryItem(slot.isMeta, to, false), { select: true, focus: false })
+    this.methodRevealTarget(slot.isMeta)
+      .view?.reveal(new MethodCategoryItem(slot.isMeta, to, false), { select: true, focus: false })
       .then(undefined, () => {});
     return 'ok';
   }
@@ -9818,16 +10124,13 @@ export class ExplorerController {
 
   // VS Code gives extensions no access to the pane's own find box, so the class-scoped search
   // happens in GemStone Search, seeded with the class and the side the pane is showing.
-  async searchClassMethods(): Promise<void> {
+  async searchClassMethods(isMeta = this.showClassMethods): Promise<void> {
     const className = this.state.className ?? this.selectedClassInTree()?.className;
     if (className === undefined) {
       void vscode.window.showWarningMessage('Select a class first.');
       return;
     }
-    await vscode.commands.executeCommand(
-      'gemstone.search',
-      classScopeSeed(className, this.showClassMethods),
-    );
+    await vscode.commands.executeCommand('gemstone.search', classScopeSeed(className, isMeta));
   }
 
   // Open a blank method template for the given side + category. The method only
@@ -10382,26 +10685,49 @@ export class ExplorerController {
     // The compile event carries the selector when the URI had one, so only the panel
     // for the method that actually changed re-fetches.
     this.refreshOpenMethodHistoryPanels(sessionId, className, selector);
+    this.refreshPreviewAfterCompile(sessionId, className, selector);
 
     const session = this.session();
+    const dictIndex = this.state.dictIndex;
     if (
       !session ||
       session.id !== sessionId ||
       this.state.className !== className ||
-      this.state.dictIndex === undefined
+      dictIndex === undefined
     ) {
       return;
     }
-    this.envLines = queries.getClassEnvironments(
-      session,
-      this.state.dictIndex,
-      className,
-      this.maxEnv(),
-    );
-    this.methodProvider.refresh();
-    this.syncTitles();
-    this.maybeRevealNewMethod();
+    // Read in turn rather than at once: the save has just started its class sync, and a read
+    // that ran at once was refused while the sync held the session, leaving the method out
+    // of the panes. A newer save's read takes this one back.
+    this.compileReload = renewed(this.compileReload);
+    const withdraw = this.compileReload.token;
+    void this.inReadOrderWaiting(VIEW_METHODS, withdraw, async (wait) => {
+      const envLines = await queries.getClassEnvironmentsAsync(
+        session,
+        dictIndex,
+        className,
+        this.maxEnv(),
+        wait,
+      );
+      if (
+        withdraw.isCancellationRequested ||
+        this.session() !== session ||
+        this.state.className !== className ||
+        this.state.dictIndex !== dictIndex
+      )
+        return;
+      this.envLines = envLines;
+      this.methodProvider.refresh();
+      this.syncTitles();
+      this.maybeRevealNewMethod();
+    }).catch((e: unknown) => {
+      if (!(e instanceof NbCancelledError))
+        logWarning(`Explorer reload after a method save failed: ${messageOf(e)}`);
+    });
   }
+
+  private compileReload = new vscode.CancellationTokenSource();
 
   /**
    * A class comment was saved, so that class's row may have gained or lost its
@@ -10633,8 +10959,22 @@ class HierarchyProvider extends RefreshableProvider<HierarchyItem> {
 }
 
 class MethodProvider extends RefreshableProvider<MethodNode> {
-  constructor(private readonly ctl: ExplorerController) {
+  // `sideBySide`: the side this side-by-side pane is fixed to; such a pane has rows only
+  // while they are open. Undefined for the Explorer's Methods pane, which follows its toggle.
+  constructor(
+    private readonly ctl: ExplorerController,
+    private readonly sideBySide?: boolean,
+  ) {
     super();
+  }
+  private get viewId(): string {
+    if (this.sideBySide === undefined) return VIEW_METHODS;
+    return this.sideBySide ? VIEW_CLASS_METHODS : VIEW_INSTANCE_METHODS;
+  }
+  private marked<T extends MethodNode>(rows: T[]): T[] {
+    if (this.sideBySide !== undefined)
+      for (const row of rows) if (row instanceof MethodItem) row.inSideBySidePane = true;
+    return rows;
   }
   // Walk up the category ▸ selector tree so TreeView.reveal can locate a method
   // row (used by editor-focus → navigator sync). The instance/class side is a
@@ -10653,24 +10993,31 @@ class MethodProvider extends RefreshableProvider<MethodNode> {
   }
   getChildren(element?: MethodNode): MethodNode[] {
     if (this.ctl.state.className === undefined) return [];
+    if (this.sideBySide !== undefined && !this.ctl.sideBySideOpen) return [];
+    // Left empty for its welcome message, which offers the way back (package.json viewsWelcome).
+    if (this.sideBySide === undefined && this.ctl.sideBySideOpen) return [];
 
     if (!element) {
       // Roots are the active side's rows. Filtering respects the grouping setting:
       // categories off → a flat list of matching selectors; categories on → the
       // category structure, pruned to categories that contain a match (see
       // methodCategories). An empty filter is a no-op.
-      const isMeta = this.ctl.showClassMethods;
-      const filter = this.ctl.getFilter(VIEW_METHODS);
-      const rows: MethodNode[] = !this.ctl.groupMethodsByCategory()
-        ? this.ctl.flatMethods(isMeta, filter)
+      const isMeta = this.sideBySide ?? this.ctl.showClassMethods;
+      const filter = this.ctl.getFilter(this.viewId);
+      const grouped =
+        this.sideBySide === undefined
+          ? this.ctl.groupMethodsByCategory()
+          : this.ctl.sideBySideGrouped();
+      const rows: MethodNode[] = !grouped
+        ? this.marked(this.ctl.flatMethods(isMeta, filter))
         : this.ctl.methodCategories(isMeta, filter);
       // While filtering, lead with a filter chip (funnel row + inline ×) so the
       // active filter reads distinctly from the method rows and can be cleared
       // here — the same helper the other three panes use.
-      return withFilterChip(VIEW_METHODS, this.ctl, rows);
+      return withFilterChip(this.viewId, this.ctl, rows);
     }
     if (element instanceof MethodCategoryItem) {
-      const filter = this.ctl.getFilter(VIEW_METHODS);
+      const filter = this.ctl.getFilter(this.viewId);
       // When the CATEGORY NAME is what matched the filter, show everything inside it
       // (#387). Filtering the selectors too would render the category the user
       // just searched for as an empty folder, since its methods generally do not start
@@ -10700,6 +11047,7 @@ class MethodProvider extends RefreshableProvider<MethodNode> {
             info.selector,
             element.isMeta,
           );
+          item.inSideBySidePane = this.sideBySide !== undefined;
           return item;
         });
     }
@@ -10710,7 +11058,7 @@ class MethodProvider extends RefreshableProvider<MethodNode> {
 // ── Drag & drop controllers ─────────────────────────────────────────────────
 
 // Methods pane: drag a method; drop it on another category to MOVE it there.
-class MethodDragAndDrop implements vscode.TreeDragAndDropController<MethodNode> {
+export class MethodDragAndDrop implements vscode.TreeDragAndDropController<MethodNode> {
   readonly dragMimeTypes = [METHOD_MIME];
   readonly dropMimeTypes = [METHOD_MIME];
   constructor(private readonly ctl: ExplorerController) {}
@@ -10740,7 +11088,18 @@ class MethodDragAndDrop implements vscode.TreeDragAndDropController<MethodNode> 
     let category: string | undefined;
     if (target instanceof MethodCategoryItem && !target.computed) category = target.category;
     else if (target instanceof MethodItem) category = target.info.category;
-    if (category) await this.ctl.dragMoveToCategory(payloads, category);
+    if (!category) return;
+    // From one side's pane to the other's: a move here only recategorizes, so it would
+    // file the method under the other side's category name on its own side.
+    if (target instanceof MethodCategoryItem || target instanceof MethodItem) {
+      if (payloads.some((p) => p.isMeta !== target.isMeta)) {
+        void vscode.window.showInformationMessage(
+          `To move a method to the ${target.isMeta ? 'class' : 'instance'} side, right-click it and choose Move to Class/Instance Side.`,
+        );
+        return;
+      }
+    }
+    await this.ctl.dragMoveToCategory(payloads, category);
   }
 }
 
@@ -11006,12 +11365,30 @@ export function registerGemStoneExplorer(
     canSelectMany: true,
     dragAndDropController: new MethodDragAndDrop(ctl),
   });
+  // The side-by-side panes, while open. Same rows, menus and gestures as the
+  // Methods pane, except that a click previews (see previewsInSourceView).
+  const instanceMethodView = vscode.window.createTreeView(VIEW_INSTANCE_METHODS, {
+    treeDataProvider: ctl.instanceMethodProvider,
+    showCollapseAll: true,
+    canSelectMany: true,
+    dragAndDropController: new MethodDragAndDrop(ctl),
+  });
+  const classMethodView = vscode.window.createTreeView(VIEW_CLASS_METHODS, {
+    treeDataProvider: ctl.classMethodProvider,
+    showCollapseAll: true,
+    canSelectMany: true,
+    dragAndDropController: new MethodDragAndDrop(ctl),
+  });
+  const methodPreview = new MethodPreviewViewProvider(() => ctl.openPreviewedMethod());
+  ctl.setMethodPreview(methodPreview);
   ctl.setViews({
     dict: dictView,
     category: categoryView,
     klass: classView,
     hierarchy: hierarchyView,
     method: methodView,
+    instanceMethod: instanceMethodView,
+    classMethod: classMethodView,
   });
   // Seed the Back/Forward enablement keys.
   ctl.syncNavigationState();
@@ -11019,7 +11396,16 @@ export function registerGemStoneExplorer(
   // Clicking a row anywhere in the Explorer ends an open filter edit, keeping the filter (see
   // ExplorerController.commitFilterInput). Registered ahead of the per-pane handlers below,
   // though the order doesn't change the outcome — committing never restores anything.
-  commitFilterOnRowSelection(ctl, dictView, categoryView, classView, hierarchyView, methodView);
+  commitFilterOnRowSelection(
+    ctl,
+    dictView,
+    categoryView,
+    classView,
+    hierarchyView,
+    methodView,
+    instanceMethodView,
+    classMethodView,
+  );
 
   dictView.onDidChangeSelection((e) => {
     // The row's dictClicked command reports the same click; selectDictFromTree reads it once.
@@ -11051,7 +11437,7 @@ export function registerGemStoneExplorer(
   classView.onDidChangeVisibility((e) => ctl.onPaneVisibilityChanged('klass', e.visible));
   hierarchyView.onDidChangeVisibility((e) => ctl.onPaneVisibilityChanged('hierarchy', e.visible));
   methodView.onDidChangeVisibility((e) => ctl.onPaneVisibilityChanged('method', e.visible));
-  methodView.onDidChangeSelection((e) => {
+  const onMethodSelection = (e: vscode.TreeViewSelectionChangeEvent<MethodNode>) => {
     const node = e.selection[0];
     // Record the category context so New Method(-Category) defaults there. The
     // side is the title-bar toggle now, not a selectable row.
@@ -11061,15 +11447,25 @@ export function registerGemStoneExplorer(
     } else if (node instanceof MethodCategoryItem) {
       ctl.recordMethodContext(node.isMeta, node.computed ? undefined : node.category);
     }
-  });
+  };
+  methodView.onDidChangeSelection(onMethodSelection);
+  instanceMethodView.onDidChangeVisibility((e) =>
+    ctl.onSidePaneVisibilityChanged('instance', e.visible),
+  );
+  classMethodView.onDidChangeVisibility((e) => ctl.onSidePaneVisibilityChanged('class', e.visible));
+  instanceMethodView.onDidChangeSelection(onMethodSelection);
+  classMethodView.onDidChangeSelection(onMethodSelection);
 
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(NAVIGATION_VIEW_ID, navigationView),
+    vscode.window.registerWebviewViewProvider(METHOD_PREVIEW_VIEW_ID, methodPreview),
     dictView,
     categoryView,
     classView,
     hierarchyView,
     methodView,
+    instanceMethodView,
+    classMethodView,
     sessionManager.onDidChangeSelection((id) => {
       syncActiveContext();
       ctl.reset();
@@ -11084,6 +11480,7 @@ export function registerGemStoneExplorer(
     vscode.commands.registerCommand('gemstone.explorer.refresh', () => {
       announceMethodsChanged();
       void ctl.refreshRetainingSelection();
+      ctl.rereadPreview();
     }),
     // The undo stack moved, or the selected session changed under it. Internal, and
     // deliberately not contributed in package.json: the Actions & Navigation pane's Undo
@@ -11260,10 +11657,20 @@ export function registerGemStoneExplorer(
     // Ctrl/Cmd+Enter in the Methods pane: open the selected method in a new
     // source editor to the side (same as the row's ↗ button). Keybindings don't
     // pass the tree selection, so read it from the view here.
-    vscode.commands.registerCommand('gemstone.explorer.openSelectedMethodToSide', () => {
-      const node = methodView.selection[0];
-      if (node instanceof MethodItem) void ctl.openClickedMethod(node, 'pin');
-    }),
+    // The side-by-side panes' keybindings pass 'instance' or 'class' to say whose selection to read.
+    vscode.commands.registerCommand(
+      'gemstone.explorer.openSelectedMethodToSide',
+      (pane?: string) => {
+        const view =
+          pane === 'class'
+            ? classMethodView
+            : pane === 'instance'
+              ? instanceMethodView
+              : methodView;
+        const node = view.selection[0];
+        if (node instanceof MethodItem) void ctl.openClickedMethod(node, 'pin');
+      },
+    ),
     // Find Class: cascade the panes to a class by name (from the Classes pane
     // title button or the command palette). The optional sessionId lets a caller (GemStone Search) target
     // the session its result came from rather than whatever session is selected now.
@@ -11391,6 +11798,12 @@ export function registerGemStoneExplorer(
       if (e.affectsConfiguration('gemstone.explorer.groupMethodsByCategory'))
         ctl.syncMethodGrouping();
     }),
+    vscode.commands.registerCommand('gemstone.explorer.openMethodsSideBySide', () =>
+      ctl.setSideBySideOpen(true),
+    ),
+    vscode.commands.registerCommand('gemstone.explorer.closeMethodsSideBySide', () =>
+      ctl.setSideBySideOpen(false),
+    ),
     // Methods-pane title toggle: show the instance side or the class side (the
     // pane shows one at a time; the side level is no longer a tree row).
     vscode.commands.registerCommand('gemstone.explorer.showClassMethods', () =>
@@ -11815,6 +12228,21 @@ export function registerGemStoneExplorer(
     vscode.commands.registerCommand('gemstone.explorer.newClassMethod', () => ctl.newClassMethod()),
     vscode.commands.registerCommand('gemstone.explorer.searchClassMethods', () =>
       ctl.searchClassMethods(),
+    ),
+    vscode.commands.registerCommand('gemstone.explorer.searchClassSideMethods', () =>
+      ctl.searchClassMethods(true),
+    ),
+    vscode.commands.registerCommand('gemstone.explorer.toggleMethodsSideBySide', () =>
+      ctl.toggleSideBySide(),
+    ),
+    vscode.commands.registerCommand('gemstone.explorer.groupSideBySideByCategory', () =>
+      ctl.setSideBySideGrouped(true),
+    ),
+    vscode.commands.registerCommand('gemstone.explorer.showSideBySideFlat', () =>
+      ctl.setSideBySideGrouped(false),
+    ),
+    vscode.commands.registerCommand('gemstone.explorer.searchInstanceSideMethods', () =>
+      ctl.searchClassMethods(false),
     ),
     vscode.commands.registerCommand('gemstone.explorer.closeMethodsFindBox', () =>
       ctl.closeMethodsFindBox(),

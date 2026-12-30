@@ -323,6 +323,8 @@ describe('the ? buttons that open the symbol guide', () => {
       'gemstoneExplorerClasses',
       'gemstoneExplorerClassHierarchy',
       'gemstoneExplorerMethods',
+      'gemstoneExplorerInstanceMethods',
+      'gemstoneExplorerClassMethods',
     ]) {
       expect(explorer?.when, view).toContain(`view == ${view}`);
     }

@@ -257,6 +257,7 @@ import {
   WORKSPACE_SESSION_SELECTORS,
 } from './activeSessionDisplay';
 import { SessionEditorDecorationProvider } from './sessionEditorDecoration';
+import { ClassSideEditorDecorationProvider } from './classSideEditorDecoration';
 import { registerStartHere, StartHereStatusBar, resetStartHere } from './startHere';
 import { registerSymbolGuideCommands } from './symbolGuide/showSymbolGuide';
 import { openTutorialNotebook, registerTutorialContext } from './tutorialNotebook';
@@ -4990,6 +4991,7 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.window.registerFileDecorationProvider(activeEditorDecorations),
     // The session number on each gemstone:// editor tab, in multiple-session mode.
     vscode.window.registerFileDecorationProvider(sessionEditorDecorations),
+    vscode.window.registerFileDecorationProvider(new ClassSideEditorDecorationProvider()),
     sessionEditorDecorations,
     vscode.window.onDidChangeActiveTextEditor((ed) =>
       activeEditorDecorations.setActiveEditor(ed?.document.uri),

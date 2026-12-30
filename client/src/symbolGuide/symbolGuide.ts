@@ -935,6 +935,12 @@ export const SYMBOLS = {
     color: 'symbolIcon.methodForeground',
     meaning: 'A method.',
   },
+  objectClassMethod: {
+    where: 'in the Explorer',
+    icon: 'symbol-method',
+    color: 'symbolIcon.classForeground',
+    meaning: 'A class-side method, such as `new`.',
+  },
   objectInstVar: {
     where: 'in the Explorer and autocomplete',
     icon: 'symbol-field',
@@ -1057,6 +1063,7 @@ export const SYMBOL_AREAS: readonly SymbolArea[] = [
     'objectDictionary',
     'objectGlobal',
     'objectMethod',
+    'objectClassMethod',
     'objectInstVar',
     'objectClassVar',
   ]),
