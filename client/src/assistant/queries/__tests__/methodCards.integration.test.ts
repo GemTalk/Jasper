@@ -1,6 +1,7 @@
 // The Smalltalk behind the method cards: only a real stone shows that it compiles and answers
 // what the cards parse.
 import { describe, it, expect, vi } from 'vitest';
+import { knownGemStoneBugs, skipForKnownGemStoneBug } from '../../../__tests__/knownGemStoneBugs';
 vi.mock('vscode', () => import('../../../__mocks__/vscode.js'));
 
 import { useIntegrationTest } from '../../../__tests__/useIntegrationTest';
@@ -26,7 +27,7 @@ describe('method cards read from the stone (integration)', () => {
   const SUB = 'MethodCardsDemoSub';
 
   /** A transient fixture, rolled back by the harness's abort. */
-  function defineFixture(): void {
+  function defineFixture(comment = 'runs it'): void {
     const session = testActiveSession(gci, handle);
     for (const [name, sup] of [
       [CLS, 'Object'],
@@ -38,16 +39,23 @@ describe('method cards read from the stone (integration)', () => {
           'classInstVars: #() poolDictionaries: #() inDictionary: UserGlobals',
       );
     }
-    q.compileMethod(
-      session,
-      CLS,
-      false,
-      'running',
-      'run\n\t"caf\u00e9 \u2192 out"\n\t^self step: 3 with: 4',
-    );
+    q.compileMethod(session, CLS, false, 'running', `run\n\t"${comment}"\n\t^self step: 3 with: 4`);
     q.compileMethod(session, CLS, false, 'running', 'step: a with: b\n\t^a printString size + b');
     q.compileMethod(session, SUB, false, 'running', 'step: a with: b\n\t^0');
   }
+
+  it('reads a card whose source holds non-ASCII text intact', (ctx) => {
+    skipForKnownGemStoneBug(
+      knownGemStoneBugs.nonAsciiSourceCompile,
+      ctx,
+      testActiveSession(gci, handle),
+    );
+    defineFixture('caf\u00e9 \u2192 out');
+
+    const { cards } = cardsFromNamed(execute, [{ method: `${CLS}>>run` }], []);
+
+    expect(cards.cards[0].source).toContain('caf\u00e9 \u2192 out');
+  });
 
   it('reads each card with its whole source and the selectors its code sends', () => {
     defineFixture();
@@ -64,7 +72,7 @@ describe('method cards read from the stone (integration)', () => {
 
     expect(unknown).toEqual([`${CLS}>>nothingHere`]);
     expect(cards.cards.map((c) => c.method.selector)).toEqual(['run', 'step:with:']);
-    expect(cards.cards[0].source).toContain('caf\u00e9 \u2192 out');
+    expect(cards.cards[0].source).toContain('"runs it"');
     expect(cards.cards[0].sends).toEqual(['step:with:']);
     expect(cards.cards[1].sends).toEqual(expect.arrayContaining(['printString', 'size']));
     const { source, focus } = cards.cards[0];
