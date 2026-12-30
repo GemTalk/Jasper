@@ -36,6 +36,11 @@
   // A flame graph's colour is how much of a method's time is its own, light to dark: one hue's
   // steps, from the same palette as the series colours.
   var RAMP = ['#cde2fb', '#9ec5f4', '#6da7ec', '#3987e5', '#256abf', '#184f95', '#0d366b'];
+  // A graph coloured by a measure: one hue, the more the stronger, each theme with steps of its
+  // own; for no senders, the palette's red alone (an index into it).
+  var MEASURE_LIGHT = ['#84b9f3', '#519ced', '#257de0', '#1b64be', '#0f4a96'];
+  var MEASURE_DARK = ['#1757ac', '#2370cd', '#338ced', '#6aabf1', '#b6d5f8'];
+  var UNSENT_COLOR = 7;
   // A class diagram's box: the height of a line in it, and the most variables, or methods, listed.
   var ROW = 15;
   var MOST_ROWS = 15;
@@ -289,6 +294,12 @@
     var showUses = true;
     var showTests = false;
     var lastAcross = false;
+    // What the graph's boxes are coloured by ('' for nothing), the measures read for it (null
+    // until they arrive), and whether they are being read, or why they could not be.
+    var colourBy = '';
+    var measures = null;
+    var measuring = false;
+    var measureError = '';
     // The call graph's zoom, as a scale of its drawn size; while fitting it is worked out afresh
     // on every draw, so the whole graph stays in the tab as the tab is resized.
     var graphZoom = 1;
@@ -498,6 +509,7 @@
       }
       if (isGraph()) {
         (chart.type === 'sequence' ? renderSequence : renderCallGraph)({
+          dark: dark,
           colors: colors,
           ink: ink,
           muted: muted,
@@ -505,6 +517,7 @@
           font: font,
           width: width,
         });
+        lightTour();
         if (graphPlace) {
           plotEl.scrollLeft = graphPlace.left;
           plotEl.scrollTop = graphPlace.top;
@@ -1323,7 +1336,16 @@
       var edges = el('g', { class: 'calls' }, svg);
       var edgeEls = calls.map(function (call, k) {
         var d = callPath(call, k);
-        var g = el('g', { class: 'call', 'data-call': k }, edges);
+        var g = el(
+          'g',
+          {
+            class: 'call',
+            'data-call': k,
+            'data-from': view.at[call.from],
+            'data-to': view.at[call.to],
+          },
+          edges,
+        );
         var line = el(
           'path',
           {
@@ -1368,6 +1390,7 @@
         var frame = frames[i];
         frame.el.setAttribute('stroke-width', on ? 2.5 : frame.width);
       };
+      var scale = measureScale(c);
       var boxes = el('g', {}, svg);
       nodes.forEach(function (n, i) {
         var p = spots[i];
@@ -1403,6 +1426,19 @@
         frames[i] = { el: frame, width: frame.getAttribute('stroke-width') };
         if (folded || state === 'deleted') frame.setAttribute('stroke-dasharray', '4 3');
         el('rect', { x: p.x, y: p.y, width: p.w, height: p.h, rx: 4, fill: tint, opacity: 0.1 }, g);
+        var heat = folded ? null : measureColor(scale, boxMeasure(n).value);
+        if (heat) {
+          el(
+            'rect',
+            { x: p.x, y: p.y, width: p.w, height: p.h, rx: 4, fill: heat, opacity: 0.22 },
+            g,
+          );
+          el(
+            'rect',
+            { class: 'heat', x: p.x, y: p.y, width: 6, height: p.h, rx: 3, fill: heat },
+            g,
+          );
+        }
         if (STATE_WORDS[state]) {
           text(g, p.x + p.w - 8, p.y + 15, STATE_WORDS[state], {
             'text-anchor': 'end',
@@ -1431,6 +1467,22 @@
         }
         rows[i].forEach(function (row, k) {
           var inset = row.kind === 'method' ? 20 : 8;
+          var rowHeat = row.measured && measureColor(scale, measureOf(row.measured));
+          if (rowHeat) {
+            el(
+              'rect',
+              {
+                class: 'heat',
+                x: p.x + 9,
+                y: p.y + 38 + ROW * (k + 1) - 9,
+                width: 8,
+                height: 8,
+                rx: 2,
+                fill: rowHeat,
+              },
+              g,
+            );
+          }
           var line = text(g, p.x + inset, p.y + 38 + ROW * (k + 1), clip(row.text, room), {
             fill: row.kind === 'var' ? c.ink : c.muted,
             'font-size': 11.5,
@@ -1529,6 +1581,10 @@
           });
         }
       }
+      if (colourBy) {
+        height += 26;
+        width = Math.max(width, drawMeasureKey(svg, height, scale, c));
+      }
       height += 40;
       var narrow = c.width < NARROW;
       if (narrow) height += 16;
@@ -1550,6 +1606,196 @@
       showGraphZoom();
     }
 
+    // The tour stop lit, by its place in chart.tour; ALL_STOPS lights them all; null, no tour.
+    var ALL_STOPS = -1;
+    var tourAt = null;
+    var tourBarEl = doc.getElementById('tourBar');
+    var tourBackEl = doc.getElementById('tourBack');
+    var tourNextEl = doc.getElementById('tourNext');
+    var tourAllEl = doc.getElementById('tourAll');
+
+    /** The places the tour lights now: boxes of a call graph or class diagram, arrows of a
+     *  sequence diagram. */
+    function tourLit() {
+      var lit = {};
+      chart.tour.forEach(function (stop, k) {
+        if (tourAt === ALL_STOPS || tourAt === k) {
+          stop.lit.forEach(function (i) {
+            lit[i] = true;
+          });
+        }
+      });
+      return lit;
+    }
+
+    /** Dim all but what the tour lights, and say where it is in the bar. */
+    function lightTour() {
+      var svg = plotEl.querySelector('svg');
+      var touring = tourAt !== null && !!chart.tour;
+      tourBarEl.hidden = !touring;
+      if (!svg) return;
+      svg.classList.toggle('touring', touring);
+      svg.classList.toggle('all-stops', touring && tourAt === ALL_STOPS);
+      if (!touring) return;
+      var lit = tourLit();
+      var seq = chart.type === 'sequence';
+      var lanes = {};
+      plotEl.querySelectorAll(seq ? 'g.step[data-node]' : 'g.method').forEach(function (g) {
+        var on = !!lit[g.getAttribute('data-node')];
+        g.classList.toggle('lit', on);
+        if (on && seq) {
+          var step = chart.steps[Number(g.getAttribute('data-node'))];
+          lanes[step.from] = true;
+          lanes[step.to] = true;
+        }
+      });
+      plotEl.querySelectorAll('g.call').forEach(function (g) {
+        g.classList.toggle(
+          'lit',
+          !!lit[g.getAttribute('data-from')] && !!lit[g.getAttribute('data-to')],
+        );
+      });
+      plotEl.querySelectorAll('g.lane').forEach(function (g) {
+        g.classList.toggle('lit', !!lanes[g.getAttribute('data-lane-index')]);
+      });
+      var n = chart.tour.length;
+      var all = tourAt === ALL_STOPS;
+      var unit = seq ? 'step' : 'stop';
+      tourBackEl.disabled = !all && tourAt === 0;
+      tourNextEl.disabled = !all && tourAt === n - 1;
+      tourAllEl.setAttribute('aria-pressed', String(all));
+      doc.getElementById('tourCount').textContent = all
+        ? 'All ' + n + ' ' + unit + (n === 1 ? '' : 's')
+        : unit.charAt(0).toUpperCase() + unit.slice(1) + ' ' + (tourAt + 1) + ' of ' + n;
+      var stop = all ? null : chart.tour[tourAt];
+      doc.getElementById('tourText').textContent = all
+        ? seq
+          ? 'Where it happens: ' + answerStops()
+          : chart.tour
+              .map(function (s, k) {
+                return k + 1 + '. ' + s.at;
+              })
+              .join(' \u00b7 ')
+        : (stop.answer ? 'Where it happens: ' : '') + stop.at + (stop.note ? ': ' + stop.note : '');
+    }
+
+    /** The steps that answer the question, by number and method. */
+    function answerStops() {
+      return chart.tour
+        .map(function (s, k) {
+          return s.answer ? 'step ' + (k + 1) + ', ' + s.at : null;
+        })
+        .filter(Boolean)
+        .join(' \u00b7 ');
+    }
+
+    /** Zoom and scroll so what the tour lights fills most of the tab, never past full size. */
+    function frameTour() {
+      var view = plotEl.getBoundingClientRect();
+      var box = null;
+      plotEl.querySelectorAll('svg.touring .lit[data-node]').forEach(function (g) {
+        var r = g.getBoundingClientRect();
+        box = box
+          ? {
+              left: Math.min(box.left, r.left),
+              top: Math.min(box.top, r.top),
+              right: Math.max(box.right, r.right),
+              bottom: Math.max(box.bottom, r.bottom),
+            }
+          : { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+      });
+      if (!box || box.right <= box.left || !plotEl.clientWidth) return;
+      var x = (box.left - view.left + plotEl.scrollLeft) / graphZoom;
+      var y = (box.top - view.top + plotEl.scrollTop) / graphZoom;
+      var w = (box.right - box.left) / graphZoom;
+      var h = (box.bottom - box.top) / graphZoom;
+      var room = 0.8;
+      var scale = Math.min(1, (plotEl.clientWidth * room) / w, (plotEl.clientHeight * room) / h);
+      graphFitting = false;
+      graphZoom = Math.max(ZOOM_LEAST, Math.round(scale * 1000) / 1000);
+      showGraphZoom();
+      var left = x * graphZoom - plotEl.scrollLeft;
+      var top = y * graphZoom - plotEl.scrollTop;
+      if (left < 0 || left + w * graphZoom > plotEl.clientWidth) {
+        plotEl.scrollLeft = (x + w / 2) * graphZoom - plotEl.clientWidth / 2;
+      }
+      if (top < 0 || top + h * graphZoom > plotEl.clientHeight) {
+        plotEl.scrollTop = (y + h / 2) * graphZoom - plotEl.clientHeight / 2;
+      }
+    }
+
+    /** Unfold the boxes, and show the test classes, that the tour lights now, so it never lights
+     *  a box that is not drawn. Answers whether anything changed. */
+    function revealTour() {
+      var changed = false;
+      Object.keys(tourLit()).forEach(function (i) {
+        if (foldedNodes[i]) {
+          delete foldedNodes[i];
+          changed = true;
+        }
+        if (chart.nodes[i] && chart.nodes[i].test && !showTests && !allTests()) {
+          showTests = true;
+          testsEl.setAttribute('aria-pressed', 'true');
+          changed = true;
+        }
+      });
+      return changed;
+    }
+
+    /** Go to stop `k`. A sequence diagram's stops are its steps: it scrolls only, keeping the
+     *  user's zoom, and tells the list of steps to follow. */
+    function goToStop(k) {
+      tourAt = k;
+      if (chart.type !== 'sequence' && revealTour()) refold();
+      lightTour();
+      if (chart.type !== 'sequence') return frameTour();
+      if (k === ALL_STOPS) return;
+      lightStep(k);
+      vscode.postMessage({ command: 'stepPicked', index: k });
+    }
+
+    tourBackEl.addEventListener('click', function () {
+      goToStop(tourAt === ALL_STOPS ? chart.tour.length - 1 : Math.max(0, tourAt - 1));
+    });
+    tourNextEl.addEventListener('click', function () {
+      goToStop(tourAt === ALL_STOPS ? 0 : Math.min(chart.tour.length - 1, tourAt + 1));
+    });
+    tourAllEl.addEventListener('click', function () {
+      goToStop(tourAt === ALL_STOPS ? 0 : ALL_STOPS);
+    });
+
+    /** The key to a graph's colouring on the line at `y`: the colours with the numbers they
+     *  stand for, or that the measures are being read, or why they could not be. Answers how
+     *  wide it is. */
+    function drawMeasureKey(svg, y, scale, c) {
+      var key = el('g', { class: 'measure-key' }, svg);
+      var head = colourWords() + ':';
+      text(key, 0, y + 4, head, { fill: c.ink, 'font-size': 11 });
+      var x = 8 + 6.2 * head.length;
+      var say = function (words) {
+        text(key, x, y + 4, words, { fill: c.muted, 'font-size': 11 });
+        return x + 6.2 * words.length;
+      };
+      if (measuring) return say('reading from the stone…');
+      if (measureError) return say('could not be read: ' + measureError);
+      if (!scale) return x;
+      if (!anyMeasured()) return say('nothing was read');
+      if (scale.most === 0) return say('the method history could not be read');
+      var swatch = function (color) {
+        el('rect', { x: x, y: y - 5, width: 14, height: 10, rx: 2, fill: color }, key);
+        x += 16;
+      };
+      if (colourBy === 'unsent') {
+        swatch(scale.colors[0]);
+        return say(" no senders found (a perform: of a built-up selector isn't seen)");
+      }
+      var unit = colourBy === 'changes' ? 'versions' : 'lines';
+      if (scale.most <= 1) return say('every method has 1 ' + unit.replace(/s$/, ''));
+      x = say('2') + 4;
+      scale.colors.forEach(swatch);
+      return say(fmt(scale.most) + ' ' + unit + '; uncoloured: 1');
+    }
+
     /** Whether the chart is drawn as boxes and arrows the user zooms and drags. */
     function isGraph() {
       return !!chart && (chart.type === 'callGraph' || chart.type === 'sequence');
@@ -1559,12 +1805,21 @@
     var litStep = null;
     var stepLooks = [];
 
-    /** Light step `k`'s arrow, and bring it into view when it is out of sight. */
-    function lightStep(k) {
+    /** Light step `k`'s arrow, and the tour's stop with it, without moving the diagram. */
+    function markStep(k) {
       litStep = k;
       stepLooks.forEach(function (look, i) {
         look(i === k);
       });
+      if (tourAt !== null && chart.tour && chart.tour[k]) {
+        tourAt = k;
+        lightTour();
+      }
+    }
+
+    /** Light step `k`'s arrow, and bring it into view when it is out of sight. */
+    function lightStep(k) {
+      markStep(k);
       var g = plotEl.querySelector('[data-node="' + k + '"]');
       if (!g || !g.getBoundingClientRect) return;
       var box = g.getBoundingClientRect();
@@ -1576,13 +1831,6 @@
         plotEl.scrollLeft += box.left - view.left - view.width / 3;
       }
     }
-
-    var SEQ_ROW = 62;
-    var SEQ_FRAME_HEAD = 34;
-    var SEQ_FRAME_DIVIDER = 32;
-    var SEQ_FRAME_END = 16;
-    var SEQ_BACK = 30;
-    var SEQ_FAN = 22;
 
     /** The frames, a frame before every frame it holds, as answerFormats.ts orders them. */
     function outermostFirst(frames) {
@@ -1603,36 +1851,64 @@
       });
     }
 
-    /** A box round each frame's steps, as wide as the lanes its steps touch, a frame inside
-     *  another a little narrower; its kind in a tab at its top left, each section's condition
-     *  beside it or on the dashed line that starts the section. A condition Jasper did not find
-     *  in the code dashes its frame. */
-    function drawFrames(c, svg, frames, steps, laneX, laneW) {
+    /** A pale band behind each frame's steps, as wide as the lanes and labels its steps touch, a
+     *  frame inside another a little narrower; its kind as a small tag at its top left on a row
+     *  of its own, each section's condition beside it or under the dotted line that starts the
+     *  section. Only a condition Jasper did not find in the code gives a frame an outline:
+     *  dashed. */
+    function drawFrames(c, svg, frames, steps, laneX, laneW, extents) {
       var layer = el('g', { class: 'frames' }, svg);
       var depths = frameDepths(frames);
       frames.forEach(function (f, i) {
         var lo = Infinity;
         var hi = -Infinity;
-        var selfAtEdge = false;
+        var reach = -Infinity;
         for (var k = f.first; k <= f.last; k++) {
           lo = Math.min(lo, steps[k].from, steps[k].to);
           hi = Math.max(hi, steps[k].from, steps[k].to);
-        }
-        for (var j = f.first; j <= f.last; j++) {
-          if (steps[j].from === steps[j].to && steps[j].to === hi) selfAtEdge = true;
+          reach = Math.max(reach, extents[k]);
         }
         var inset = 6 + depths[i] * 7;
         var left = laneX(lo) - laneW / 2 + inset;
-        var right = laneX(hi) + (selfAtEdge ? SEQ_SELF + 8 : laneW / 2) - inset;
-        if (selfAtEdge) right = Math.max(right, laneX(hi) + laneW / 2 - inset);
+        var right = Math.max(laneX(hi) + laneW / 2, reach + 14) - inset;
         var unchecked = f.sections.some(function (sec) {
           return sec.codeFound === false;
         });
-        // A break ends the enclosing fragment, so it is drawn to be seen at a glance: in the
-        // answers' red, heavier, tinted, its tag filled. A dash still marks an unchecked one.
+        // A break ends the enclosing fragment, so it is set apart at a glance: tinted in the
+        // answers' red, its tag in red. A dash still marks an unchecked one.
         var isBreak = f.kind === 'break';
-        var edge = isBreak ? c.colors[7] : unchecked ? c.colors[1] : c.muted;
+        var tint = isBreak ? c.colors[7] : c.muted;
         var g = el('g', { class: 'frame', 'data-frame': f.kind }, layer);
+        var firstStep = f.sections[0].first;
+        var lastStep = f.sections[f.sections.length - 1].last;
+        var liftInside = function (on) {
+          g.classList.toggle('hover-lit', on);
+          plotEl.querySelectorAll('g.step[data-node]').forEach(function (step) {
+            var k = Number(step.getAttribute('data-node'));
+            if (k >= firstStep && k <= lastStep) step.classList.toggle('hover-lit', on);
+          });
+        };
+        g.addEventListener('mouseenter', function () {
+          liftInside(true);
+        });
+        // The steps are drawn over the band, so moving onto one leaves the band: stay lit until
+        // the pointer is over neither.
+        var insideBox = function (target) {
+          if (!target || !target.closest) return false;
+          if (target.closest('g.frame') === g) return true;
+          var step = target.closest('g.step[data-node]');
+          var k = step ? Number(step.getAttribute('data-node')) : -1;
+          return k >= firstStep && k <= lastStep;
+        };
+        var leave = function (ev) {
+          if (insideBox(ev.relatedTarget)) {
+            var step = ev.relatedTarget.closest('g.step[data-node]');
+            if (step) step.addEventListener('mouseleave', leave, { once: true });
+            return;
+          }
+          liftInside(false);
+        };
+        g.addEventListener('mouseleave', leave);
         el(
           'rect',
           {
@@ -1640,51 +1916,185 @@
             y: f.top,
             width: right - left,
             height: f.bottom - f.top,
-            fill: isBreak ? edge : 'none',
-            'fill-opacity': isBreak ? 0.06 : 1,
-            stroke: edge,
-            'stroke-width': isBreak ? 2 : 1,
+            fill: tint,
+            'fill-opacity': isBreak ? 0.09 : 0.07,
+            stroke: unchecked ? c.colors[1] : 'none',
             'stroke-dasharray': unchecked ? '5 4' : 'none',
             rx: 2,
           },
           g,
         );
-        var tagW = 8 + 7 * f.kind.length;
         el(
           'path',
           {
-            d: 'M' + left + ',' + f.top + ' h' + tagW + ' v12 l-6,6 h-' + (tagW - 6) + ' z',
-            fill: isBreak ? edge : c.surface,
-            stroke: edge,
+            d: 'M' + left + ',' + f.top + ' V' + f.bottom,
+            stroke: tint,
+            'stroke-width': 2,
+            'stroke-opacity': isBreak ? 0.8 : 0.35,
           },
           g,
         );
-        text(g, left + 4, f.top + 13, f.kind, {
-          fill: isBreak ? c.surface : c.ink,
+        var tagW = 10 + 7.6 * f.kind.length;
+        var tag = el('g', { class: 'frame-tag' }, g);
+        el('rect', { x: left, y: f.top, width: tagW + 4, height: 22, fill: 'transparent' }, tag);
+        text(tag, left + 8, f.top + 15, f.kind, {
+          class: 'frame-kind',
+          fill: isBreak ? c.colors[7] : c.muted,
           'font-weight': 'bold',
-          'font-size': 11,
+          'font-size': 10.5,
+          'letter-spacing': '0.06em',
+          style: 'text-transform: uppercase',
         });
-        var cond = function (x, yAt, sec) {
-          text(g, x, yAt, '[' + sec.condition + ']', {
-            class: 'condition',
-            fill: sec.codeFound === false ? c.colors[1] : c.muted,
-            'font-size': 11,
+        tag.style.cursor = 'help';
+        tag.addEventListener('mousemove', function (ev) {
+          var lines = [FRAME_MEANING[f.kind] || f.kind];
+          f.sections.forEach(function (sec) {
+            lines.push(
+              '[' +
+                sec.condition +
+                ']' +
+                (sec.codeFound === false ? ' (not found in the code, so drawn dashed)' : ''),
+            );
+            if (sec.in) lines.push('In ' + sec.in);
+          });
+          tipLines(f.kind, lines);
+          placeTip(ev);
+        });
+        tag.addEventListener('mouseleave', hideTip);
+        var tagStep = holderStep(f.sections[0]);
+        if (tagStep >= 0) {
+          tag.style.cursor = 'pointer';
+          tag.addEventListener('click', function () {
+            if (dragged) return;
+            goToHolder(tagStep);
+          });
+        }
+        // A choice made in one method names it once, on the header; otherwise each branch does.
+        var oneHolder = f.sections.every(function (sec) {
+          return sec.in === f.sections[0].in;
+        });
+        var holder = function (x, yAt, sec, n) {
+          if (!sec.in || (n > 0 && oneHolder)) return;
+          var room = right - x - 8;
+          var link = text(
+            g,
+            x,
+            yAt,
+            '',
+            halo(c, {
+              class: 'frame-holder',
+              fill: c.muted,
+              'font-size': 11.5,
+              'stroke-opacity': 0.7,
+            }),
+          );
+          var selector = sec.in.slice(sec.in.lastIndexOf('>>') + 2);
+          if (!fitWords(link, ['in ' + sec.in, 'in ' + selector], room)) {
+            link.remove();
+            return;
+          }
+          var k = holderStep(sec);
+          if (k < 0) return;
+          link.style.cursor = 'pointer';
+          link.addEventListener('mousemove', function (ev) {
+            tipLines(
+              sec.in,
+              ['Where this ' + f.kind + (f.kind === 'loop' ? ' runs' : ' is decided')],
+              'Click to go to step ' + (k + 1),
+            );
+            placeTip(ev);
+          });
+          link.addEventListener('mouseleave', hideTip);
+          link.addEventListener('click', function () {
+            if (dragged) return;
+            goToHolder(k);
           });
         };
-        cond(left + tagW + 8, f.top + 13, f.sections[0]);
+        var cond = function (x, yAt, sec, n) {
+          var words = '[' + sec.condition + ']';
+          var said = text(
+            g,
+            x,
+            yAt,
+            words,
+            halo(c, {
+              class: sec.codeFound === false ? 'condition unchecked' : 'condition',
+              fill: sec.codeFound === false ? c.colors[1] : c.muted,
+              'font-size': 11.5,
+              'stroke-opacity': 0.7,
+            }),
+          );
+          holder(x + textWidth(said, words) + 10, yAt, sec, n);
+        };
+        cond(left + 8 + tagW, f.top + 15, f.sections[0], 0);
         f.dividers.forEach(function (div) {
           el(
             'path',
             {
               d: 'M' + left + ',' + div.y + ' H' + right,
               stroke: c.muted,
-              'stroke-dasharray': '6 4',
+              'stroke-dasharray': '2 3',
             },
             g,
           );
-          cond(left + 6, div.y + 14, div.section);
+          cond(left + 8, div.y + 15, div.section, f.sections.indexOf(div.section));
         });
       });
+    }
+
+    /** The step where the method holding a frame's section starts: the last run of its steps before
+     *  the section's first step, from that run's start; or else any; -1 when none does. */
+    function holderStep(sec) {
+      if (!sec.in) return -1;
+      var any = -1;
+      for (var k = chart.steps.length - 1; k >= 0; k--) {
+        if (chart.steps[k].name !== sec.in) continue;
+        if (k < sec.first) {
+          while (k > 0 && chart.steps[k - 1].name === sec.in) k--;
+          return k;
+        }
+        any = k;
+      }
+      return any;
+    }
+
+    /** Go to step `k` as a click on its arrow does, scrolling to it, since it may be far off. */
+    function goToHolder(k) {
+      if (tourAt !== null && chart.tour) return goToStop(k);
+      lightStep(k);
+      vscode.postMessage({ command: 'open', index: k });
+    }
+
+    // What each UML frame tag means, for its hover.
+    var FRAME_MEANING = {
+      loop: 'loop: the steps inside repeat, while its condition holds or once for each item.',
+      alt: 'alt: alternatives. Only one branch runs, the first whose condition holds; a dotted line splits the branches.',
+      opt: 'opt: optional. The steps inside run only when its condition holds, and are skipped otherwise.',
+      break:
+        'break: when its condition holds, these steps run and the rest of the enclosing fragment is skipped.',
+    };
+    // Width of a character of a frame's 11.5px header text, for when the page cannot measure it.
+    var FRAME_CHAR = 6.3;
+
+    function textWidth(node, words) {
+      var measured = node.getComputedTextLength ? node.getComputedTextLength() : 0;
+      return measured > 0 ? measured : words.length * FRAME_CHAR;
+    }
+
+    /** Put in `node` the first of `choices` that fits `room`, else the last cut short with "...";
+     *  false when not even a few characters fit. */
+    function fitWords(node, choices, room) {
+      for (var i = 0; i < choices.length; i++) {
+        node.textContent = choices[i];
+        if (textWidth(node, choices[i]) <= room) return true;
+      }
+      var words = choices[choices.length - 1];
+      while (words.length > 6) {
+        words = words.slice(0, -1);
+        node.textContent = words + '...';
+        if (textWidth(node, words + '...') <= room) return true;
+      }
+      return false;
     }
     var SEQ_WAIT = 36;
     var SEQ_HEAD = 30;
@@ -1706,7 +2116,7 @@
       return lines;
     }
 
-    /** The loops of one step from one class to another, drawn as a fan of arrows, not a box. */
+    /** The loops of one step from one class to another, drawn as a fan alone, without their box. */
     function fanSteps(frames, steps) {
       var fans = {};
       frames.forEach(function (f) {
@@ -1721,25 +2131,89 @@
       return fans;
     }
 
+    /** Each step inside a loop box, to its innermost loop, so its arrow fans to show it repeats. */
+    function loopedSteps(frames) {
+      var looped = {};
+      frames.forEach(function (f) {
+        if (f.kind !== 'loop') return;
+        for (var k = f.first; k <= f.last; k++) looped[k] = f.sections[0];
+      });
+      return looped;
+    }
+
+    /** Text attributes that keep words readable where a lifeline or rule runs behind them: an
+     *  outline in the surface colour, painted under the glyphs. */
+    function halo(c, attrs) {
+      return Object.assign(
+        {
+          stroke: c.surface,
+          'stroke-width': 3,
+          'stroke-linejoin': 'round',
+          'paint-order': 'stroke',
+        },
+        attrs,
+      );
+    }
+
+    // Above and below its arrow, the room a step's words take, and the rows between steps.
+    var SEQ_LINE = 16;
+    var SEQ_GAP = 14;
+    var SEQ_TAG_ROW = 24;
+    var SEQ_DIVIDER_ROW = 22;
+    var SEQ_NUM_R = 8;
+    // Width of a character of the step labels' 12.5px text, near enough to lay them out.
+    var SEQ_CHAR = 6.9;
+
+    /** How step `s` is worded and where its words reach: `words` in at most two lines, `x`
+     *  where they start, and how far they reach to the right. */
+    function stepWords(s, laneX, laneW) {
+      var x1 = laneX(s.from);
+      var x2 = laneX(s.to);
+      var self = s.from === s.to;
+      var span = self ? laneW - SEQ_SELF : Math.abs(x2 - x1) - 20;
+      // A label may run past its arrow's head, since each step has its row to itself.
+      var words = twoLines(s.note || s.selector, Math.max(34, Math.floor(span / SEQ_CHAR)));
+      var x = self ? x1 + SEQ_SELF + 8 : Math.min(x1, x2) + 14;
+      var widest = Math.max(
+        longest(words) * SEQ_CHAR,
+        s.note ? s.selector.length * 6.1 : 0,
+        s.answers && !self ? s.answers.length * SEQ_CHAR : 0,
+      );
+      return { words: words, x: x, reach: x + widest };
+    }
+
     /** A column for each class, and an arrow for each step, in order, down the page: each
-     *  labelled in plain words by its note, its selector small under it; sends in one colour and
-     *  answers in another; classes of one dictionary on a shaded band of their own. */
+     *  numbered in a dot at its start, labelled in plain words by its note just above it, its
+     *  selector small under it; sends in one colour and answers in another. Classes of one
+     *  dictionary share a thin rule with its name over their heads. */
     function renderSequence(c) {
       var lanes = chart.lanes;
       var steps = chart.steps;
       var sendInk = c.colors[0];
       var answerInk = c.colors[7];
-      var longest = Math.max.apply(
+      var widestName = Math.max.apply(
         null,
         lanes.map(function (l) {
           return l.name.length;
         }),
       );
-      var laneW = Math.max(170, Math.min(260, longest * 8.5 + 40));
+      var laneW = Math.max(170, Math.min(260, widestName * 8.5 + 40));
       var laneX = function (i) {
         return laneW * i + laneW / 2;
       };
-      var width = Math.max(c.width, laneW * lanes.length + SEQ_SELF);
+      var worded = steps.map(function (s) {
+        return stepWords(s, laneX, laneW);
+      });
+      var width = Math.max(
+        c.width,
+        laneW * lanes.length + SEQ_SELF,
+        Math.max.apply(
+          null,
+          worded.map(function (w) {
+            return w.reach + 20;
+          }),
+        ),
+      );
       var svg = el('svg', {
         xmlns: NS,
         role: 'img',
@@ -1747,10 +2221,13 @@
         'font-family': c.font,
         'font-size': 12,
       });
+      // In the page before anything is drawn, so a frame's header can measure its words.
+      plotEl.appendChild(svg);
       el('rect', { x: 0, y: 0, width: '100%', height: '100%', fill: c.surface }, svg);
       text(svg, 0, 24, chart.title, {
-        'font-family': 'Georgia, "Times New Roman", serif',
-        'font-size': 19,
+        class: 'chart-title',
+        'font-size': 17,
+        'font-weight': 'bold',
         fill: c.ink,
       });
       var classes = lanes.filter(function (l) {
@@ -1761,33 +2238,39 @@
         (classes === 1 ? ' class, ' : ' classes, ') +
         fmt(steps.length) +
         (steps.length === 1 ? ' step' : ' steps');
-      text(svg, 0, 46, (chart.subtitle ? chart.subtitle + ' · ' : '') + counts, {
+      text(svg, 0, 45, (chart.subtitle ? chart.subtitle + ' · ' : '') + counts, {
         fill: c.muted,
-        'font-size': 12.5,
+        'font-size': 13,
       });
       var defs = el('defs', {}, svg);
       [
-        ['sq-arrow', sendInk],
-        ['sq-arrow-answer', answerInk],
-        ['sq-arrow-unfound', c.colors[1]],
+        ['sq-arrow', sendInk, true],
+        ['sq-arrow-answer', answerInk, false],
+        ['sq-arrow-unfound', c.colors[1], true],
       ].forEach(function (a) {
         var m = el(
           'marker',
           {
             id: a[0],
             viewBox: '0 0 10 10',
-            refX: 8,
+            refX: 9,
             refY: 5,
-            markerWidth: 5,
-            markerHeight: 5,
+            markerWidth: 6,
+            markerHeight: 6,
             orient: 'auto',
           },
           defs,
         );
-        el('path', { d: 'M0,0 L10,5 L0,10 z', fill: a[1] }, m);
+        el(
+          'path',
+          a[2]
+            ? { d: 'M0,1 L10,5 L0,9 z', fill: a[1] }
+            : { d: 'M1,1 L9,5 L1,9', fill: 'none', stroke: a[1], 'stroke-width': 1.5 },
+          m,
+        );
       });
 
-      // Bands of classes by dictionary, when the story crosses more than one.
+      // The dictionaries the classes are in, named over their heads when there is more than one.
       var groups = [];
       lanes.forEach(function (l, i) {
         if (l.outside || !l.group) return;
@@ -1803,11 +2286,11 @@
           .filter(function (n, i, all) {
             return all.indexOf(n) === i;
           }).length > 1;
-      var headTop = zoned ? 96 : 70;
-      var y = headTop + SEQ_HEAD + 40;
-      // Outermost first, so a frame's header comes above those of the frames inside it.
+      var headTop = zoned ? 92 : 66;
+      // Outermost first, so a frame's tag comes above those of the frames inside it.
       var allFrames = outermostFirst(chart.frames || []).map(function (f) {
         return {
+          index: chart.frames.indexOf(f),
           kind: f.kind,
           sections: f.sections,
           first: f.sections[0].first,
@@ -1819,74 +2302,72 @@
       var frames = allFrames.filter(function (f) {
         return !(fans[f.first] && fans[f.first] === f.sections[0]);
       });
+      var looped = loopedSteps(frames);
+      // Each step's words get room of their own above and below its arrow, and each frame's
+      // tag a row of its own, so no label is crossed by a frame or crowded by the next step.
+      var y = headTop + SEQ_HEAD + 6;
       var rows = steps.map(function (s, k) {
         frames.forEach(function (f) {
           f.sections.forEach(function (sec, n) {
             if (sec.first !== k) return;
             if (n === 0) {
-              f.top = y - 34;
-              y += SEQ_FRAME_HEAD;
+              f.top = y + 6;
+              y = f.top + SEQ_TAG_ROW;
             } else {
-              f.dividers.push({ y: y - 34, section: sec });
-              y += SEQ_FRAME_DIVIDER;
+              f.dividers.push({ y: y + 6, section: sec });
+              y += 6 + SEQ_DIVIDER_ROW;
             }
           });
         });
         var waitAt = null;
         if (s.waits) {
-          waitAt = y - 26;
-          y += SEQ_WAIT;
+          waitAt = y + 8;
+          y = waitAt + SEQ_WAIT - 12;
         }
-        var at = { y: y, waitAt: waitAt, fan: fans[k] };
-        y += SEQ_ROW + (s.from === s.to ? 8 : 0) + (fans[k] ? SEQ_FAN : 0);
-        if (s.answers && s.from !== s.to) {
-          at.back = y - 14;
-          y += SEQ_BACK;
+        var lines = worded[k].words.length;
+        var self = s.from === s.to;
+        var above = self ? SEQ_NUM_R + 1 : 18 + (lines - 1) * SEQ_LINE;
+        var echo = fans[k] || looped[k];
+        var below = self
+          ? 4 + (lines - 1) * SEQ_LINE + (s.note ? 15 : 0) + 6 + (echo ? 16 : 0)
+          : (s.note || fans[k] ? 19 : SEQ_NUM_R + 2) + (echo ? 24 : 0);
+        var at = { y: y + SEQ_GAP + above, waitAt: waitAt, fan: fans[k], echo: echo };
+        y = at.y + below;
+        if (s.answers && !self) {
+          at.back = y + 22;
+          y = at.back + 6;
         }
         frames
           .slice()
           .reverse()
           .forEach(function (f) {
             if (f.last !== k) return;
-            f.bottom = y - 28;
-            y += SEQ_FRAME_END;
+            f.bottom = y + 10;
+            y = f.bottom;
           });
         return at;
       });
-      var bottom = y - 20;
+      var bottom = y + 16;
 
       if (zoned) {
         var zones = el('g', { class: 'zones' }, svg);
         groups.forEach(function (g) {
-          var left = laneX(g.from) - laneW / 2 + 4;
-          var right = laneX(g.to) + laneW / 2 - 4;
+          var left = laneX(g.from) - laneW / 2 + 12;
+          var right = laneX(g.to) + laneW / 2 - 12;
           var z = el('g', { class: 'zone', 'data-zone': g.name }, zones);
-          el(
-            'rect',
-            {
-              x: left,
-              y: headTop - 22,
-              width: right - left,
-              height: bottom - headTop + 22,
-              fill: sendInk,
-              opacity: 0.07,
-            },
-            z,
-          );
           el(
             'path',
             {
-              d: 'M' + left + ',' + (headTop - 22) + ' H' + right,
+              d: 'M' + left + ',' + (headTop - 12) + ' H' + right,
               stroke: c.muted,
-              'stroke-width': 2,
+              'stroke-opacity': 0.6,
             },
             z,
           );
-          text(z, (left + right) / 2, headTop - 30, g.name, {
-            'text-anchor': 'middle',
+          text(z, left, headTop - 18, g.name, {
             fill: c.muted,
-            'font-weight': 'bold',
-            'font-size': 13,
+            'font-weight': 600,
+            'font-size': 12,
           });
         });
       }
@@ -1899,35 +2380,38 @@
           {
             d: 'M' + x + ',' + (headTop + SEQ_HEAD) + ' V' + bottom,
             stroke: c.muted,
-            'stroke-dasharray': '3 4',
-            opacity: 0.6,
+            'stroke-opacity': 0.3,
           },
           lifelines,
         );
-        // Boxed as the call graph boxes its methods, so the charts read alike.
-        var g = el('g', { class: 'lane', 'data-lane-name': l.name }, lifelines);
-        var boxW = laneW - 24;
+        var g = el(
+          'g',
+          { class: 'lane', 'data-lane-name': l.name, 'data-lane-index': i },
+          lifelines,
+        );
+        var headW = laneW - 24;
         el(
           'rect',
+          { x: x - headW / 2, y: headTop, width: headW, height: SEQ_HEAD, fill: 'transparent' },
+          g,
+        );
+        text(g, x, headTop + 17, l.name, {
+          'text-anchor': 'middle',
+          fill: l.outside ? c.muted : c.ink,
+          'font-weight': l.outside ? 'normal' : 600,
+          'font-style': l.outside ? 'italic' : 'normal',
+          'font-size': 13,
+        });
+        el(
+          'path',
           {
-            x: x - boxW / 2,
-            y: headTop,
-            width: boxW,
-            height: SEQ_HEAD,
-            rx: 4,
-            fill: c.surface,
-            stroke: l.outside ? c.muted : sendInk,
-            'stroke-dasharray': l.outside ? '4 3' : 'none',
+            class: 'lane-rule',
+            d: 'M' + (x - headW / 2) + ',' + (headTop + SEQ_HEAD - 4) + ' h' + headW,
+            stroke: l.outside ? c.muted : c.ink,
+            'stroke-opacity': l.outside ? 0.35 : 0.55,
           },
           g,
         );
-        text(g, x, headTop + 19, l.name, {
-          'text-anchor': 'middle',
-          fill: l.outside ? c.muted : c.ink,
-          'font-weight': l.outside ? 'normal' : 'bold',
-          'font-style': l.outside ? 'italic' : 'normal',
-          'font-size': 12.5,
-        });
         if (l.outside) return;
         g.style.cursor = 'pointer';
         g.addEventListener('mousemove', function (ev) {
@@ -1941,7 +2425,17 @@
         });
       });
 
-      drawFrames(c, svg, frames, steps, laneX, laneW);
+      drawFrames(
+        c,
+        svg,
+        frames,
+        steps,
+        laneX,
+        laneW,
+        worded.map(function (w) {
+          return w.reach;
+        }),
+      );
       var waits = el('g', { class: 'waits' }, svg);
       var arrows = el('g', { class: 'steps' }, svg);
       stepLooks = [];
@@ -1954,10 +2448,10 @@
             {
               x: 0,
               y: at.waitAt,
-              width: laneW * lanes.length,
+              width: Math.max(laneW * lanes.length, width),
               height: SEQ_WAIT - 12,
               fill: c.muted,
-              opacity: 0.08,
+              opacity: 0.07,
             },
             band,
           );
@@ -1970,25 +2464,35 @@
         var x1 = laneX(s.from);
         var x2 = laneX(s.to);
         var self = s.from === s.to;
+        var toward = x2 > x1 ? 1 : -1;
         var path = function (dy) {
           return self
-            ? 'M' + x1 + ',' + at.y + ' h' + SEQ_SELF + ' v16 h-' + (SEQ_SELF - 4)
-            : 'M' + x1 + ',' + (at.y + dy) + ' H' + (x2 + (x2 > x1 ? -4 : 4));
+            ? 'M' +
+                (x1 + SEQ_NUM_R) +
+                ',' +
+                (at.y + dy) +
+                ' H' +
+                (x1 + SEQ_SELF) +
+                ' v16 H' +
+                (x1 + 3)
+            : 'M' + (x1 + toward * SEQ_NUM_R) + ',' + (at.y + dy) + ' H' + (x2 - toward * 2);
         };
         var d = path(0);
         var ink = s.found ? sendInk : c.colors[1];
-        if (at.fan) {
+        var head = 'url(#' + (s.found ? 'sq-arrow' : 'sq-arrow-unfound') + ')';
+        if (at.echo) {
           for (var f = 1; f <= 4; f++) {
             el(
               'path',
               {
                 class: 'fan',
-                d: path(f * 6),
+                d: path(f * (self ? 4 : 6)),
                 fill: 'none',
                 stroke: ink,
-                'stroke-width': 1.1,
-                opacity: 0.8 - f * 0.12,
-                'marker-end': 'url(#' + (s.found ? 'sq-arrow' : 'sq-arrow-unfound') + ')',
+                'stroke-width': 1,
+                opacity: 0.7 - f * 0.12,
+                // On a send to itself the echoes' heads would pile up on the lifeline.
+                'marker-end': self ? 'none' : head,
               },
               g,
             );
@@ -1998,46 +2502,70 @@
         var label;
         var dress = function (lit) {
           line.setAttribute('stroke', ink);
-          line.setAttribute('stroke-width', lit ? 2.6 : 1.6);
-          line.setAttribute(
-            'marker-end',
-            'url(#' + (s.found ? 'sq-arrow' : 'sq-arrow-unfound') + ')',
-          );
+          line.setAttribute('stroke-width', lit ? 2.5 : 1.25);
+          line.setAttribute('marker-end', head);
           if (s.found) line.removeAttribute('stroke-dasharray');
           else line.setAttribute('stroke-dasharray', '6 4');
           if (label) label.setAttribute('font-weight', lit ? 'bold' : 'normal');
         };
         el('path', { d: d, fill: 'none', stroke: 'transparent', 'stroke-width': 14 }, g);
-        // The note says what happens; the selector, under the arrow, says which method does it.
-        var span = self ? laneW - SEQ_SELF : Math.abs(x2 - x1);
-        var words = twoLines(s.note || s.selector, Math.max(14, Math.floor(span / 7.4)));
-        var labelX = self ? x1 + SEQ_SELF + 8 : (x1 + x2) / 2;
-        var anchor = self ? 'start' : 'middle';
-        var topY = self ? at.y + 4 : at.y - 8 - (words.length - 1) * 16;
-        label = text(g, labelX, topY, '', {
-          class: 'step-label',
-          'text-anchor': anchor,
-          fill: c.ink,
-          'font-size': 12.5,
+        var num = el('g', { class: 'step-num' }, g);
+        if (chart.tour && chart.tour[k] && chart.tour[k].answer) {
+          el(
+            'circle',
+            {
+              class: 'answer-mark',
+              cx: x1,
+              cy: at.y,
+              r: SEQ_NUM_R + 3.5,
+              fill: 'none',
+              stroke: ink,
+              'stroke-width': 1.5,
+            },
+            num,
+          );
+        }
+        el('circle', { cx: x1, cy: at.y, r: SEQ_NUM_R, fill: ink }, num);
+        text(num, x1, at.y + 3.5, String(k + 1), {
+          'text-anchor': 'middle',
+          fill: '#ffffff',
+          'font-weight': 'bold',
+          'font-size': k + 1 > 99 ? 8 : 10,
         });
-        var num = el('tspan', { 'font-weight': 'bold', fill: ink }, label);
-        num.textContent = k + 1 + '  ';
+        // The note says what happens; the selector, under the arrow, says which method does it.
+        var words = worded[k].words;
+        var labelX = worded[k].x;
+        var topY = self ? at.y + 4 : at.y - 7 - (words.length - 1) * SEQ_LINE;
+        label = text(
+          g,
+          labelX,
+          topY,
+          '',
+          halo(c, { class: 'step-label', fill: c.ink, 'font-size': 12.5 }),
+        );
         var first = el('tspan', {}, label);
         first.textContent = words[0];
         if (words[1]) {
-          var second = el('tspan', { x: labelX, dy: 16 }, label);
+          var second = el('tspan', { x: labelX, dy: SEQ_LINE }, label);
           second.textContent = words[1];
         }
-        var under = self ? topY + (words.length - 1) * 16 + 16 : at.y + 16 + (at.fan ? 24 : 0);
+        var under = self
+          ? topY + (words.length - 1) * SEQ_LINE + 15
+          : at.y + 15 + (at.echo ? 24 : 0);
         var sub = s.note ? s.selector : '';
         if (at.fan) sub = (sub ? sub + ' · ' : '') + 'repeats [' + at.fan.condition + ']';
         if (sub) {
-          text(g, labelX, under, sub, {
-            class: 'step-selector',
-            'text-anchor': anchor,
-            fill: at.fan && at.fan.codeFound === false ? c.colors[1] : c.muted,
-            'font-size': 11,
-          });
+          text(
+            g,
+            labelX,
+            under,
+            sub,
+            halo(c, {
+              class: 'step-selector',
+              fill: at.fan && at.fan.codeFound === false ? c.colors[1] : c.muted,
+              'font-size': 11,
+            }),
+          );
         }
         stepLooks.push(dress);
         dress(k === litStep);
@@ -2046,19 +2574,22 @@
           el(
             'path',
             {
-              d: 'M' + x2 + ',' + at.back + ' H' + (x1 + (x1 > x2 ? -4 : 4)),
+              d: 'M' + x2 + ',' + at.back + ' H' + (x1 + toward * 2),
               fill: 'none',
               stroke: answerInk,
-              'stroke-width': 1.6,
+              'stroke-width': 1,
+              'stroke-dasharray': '4 3',
               'marker-end': 'url(#sq-arrow-answer)',
             },
             back,
           );
-          text(back, (x1 + x2) / 2, at.back - 7, s.answers, {
-            'text-anchor': 'middle',
-            fill: answerInk,
-            'font-size': 12.5,
-          });
+          text(
+            back,
+            Math.min(x1, x2) + 14,
+            at.back - 6,
+            s.answers,
+            halo(c, { fill: answerInk, 'font-size': 12 }),
+          );
         }
         g.addEventListener('mouseenter', function () {
           if (!dragged) dress(true);
@@ -2076,7 +2607,7 @@
               ? 'Step ' + (k + 1) + ', started by ' + lanes[s.from].name
               : 'Step ' + (k + 1) + ', sent by ' + lanes[s.from].name,
           );
-          if (at.fan) lines.push('Repeats: ' + at.fan.condition);
+          if (at.echo) lines.push('Repeats: ' + at.echo.condition);
           if (s.waits) lines.push('After waiting ' + s.waits);
           if (s.answers) lines.push('Answers ' + s.answers);
           if (!s.found) lines.push("Jasper did not find this send in the sender's code.");
@@ -2088,7 +2619,7 @@
         });
         g.addEventListener('click', function () {
           if (dragged) return;
-          lightStep(k);
+          markStep(k);
           vscode.postMessage({ command: 'open', index: k });
         });
       });
@@ -2107,7 +2638,7 @@
         keyAt += 34 + 6.2 * words.length + 22;
       };
       keyEntry(
-        { stroke: sendInk, 'stroke-width': 1.6, 'marker-end': 'url(#sq-arrow)' },
+        { stroke: sendInk, 'stroke-width': 1.25, 'marker-end': 'url(#sq-arrow)' },
         'sends, in the order numbered',
       );
       if (
@@ -2116,7 +2647,12 @@
         })
       ) {
         keyEntry(
-          { stroke: answerInk, 'stroke-width': 1.6, 'marker-end': 'url(#sq-arrow-answer)' },
+          {
+            stroke: answerInk,
+            'stroke-width': 1,
+            'stroke-dasharray': '4 3',
+            'marker-end': 'url(#sq-arrow-answer)',
+          },
           'answers',
         );
       }
@@ -2128,7 +2664,7 @@
         keyEntry(
           {
             stroke: c.colors[1],
-            'stroke-width': 1.6,
+            'stroke-width': 1.25,
             'stroke-dasharray': '6 4',
             'marker-end': 'url(#sq-arrow-unfound)',
           },
@@ -2376,14 +2912,137 @@
       });
     }
 
+    /** Whether the chart has methods in the stone its boxes can be coloured by. */
+    function measurable() {
+      return (
+        !!chart &&
+        chart.type === 'callGraph' &&
+        chart.nodes.some(function (n) {
+          return n.measured && n.measured.length;
+        })
+      );
+    }
+
+    function measureKey(m) {
+      return m.className + (m.isMeta ? ' class' : '') + '>>' + m.selector;
+    }
+
+    /** The number colouring goes by for method `m`, as measureValue in methodMeasures.ts: for no
+     *  senders 1 when it has none. Undefined when nothing was read for it. */
+    function measureOf(m) {
+      var read = measures && measures[measureKey(m)];
+      if (!read) return undefined;
+      if (colourBy === 'changes') return read.versions;
+      if (colourBy === 'length') return read.lines;
+      return read.senders === 0 ? 1 : 0;
+    }
+
+    /** One method's measure in words, as measureWords in methodMeasures.ts. */
+    function measureWords(m) {
+      var read = measures && measures[measureKey(m)];
+      if (!read) return 'not read: not in the stone as drawn';
+      if (colourBy === 'changes') {
+        if (read.versions === undefined) return 'its method history could not be read';
+        return read.versions === 1
+          ? 'not changed since it was first recorded'
+          : read.versions + ' versions';
+      }
+      if (colourBy === 'length') return read.lines + (read.lines === 1 ? ' line' : ' lines');
+      return read.senders === 0
+        ? 'no senders found'
+        : read.senders + (read.senders === 1 ? ' sender' : ' senders');
+    }
+
+    /** Whether anything was read for any of the graph's methods. */
+    function anyMeasured() {
+      return chart.nodes.some(function (n) {
+        return (n.measured || []).some(function (m) {
+          return !!(measures && measures[measureKey(m)]);
+        });
+      });
+    }
+
+    /** The colour scale now: its colours, and the largest measure among the graph's methods. A
+     *  method changed never, or one line long, is the scale's floor and takes no colour. */
+    function measureScale(c) {
+      if (!colourBy || !measures) return null;
+      if (colourBy === 'unsent') return { colors: [c.colors[UNSENT_COLOR]], most: 1 };
+      var most = 0;
+      chart.nodes.forEach(function (n) {
+        (n.measured || []).forEach(function (m) {
+          var v = measureOf(m);
+          if (v !== undefined && v > most) most = v;
+        });
+      });
+      return { colors: c.dark ? MEASURE_DARK : MEASURE_LIGHT, most: most };
+    }
+
+    /** The colour for measure `v` on `scale`, or null for none. */
+    function measureColor(scale, v) {
+      if (!scale || v === undefined || v <= (colourBy === 'unsent' ? 0 : 1)) return null;
+      if (colourBy === 'unsent') return scale.colors[0];
+      var n = scale.colors.length;
+      return scale.colors[Math.max(0, Math.min(n - 1, Math.ceil((n * v) / scale.most) - 1))];
+    }
+
+    /** A box's measure: its method's, or the largest of a class's methods, with that method; for
+     *  no senders, how many of a class's methods have none. */
+    function boxMeasure(n) {
+      var list = n.measured || [];
+      if (colourBy === 'unsent') {
+        var none = list.filter(function (m) {
+          return measureOf(m) === 1;
+        });
+        return { value: none.length ? 1 : 0, count: none.length, top: none[0] };
+      }
+      var best = { value: undefined, top: undefined };
+      list.forEach(function (m) {
+        var v = measureOf(m);
+        if (v !== undefined && (best.value === undefined || v > best.value)) {
+          best = { value: v, top: m };
+        }
+      });
+      return best;
+    }
+
+    /** What hovering a box says of its measure. */
+    function measureTipLines(n) {
+      if (!colourBy || !n.measured || !n.measured.length) return [];
+      if (measuring) return [colourWords() + ': reading…'];
+      if (!measures) return [];
+      if (!n.box) return [colourWords() + ': ' + measureWords(n.measured[0])];
+      var b = boxMeasure(n);
+      if (colourBy === 'unsent') {
+        return [
+          b.count +
+            ' of its ' +
+            n.measured.length +
+            (n.measured.length === 1 ? ' method has' : ' methods have') +
+            ' no senders found',
+        ];
+      }
+      if (!b.top) return [];
+      return ['Most: ' + b.top.selector + ', ' + measureWords(b.top)];
+    }
+
+    /** Ask for the measures, once per chart: the extension reads them from the stone. */
+    function needMeasures() {
+      if (!colourBy || measures || measuring) return;
+      measuring = true;
+      measureError = '';
+      vscode.postMessage({ command: 'measure' });
+    }
+
     /** The lines a class diagram's box lists under its name: its instance variables, then a line
      *  that shows or hides its methods, then those. Nothing for any other box. */
     function boxRows(n, at) {
       if (!n.box) return [];
       var some = function (list, kind) {
         var shown = list.slice(0, list.length > MOST_ROWS ? MOST_ROWS - 1 : MOST_ROWS);
-        var out = shown.map(function (t) {
-          return { kind: kind, text: t };
+        var out = shown.map(function (t, k) {
+          var row = { kind: kind, text: t };
+          if (kind === 'method' && n.measured) row.measured = n.measured[k];
+          return row;
         });
         if (shown.length < list.length) {
           out.push({ kind: kind, text: '…and ' + (list.length - shown.length) + ' more' });
@@ -2427,6 +3086,7 @@
         if (lines.length > 9)
           lines = lines.slice(0, 8).concat('…and ' + (lines.length - 8) + ' more');
       } else if (!chart.edgeWord) lines.push('Called by ' + callers + ' here, calls ' + callees);
+      lines = lines.concat(measureTipLines(n));
       var hint = n.inspects
         ? 'Click to inspect'
         : n.proposal
@@ -3524,6 +4184,18 @@
       usesEl.setAttribute('aria-pressed', String(showUses));
       refold();
     });
+    var colourByEl = doc.getElementById('colourBy');
+    /** The colouring's name, as its choice in the tab says it. */
+    function colourWords() {
+      var choice = colourByEl.querySelector('option[value="' + colourBy + '"]');
+      return choice ? choice.textContent : colourBy;
+    }
+    colourByEl.addEventListener('change', function () {
+      colourBy = colourByEl.value;
+      needMeasures();
+      hideTip();
+      render();
+    });
     var testsEl = doc.getElementById('showTests');
     testsEl.addEventListener('click', function () {
       showTests = !showTests;
@@ -3715,9 +4387,17 @@
       if (msg && msg.command === 'lightStep' && chart && chart.type === 'sequence') {
         return lightStep(msg.index);
       }
+      if (msg && msg.command === 'measures' && chart && chart.type === 'callGraph') {
+        measuring = false;
+        measures = msg.measures || null;
+        measureError = msg.error || '';
+        return render();
+      }
       if (!msg || msg.command !== 'chart') return;
       litStep = null;
       chart = msg.chart;
+      tourAt = chart.tour && chart.tour.length ? chart.tourStart || 0 : null;
+      tourBarEl.hidden = tourAt === null;
       source = msg.source || '';
       when = msg.when || '';
       prompt = msg.prompt || '';
@@ -3754,6 +4434,13 @@
         graphPlace = null;
         foldedNodes = {};
         unfoldedBoxes = {};
+        colourBy = (measurable() && chart.colourBy) || '';
+        measures = chart.measures || null;
+        measuring = false;
+        measureError = '';
+        colourByEl.value = colourBy;
+        doc.getElementById('colourTools').hidden = !measurable();
+        needMeasures();
         showUses = true;
         showTests = false;
         usesEl.setAttribute('aria-pressed', 'true');
@@ -3778,6 +4465,7 @@
         laneWidth = null;
         zoom = null;
         render();
+        if (tourAt !== null) goToStop(tourAt);
         return;
       }
       var line = chart.type === 'line';

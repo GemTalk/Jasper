@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import { tourPhrase } from './assistant/tour';
 import { SYMBOLS } from './symbolGuide/symbolGuide';
 import * as path from 'path';
 import { execFile } from 'child_process';
@@ -221,8 +222,10 @@ import {
   answerClasses,
   configurationTitle,
   defaultFormat,
+  measuredText,
   methodHistoryTitle,
 } from './assistant/answerFormats';
+import { readMethodMeasures } from './assistant/queries/methodMeasures';
 import { methodHistoryLines, readMethodHistory } from './methodHistory/readMethodHistory';
 import { gemConfiguration, stoneConfiguration } from './configuration/queries/configurationReport';
 import { ChartPanels } from './assistant/chartPanel';
@@ -3839,6 +3842,11 @@ export function activate(context: vscode.ExtensionContext) {
     editPrompt: (prompt) => draftAssistantPrompt?.(prompt),
     canAsk: () => draftAssistantPrompt !== undefined,
     showStep: (title, index) => omniSearch.showAnswerRow(title, index),
+    measure: async (sessionId, methods) => {
+      const session = sessionManager.getSession(sessionId);
+      if (!session) throw new Error('the session that graph came from has logged out');
+      return await readMethodMeasures(classDiagramExecutor(session), methods);
+    },
     openProposal: async (title, className) => {
       if (!(await proposalPanels?.showClass(title, className))) {
         throw new Error(`"${title}" is no longer held. Ask the assistant to propose it again.`);
@@ -4367,23 +4375,27 @@ export function activate(context: vscode.ExtensionContext) {
           return `Opened ${what}.`;
         }, `Will open ${what}, ${whenAnswered}.`);
       },
-      showCallGraph: async (title, subtitle, graph) => {
-        const data: AnswerData = { kind: 'callGraph', title, subtitle, ...graph };
+      showCallGraph: async (title, subtitle, graph, colouring) => {
+        const data = { kind: 'callGraph' as const, title, subtitle, ...graph, ...colouring };
         answers.remember(data, heldDisplay.question);
         const inTab = `in an editor tab titled "${title}"`;
-        const what = `a call graph of ${graph.methods.length} methods and ${graph.calls.length} calls`;
+        const what = `a call graph of ${graph.methods.length} methods and ${graph.calls.length} calls${tourPhrase(graph.tour)}`;
+        const measured = measuredText(data);
         return await heldDisplay.show(async () => {
           const chart = answerChart(data, 'callGraph');
           if (chart) charts.show(chart, chartSource(), heldDisplay.question);
-          return `Showing ${what} ${inTab}.`;
-        }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
+          return `Showing ${what} ${inTab}.${measured}`;
+        }, `Will show ${what} ${inTab}, ${whenAnswered}.${measured}`);
       },
       showSequence: async (title, subtitle, sequence) => {
         const data: AnswerData = { kind: 'sequence', title, subtitle, ...sequence };
         answers.remember(data, heldDisplay.question);
         const inTab = `in an editor tab titled "${title}", its steps listed in Assistant Results`;
         const n = sequence.steps.length;
-        const what = `a sequence diagram of ${n} ${n === 1 ? 'step' : 'steps'}`;
+        const where = sequence.steps.some((st) => st.answersQuestion)
+          ? ', opened on the step where it happens, to step through'
+          : '';
+        const what = `a sequence diagram of ${n} ${n === 1 ? 'step' : 'steps'}${where}`;
         return await heldDisplay.show(async () => {
           // The list first: a click on an arrow selects its step there.
           const listed = await omniSearch.showAnswer(data, 'trail');
@@ -4395,17 +4407,18 @@ export function activate(context: vscode.ExtensionContext) {
           return `Showing ${what} ${inTab}.`;
         }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
       },
-      showClassDiagram: async (title, subtitle, diagram) => {
-        const data: AnswerData = { kind: 'classDiagram', title, subtitle, ...diagram };
+      showClassDiagram: async (title, subtitle, diagram, colouring) => {
+        const data = { kind: 'classDiagram' as const, title, subtitle, ...diagram, ...colouring };
         answers.remember(data, heldDisplay.question);
         const inTab = `in an editor tab titled "${title}"`;
         const n = diagram.classes.length;
-        const what = `a class diagram of ${n} ${n === 1 ? 'class' : 'classes'}`;
+        const what = `a class diagram of ${n} ${n === 1 ? 'class' : 'classes'}${tourPhrase(diagram.tour)}`;
+        const measured = measuredText(data);
         return await heldDisplay.show(async () => {
           const chart = answerChart(data, 'classDiagram');
           if (chart) charts.show(chart, chartSource(), heldDisplay.question);
-          return `Showing ${what} ${inTab}.`;
-        }, `Will show ${what} ${inTab}, ${whenAnswered}.`);
+          return `Showing ${what} ${inTab}.${measured}`;
+        }, `Will show ${what} ${inTab}, ${whenAnswered}.${measured}`);
       },
       proposals: (sessionId) => answers.proposals(sessionId),
       startRefactoring: (refactoring, sessionId) =>

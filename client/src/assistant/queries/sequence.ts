@@ -20,6 +20,8 @@ export interface NamedStep {
   focus?: string;
   /** What the method answers, when that matters to the story: drawn as an arrow back. */
   answers?: string;
+  /** Whether this step is where what the user asked about happens. */
+  answersQuestion?: boolean;
 }
 
 /** A loop, a choice between branches (`alt`), steps that happen only sometimes (`opt`), or steps
@@ -33,11 +35,20 @@ export interface NamedFrame {
   sections: { condition: string; code?: string; firstStep: number; lastStep: number }[];
 }
 
-/** A frame around steps, by their places in the sequence. `codeFound` is whether the section's
- *  condition, as code, is in the method that sends its first step; absent when not checked. */
+/** A frame around steps, by their places in the sequence. `holder` is the method that sends the
+ *  section's first step, where the loop or choice has to be, by its place in `methods`; `code` is
+ *  the condition as the assistant quoted it, and `codeFound` whether that code is in the holder;
+ *  absent when not checked. */
 export interface SequenceFrame {
   kind: FrameKind;
-  sections: { condition: string; first: number; last: number; codeFound?: boolean }[];
+  sections: {
+    condition: string;
+    first: number;
+    last: number;
+    holder?: number;
+    code?: string;
+    codeFound?: boolean;
+  }[];
 }
 
 /** A step between the sequence's methods, by their places in it. `from` is absent for a step
@@ -49,6 +60,7 @@ export interface SequenceStep {
   waits?: string;
   focus?: string;
   answers?: string;
+  answersQuestion?: boolean;
   found: boolean;
 }
 
@@ -133,6 +145,7 @@ export function sequenceFromSteps(
       ...(s.waits ? { waits: s.waits } : {}),
       ...(s.focus ? { focus: s.focus } : {}),
       ...(s.answers ? { answers: s.answers } : {}),
+      ...(s.answersQuestion ? { answersQuestion: true } : {}),
       found: true,
     });
   }
@@ -241,8 +254,8 @@ function placeFrames(
 
 const squeeze = (code: string) => code.replace(/\s+/g, ' ').trim();
 
-/** Mark each section whose condition is given as code with whether that code is in the method
- *  that sends the section's first step: where the choice or the loop has to be. */
+/** Name the method that sends each section's first step, where the choice or the loop has to be,
+ *  and mark a section whose condition is given as code with whether that code is in it. */
 function checkConditions(
   execute: QueryExecutor,
   frames: readonly { frame: SequenceFrame; from: number }[],
@@ -255,7 +268,10 @@ function checkConditions(
     for (const sec of frame.sections) {
       const code = named[from].sections.find((n) => n.condition === sec.condition)?.code;
       const sender = steps[sec.first].from;
-      if (!code?.trim() || sender === undefined) continue;
+      if (sender === undefined) continue;
+      sec.holder = sender;
+      if (!code?.trim()) continue;
+      sec.code = code;
       if (!sources.has(sender)) {
         const m = methods[sender].method;
         sources.set(
