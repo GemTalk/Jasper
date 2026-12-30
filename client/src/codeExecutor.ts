@@ -32,6 +32,7 @@ import {
   NbCancelledError,
   NbSessionBusyError,
   RUN_IN_PROGRESS_MESSAGE,
+  releaseExports,
   sayWhatHolds,
   whenSessionFree,
 } from './nbRunner';
@@ -312,6 +313,8 @@ export class CodeExecutor {
         this.diagnostics.delete(editor.document.uri);
         return;
       }
+      // Not this code's error: no mark on it, and no second Debugger (Debug It included).
+      if (this.answeredWithDebuggersProcess(session, e)) return;
       const msg = e instanceof Error ? e.message : String(e);
       logError(session.id, msg);
 
@@ -643,6 +646,8 @@ export class CodeExecutor {
       // No debugger will own the suspended process, so it is released here.
       if (e instanceof NbCancelledError) return { raised: false, cancelled: true };
       if (e instanceof NbSessionBusyError) throw e;
+      // The answer belongs to another run, so it says nothing about the test.
+      if (this.answeredWithDebuggersProcess(session, e)) return { raised: false, cancelled: true };
       if (e instanceof DebuggableError && e.cancelled) {
         this.releaseProcess(session, e);
         return { raised: false, cancelled: true };
@@ -776,13 +781,6 @@ export class CodeExecutor {
    * stopped run's exception is unexported with its process.
    */
   private releaseProcess(session: ActiveSession, stopped: bigint | DebuggableError): void {
-    const process = typeof stopped === 'bigint' ? stopped : stopped.context;
-    if (DebuggerPanel.owns(session.id, process)) {
-      // GemStone can answer a run with an open Debugger's process (issue #1127); clearing it
-      // would unwind the stack that Debugger still shows.
-      logInfo(`[Session ${session.id}] Kept process ${process}: an open Debugger owns it.`);
-      return;
-    }
     const opts =
       typeof stopped === 'bigint'
         ? { waitForRun: true }
@@ -805,12 +803,25 @@ export class CodeExecutor {
     if (e instanceof NbCancelledError) return true;
     if (!(e instanceof DebuggableError && e.cancelled)) return false;
     logInfo(`[Session ${session.id}] Run stopped: ${e.message}`);
-    if (DebuggerPanel.owns(session.id, e.context)) {
-      vscode.window.showWarningMessage(STILL_RUNNING_WARNING);
-      return true;
-    }
+    if (this.answeredWithDebuggersProcess(session, e)) return true;
     this.releaseProcess(session, e);
     vscode.window.setStatusBarMessage('GemStone: Stopped.', 3000);
+    return true;
+  }
+
+  /**
+   * Whether the run that ended in `e` was answered with a process an open Debugger owns; if
+   * so, keeps the process, unexports the answer's exception, and warns that the run may still
+   * be going (see STILL_RUNNING_WARNING). Every run's error path asks this before marking the
+   * code, opening a Debugger or reporting a verdict.
+   */
+  private answeredWithDebuggersProcess(session: ActiveSession, e: unknown): boolean {
+    if (!(e instanceof DebuggableError && DebuggerPanel.owns(session.id, e.context))) return false;
+    logInfo(
+      `[Session ${session.id}] Answered with an open Debugger's process ${e.context}: ${e.message}`,
+    );
+    releaseExports(session, [e.exceptionObj]);
+    vscode.window.showWarningMessage(STILL_RUNNING_WARNING);
     return true;
   }
 
@@ -833,12 +844,6 @@ export class CodeExecutor {
     msg: string,
     onComplete?: (resultOop: bigint) => void,
   ): Promise<void> {
-    if (DebuggerPanel.owns(session.id, gsProcess)) {
-      // A second Debugger on the same process would only repeat the open one.
-      logInfo(`[Session ${session.id}] Answered with an open Debugger's process: ${msg}`);
-      vscode.window.showWarningMessage(STILL_RUNNING_WARNING);
-      return;
-    }
     const choice = await vscode.window.showErrorMessage(
       `GemStone error: ${msg}`,
       { modal: true },
@@ -951,6 +956,16 @@ export class CodeExecutor {
       const msg = resultErr.message || `GemStone error ${resultErr.number}`;
       const context = toBigInt(resultErr.context);
       if (context !== OOP_NIL && context !== 0n) {
+        // Another run's process: running its breakpoint rules would move the Debugger's stack.
+        if (DebuggerPanel.owns(session.id, context)) {
+          throw new DebuggableError(
+            msg,
+            context,
+            resultErr.number,
+            answersStopRequest(session, resultErr.number),
+            resultErr.exceptionObj,
+          );
+        }
         this.validateContextOop(session, context);
         if (resultErr.number === BREAKPOINT_ERROR) {
           // A breakpoint may carry a rule that passes this stop. Skipping can
@@ -1090,6 +1105,7 @@ export class CodeExecutor {
       open(session, oop, label);
     } catch (e: unknown) {
       if (this.endedByStop(session, e)) return;
+      if (this.answeredWithDebuggersProcess(session, e)) return;
       const msg = e instanceof Error ? e.message : String(e);
       logError(session.id, msg);
 

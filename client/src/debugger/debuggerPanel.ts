@@ -23,7 +23,13 @@ import { buildLineStarts, stepPointAtOffset, StepPointInfo } from './stepPointMo
 import { routeInspect, InspectorHandle } from '../inspectRouter';
 import { logError, logInfo, logWarning } from '../gciLog';
 import { buildMethodUri } from '../gemstoneFileSystemProvider';
-import { NbCancelledError, NbRunOptions, NbSessionBusyError, stoppedRunHolds } from '../nbRunner';
+import {
+  NbCancelledError,
+  NbRunOptions,
+  NbSessionBusyError,
+  keepProcessesWhere,
+  stoppedRunHolds,
+} from '../nbRunner';
 import { SESSION_SIGNAL_ERROR } from '../forceStop';
 import { resumeOnWorker } from './conditionalBreakpoints';
 import {
@@ -928,6 +934,8 @@ export function filterStack(raws: RawFrame[]): RawFrame[] {
 
 export class DebuggerPanel {
   private static panels = new Map<number, Set<DebuggerPanel>>();
+  /** sessionId → processes of closed Debuggers whose clear has not finished. */
+  private static closing = new Map<number, Set<bigint>>();
   /**
    * Highlight for the selected frame's current step point in the companion
    * source editor — the standard debugger "focused stack frame" colour, boxed
@@ -1740,8 +1748,12 @@ export class DebuggerPanel {
     setTimeout(() => this.closeIfRequested(), 0);
   };
 
-  /** Whether a Debugger open on the session owns `gsProcess`. */
+  /**
+   * Whether a Debugger on the session owns `gsProcess`: one open, or one closed whose clear
+   * of it has not finished (the clear waits out a run, and would end a new Debugger's process).
+   */
   static owns(sessionId: number, gsProcess: bigint): boolean {
+    if (DebuggerPanel.closing.get(sessionId)?.has(gsProcess)) return true;
     for (const dbg of DebuggerPanel.panels.get(sessionId) ?? []) {
       if (dbg.gsProcess === gsProcess) return true;
     }
@@ -5612,9 +5624,16 @@ export class DebuggerPanel {
       // dismissing the error notifier); best-effort, the session may be gone.
       const cleared = this.onCleared;
       if (!this.processReleasedByCaller) {
+        const { sessionId, gsProcess } = this;
+        const closing = DebuggerPanel.closing.get(sessionId) ?? new Set<bigint>();
+        DebuggerPanel.closing.set(sessionId, closing.add(gsProcess));
+        const done = (): void => {
+          closing.delete(gsProcess);
+          cleared?.();
+        };
         void debug
-          .clearStack(this.session, this.gsProcess, undefined, { waitForRun: true })
-          .then(cleared, cleared);
+          .clearStack(this.session, gsProcess, undefined, { waitForRun: true })
+          .then(done, done);
       }
     }
   }
@@ -5783,3 +5802,5 @@ export class DebuggerPanel {
     return Promise.all(closing);
   }
 }
+
+keepProcessesWhere((sessionId, process) => DebuggerPanel.owns(sessionId, process));

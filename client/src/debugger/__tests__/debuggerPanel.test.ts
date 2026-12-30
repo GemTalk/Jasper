@@ -140,9 +140,16 @@ vi.mock('../../basicInspector/basicInspector', () => ({
 }));
 
 // A cancelled run has ended unless a test says it is still going.
+// What the Debugger tells the runner to keep when it loads; see keepProcessesWhere.
+const runner = vi.hoisted(() => ({
+  keeps: undefined as ((sessionId: number, process: bigint) => boolean) | undefined,
+}));
 vi.mock('../../nbRunner', async (orig) => ({
   ...(await orig<typeof import('../../nbRunner')>()),
   stoppedRunHolds: vi.fn(() => false),
+  keepProcessesWhere: (kept: (sessionId: number, process: bigint) => boolean) => {
+    runner.keeps = kept;
+  },
 }));
 
 // Resume and Run to Cursor run on a worker thread; the run completes unless a test says otherwise.
@@ -978,6 +985,39 @@ describe('DebuggerPanel', () => {
     const html = lastPanel().webview.html;
 
     expect(html).toContain('<span class="subtitle" id="subtitle">For solo</span>');
+  });
+
+  it("owns exactly the processes its session's open Debuggers show", () => {
+    DebuggerPanel.create(makeSession(4242), GS_PROCESS, ERROR_MSG);
+
+    expect(DebuggerPanel.owns(4242, GS_PROCESS)).toBe(true);
+    expect(DebuggerPanel.owns(4242, 0x456n)).toBe(false);
+    expect(DebuggerPanel.owns(4243, GS_PROCESS)).toBe(false);
+  });
+
+  it("keeps owning a closed Debugger's process until its clear is done, and still owns the other open ones", async () => {
+    let finishClear!: () => void;
+    vi.mocked(debug.clearStack).mockReturnValueOnce(
+      new Promise<void>((resolve) => (finishClear = resolve)),
+    );
+    DebuggerPanel.create(makeSession(4242), GS_PROCESS, ERROR_MSG);
+    const first = lastPanel();
+    DebuggerPanel.create(makeSession(4242), 0x456n, 'a second halt');
+
+    closePanel(first);
+    expect(DebuggerPanel.owns(4242, GS_PROCESS)).toBe(true);
+
+    finishClear();
+    await vi.waitFor(() => expect(DebuggerPanel.owns(4242, GS_PROCESS)).toBe(false));
+    expect(DebuggerPanel.owns(4242, 0x456n)).toBe(true);
+  });
+
+  it("tells the runner to keep exactly the processes the session's Debuggers own", () => {
+    DebuggerPanel.create(makeSession(4242), GS_PROCESS, ERROR_MSG);
+
+    expect(runner.keeps?.(4242, GS_PROCESS)).toBe(true);
+    expect(runner.keeps?.(4242, 0x456n)).toBe(false);
+    expect(runner.keeps?.(4243, GS_PROCESS)).toBe(false);
   });
 
   it('disposeForSession disposes every panel created for the session', () => {

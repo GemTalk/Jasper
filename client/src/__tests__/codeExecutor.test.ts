@@ -1057,6 +1057,7 @@ describe('CodeExecutor', () => {
       { label: 'Display It', run: 'displayIt' },
       { label: 'Inspect It', run: 'inspectIt' },
     ] as const;
+    const WITH_DEBUG_IT = [...COMMANDS, { label: 'Debug It', run: 'debugIt' }] as const;
     const DEBUGGERS_PROCESS = 0x123n;
     const STRAY_BREAK = {
       result: 0x01n,
@@ -1084,7 +1085,7 @@ describe('CodeExecutor', () => {
       vi.mocked(DebuggerPanel.owns).mockImplementation(() => false);
     });
 
-    it.each(COMMANDS)(
+    it.each(WITH_DEBUG_IT)(
       '$label warns the run may still be going, and opens no second Debugger, when nobody pressed Cancel',
       async ({ run }) => {
         setup();
@@ -1099,7 +1100,65 @@ describe('CodeExecutor', () => {
       },
     );
 
-    it.each(COMMANDS)(
+    it.each(WITH_DEBUG_IT)(
+      "$label unexports the answer's exception but not the Debugger's process",
+      async ({ run }) => {
+        setup();
+
+        await executor[run]();
+
+        const release = (gci as unknown as Record<string, Mock>).GciTsReleaseObjs;
+        expect(release).toHaveBeenCalledWith(handle, [0x456n]);
+        expect(release).not.toHaveBeenCalledWith(
+          handle,
+          expect.arrayContaining([DEBUGGERS_PROCESS]),
+        );
+      },
+    );
+
+    it("runs none of a breakpoint's rules on a Debugger's process that stopped at it", async () => {
+      setup({
+        result: 0x01n,
+        err: {
+          number: BREAKPOINT_ERROR,
+          message: 'Method breakpoint encountered.',
+          context: DEBUGGERS_PROCESS,
+        },
+      });
+      const execute = vi.fn();
+      const perform = vi.fn();
+      Object.assign(gci, { GciTsExecute: execute, GciTsPerformAsync: perform });
+      executor = executorWith(makeSessionManager(session), {
+        breakpointRulesFor: () => [
+          {
+            methodExpr: "(Account compiledMethodAt: #'deposit:' environmentId: 0)",
+            stepPoint: 4,
+            condition: 'amount > 100',
+          },
+        ],
+      });
+
+      await executor.executeIt();
+
+      expect(execute).not.toHaveBeenCalled();
+      expect(perform).not.toHaveBeenCalled();
+      expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(
+        expect.stringContaining('may still be going'),
+      );
+    });
+
+    it.each(WITH_DEBUG_IT)(
+      '$label puts no error mark on the code, which did not fail, when nobody pressed Cancel',
+      async ({ run }) => {
+        setup();
+
+        await executor[run]();
+
+        expect(lastDiagCollection().set).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(WITH_DEBUG_IT)(
       '$label leaves the Debugger its process when nobody pressed Cancel',
       async ({ run }) => {
         setup();
@@ -1110,21 +1169,62 @@ describe('CodeExecutor', () => {
       },
     );
 
-    it('warns the run may still be going, and leaves the Debugger its process, when it answers a Cancel', async () => {
-      setup();
+    /** Start `run`, press Cancel while it runs, then let the gem answer. */
+    async function cancelDuring<T>(run: () => Promise<T>): Promise<T> {
       gci.GciTsNbPoll.mockReturnValue({ result: 0, err: { number: 0 } });
-      const running = executor.executeIt();
+      const running = run();
       await vi.waitFor(() => expect(cancelRunOn(session)).toBe(true));
       gci.GciTsNbPoll.mockReturnValue({ result: 1, err: { number: 0 } });
-      await running;
+      return await running;
+    }
 
+    it.each(COMMANDS)(
+      '$label warns the run may still be going, and leaves the Debugger its process, when it answers a Cancel',
+      async ({ run }) => {
+        setup();
+
+        await cancelDuring(() => executor[run]());
+
+        expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(
+          expect.stringContaining('may still be going'),
+        );
+        expect(vscode.window.setStatusBarMessage).not.toHaveBeenCalledWith(
+          'GemStone: Stopped.',
+          3000,
+        );
+        expect(gci.GciTsClearStackAsync).not.toHaveBeenCalled();
+      },
+    );
+
+    it('a debugged test run warns, and leaves the Debugger its process, when it answers a Cancel', async () => {
+      setup();
+
+      const outcome = await cancelDuring(() =>
+        executor.executeWithDebugger(session, 'MyTest debug: #testSlow', 'MyTest>>testSlow'),
+      );
+
+      expect(outcome).toEqual({ raised: false, cancelled: true });
       expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(
         expect.stringContaining('may still be going'),
       );
-      expect(vscode.window.setStatusBarMessage).not.toHaveBeenCalledWith(
-        'GemStone: Stopped.',
-        3000,
+      expect(gci.GciTsClearStackAsync).not.toHaveBeenCalled();
+    });
+
+    it('a debugged test run gives no verdict, warns, and opens no second Debugger when nobody pressed Cancel', async () => {
+      setup();
+
+      const outcome = await executor.executeWithDebugger(
+        session,
+        'MyTest debug: #testSlow',
+        'MyTest>>testSlow',
       );
+
+      expect(outcome).toEqual({ raised: false, cancelled: true });
+      expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+      expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(
+        expect.stringContaining('may still be going'),
+      );
+      expect(DebuggerPanel.create).not.toHaveBeenCalled();
       expect(gci.GciTsClearStackAsync).not.toHaveBeenCalled();
     });
 
