@@ -1169,10 +1169,12 @@ function isProcess(context: unknown): context is bigint | number {
  * the worker has it.
  *
  * GemStone refuses a clear while a run holds the session, such as an Execute It
- * in another editor when a debugger is closed. With `waitForRun`, the clear waits
- * for that run to end. It doesn't hold the session meanwhile, and gives up at
- * logout, which ends the process anyway. Only for a caller outside any run: one
- * clearing its own run's process would wait on itself.
+ * in another editor when a debugger is closed, or one the user stopped that is
+ * still finishing. With `waitForRun`, the clear waits for that run to let go of
+ * the session. It doesn't hold the session meanwhile, and gives up at logout,
+ * which ends the process anyway. For a stopped run the promise settles at once:
+ * a notebook cell whose debugger is closing waits on it. Only for a caller
+ * outside any run: one clearing its own run's process would wait on itself.
  */
 export function clearInBackground(
   session: ActiveSession,
@@ -1190,6 +1192,10 @@ export function clearInBackground(
   const gsProcess = BigInt(context);
   if (opts.waitForRun && live.has(session.connection)) {
     return clearOnceRunEnds(session, gsProcess, then, release, opts);
+  }
+  if (opts.waitForRun && stoppedRunHoldsForClear(session)) {
+    void clearOnceStoppedRunLetsGo(session, gsProcess, then, release, opts);
+    return Promise.resolve();
   }
   const failed = (why: string): void =>
     logInfo(`[Session ${session.id}] Could not clear a stopped run's process: ${why}`);
@@ -1220,7 +1226,7 @@ export function clearInBackground(
 
 /** How a stopped run's process is cleared. */
 export interface ClearOptions {
-  /** Wait for it to end: the caller is the user throwing a paused run away, outside any run. */
+  /** Wait for a run, stopped or not, to let go of the session: the caller is the user throwing a paused run away, outside any run. */
   waitForRun?: boolean;
   /** More objects to unexport once it is cleared, such as the exception the run stopped on. */
   release?: readonly unknown[];
@@ -1257,6 +1263,42 @@ function clearOnceRunEnds(
       }, CLEAR_AFTER_RUN_MS),
     );
   });
+}
+
+/**
+ * Whether a stopped run still holds the session, rather than another clear: one
+ * already running is waited for as a clear always was, through its hold.
+ */
+function stoppedRunHoldsForClear(session: ActiveSession): boolean {
+  return abandonedRunHolds(session) && !clearHolds(session);
+}
+
+/**
+ * Clear once a stopped run lets go of the session, then look again: by then a
+ * new run may hold it, or the stopped run's own clear. Gives up at logout, which
+ * ends the process anyway.
+ */
+async function clearOnceStoppedRunLetsGo(
+  session: ActiveSession,
+  gsProcess: bigint,
+  then: (() => void) | undefined,
+  release: readonly unknown[],
+  opts: ClearOptions,
+): Promise<void> {
+  logInfo(
+    `[Session ${session.id}] Will clear a stopped run's process once the stopped run lets go of the session`,
+  );
+  const loggedOutBefore = loggedOut.has(session.connection);
+  const loggedOutSince = (): boolean => loggedOut.has(session.connection) !== loggedOutBefore;
+  // runEndsWithin wakes this on a later microtask, after the call that freed the
+  // session: the next run collects a stopped one and starts in one step, and a
+  // clear sent in between would get that run refused. Each look polls the gem,
+  // and nobody waits on this one, so it looks no more often than collectLate.
+  while (!loggedOutSince() && stoppedRunHoldsForClear(session)) {
+    await runEndsWithin(session, LATE_COLLECT_INTERVAL_MS);
+  }
+  if (loggedOutSince()) runHook(session, then);
+  else await clearInBackground(session, gsProcess, then, release, { ...opts, release: [] });
 }
 
 /** Unexport what a stopped run left behind. Best-effort: a failure is logged, never thrown. */
