@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
+import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
@@ -781,6 +782,27 @@ describe('saving a chart as a picture', () => {
     expect(suggested()).toBe(path.join(last, 'Methods per class.svg'));
   });
 
+  // A real read-only folder: Windows ignores a folder's read-only bit, and root writes anywhere.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'skips a remembered folder it cannot write to, such as one a file was only read from',
+    async () => {
+      const readOnly = fs.mkdtempSync(path.join(os.tmpdir(), 'chart-read-only-'));
+      fs.chmodSync(readOnly, 0o555);
+      try {
+        vi.mocked(store.get).mockImplementation((key: string) =>
+          key === LAST_DIRECTORY_KEY ? readOnly : undefined,
+        );
+
+        await saveAs('svg');
+
+        expect(suggested()).toBe(path.join('/work/project', 'Methods per class.svg'));
+      } finally {
+        fs.chmodSync(readOnly, 0o755);
+        fs.rmdirSync(readOnly);
+      }
+    },
+  );
+
   it('remembers the folder a chart is saved to, for the next chart, file-in or file-out', async () => {
     vi.mocked(vscode.window.showSaveDialog).mockResolvedValue(
       vscode.Uri.file('/pictures/charts/Methods per class.svg'),
@@ -792,6 +814,29 @@ describe('saving a chart as a picture', () => {
     expect(store.update).toHaveBeenCalledWith(
       LAST_DIRECTORY_KEY,
       path.normalize('/pictures/charts'),
+    );
+  });
+
+  it('writes nothing and remembers nothing when the dialog is cancelled', async () => {
+    vi.mocked(vscode.window.showSaveDialog).mockResolvedValue(undefined);
+
+    await saveAs('png');
+
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(store.update).not.toHaveBeenCalled();
+    expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+  });
+
+  it('says why a save failed even when the failure is not an Error', async () => {
+    vi.mocked(vscode.window.showSaveDialog).mockResolvedValue(
+      vscode.Uri.file('/full/Methods per class.png'),
+    );
+    writeFile.mockRejectedValue('disk full');
+
+    await saveAs('png');
+
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+      `Could not save the chart to ${path.normalize('/full/Methods per class.png')}: disk full`,
     );
   });
 

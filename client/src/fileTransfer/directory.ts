@@ -14,11 +14,27 @@ export const LAST_DIRECTORY_KEY = 'gemstone.fileInOut.lastDirectory';
 
 /** The directory a file dialog should open in: wherever the last file-in, file-out or
  *  saved chart went, else the workspace root, else the user's home. A remembered directory that
- *  has since been deleted is ignored rather than opening a dialog on nothing. */
-export function rememberedDirectory(store: vscode.Memento | undefined): string {
+ *  has since been deleted is ignored rather than opening a dialog on nothing. `forSaving` also
+ *  skips one that can't be written to: File In remembers the folder it read from, which may be
+ *  read-only. */
+export function rememberedDirectory(
+  store: vscode.Memento | undefined,
+  options: { forSaving?: boolean } = {},
+): string {
   const remembered = store?.get<string>(LAST_DIRECTORY_KEY);
-  if (remembered && fs.existsSync(remembered)) return remembered;
+  if (remembered && fs.existsSync(remembered) && (!options.forSaving || writable(remembered))) {
+    return remembered;
+  }
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
+}
+
+function writable(directory: string): boolean {
+  try {
+    fs.accessSync(directory, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Remember `directory` as where the next file dialog should open. */
