@@ -1,0 +1,41 @@
+# Temporary: reproduces issue 1122 on a real macOS runner. Delete before opening the PR.
+name: Probe issue 1122 on macOS
+
+on:
+  push:
+    branches: [eric/issue1122-chart-save-folder]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: macOS version
+        run: sw_vers
+      - name: Write a file at the root of the disk, where the dialog suggests
+        run: node -e "try { require('fs').writeFileSync('/Methods per class.svg', 'x'); console.log('saved') } catch (e) { console.log(e.message) }"
+      - name: The new chart-save tests (expected red on unfixed code)
+        working-directory: client
+        run: npx vitest run src/assistant/__tests__/chartPanel.test.ts -t 'saving a chart'
+        continue-on-error: true
+      - name: Real VS Code, real save dialog, click Save
+        working-directory: .github/probe-1122
+        env:
+          PROBE_OUT: ${{ github.workspace }}/probe-out
+        run: node run.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: probe-1122-macos
+          path: probe-out
