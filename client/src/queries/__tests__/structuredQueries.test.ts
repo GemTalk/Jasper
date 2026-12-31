@@ -8,6 +8,7 @@ import { getClassHierarchy } from '../getClassHierarchy';
 import { getMethodList } from '../getMethodList';
 import { getStepPointSelectorRanges } from '../../debugger/queries/getStepPointSelectorRanges';
 import { runFailingTests, globToPatternArray } from '../runFailingTests';
+import { RUN_ONE_TEST_BLOCK, RUN_SUITE_BLOCK } from '../runTestMethod';
 import { describeTestFailure } from '../describeTestFailure';
 import { evalPython, evalPythonInScope, resetPythonScope, compilePython } from '../python';
 import { getGrailStubReflection, parseGrailStubReflection } from '../grailStubReflection';
@@ -394,9 +395,8 @@ describe('runFailingTests', () => {
 
   // Per-message cap: 1024 chars in the batched runner so a worst case of
   // ~250 failing tests still makes a result of about 256 KB. The cap now
-  // applies to the captured `<exceptionClass>: <messageText>` string from
-  // the per-failure re-run (round-2 messageText capture) rather than the
-  // old SUnit-debug-recipe printString. Lock the constant in.
+  // applies to the captured `<exceptionClass>: <messageText>` string rather
+  // than the old SUnit-debug-recipe printString. Lock the constant in.
   it('caps each captured message at 1024 chars to keep a batched run small', () => {
     const exec = vi.fn<QueryExecutor>(() => '');
     runFailingTests(exec);
@@ -419,7 +419,7 @@ describe('runFailingTests', () => {
     // Full slice form must be present — the cap is a substring, not just a size calc.
     expect(code).toMatch(/s copyFrom: 1 to: \(s size min: 1024\)/);
 
-    // The clip lives inside captureMessage (per-message), and runs against the
+    // The clip lives inside the per-message block, and runs against the
     // internal Unicode7-backed buffer so 1024 counts characters. The boundary
     // encodeAsUTF8 is the last thing applied to the *outer* ws contents.
     const clipIdx = code.indexOf('copyFrom: 1 to:');
@@ -440,17 +440,14 @@ describe('runFailingTests', () => {
     expect(code).toContain('] value');
   });
 
-  // Round-2 enhancement: the message column should carry exception class
-  // + actual messageText (captured by re-running each failing test with
-  // its own AbstractException handler), not the SUnit debug recipe.
-  it('captures exception class and messageText per failing test via re-run', () => {
+  // The message column carries the exception class and its messageText, not the SUnit debug
+  // recipe, from each test's one run.
+  it('reports the exception class and messageText of each failing test from its one run', () => {
     const exec = vi.fn<QueryExecutor>(() => '');
     runFailingTests(exec);
     const code = exec.mock.calls[0][0];
-    expect(code).toContain('on: AbstractException');
-    expect(code).toContain('t setUp');
-    expect(code).toContain('t perform: t selector');
-    expect(code).toContain('t tearDown');
+    expect(code).toContain(RUN_SUITE_BLOCK);
+    expect(code).not.toContain('suite run');
     expect(code).toContain('captured class name');
     expect(code).toContain('captured messageText');
   });
@@ -626,9 +623,7 @@ describe('describeTestFailure', () => {
     const exec = vi.fn<QueryExecutor>(() => 'status: passed\n');
     describeTestFailure(exec, 'ArrayTest', 'testGood');
     const code = exec.mock.calls[0][0];
-    expect(code).toContain('tc setUp');
-    expect(code).toContain('tc perform:');
-    expect(code).toContain('tc tearDown');
+    expect(code).toContain(RUN_ONE_TEST_BLOCK);
     expect(code).not.toMatch(/tc run\b/);
   });
 

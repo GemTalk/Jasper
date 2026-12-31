@@ -19,7 +19,7 @@ vi.mock('../undo/queries/classSlotQueries', () => ({
 
 import * as vscode from 'vscode';
 import * as queries from '../browserQueries';
-import { captureClassSlots } from '../undo/queries/classSlotQueries';
+import { captureClassSlots, releaseStashKeys } from '../undo/queries/classSlotQueries';
 import { peekUndoEntry, resetUndoStacks, undoStackDepth } from '../undo/undoStack';
 import { ExplorerController } from '../gemstoneExplorer';
 import type { SessionManager, ActiveSession } from '../sessionManager';
@@ -194,6 +194,56 @@ describe('ExplorerController.moveClassToDictionary', () => {
     expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
       expect.stringContaining('Class not found'),
     );
+    expect(undoStackDepth(1)).toBe(0);
+  });
+
+  it('shows the refusal and stays put when the target already has a class of that name', async () => {
+    const { ctl, reveal } = makeController();
+    vi.mocked(vscode.window.showQuickPick).mockResolvedValue({
+      label: 'Reports',
+      index: 2,
+    } as never);
+    vi.mocked(queries.moveClass).mockReturnValue(
+      'Reports already has Account. Moving it there would replace it.',
+    );
+
+    await ctl.moveClassToDictionary();
+
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+      expect.stringContaining('Reports already has Account'),
+    );
+    expect(reveal).not.toHaveBeenCalled();
+    expect(undoStackDepth(1)).toBe(0);
+  });
+
+  it.each([
+    [
+      'answered with a status string',
+      () => vi.mocked(queries.moveClass).mockReturnValue('Reports already has Account.'),
+    ],
+    [
+      'failed',
+      () =>
+        vi.mocked(queries.moveClass).mockImplementation(() => {
+          throw new Error('session busy');
+        }),
+    ],
+  ])('lets go of the classes it held for Undo when the move %s', async (_how, arrange) => {
+    const { ctl } = makeController();
+    vi.mocked(vscode.window.showQuickPick).mockResolvedValue({
+      label: 'Reports',
+      index: 2,
+    } as never);
+    // Both names bound: the class being moved, and the target's own class of that name.
+    vi.mocked(captureClassSlots).mockImplementation((_e, slots) =>
+      slots.map((s) => bound(s.dict === 1 ? '100' : '200')),
+    );
+    arrange();
+
+    await ctl.moveClassToDictionary();
+
+    expect(releaseStashKeys).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(releaseStashKeys).mock.calls[0][1]).toHaveLength(2);
     expect(undoStackDepth(1)).toBe(0);
   });
 

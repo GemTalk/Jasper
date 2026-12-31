@@ -56,11 +56,12 @@ describe('the success replies the client reads', () => {
     }
 
     expect(perFile).toEqual({
-      'assistant/proposalApply.ts': 7,
+      'assistant/proposalApply.ts': 6,
       'fileInManager.ts': 2,
-      'gemstoneExplorer.ts': 6,
+      'gemstoneExplorer.ts': 5,
       'gemstoneFileSystemProvider.ts': 1,
       'mcpTools.ts': 3,
+      'undo/recordClassMove.ts': 1,
       'undo/reverseClassCategoryEdit.ts': 1,
       'undo/reverseDictionaryEdit.ts': 1,
     });
