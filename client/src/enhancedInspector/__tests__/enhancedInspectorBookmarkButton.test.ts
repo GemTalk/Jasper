@@ -57,7 +57,11 @@ function loadPage(): void {
   });
   EnhancedInspector.create(session, 1000n, 'an Account');
 
-  dom = new JSDOM(html.replace(/<script[\s\S]*?<\/script>/g, ''), { runScripts: 'outside-only' });
+  dom = new JSDOM(html, { runScripts: 'outside-only' });
+  const scripts = [...dom.window.document.querySelectorAll('script')].map((s) => {
+    s.remove();
+    return s.textContent ?? '';
+  });
   posted = [];
   const win = dom.window as unknown as Record<string, unknown> & { eval(code: string): void };
   win.acquireVsCodeApi = () => ({
@@ -67,7 +71,7 @@ function loadPage(): void {
   });
   (dom.window.Element.prototype as unknown as { scrollIntoView: () => void }).scrollIntoView =
     () => {};
-  for (const [, code] of html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)) win.eval(code);
+  for (const code of scripts) win.eval(code);
 }
 
 let dom: JSDOM;
