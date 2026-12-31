@@ -214,6 +214,7 @@ import {
 } from './refactoring/queries/previewMoveMethod';
 import {
   InstVarOp,
+  InstVarNames,
   analyzeInstVar as sharedAnalyzeInstVar,
   startInstVarPreview as sharedStartInstVarPreview,
   pageInstVarPreview as sharedPageInstVarPreview,
@@ -2405,26 +2406,26 @@ export function analyzeInstVar(
   session: ActiveSession,
   op: InstVarOp,
   className: string,
-  ivarName: string,
+  ivarNames: InstVarNames,
   dict?: number | string,
 ): Promise<string> {
   const exec = (label: string, code: string): Promise<string> =>
     executeFetchStringNb(session, label, code, 'Analysing…');
-  return sharedAnalyzeInstVar(exec, op, className, ivarName, dict);
+  return sharedAnalyzeInstVar(exec, op, className, ivarNames, dict);
 }
 
 export function startInstVarPreview(
   session: ActiveSession,
   op: InstVarOp,
   className: string,
-  ivarName: string,
+  ivarNames: InstVarNames,
   token: string,
   maxBytes: number,
   dict?: number | string,
 ): Promise<string> {
   const exec = (label: string, code: string): Promise<string> =>
     executeFetchStringNb(session, label, code, 'Previewing…');
-  return sharedStartInstVarPreview(exec, op, className, ivarName, token, maxBytes, dict);
+  return sharedStartInstVarPreview(exec, op, className, ivarNames, token, maxBytes, dict);
 }
 
 export function pageInstVarPreview(

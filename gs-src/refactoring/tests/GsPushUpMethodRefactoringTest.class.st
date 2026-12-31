@@ -518,3 +518,17 @@ GsPushUpMethodRefactoringTest >> testPushUpCompilesOntoTheRealSuperclassNotAGlob
 	 self assert: (decoyClass compiledMethodAt: #pureCompute environmentId: 0 otherwise: nil) isNil]
 		ensure: [System myUserProfile removeDictionaryAt: 1]
 ]
+
+{ #category : 'tests - multi' }
+GsPushUpMethodRefactoringTest >> testApplyingSeveralMovesEveryOneUp [
+	"Several selected methods are one push: each arrives on the superclass and leaves the
+	 subclass, in one apply."
+	| json |
+	json := (self pushSelectors: #(#pureCompute #greet)) applyDeselected: #().
+
+	self assert: json includesSubstring: '"applied":4'.
+	self assert: json includesSubstring: '"failed":[]'.
+	#(#pureCompute #greet) do: [:sel |
+		self assert: (self superFixture includesSelector: sel).
+		self deny: (self subFixture includesSelector: sel)]
+]

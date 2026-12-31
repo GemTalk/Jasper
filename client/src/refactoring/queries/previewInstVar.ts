@@ -26,12 +26,28 @@ function accessorPairsExpr(accessors: Accessor[]): string {
 
 export type InstVarOp = 'add' | 'remove';
 
+/** One variable, or several the engine adds or removes as a single reshape. */
+export type InstVarNames = string | readonly string[];
+
+function instVarNameList(names: InstVarNames): readonly string[] {
+  return typeof names === 'string' ? [names] : names;
+}
+
+/** The names as the log and the preview title say them: `a, b, c`. */
+function instVarNamesLabel(names: InstVarNames): string {
+  return instVarNameList(names).join(', ');
+}
+
 /** The `(GsInstVarRefactoring class: src <op> name)` builder expression, given an
  *  already-built source lookup sub-expression. */
-function buildExpr(op: InstVarOp, srcExpr: string, name: string): string {
-  const n = `'${escapeString(name)}'`;
-  if (op === 'add') return `GsInstVarRefactoring class: ${srcExpr} addInstVar: ${n}`;
-  return `GsInstVarRefactoring class: ${srcExpr} removeInstVar: ${n}`;
+function buildExpr(op: InstVarOp, srcExpr: string, names: InstVarNames): string {
+  const verb = op === 'add' ? 'add' : 'remove';
+  const list = instVarNameList(names);
+  if (list.length === 1) {
+    return `GsInstVarRefactoring class: ${srcExpr} ${verb}InstVar: '${escapeString(list[0])}'`;
+  }
+  const literals = list.map((n) => `'${escapeString(n)}'`).join(' ');
+  return `GsInstVarRefactoring class: ${srcExpr} ${verb}InstVars: #(${literals})`;
 }
 
 /** Pre-flight (before opening the preview): the decline reason (nil when viable), the
@@ -40,7 +56,7 @@ export function analyzeInstVar(
   execute: AsyncQueryExecutor,
   op: InstVarOp,
   className: string,
-  ivarName: string,
+  ivarNames: InstVarNames,
   dict?: number | string,
 ): Promise<string> {
   const code = `| cls |
@@ -48,8 +64,8 @@ cls := ${classLookupExpr(className, dict)}.
 cls isNil ifTrue: [^ '{"decline":"Class not found: ${escapeString(
     className,
   )}","operation":"${op}","sourceClass":null,"affectedCount":0,"willNotRecompileCount":0}'].
-(${buildExpr(op, 'cls', ivarName)}) analysisJsonString`;
-  return execute(`analyzeInstVar(${op} ${ivarName} on ${className})`, code);
+(${buildExpr(op, 'cls', ivarNames)}) analysisJsonString`;
+  return execute(`analyzeInstVar(${op} ${instVarNamesLabel(ivarNames)} on ${className})`, code);
 }
 
 /** Start a paginated preview under `token`. */
@@ -57,7 +73,7 @@ export function startInstVarPreview(
   execute: AsyncQueryExecutor,
   op: InstVarOp,
   className: string,
-  ivarName: string,
+  ivarNames: InstVarNames,
   token: string,
   maxBytes: number,
   dict?: number | string,
@@ -65,9 +81,12 @@ export function startInstVarPreview(
   const code = `| cls ref |
 cls := ${classLookupExpr(className, dict)}.
 cls isNil ifTrue: [^ 'Class not found: ${escapeString(className)}'].
-ref := ${buildExpr(op, 'cls', ivarName)}.
+ref := ${buildExpr(op, 'cls', ivarNames)}.
 ^ref startPreviewToken: '${escapeString(token)}' maxBytes: ${maxBytes}`;
-  return execute(`startInstVarPreview(${op} ${ivarName} on ${className})`, code);
+  return execute(
+    `startInstVarPreview(${op} ${instVarNamesLabel(ivarNames)} on ${className})`,
+    code,
+  );
 }
 
 /** Fetch the next page of a started preview, by token. */

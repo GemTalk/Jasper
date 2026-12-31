@@ -237,7 +237,7 @@ describe("opening the Jasper Assistant's refactorings as the Explorer's own", ()
       expect.objectContaining({
         op: 'add',
         className: 'OrderLine',
-        ivarName: 'discount',
+        ivarNames: 'discount',
         dict: 3,
         accessorSpecs: expect.any(Array),
       }),
@@ -257,7 +257,7 @@ describe("opening the Jasper Assistant's refactorings as the Explorer's own", ()
       expect.objectContaining({
         op: 'remove',
         className: 'OrderLine',
-        ivarName: 'note',
+        ivarNames: ['note'],
         dict: 3,
         autoApply: false,
       }),

@@ -18,15 +18,16 @@ import { fileInEngineTestsExpr } from './support/refactoring';
 import { testActiveSession } from '../../__tests__/testActiveSession';
 
 /**
- * Automatic GCI integration test for the push-up / push-down method (M7 / M8)
- * refactorings, over the real GCI transport.
+ * Automatic GCI integration test for the push-up / push-down method refactorings, over the
+ * real GCI transport.
  *
  * Layers, mirroring the other refactoring integration tests:
  *  1. The engines' GS SUnit suites, filed in from the built payload and run in-stone.
  *  2. Client round trips through the real query builders and parsers: push a pure method
  *     UP to its superclass, decline a super-sender; push a method DOWN into every
  *     subclass, decline when there are no subclasses, and confirm a deselected subclass
- *     add leaves the source method in place (the guarded remove).
+ *     add leaves the source method in place (the guarded remove); push several selected
+ *     methods up or down in one apply, leaving a declined one where it was.
  *
  * Gated via the shared server-plugin feature gate; the engine-dependent tests run in the
  * plugin-installed CI pass and skip, with a reason, against a bare stone. Fully
@@ -328,5 +329,83 @@ r := (System myUserProfile symbolList objectNamed: #GsPushDownMethodRefactoringT
     expect(definesSelector(BASE, 'pumDown')).toBe(true); // guarded remove skipped
     expect(definesSelector(SUBA, 'pumDown')).toBe(true);
     expect(definesSelector(SUBB, 'pumDown')).toBe(false);
+  });
+
+  describe('several methods selected at once', () => {
+    const pushAll = async (
+      direction: 'up' | 'down',
+      from: string,
+      selectors: string[],
+    ): Promise<ReturnType<typeof parseApplyResult>> => {
+      const token = `pum-several-${direction}-${from}`;
+      parseStartPreview(
+        await startPushMethodPreview(
+          asyncExec,
+          direction,
+          from,
+          selectors,
+          false,
+          token,
+          PREVIEW_PAGE_BYTES,
+        ),
+      );
+      return parseApplyResult(await applyPushMethod(asyncExec, direction, token, [], 'test undo'));
+    };
+
+    it('pushes every selected method up in one apply', async (ctx) => {
+      requireServerPluginFeature(pluginFeatures.refactoring, ctx, session());
+
+      defineFixture();
+      q.compileMethod(session(), SUBA, false, 'accessing', 'pumUpPureToo\n\t^8');
+      const analysis = parseAnalysis(
+        await analyzePushMethod(asyncExec, 'up', SUBA, ['pumUpPure', 'pumUpPureToo'], false),
+      );
+      expect(analysis.movableCount).toBe(2);
+
+      const result = await pushAll('up', SUBA, ['pumUpPure', 'pumUpPureToo']);
+
+      expect(result.failed).toEqual([]);
+      for (const sel of ['pumUpPure', 'pumUpPureToo']) {
+        expect(definesSelector(BASE, sel)).toBe(true);
+        expect(definesSelector(SUBA, sel)).toBe(false);
+      }
+    });
+
+    it('pushes every selected method down into every subclass in one apply', async (ctx) => {
+      requireServerPluginFeature(pluginFeatures.refactoring, ctx, session());
+
+      defineFixture();
+      q.compileMethod(session(), BASE, false, 'accessing', 'pumDownToo\n\t^101');
+
+      const result = await pushAll('down', BASE, ['pumDown', 'pumDownToo']);
+
+      expect(result.failed).toEqual([]);
+      for (const sel of ['pumDown', 'pumDownToo']) {
+        expect(definesSelector(SUBA, sel)).toBe(true);
+        expect(definesSelector(SUBB, sel)).toBe(true);
+        expect(definesSelector(BASE, sel)).toBe(false);
+      }
+    });
+
+    it('moves the methods it can and leaves a declined one where it was', async (ctx) => {
+      requireServerPluginFeature(pluginFeatures.refactoring, ctx, session());
+
+      defineFixture();
+      const analysis = parseAnalysis(
+        await analyzePushMethod(asyncExec, 'up', SUBA, ['pumUpPure', 'pumUpSuper'], false),
+      );
+      expect(analysis.movableCount).toBe(1);
+      expect(analysis.selectors.find((s) => s.selector === 'pumUpSuper')?.decline).toContain(
+        'super',
+      );
+
+      const result = await pushAll('up', SUBA, ['pumUpPure', 'pumUpSuper']);
+
+      expect(result.failed).toEqual([]);
+      expect(definesSelector(BASE, 'pumUpPure')).toBe(true);
+      expect(definesSelector(SUBA, 'pumUpPure')).toBe(false);
+      expect(definesSelector(SUBA, 'pumUpSuper')).toBe(true);
+      expect(definesSelector(BASE, 'pumUpSuper')).toBe(false);
+    });
   });
 });

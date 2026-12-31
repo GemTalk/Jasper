@@ -8,6 +8,7 @@ import {
   readMethodSlotState,
 } from './undo/recordMethodEdit';
 import { slotLabel } from './undo/undoTypes';
+import { methodDropReport, readableStoneReason } from './methodDropReport';
 import { notifyUndoable, notifyUndoableFailure } from './undo/undoableToast';
 import {
   CLASS_CATEGORIES_CHANGED_COMMAND,
@@ -504,7 +505,7 @@ export class ClassItem extends vscode.TreeItem {
 // A locally-defined instance variable, shown under its class's "instance"
 // variable-side node. The pencil (inline) action renames it; selecting the row
 // does not navigate.
-class IvarItem extends vscode.TreeItem {
+export class IvarItem extends vscode.TreeItem {
   constructor(
     public readonly className: string,
     public readonly ivarName: string,
@@ -1012,6 +1013,29 @@ function methodSelection(
   const source = Array.isArray(selected) && selected.length > 0 ? selected : item ? [item] : [];
   return source.filter((n): n is MethodItem => n instanceof MethodItem);
 }
+
+// The rows a context-menu command acts on. The selection wins when the right-clicked row is
+// part of it; VS Code does not select a row right-clicked outside the selection, so that row
+// means itself alone.
+function rowsToActOn<T>(
+  node: unknown,
+  selection: unknown[] | undefined,
+  isRow: (n: unknown) => n is T,
+): T[] {
+  const selected = (Array.isArray(selection) ? selection : []).filter(isRow);
+  if (isRow(node) && !selected.includes(node)) return [node];
+  return selected.length > 0 ? selected : isRow(node) ? [node] : [];
+}
+const isMethodItem = (n: unknown): n is MethodItem => n instanceof MethodItem;
+const isIvarItem = (n: unknown): n is IvarItem => n instanceof IvarItem;
+
+const reportRunTestsFailure = (e: unknown) => {
+  void vscode.window.showErrorMessage(`Run tests failed: ${messageOf(e)}`);
+};
+
+const reportPushFailure = (direction: PushDirection) => (e: unknown) => {
+  void vscode.window.showErrorMessage(`Push ${direction} failed: ${messageOf(e)}`);
+};
 
 // Views the controller updates with the current selection (shown as the greyed
 // description beside each pane title).
@@ -4293,7 +4317,7 @@ export class ExplorerController {
       session,
       op: 'add',
       className,
-      ivarName: name,
+      ivarNames: name,
       dict,
       // Accessors are compiled by the engine IN THE SAME transaction as the reshape, so
       // they commit or abort atomically with the instance-variable add (not a separate
@@ -4592,12 +4616,27 @@ export class ExplorerController {
     return choice === undefined ? undefined : choice === YES;
   }
 
-  // 🗑 inline on an instance-variable row: remove it. Guarded like every other delete —
-  // a variable no method reads or writes goes straight through (no preview to show, since
-  // nothing can break) and is announced afterwards, while one that IS accessed raises a
-  // confirmation naming the accessors and then opens the will-not-recompile preview.
+  // Remove instance variables: the 🗑 on a row passes that row alone, the context menu the
+  // selection. Guarded like every other delete — variables no method reads or writes go
+  // straight through (no preview to show, since nothing can break) and are announced
+  // afterwards, while ones that ARE accessed raise a confirmation naming the accessors and then
+  // open the will-not-recompile preview. A selection spanning classes is one removal per class,
+  // since each class is its own reshape.
   async removeInstVar(item: IvarItem): Promise<void> {
-    await this.removeInstVarNamed(item.className, item.ivarName, this.state.dictIndex);
+    await this.removeInstVars([item]);
+  }
+
+  async removeInstVars(items: readonly IvarItem[]): Promise<void> {
+    const dict = this.state.dictIndex;
+    const byClass = new Map<string, string[]>();
+    for (const { className, ivarName } of items) {
+      const names = byClass.get(className) ?? [];
+      if (!names.includes(ivarName)) names.push(ivarName);
+      byClass.set(className, names);
+    }
+    for (const [className, names] of byClass) {
+      await this.removeInstVarsNamed(className, names, dict);
+    }
   }
 
   /** The remove-instance-variable flow, addressed by name. Asked for by the Jasper Assistant, it
@@ -4609,28 +4648,57 @@ export class ExplorerController {
     dict: number | string | undefined,
     forAssistant = false,
   ): Promise<void> {
-    await this.removalsUnderway.run(`instance variable|${dict}|${className}|${ivarName}`, () =>
-      this.removeInstVarNow(className, ivarName, dict, forAssistant),
+    await this.removeInstVarsNamed(className, [ivarName], dict, forAssistant);
+  }
+
+  private async removeInstVarsNamed(
+    className: string,
+    ivarNames: readonly string[],
+    dict: number | string | undefined,
+    forAssistant = false,
+  ): Promise<void> {
+    const key = [...ivarNames].sort().join(' ');
+    await this.removalsUnderway.run(`instance variable|${dict}|${className}|${key}`, () =>
+      this.removeInstVarsNow(className, ivarNames, dict, forAssistant),
     );
   }
 
-  private async removeInstVarNow(
+  private async removeInstVarsNow(
     className: string,
-    ivarName: string,
+    ivarNames: readonly string[],
     dict: number | string | undefined,
     forAssistant: boolean,
   ): Promise<void> {
     const session = this.session();
     if (!session) return;
     const shownBefore = this.shows(className, dict);
+    const several = ivarNames.length > 1;
+    const names = ivarNames.join(', ');
 
-    const scan = await this.scanReferences(`Finding methods that use ${ivarName}…`, (env, token) =>
-      queries.methodsAccessingInstVarAsync(session, className, ivarName, dict, env, token),
+    const scan = await this.scanReferences(
+      `Finding methods that use ${names}…`,
+      async (env, token) => {
+        const found: queries.MethodSearchResult[] = [];
+        for (const name of ivarNames) {
+          found.push(
+            ...(await queries.methodsAccessingInstVarAsync(
+              session,
+              className,
+              name,
+              dict,
+              env,
+              token,
+            )),
+          );
+        }
+        // Deduplicated before the cap check sees it: a method using two of the names is one row.
+        return dedupeMethodResults(found);
+      },
     );
     if (!scan) return;
     const target: SafeDeleteTarget = {
-      kind: 'instance variable',
-      label: `${ivarName} from ${className}`,
+      kind: several ? `${ivarNames.length} instance variables` : 'instance variable',
+      label: `${names} from ${className}`,
       references: scan.references,
       scanFailed: scan.scanFailed,
       truncated: scan.truncated,
@@ -4643,7 +4711,7 @@ export class ExplorerController {
       session,
       op: 'remove',
       className,
-      ivarName,
+      ivarNames,
       dict,
       autoApply: decision === 'silent' && !forAssistant,
     });
@@ -5379,26 +5447,75 @@ export class ExplorerController {
     );
   }
 
-  // Push a method up to its superclass (M7) or down into its subclasses (M8), from the
-  // method row's context menu. The engine resolves the target(s) and declines with a
-  // clear reason when impossible (no superclass / no subclasses / precondition). After a
-  // successful push, navigate to where the method landed and highlight it: the superclass
-  // for push-up, the first recipient subclass for push-down. If there is nowhere to reveal
-  // (or we lack the dict context), just reload the source list so the removed row vanishes.
+  // Push up to the superclass or down into the subclasses. The engine declines, with a
+  // reason, a method it can't push (no superclass, no subclasses, a failed precondition).
   async pushMethod(item: MethodItem, direction: PushDirection): Promise<void> {
-    const className = this.state.className;
+    await this.pushMethods([item], direction);
+  }
+
+  /** One push per side, so the selected methods share one preview and one Undo. A side that
+   *  pushes nothing (its preview cancelled, or the push refused) ends it there. */
+  async pushMethods(items: MethodItem[], direction: PushDirection): Promise<void> {
+    // Read once: the user can browse elsewhere while the first side's preview is open.
+    const { className, dictName, dictIndex } = this.state;
     if (!className) return;
-    await this.pushMethodsNamed(
+    for (const isMeta of [false, true]) {
+      const selectors = [
+        ...new Set(items.filter((i) => i.isMeta === isMeta).map((i) => i.info.selector)),
+      ];
+      if (selectors.length === 0) continue;
+      const pushed = await this.pushMethodsNamed(
+        className,
+        selectors,
+        isMeta,
+        direction,
+        dictName,
+        dictIndex,
+      );
+      if (!pushed) return;
+    }
+  }
+
+  /** Runs the selected rows that are tests, in one run, so the results land in the Testing view. */
+  async runTestMethods(items: MethodItem[]): Promise<void> {
+    const { dictName, className } = this.state;
+    if (dictName === undefined || className === undefined) return;
+    const selectors = [
+      ...new Set(
+        items
+          .filter((i) => this.isTestSelector(i.isMeta, i.info.selector))
+          .map((i) => i.info.selector),
+      ),
+    ];
+    if (selectors.length === 0) {
+      void vscode.window.showInformationMessage('None of the selected methods is a test.');
+      return;
+    }
+    await vscode.commands.executeCommand(
+      'gemstone.runSunitMethods',
+      dictName,
       className,
-      [item.info.selector],
-      item.isMeta,
-      direction,
-      this.state.dictName,
-      this.state.dictIndex,
+      selectors,
     );
   }
 
-  /** The push flow addressed by name, for the Explorer's method row and the Jasper Assistant. */
+  /** VS Code shows a menu entry from the right-clicked row alone, so Run Test(s) learns from
+   *  this key that a selection right-clicked on a non-test still holds a test. */
+  syncMethodSelectionContext(selection: readonly unknown[]): void {
+    const hasTest = selection.some(
+      (n) => n instanceof MethodItem && this.isTestSelector(n.isMeta, n.info.selector),
+    );
+    void vscode.commands.executeCommand(
+      'setContext',
+      'gemstone.explorer.methodSelectionHasTest',
+      hasTest,
+    );
+  }
+
+  /** The push flow addressed by name, for the Explorer's method rows and the Jasper Assistant.
+   *  After a push it shows where the methods landed (the superclass for push-up, the first
+   *  recipient subclass for push-down), or, with nowhere to show, reloads the source list.
+   *  False when nothing was pushed. */
   async pushMethodsNamed(
     className: string,
     selectors: string[],
@@ -5406,9 +5523,9 @@ export class ExplorerController {
     direction: PushDirection,
     dictName: string | undefined,
     dictIndex: number | undefined,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const session = this.session();
-    if (!session) return;
+    if (!session) return false;
     const outcome = await pushMethod({
       session,
       direction,
@@ -5417,7 +5534,7 @@ export class ExplorerController {
       isMeta,
       dict: dictIndex ?? dictName,
     });
-    if (!outcome) return;
+    if (!outcome) return false;
     // The source method(s) moved away; an editor still open on the source is now stale and
     // would yank the navigator back to the source via syncToEditor, clobbering the reveal.
     // Close those (only where the source truly lost the method) BEFORE revealing.
@@ -5428,11 +5545,12 @@ export class ExplorerController {
       await this.revealClass(dictName, dictIndex, outcome.revealClass, {
         revealMethod: { selector: outcome.moved[0] ?? selectors[0], isMeta },
       });
-      return;
+      return true;
     }
     // Nowhere to reveal: the source lost the method — reload its method list so the removed
     // row disappears.
     this.reloadCurrentClassMethods();
+    return true;
   }
 
   // Bring the tree and any open editors up to date after a signature change: the
@@ -10324,41 +10442,62 @@ export class ExplorerController {
     }));
     const recording = beginMethodEdit(session, slots);
 
-    // Counted before each write, so a throw at write N means N-1 landed.
-    let movedCount = 0;
-    try {
-      await runWithAutoCommitDeferred(session, 'method drag', () => {
-        for (const p of toMove) {
-          movedCount++;
-          queries.recategorizeMethod(
-            session,
-            p.className,
-            p.isMeta,
-            p.selector,
-            category,
-            p.dictIndex,
-          );
+    // A refusal is reported and the rest still move. The commit waits for a drop that landed
+    // whole, so a half-moved selection stays out of the repository.
+    const moved: typeof slots = [];
+    const failures: (MethodDragPayload & { reason: string })[] = [];
+    await runWithAutoCommitDeferred(
+      session,
+      'method drag',
+      () => {
+        for (const [i, p] of toMove.entries()) {
+          try {
+            queries.recategorizeMethod(
+              session,
+              p.className,
+              p.isMeta,
+              p.selector,
+              category,
+              p.dictIndex,
+            );
+            moved.push(slots[i]);
+          } catch (e: unknown) {
+            failures.push({
+              ...p,
+              reason: readableStoneReason(e instanceof Error ? e.message : String(e)),
+            });
+          }
         }
-      });
-    } catch (e) {
-      void vscode.window.showErrorMessage(
-        `Move failed: ${e instanceof Error ? e.message : String(e)}.` +
-          (movedCount > 1 ? heldBackNote(session.id) : ''),
+      },
+      () => failures.length === 0,
+    );
+    if (moved.length > 0) this.reloadIfCurrent(moved[0].className, moved[0].dict);
+
+    const label =
+      moved.length === 1
+        ? `Move ${slotLabel(moved[0])} to '${category}'`
+        : `Move ${moved.length} methods to '${category}'`;
+    const after = recording && moved.length > 0 ? readMethodSlotState(session, moved) : undefined;
+    const entry = after && recording ? recording.commit(label, after, moved) : undefined;
+
+    if (failures.length > 0) {
+      notifyUndoableFailure(
+        methodDropReport({
+          verb: 'move',
+          from: toMove[0].className,
+          to: `'${category}'`,
+          done: moved,
+          failed: failures,
+        }) + (moved.length > 0 ? heldBackNote(session.id) : ''),
+        entry,
       );
       return;
     }
-    this.reloadIfCurrent(toMove[0].className, toMove[0].dictIndex);
-
     const message =
       toMove.length === 1
         ? `Moved #${toMove[0].selector} to '${category}'.`
         : `Moved ${toMove.length} methods to '${category}'.`;
-    const label =
-      slots.length === 1
-        ? `Move ${slotLabel(slots[0])} to '${category}'`
-        : `Move ${slots.length} methods to '${category}'`;
-    const after = recording ? readMethodSlotState(session, slots) : undefined;
-    notifyUndoable(message, after && recording ? recording.commit(label, after) : undefined);
+    notifyUndoable(message, entry);
   }
 
   /** Announce that `className`'s definition source changed in the stone. Best-effort: a
@@ -10473,30 +10612,50 @@ export class ExplorerController {
     if (!session) return;
     const toCopy = payloads.filter((p) => p.className !== targetClass);
     if (toCopy.length === 0) return;
-    let copiedCount = 0;
-    try {
-      await runWithAutoCommitDeferred(session, 'method copy', () => {
+    // The query answers a refusal it can see (a method or class not found) as a sentence rather
+    // than raising, so the answer is read. A refusal is reported and the rest are still copied;
+    // the commit waits for a drop that landed whole.
+    const copied: MethodDragPayload[] = [];
+    const failures: (MethodDragPayload & { reason: string })[] = [];
+    await runWithAutoCommitDeferred(
+      session,
+      'method copy',
+      () => {
         for (const p of toCopy) {
-          copiedCount++;
-          queries.copyMethodToClass(
-            session,
-            p.className,
-            targetClass,
-            p.isMeta,
-            p.selector,
-            0,
-            p.dictIndex,
-          );
+          let result: string;
+          try {
+            result = queries.copyMethodToClass(
+              session,
+              p.className,
+              targetClass,
+              p.isMeta,
+              p.selector,
+              0,
+              p.dictIndex,
+            );
+          } catch (e: unknown) {
+            result = e instanceof Error ? e.message : String(e);
+          }
+          if (result.startsWith('Copied:')) copied.push(p);
+          else failures.push({ ...p, reason: readableStoneReason(result) });
         }
-      });
-    } catch (e) {
+      },
+      () => failures.length === 0,
+    );
+    if (copied.length > 0) this.reloadIfCurrent(targetClass, copied[0].dictIndex);
+
+    if (failures.length > 0) {
       void vscode.window.showErrorMessage(
-        `Copy failed: ${e instanceof Error ? e.message : String(e)}.` +
-          (copiedCount > 1 ? heldBackNote(session.id) : ''),
+        methodDropReport({
+          verb: 'copy',
+          from: toCopy[0].className,
+          to: targetClass,
+          done: copied,
+          failed: failures,
+        }) + (copied.length > 0 ? heldBackNote(session.id) : ''),
       );
       return;
     }
-    this.reloadIfCurrent(targetClass, toCopy[0].dictIndex);
     void vscode.window.showInformationMessage(
       toCopy.length === 1
         ? `Copied #${toCopy[0].selector} to ${targetClass}.`
@@ -11401,6 +11560,7 @@ export function registerGemStoneExplorer(
   hierarchyView.onDidChangeVisibility((e) => ctl.onPaneVisibilityChanged('hierarchy', e.visible));
   methodView.onDidChangeVisibility((e) => ctl.onPaneVisibilityChanged('method', e.visible));
   const onMethodSelection = (e: vscode.TreeViewSelectionChangeEvent<MethodNode>) => {
+    ctl.syncMethodSelectionContext(e.selection);
     const node = e.selection[0];
     // Record the category context so New Method(-Category) defaults there. The
     // side is the title-bar toggle now, not a selectable row.
@@ -11533,16 +11693,20 @@ export function registerGemStoneExplorer(
     vscode.commands.registerCommand('gemstone.explorer.openMethodToSide', (node: MethodItem) => {
       if (node instanceof MethodItem) void ctl.openClickedMethod(node, 'pin');
     }),
-    // The inline ▶ on a test method row. Runs through the same command the System
-    // Browser uses, so the result lands in the Testing view like every other run.
-    vscode.commands.registerCommand('gemstone.explorer.runTestMethod', (node?: MethodItem) => {
+    // The inline ▶ on a test method row runs that row, even when it is one of several
+    // selected; Run Test(s) on the context menu runs the selection.
+    vscode.commands.registerCommand('gemstone.explorer.runTestMethod', (node?: unknown) => {
       if (!(node instanceof MethodItem)) return;
-      const { dictName, className } = ctl.state;
-      if (dictName === undefined || className === undefined) return;
-      void vscode.commands.executeCommand('gemstone.runSunitMethods', dictName, className, [
-        node.info.selector,
-      ]);
+      void ctl.runTestMethods([node]).catch(reportRunTestsFailure);
     }),
+    vscode.commands.registerCommand(
+      'gemstone.explorer.runTestMethods',
+      (node?: unknown, selection?: unknown[]) => {
+        const rows = rowsToActOn(node, selection, isMethodItem);
+        if (rows.length === 0) return;
+        void ctl.runTestMethods(rows).catch(reportRunTestsFailure);
+      },
+    ),
     // The mirror of Reveal in GemStone Explorer: go from a row here to the same
     // test in the Testing view. Offered on the rows that carry a `.test` token,
     // so it is never on a row the Testing view has nothing for.
@@ -11590,17 +11754,10 @@ export function registerGemStoneExplorer(
         );
       });
     }),
-    // The selection wins when the right-clicked row is part of it. VS Code does not select
-    // a row right-clicked outside the selection, so that row means itself alone.
     vscode.commands.registerCommand(
       'gemstone.explorer.removeMethods',
       (node?: unknown, selection?: unknown[]) => {
-        const selected = (Array.isArray(selection) ? selection : []).filter(
-          (n): n is MethodItem => n instanceof MethodItem,
-        );
-        const clicked = node instanceof MethodItem ? node : undefined;
-        const rows =
-          clicked && !selected.includes(clicked) ? [clicked] : selected.length > 0 ? selected : [];
+        const rows = rowsToActOn(node, selection, isMethodItem);
         if (rows.length === 0) return;
         void ctl.removeMethods(rows).catch((e: unknown) => {
           void vscode.window.showErrorMessage(
@@ -11840,9 +11997,23 @@ export function registerGemStoneExplorer(
       else if (item instanceof ClassVarItem)
         void ctl.generateAccessorsFor(item.className, item.classVarName, 'classvar');
     }),
+    // The row's 🗑 removes that row, even when it is one of several selected; Remove Instance
+    // Variables… on the context menu removes the selection (see removeMethods for why two).
     vscode.commands.registerCommand('gemstone.explorer.removeInstVar', (item?: IvarItem) => {
       if (item instanceof IvarItem) void ctl.removeInstVar(item);
     }),
+    vscode.commands.registerCommand(
+      'gemstone.explorer.removeInstVars',
+      (node?: unknown, selection?: unknown[]) => {
+        const rows = rowsToActOn(node, selection, isIvarItem);
+        if (rows.length === 0) return;
+        void ctl.removeInstVars(rows).catch((e: unknown) => {
+          void vscode.window.showErrorMessage(
+            `Remove instance variables failed: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        });
+      },
+    ),
     // Move an instance variable up to a chosen ancestor (▲) — ivar row context menu.
     vscode.commands.registerCommand('gemstone.explorer.moveUpInstVar', (item?: IvarItem) => {
       if (!(item instanceof IvarItem)) return;
@@ -11998,22 +12169,32 @@ export function registerGemStoneExplorer(
         void vscode.window.showErrorMessage(`Change signature failed: ${msg}`);
       });
     }),
-    // Push a method up to its superclass (M7) — context menu on the method row.
-    vscode.commands.registerCommand('gemstone.explorer.pushUpMethod', (item?: MethodItem) => {
+    // Push up to the superclass, or down into the subclasses. The arrow on a row pushes
+    // that row; the context-menu entry pushes the selection.
+    vscode.commands.registerCommand('gemstone.explorer.pushUpMethod', (item?: unknown) => {
       if (!(item instanceof MethodItem)) return;
-      void ctl.pushMethod(item, 'up').catch((e: unknown) => {
-        const msg = e instanceof Error ? e.message : String(e);
-        void vscode.window.showErrorMessage(`Push up failed: ${msg}`);
-      });
+      void ctl.pushMethod(item, 'up').catch(reportPushFailure('up'));
     }),
-    // Push a method down into its subclasses (M8) — context menu on the method row.
-    vscode.commands.registerCommand('gemstone.explorer.pushDownMethod', (item?: MethodItem) => {
+    vscode.commands.registerCommand(
+      'gemstone.explorer.pushUpMethods',
+      (node?: unknown, selection?: unknown[]) => {
+        const rows = rowsToActOn(node, selection, isMethodItem);
+        if (rows.length === 0) return;
+        void ctl.pushMethods(rows, 'up').catch(reportPushFailure('up'));
+      },
+    ),
+    vscode.commands.registerCommand('gemstone.explorer.pushDownMethod', (item?: unknown) => {
       if (!(item instanceof MethodItem)) return;
-      void ctl.pushMethod(item, 'down').catch((e: unknown) => {
-        const msg = e instanceof Error ? e.message : String(e);
-        void vscode.window.showErrorMessage(`Push down failed: ${msg}`);
-      });
+      void ctl.pushMethod(item, 'down').catch(reportPushFailure('down'));
     }),
+    vscode.commands.registerCommand(
+      'gemstone.explorer.pushDownMethods',
+      (node?: unknown, selection?: unknown[]) => {
+        const rows = rowsToActOn(node, selection, isMethodItem);
+        if (rows.length === 0) return;
+        void ctl.pushMethods(rows, 'down').catch(reportPushFailure('down'));
+      },
+    ),
     // Change the edited method's signature from a source editor (the Refactor… code
     // action / palette). Routes into the same shared flow, then reopens editors under
     // the new selector via the controller's refresh.

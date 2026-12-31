@@ -19,7 +19,7 @@ import { ActiveSession } from '../sessionManager';
 import * as queries from '../browserQueries';
 import { autoCommitTransactionSettled, holdAutoCommit } from '../autoCommit/autoCommitRunner';
 import { hasAutoCommitPending } from '../autoCommit/autoCommitState';
-import { InstVarOp } from './queries/previewInstVar';
+import { InstVarOp, InstVarNames } from './queries/previewInstVar';
 import { Accessor } from './queries/addAccessors';
 import { PREVIEW_PAGE_BYTES } from './queries/previewRenameMethod';
 import {
@@ -40,7 +40,8 @@ export interface InstVarRefactorRequest {
   op: InstVarOp;
   /** The class the variable is (or will be) declared in. */
   className: string;
-  ivarName: string;
+  /** One name, or several to add or remove in one reshape, previewed and undone together. */
+  ivarNames: InstVarNames;
   /** Dict scope for the class lookup (1-based SymbolList index or name). */
   dict?: number | string;
   /** Getter/setter to compile when the user opted into accessors on an add. Compiled by
@@ -68,12 +69,21 @@ export interface InstVarRefactorOutcome {
   autoApplied: boolean;
 }
 
+function instVarNameList(names: InstVarNames): readonly string[] {
+  return typeof names === 'string' ? [names] : names;
+}
+
+function instVarNamesLabel(names: InstVarNames): string {
+  return instVarNameList(names).join(', ');
+}
+
 function titleFor(req: InstVarRefactorRequest, dictName?: string): string {
   // The class is named with its dictionary, so the toast and the Undo label afterwards say which
   // class was reshaped rather than a name that may be bound in several dictionaries (#396).
   const cls = qualifiedClassName(req.className, dictName);
-  if (req.op === 'add') return `Add ${req.ivarName} to ${cls}`;
-  return `Remove ${req.ivarName} from ${cls}`;
+  const names = instVarNamesLabel(req.ivarNames);
+  if (req.op === 'add') return `Add ${names} to ${cls}`;
+  return `Remove ${names} from ${cls}`;
 }
 
 /**
@@ -105,15 +115,17 @@ function reportDropped(title: string, dropped: BrokenMethod[]): void {
 export async function runInstVarRefactor(
   req: InstVarRefactorRequest,
 ): Promise<InstVarRefactorOutcome | undefined> {
-  const { session, op, className, ivarName, dict, accessorSpecs, autoApply } = req;
+  const { session, op, className, ivarNames, dict, accessorSpecs, autoApply } = req;
   // Resolved once: every message below names the class with its dictionary, including the undo
   // label, which is where a refactoring that went to the wrong class is last catchable (#396).
   const dictName = dictionaryNameFor(session, dict);
   const title = (): string => titleFor(req, dictName);
-  logInfo(`[instVar] ${op} ${ivarName} on ${className}`);
+  logInfo(`[instVar] ${op} ${instVarNamesLabel(ivarNames)} on ${className}`);
 
   const verb = op === 'add' ? 'Adding' : 'Removing';
-  if (!(await ensureRbSupport(session, `${verb} an instance variable`))) {
+  const what =
+    instVarNameList(ivarNames).length > 1 ? 'instance variables' : 'an instance variable';
+  if (!(await ensureRbSupport(session, `${verb} ${what}`))) {
     logInfo('[instVar] refactoring engine unavailable; user declined install');
     return undefined;
   }
@@ -121,7 +133,7 @@ export async function runInstVarRefactor(
   // Pre-flight: refuse a hard decline before opening the preview.
   let analysis;
   try {
-    analysis = parseAnalysis(await queries.analyzeInstVar(session, op, className, ivarName, dict));
+    analysis = parseAnalysis(await queries.analyzeInstVar(session, op, className, ivarNames, dict));
   } catch (e: unknown) {
     void vscode.window.showErrorMessage(
       `Pre-flight failed: ${e instanceof Error ? e.message : String(e)}`,
@@ -149,7 +161,7 @@ export async function runInstVarRefactor(
         session,
         op,
         className,
-        ivarName,
+        ivarNames,
         token,
         PREVIEW_PAGE_BYTES,
         dict,
@@ -290,7 +302,7 @@ export async function runInstVarRefactor(
   const commitNote = result.committed ? ' Committed.' : '';
 
   // Record the reversal: an add is undone by a remove and vice versa, by this same engine
-  // (#434). Deliberately NOT recorded when the apply MIGRATED instances or DELETED history --
+  // (#434). Several names travel space-separated in the one name slot, and are reversed together. Deliberately NOT recorded when the apply MIGRATED instances or DELETED history --
   // those are the two irreversible options in the family, and a reversal that silently cannot
   // restore moved data or a destroyed history would be a false promise. `committed` is the
   // engine's signal that one of them ran.
@@ -300,8 +312,8 @@ export async function runInstVarRefactor(
         session,
         op === 'add' ? 'instVarAdd' : 'instVarRemove',
         className,
-        ivarName,
-        ivarName,
+        instVarNameList(ivarNames).join(' '),
+        instVarNameList(ivarNames).join(' '),
         title(),
         'GsInstVarRefactoring',
         undefined,

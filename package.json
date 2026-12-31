@@ -1858,6 +1858,11 @@
         "icon": "$(run)"
       },
       {
+        "command": "gemstone.explorer.runTestMethods",
+        "title": "Run Test(s)",
+        "category": "GemStone"
+      },
+      {
         "command": "gemstone.explorer.runTestClass",
         "title": "Run Tests",
         "category": "GemStone",
@@ -2306,6 +2311,11 @@
         "icon": "$(trash)"
       },
       {
+        "command": "gemstone.explorer.removeInstVars",
+        "title": "Remove Instance Variable(s)…",
+        "category": "GemStone"
+      },
+      {
         "command": "gemstone.explorer.renameClassVariable",
         "title": "Rename Class Variable…",
         "category": "GemStone",
@@ -2374,6 +2384,16 @@
         "title": "Push Down…",
         "category": "GemStone",
         "icon": "$(arrow-down)"
+      },
+      {
+        "command": "gemstone.explorer.pushUpMethods",
+        "title": "Push Up Method(s)…",
+        "category": "GemStone"
+      },
+      {
+        "command": "gemstone.explorer.pushDownMethods",
+        "title": "Push Down Method(s)…",
+        "category": "GemStone"
       },
       {
         "command": "gemstone.renameTemporary",
@@ -3085,6 +3105,10 @@
           "when": "false"
         },
         {
+          "command": "gemstone.explorer.removeInstVars",
+          "when": "false"
+        },
+        {
           "command": "gemstone.explorer.moveUpInstVar",
           "when": "false"
         },
@@ -3118,6 +3142,18 @@
         },
         {
           "command": "gemstone.explorer.pushDownMethod",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.explorer.pushUpMethods",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.explorer.pushDownMethods",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.explorer.runTestMethods",
           "when": "false"
         },
         {
@@ -3826,8 +3862,8 @@
           "group": "1_browse@2"
         },
         {
-          "command": "gemstone.explorer.runTestMethod",
-          "when": "(view == gemstoneExplorerMethods || view == gemstoneExplorerInstanceMethods || view == gemstoneExplorerClassMethods) && viewItem =~ /\\.test$/",
+          "command": "gemstone.explorer.runTestMethods",
+          "when": "(view == gemstoneExplorerMethods || view == gemstoneExplorerInstanceMethods || view == gemstoneExplorerClassMethods) && viewItem =~ /\\.test$/ || (view == gemstoneExplorerMethods || view == gemstoneExplorerInstanceMethods || view == gemstoneExplorerClassMethods) && viewItem =~ /^explorerMethod/ && gemstone.explorer.methodSelectionHasTest",
           "group": "1_browse@0"
         },
         {
@@ -3901,7 +3937,7 @@
           "group": "inline@4"
         },
         {
-          "command": "gemstone.explorer.removeInstVar",
+          "command": "gemstone.explorer.removeInstVars",
           "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerIvar/ && gemstone.rbSupportAvailable",
           "group": "3_refactor@1"
         },
@@ -3999,6 +4035,16 @@
           "command": "gemstone.explorer.methodHistory",
           "when": "(view == gemstoneExplorerMethods || view == gemstoneExplorerInstanceMethods || view == gemstoneExplorerClassMethods) && viewItem =~ /explorerMethod/",
           "group": "3_refactor@4"
+        },
+        {
+          "command": "gemstone.explorer.pushUpMethods",
+          "when": "(view == gemstoneExplorerMethods || view == gemstoneExplorerInstanceMethods || view == gemstoneExplorerClassMethods) && viewItem =~ /explorerMethod/ && gemstone.rbSupportAvailable",
+          "group": "3_refactor@5"
+        },
+        {
+          "command": "gemstone.explorer.pushDownMethods",
+          "when": "(view == gemstoneExplorerMethods || view == gemstoneExplorerInstanceMethods || view == gemstoneExplorerClassMethods) && viewItem =~ /explorerMethod/ && gemstone.rbSupportAvailable",
+          "group": "3_refactor@6"
         },
         {
           "command": "gemstone.explorer.pushUpMethod",

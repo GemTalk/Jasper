@@ -11,8 +11,11 @@ and re-parent it under the freshly created parent version. This reuses R3's newV
 
 Two operations (instVar `operation`):
 
-  - #add    -- append varName to definingClass's own instance-variable list.
-  - #remove -- drop varName from definingClass's own instance-variable list.
+  - #add    -- append varNames to definingClass's own instance-variable list.
+  - #remove -- drop varNames from definingClass's own instance-variable list.
+
+Either operation takes one name or several. Several are one reshape: one preview, one new version
+per affected class, one undo entry -- never a reshape per name.
 
 Affected set = definingClass's subtree (the class + all descendants), toposorted so a superclass is
 always versioned before its subclasses. Each affected class becomes a new version: an edited class
@@ -54,7 +57,7 @@ Class {
 		'environment',
 		'operation',
 		'definingClass',
-		'varName',
+		'varNames',
 		'newIvarLists',
 		'affected',
 		'willNotRecompile',
@@ -74,21 +77,31 @@ Class {
 { #category : 'instance creation' }
 GsInstVarRefactoring class >> class: aClass addInstVar: aName [
 	"V1 add: append the instance variable aName to aClass's own definition."
+	^self class: aClass addInstVars: (Array with: aName)
+]
+
+{ #category : 'instance creation' }
+GsInstVarRefactoring class >> class: aClass addInstVars: aCollection [
 	^self new
 		setEnvironment: GsRefactoringEnvironment new
 		operation: #add
 		class: aClass
-		varName: aName
+		varNames: aCollection
 ]
 
 { #category : 'instance creation' }
 GsInstVarRefactoring class >> class: aClass removeInstVar: aName [
 	"V1 remove: drop the instance variable aName from aClass's own definition."
+	^self class: aClass removeInstVars: (Array with: aName)
+]
+
+{ #category : 'instance creation' }
+GsInstVarRefactoring class >> class: aClass removeInstVars: aCollection [
 	^self new
 		setEnvironment: GsRefactoringEnvironment new
 		operation: #remove
 		class: aClass
-		varName: aName
+		varNames: aCollection
 ]
 
 { #category : 'preconditions' }
@@ -131,10 +144,15 @@ GsInstVarRefactoring class >> clearToken: token [
 
 { #category : 'private' }
 GsInstVarRefactoring >> setEnvironment: anEnvironment operation: anOp class: aClass varName: aName [
+	^self setEnvironment: anEnvironment operation: anOp class: aClass varNames: (Array with: aName)
+]
+
+{ #category : 'private' }
+GsInstVarRefactoring >> setEnvironment: anEnvironment operation: anOp class: aClass varNames: aCollection [
 	environment := anEnvironment.
 	operation := anOp.
 	definingClass := aClass.
-	varName := aName asString.
+	varNames := (aCollection collect: [:n | n asString]) asArray.
 	analysisDone := false
 ]
 
@@ -149,8 +167,8 @@ GsInstVarRefactoring >> operation [
 ]
 
 { #category : 'accessing' }
-GsInstVarRefactoring >> varName [
-	^varName
+GsInstVarRefactoring >> varNames [
+	^varNames
 ]
 
 { #category : 'private' }
@@ -200,43 +218,72 @@ GsInstVarRefactoring >> computeAnalysis [
 
 { #category : 'private - analysis' }
 GsInstVarRefactoring >> analyzeAdd [
-	"V1 add: varName must be a valid identifier not already visible as an instance variable of
-	 definingClass, not shadowing a class variable in the hierarchy, and not already declared as an
-	 own instance variable by any subclass -- once inherited from definingClass it would collide
-	 with the subclass's own copy, which the class-creation primitive rejects."
+	"V1 add: every name must pass declineForAdding:, and no name may appear twice."
+	| own |
+	(self declineForNameList) ifNotNil: [:r | ^decline := r].
+	varNames do: [:n | (self declineForAdding: n) ifNotNil: [:r | ^decline := r]].
+	own := environment ownInstVarNamesOf: definingClass.
+	newIvarLists at: definingClass put: (varNames inject: own into: [:list :n | list copyWith: n]).
+	self computeAffectedFrom: (Array with: definingClass).
+	varNames do: [:n | self recordWillNotRecompileShadowing: n by: definingClass]
+]
+
+{ #category : 'private - analysis' }
+GsInstVarRefactoring >> declineForNameList [
+	"Why the name list itself cannot be acted on, or nil. Duplicates are refused rather than folded
+	 together: a caller naming a variable twice has lost track of what it asked for."
+	| seen |
+	varNames isEmpty ifTrue: [^'No instance variable was named.'].
+	seen := Set new.
+	varNames do: [:n |
+		(seen includes: n) ifTrue: [^n, ' is named more than once.'].
+		seen add: n].
+	^nil
+]
+
+{ #category : 'private - analysis' }
+GsInstVarRefactoring >> declineForAdding: aName [
+	"Why aName cannot be added, or nil: it must be a valid identifier not already visible as an
+	 instance variable of definingClass, not shadowing a class variable in the hierarchy, and not
+	 already declared as an own instance variable by any subclass -- once inherited from
+	 definingClass it would collide with the subclass's own copy, which the class-creation
+	 primitive rejects."
 	| conflicts names |
-	(self isValidIvarName: varName) ifFalse: [
-		^decline := 'Cannot add ', varName printString, ': an instance-variable name must start with a lowercase letter or an underscore, followed by letters, digits, or underscores.'].
-	((environment allInstVarNamesOf: definingClass) includes: varName) ifTrue: [
-		^decline := 'Cannot add ', varName, ': ', definingClass name asString, ' already has an instance variable of that name.'].
-	((environment classVarNamesVisibleTo: definingClass) includes: varName) ifTrue: [
-		^decline := 'Cannot add ', varName, ': a class variable of that name is visible to ', definingClass name asString, ', which it would shadow.'].
-	"A subclass that already declares varName as its OWN instance variable would end up with two
-	 of that name once the new one is inherited. That fails mid-apply (error 2271), so decline up
-	 front and name the offenders rather than let the reshape strand a half-versioned subtree."
-	conflicts := environment descendantsOf: definingClass declaringInstVar: varName.
+	(self isValidIvarName: aName) ifFalse: [
+		^'Cannot add ', aName printString, ': an instance-variable name must start with a lowercase letter or an underscore, followed by letters, digits, or underscores.'].
+	((environment allInstVarNamesOf: definingClass) includes: aName) ifTrue: [
+		^'Cannot add ', aName, ': ', definingClass name asString, ' already has an instance variable of that name.'].
+	((environment classVarNamesVisibleTo: definingClass) includes: aName) ifTrue: [
+		^'Cannot add ', aName, ': a class variable of that name is visible to ', definingClass name asString, ', which it would shadow.'].
+	"A subclass that already declares aName as its OWN instance variable would end up with two of
+	 that name once the new one is inherited. That fails mid-apply (error 2271), so decline up front
+	 and name the offenders rather than let the reshape strand a half-versioned subtree."
+	conflicts := environment descendantsOf: definingClass declaringInstVar: aName.
 	conflicts notEmpty ifTrue: [
 		names := (conflicts collect: [:c | c name asString])
 			inject: '' into: [:acc :s | acc isEmpty ifTrue: [s] ifFalse: [acc, ', ', s]].
-		^decline := 'Cannot add ', varName, ': ',
+		^'Cannot add ', aName, ': ',
 			(conflicts size = 1 ifTrue: ['subclass '] ifFalse: ['subclasses ']), names,
 			(conflicts size = 1 ifTrue: [' already declares'] ifFalse: [' already declare']),
 			' an instance variable of that name; adding it to ', definingClass name asString,
 			' would duplicate that variable.'].
-	newIvarLists at: definingClass put: ((environment ownInstVarNamesOf: definingClass) copyWith: varName).
-	self computeAffectedFrom: (Array with: definingClass).
-	self recordWillNotRecompileShadowedBy: definingClass
+	^nil
 ]
 
 { #category : 'private - analysis' }
 GsInstVarRefactoring >> analyzeRemove [
-	"V1 remove: varName must be an OWN instance variable of definingClass. Every method (defining
-	 class and descendants) that accesses it will lose it -- those are the willNotRecompile set."
-	((environment ownInstVarNamesOf: definingClass) includes: varName) ifFalse: [
-		^decline := 'Cannot remove ', varName, ': it is not an instance variable declared in ', definingClass name asString, '.'].
-	newIvarLists at: definingClass put: ((environment ownInstVarNamesOf: definingClass) reject: [:n | n = varName]).
+	"V1 remove: every name must be an OWN instance variable of definingClass. Every method (defining
+	 class and descendants) that accesses any of them will lose it -- those are the willNotRecompile
+	 set."
+	| own |
+	(self declineForNameList) ifNotNil: [:r | ^decline := r].
+	own := environment ownInstVarNamesOf: definingClass.
+	varNames do: [:n |
+		(own includes: n) ifFalse: [
+			^decline := 'Cannot remove ', n, ': it is not an instance variable declared in ', definingClass name asString, '.']].
+	newIvarLists at: definingClass put: (own reject: [:n | varNames includes: n]).
 	self computeAffectedFrom: (Array with: definingClass).
-	self recordWillNotRecompileLosing: definingClass
+	varNames do: [:n | self recordWillNotRecompileLosing: n from: definingClass]
 ]
 
 { #category : 'private - analysis' }
@@ -271,25 +318,35 @@ GsInstVarRefactoring >> orderTopDown: anIdentitySet [
 ]
 
 { #category : 'private - analysis' }
-GsInstVarRefactoring >> recordWillNotRecompileLosing: aScopeClass [
-	"Record class -> sorted selectors of the instance methods that access varName in aScopeClass's
+GsInstVarRefactoring >> recordWillNotRecompileLosing: aName from: aScopeClass [
+	"Record class -> sorted selectors of the instance methods that access aName in aScopeClass's
 	 hierarchy; after the remove none of them will still see the variable."
-	| accessors |
-	accessors := environment classesAndSelectorsAccessing: varName inHierarchyOf: aScopeClass.
-	accessors do: [:assoc | willNotRecompile add: assoc]
+	self addWillNotRecompile: (environment classesAndSelectorsAccessing: aName inHierarchyOf: aScopeClass)
 ]
 
 { #category : 'private - analysis' }
-GsInstVarRefactoring >> recordWillNotRecompileShadowedBy: aScopeClass [
+GsInstVarRefactoring >> recordWillNotRecompileShadowing: aName by: aScopeClass [
 	"Record class -> sorted selectors of the instance methods in aScopeClass's hierarchy that already
-	 declare a method-level TEMPORARY or an ARGUMENT named varName. Once the new instance variable
+	 declare a method-level TEMPORARY or an ARGUMENT named aName. Once the new instance variable
 	 becomes visible to the subtree, GemStone refuses that shadowing declaration, so those methods do
 	 not recompile onto the new class version and are dropped -- exactly like the methods that lose a
 	 removed variable. Predicting them here is what stops the preview claiming '0 will not recompile'
 	 and then silently dropping them."
-	| shadowers |
-	shadowers := environment classesAndSelectorsShadowing: varName inHierarchyOf: aScopeClass.
-	shadowers do: [:assoc | willNotRecompile add: assoc]
+	self addWillNotRecompile: (environment classesAndSelectorsShadowing: aName inHierarchyOf: aScopeClass)
+]
+
+{ #category : 'private - analysis' }
+GsInstVarRefactoring >> addWillNotRecompile: someAssociations [
+	"Merge class -> selectors associations into willNotRecompile, one entry per class (by identity)
+	 and each selector once: a method using two of the named variables is still one dropped method,
+	 and the preview's count must say so."
+	someAssociations do: [:assoc | | existing |
+		existing := willNotRecompile detect: [:a | a key == assoc key] ifNone: [nil].
+		existing isNil
+			ifTrue: [willNotRecompile add: assoc key -> assoc value asArray]
+			ifFalse: [
+				existing value: ((existing value asSet addAll: assoc value; yourself)
+					asSortedCollection: [:a :b | a <= b]) asArray]]
 ]
 
 { #category : 'private' }

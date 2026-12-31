@@ -40,8 +40,14 @@ export type SafeDeleteKind =
   | 'class'
   | 'instance variable'
   | 'class variable'
-  // Several methods removed as one action, e.g. `3 methods`.
-  | `${number} methods`;
+  // Several removed as one action, e.g. `3 methods`.
+  | `${number} methods`
+  | `${number} instance variables`;
+
+/** Whether the target is several things at once, e.g. `3 methods`. */
+function isSeveral(kind: SafeDeleteKind): boolean {
+  return /^\d+ /.test(kind);
+}
 
 /** What is about to be deleted, and everything known about why it might not be safe. */
 export interface SafeDeleteTarget {
@@ -195,8 +201,7 @@ export function groupReferencesByReceiver(references: MethodSearchResult[]): str
 
 function detailFor(target: SafeDeleteTarget): string {
   const lines: string[] = [];
-  // A multi-method removal is several targets at once.
-  const it = target.kind.endsWith('methods') ? 'them' : 'it';
+  const it = isSeveral(target.kind) ? 'them' : 'it';
   if (target.scanFailed) {
     lines.push(`Could not check what references ${it}: ${target.scanFailed}`);
   }
@@ -286,7 +291,7 @@ export function announceSilentDelete(target: SafeDeleteTarget): void {
 /** Said when a removal the user went ahead with never started: a run held the session. */
 export function announceNotRemoved(target: Pick<SafeDeleteTarget, 'kind' | 'label'>): void {
   void vscode.window.showWarningMessage(
-    `The ${target.kind} ${target.label} ${target.kind.endsWith(' methods') ? 'were' : 'was'} not removed: a run is still going on this session. Try again once it ends.`,
+    `The ${target.kind} ${target.label} ${isSeveral(target.kind) ? 'were' : 'was'} not removed: a run is still going on this session. Try again once it ends.`,
   );
 }
 

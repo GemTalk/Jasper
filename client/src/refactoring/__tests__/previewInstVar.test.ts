@@ -44,6 +44,25 @@ describe('instance-variable refactor query builders', () => {
     expect(r.last()).toContain("startPreviewToken: 'tok' maxBytes: 1000");
   });
 
+  it('removes several variables in one expression', async () => {
+    const r = recorder();
+    await startInstVarPreview(r.exec, 'remove', 'Foo', ['count', 'other'], 'tok', 1000);
+    expect(r.last()).toContain("removeInstVars: #('count' 'other')");
+  });
+
+  it('keeps the one-variable form for a list of one', async () => {
+    const r = recorder();
+    await analyzeInstVar(r.exec, 'remove', 'Foo', ['count']);
+    expect(r.last()).toContain("removeInstVar: 'count'");
+    expect(r.last()).not.toContain('removeInstVars:');
+  });
+
+  it('escapes a quote in each of several names', async () => {
+    const r = recorder();
+    await analyzeInstVar(r.exec, 'remove', 'Foo', ['ok', "od'd"]);
+    expect(r.last()).toContain("#('ok' 'od''d')");
+  });
+
   it('pages by token', async () => {
     const r = recorder();
     await pageInstVarPreview(r.exec, 'tok', 5, 2048);

@@ -2114,3 +2114,84 @@ GsRefactoringUndoTest >> testUndoHistoryRevertRevertsTheClassInTheSecondOfTwoSam
 	 self assert: (first at: #GsUndoTwinClass) == decoy]
 		ensure: [self removeDictionaries: dicts]
 ]
+
+{ #category : 'tests - instvar add/remove' }
+GsRefactoringUndoTest >> testReversingARemovalOfSeveralPutsThemAllBack [
+	(GsInstVarRefactoring class: self fixture removeInstVars: #('balance' 'owner'))
+		applyDeselected: #() options: nil migrate: false deleteHistory: false.
+	self assert: (self ownInstVarsOf: #GsUndoAccount) isEmpty.
+
+	self recordInstVarRemoveOf: 'balance owner'.
+	self assert: GsRefactoringUndo currentEntry reverseUnavailableReason isNil.
+	self undoAll.
+
+	self assert: (self ownInstVarsOf: #GsUndoAccount) equals: #('balance' 'owner').
+	self assert: (self sourceOf: #gsuUntouched in: (UserGlobals at: #GsUndoAccount)) notNil
+]
+
+{ #category : 'tests - instvar add/remove' }
+GsRefactoringUndoTest >> testReversingARemovalOfSeveralKeepsAVariableAddedSince [
+	"A variable added after the removal is not part of it, so putting the removed ones back
+	 leaves it where it is."
+	(GsInstVarRefactoring class: self fixture removeInstVars: #('balance' 'owner'))
+		applyDeselected: #() options: nil migrate: false deleteHistory: false.
+	self recordInstVarRemoveOf: 'balance owner'.
+	(GsInstVarRefactoring class: (UserGlobals at: #GsUndoAccount) addInstVar: 'gsuLater')
+		applyDeselected: #() options: nil migrate: false deleteHistory: false.
+
+	self undoAll.
+
+	self assert: (self ownInstVarsOf: #GsUndoAccount) equals: #('gsuLater' 'balance' 'owner')
+]
+
+{ #category : 'tests - instvar add/remove' }
+GsRefactoringUndoTest >> testReversingARemovalOfSeveralDeclinesWhenOneIsDeclaredAgain [
+	"Adding back a name declared again since would duplicate it, which fails mid-apply; the undo
+	 says which name, and adds none of them."
+	| reason |
+	(GsInstVarRefactoring class: self fixture removeInstVars: #('balance' 'owner'))
+		applyDeselected: #() options: nil migrate: false deleteHistory: false.
+	self recordInstVarRemoveOf: 'balance owner'.
+	(GsInstVarRefactoring class: (UserGlobals at: #GsUndoAccount) addInstVar: 'owner')
+		applyDeselected: #() options: nil migrate: false deleteHistory: false.
+
+	reason := GsRefactoringUndo currentEntry reverseUnavailableReason.
+	self assert: reason notNil.
+	self assert: reason includesSubstring: 'instance variable named owner'.
+	self assert: (self ownInstVarsOf: #GsUndoAccount) equals: #('owner')
+]
+
+{ #category : 'tests - push method' }
+GsRefactoringUndoTest >> testUndoPushUpOfSeveralMethodsRestoresThemAll [
+	| beforeParent beforeChild |
+	self compile: 'gsuSavingsPure ^ 3' in: self subFixture category: 'computing'.
+	self compile: 'gsuSavingsAlso ^ 4' in: self subFixture category: 'computing'.
+	beforeParent := self snapshotOf: self fixture.
+	beforeChild := self snapshotOf: self subFixture.
+	self applyRecording: (GsPushUpMethodRefactoring
+		sourceClass: self subFixture
+		selectors: #('gsuSavingsPure' 'gsuSavingsAlso')
+		meta: false).
+	self assert: (self sourceOf: #gsuSavingsPure in: self fixture) notNil.
+	self assert: (self sourceOf: #gsuSavingsAlso in: self fixture) notNil.
+	self undoAll.
+	self assertSnapshot: beforeParent restoredFor: self fixture.
+	self assertSnapshot: beforeChild restoredFor: self subFixture
+]
+
+{ #category : 'tests - push method' }
+GsRefactoringUndoTest >> testUndoPushDownOfSeveralMethodsRestoresThemAll [
+	| beforeParent beforeChild |
+	self compile: 'gsuPureToo ^ 5' in: self fixture category: 'computing'.
+	beforeParent := self snapshotOf: self fixture.
+	beforeChild := self snapshotOf: self subFixture.
+	self applyRecording: (GsPushDownMethodRefactoring
+		sourceClass: self fixture
+		selectors: #('gsuPure' 'gsuPureToo')
+		meta: false).
+	self assert: (self sourceOf: #gsuPure in: self subFixture) notNil.
+	self assert: (self sourceOf: #gsuPureToo in: self subFixture) notNil.
+	self undoAll.
+	self assertSnapshot: beforeParent restoredFor: self fixture.
+	self assertSnapshot: beforeChild restoredFor: self subFixture
+]
