@@ -1,737 +1,89 @@
 name: Health Check
-
+# Probe for #1197 (not for merge): time rootPathOnWindows.test.ts on Windows, alone, under loads, and in the full suite.
 on:
   push:
-    branches: [main, '*/wip/*']
-  pull_request:
-  merge_group:
-
-# zizmor(excessive-permissions): an explicit permissions block is required
-# instead of relying on the default GITHUB_TOKEN scope
+    branches: ['*/wip/*']
 permissions:
   contents: read
-
-# Supersede in-flight runs of the same branch/PR instead of letting them
-# finish: a push that lands while the previous run is still going makes that
-# run's result obsolete, and the matrix is wide enough (and macOS runners
-# slow enough) that the wasted capacity delays the run that actually matters.
-#
-# `github.ref` gives one group per PR (`refs/pull/N/merge`), per `*/wip/*`
-# branch, and per merge-queue entry (those refs are unique per entry).
-#
-# `main` gets a per-commit group instead, so its runs never contend:
-# `cancel-in-progress: false` would not protect them, because GitHub cancels
-# a *pending* run as soon as a newer one queues behind the same in-progress
-# run — `cancel-in-progress` only governs the run that is executing.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
-  cancel-in-progress: true
-
 jobs:
-  prepare:
-    # In the merge queue, prepare also looks up a tested-tree record, which
-    # gives up after 60 s plus one last 15 s call (find-tested-tree.sh).
-    timeout-minutes: 3
-    runs-on: ubuntu-latest
-    # actions:read lets a merge-queue run look up the tested-tree records
-    # that ci-complete uploads.
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      versions: ${{ steps.read-gemstone-integration-versions.outputs.versions }}
-      oldest-version: ${{ steps.read-gemstone-integration-versions.outputs.oldest-version }}
-      tree: ${{ steps.tree.outputs.tree }}
-      already-tested: ${{ steps.find-tested-tree.outputs.already-tested }}
-    steps:
-      # zizmor(unpinned-uses): actions must be pinned to a commit SHA, not
-      # a mutable tag like @v6
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: |
-            .github/workflows
-            scripts/lint-workflow-timeouts.sh
-            scripts/find-tested-tree.sh
-            client/.gemstone-integration-releases.json
-            client/bin/gemstone-integration-versions.js
-            client/src/gemStoneVersion.js
-          sparse-checkout-cone-mode: false
-          # zizmor(artipacked): checkout must not persist the token past
-          # this job
-          persist-credentials: false
-      # Fails if any job lacks timeout-minutes, since a job without one
-      # silently inherits GitHub's 360-minute default instead of failing
-      # fast on a hang. Kept here rather than in lint-workflows: it's a
-      # cheap bash+yq script with no Docker pull, so it adds negligible
-      # latency to the matrix gate. Only the slower actionlint/zizmor
-      # checks were split into their own job, to avoid blocking the matrix
-      # on their Docker image pulls.
-      #
-      # Invoked as bash rather than through its `npm run lint:github:workflows`
-      # alias (which stays, for local use) so this job needs no setup-node at
-      # all: the repo's devEngines.packageManager floor (npm >=11.16, onFail:
-      # error) makes *any project-scoped* npm call — even a bare `npm run` —
-      # fail with EBADDEVENGINES on the runner's ambient npm 10, and installing
-      # a Node just to satisfy that would cost this short job the whole
-      # toolchain setup while the matrix waits on it. Nothing else here
-      # touches npm: the version reader below is dependency-free CJS that
-      # runs on any Node.
-      # Keep this in sync if the script is ever moved or renamed.
-      - name: Lint workflow timeouts
-        run: bash scripts/lint-workflow-timeouts.sh
-      - name: Read GemStone integration versions
-        id: read-gemstone-integration-versions
-        # actionlint/shellcheck(SC2086): quote $GITHUB_OUTPUT to prevent
-        # word splitting/globbing
-        run: |
-          echo "versions=$(node client/bin/gemstone-integration-versions.js)" >> "$GITHUB_OUTPUT"
-          echo "oldest-version=$(node client/bin/gemstone-integration-versions.js --oldest)" >> "$GITHUB_OUTPUT"
-      # Same tree hash, same files byte for byte, whatever the history. The
-      # sparse checkout doesn't matter: the commit object carries the whole tree.
-      - name: Hash the tree under test
-        id: tree
-        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
-      # Skipping is sound only while a queue run checks nothing a PR run doesn't:
-      # any github.event_name condition that makes the queue check more is bypassed.
-      - name: Look for a green PR run of this exact tree
-        id: find-tested-tree
-        if: github.event_name == 'merge_group'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TREE: ${{ steps.tree.outputs.tree }}
-        run: bash scripts/find-tested-tree.sh
-
-  lint-workflows:
-    name: Lint GitHub Actions workflows
-    timeout-minutes: 5
-    # Skipped, like every job ci-complete waits on, when the merge queue is
-    # testing a tree a PR run already passed (see find-tested-tree.sh).
-    needs: prepare
-    if: needs.prepare.outputs.already-tested != 'true'
-    runs-on: ubuntu-latest
-    steps:
-      # zizmor(unpinned-uses): actions must be pinned to a commit SHA, not
-      # a mutable tag like @v6
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: |
-            .github/workflows
-            .github/actions
-          sparse-checkout-cone-mode: false
-          # zizmor(artipacked): checkout must not persist the token past
-          # this job
-          persist-credentials: false
-      - name: Run actionlint
-        # actionlint/shellcheck(SC2046): quote $(pwd) to prevent word
-        # splitting/globbing. Pinned to a digest, not a mutable tag, for the
-        # same supply-chain reason as the zizmor(unpinned-uses) actions above.
-        run: docker run --rm -v "$(pwd)":/repo --workdir /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color # 1.7.12
-      - name: Run zizmor
-        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
-        with:
-          advanced-security: false
-
-  lint:
-    name: Lint & Format
-    timeout-minutes: 5
-    needs: prepare
-    if: needs.prepare.outputs.already-tested != 'true'
-    runs-on: ubuntu-latest
-    steps:
-      # zizmor(unpinned-uses): actions must be pinned to a commit SHA, not
-      # a mutable tag like @v6
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # zizmor(artipacked): checkout must not persist the token past
-          # this job
-          persist-credentials: false
-      - name: Setup Node.js
-        # zizmor(unpinned-uses): actions must be pinned to a commit SHA,
-        # not a mutable tag like @v6
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
-      - name: Install dependencies
-        run: npm ci
-      - name: Supply-chain config check
-        run: npm run lint:supply-chain
-      # Tests of the script above. OS-independent, so it runs here once
-      # instead of in every matrix leg (see JASPER_SKIP_SUPPLY_CHAIN_TEST).
-      - name: Supply-chain check tests
-        run: npm run test:supply-chain
-      - name: TypeScript toolchain check
-        run: npm run lint:toolchain
-      - name: GCI header version map
-        run: npm run lint:gci-headers
-      - name: GCI optional-functions registry
-        # The derived half of the optional-functions registry is generated from
-        # vendor/gci-headers/ and committed, which is what keeps a moved floor
-        # visible in a diff instead of silently adopted. Rerun the generator and
-        # fail if the tree moved: the npm script rather than bare tsx, so
-        # Prettier's normalization is part of what's compared, and `git status
-        # --porcelain` rather than `git diff --exit-code`, which exits 0 for a
-        # file that was never committed or one deleted and recreated untracked.
-        run: |
-          npm run generate:gci-optional-functions
-          if [ -n "$(git status --porcelain -- client/src/gciLibrary/optionalFunctions.generated.ts)" ]; then
-            echo "client/src/gciLibrary/optionalFunctions.generated.ts is stale: regenerating it from"
-            echo "vendor/gci-headers/ changed the file. Run 'npm run generate:gci-optional-functions'"
-            echo "and commit the result, reviewing the diff — a moved floor is a real change."
-            git --no-pager diff -- client/src/gciLibrary/optionalFunctions.generated.ts
-            exit 1
-          fi
-      - name: Lockfile lint
-        run: npm run lint:lockfile
-      - name: Format check
-        run: npm run format:check
-      - name: Lint
-        run: npm run lint
-      - name: Audit registry signatures
-        run: npm audit signatures
-
-  health-check:
-    # Each platform gets its own budget, scaled to its actual runtime plus
-    # headroom, so a regression on one platform still trips the guard
-    # instead of quietly passing under a slower platform's larger budget.
-    # The budgets are set by variance as much as by median. Windows has the
-    # highest median (WSL provisioning + GCI client download); macOS's median
-    # is closer to Linux's, but its runners are far more variable, so it was
-    # given Windows's budget rather than one scaled to its median, and has
-    # since been raised past it (see the macOS paragraph below and the macOS
-    # note on the matrix `include`). Linux is the baseline.
-    #
-    # The numbers come from measuring 3735 matrix legs across 300 runs
-    # (2026-08-26 to 2026-09-08), not from guesswork. Duration of the legs
-    # that passed, in minutes:
-    #
-    #   platform        median   p95    max
-    #   ubuntu-latest    3.17    3.63   4.17
-    #   windows-latest   6.27    7.08   9.30
-    #   macos-latest     4.38    5.51   7.43
-    #
-    # Linux and Windows sit at ~1.9x their median, macOS at 2.7x — the extra
-    # headroom is the runner variance described above. All three are
-    # comfortably above the observed max: close enough to catch a real
-    # regression, far enough that ordinary runner variance doesn't turn a PR
-    # red. The previous budgets (5/10/8) sat within 7-20% of the observed max
-    # on every platform, so all three were producing false timeouts — jobs
-    # that were merely on a slow runner, not hung.
-    #
-    # A false timeout is expensive here: on Windows a hang in the GemStone
-    # setup step ends in GitHub's 5-minute force-kill grace (see that step's
-    # comment for the open question of why), so the job burns 17 minutes,
-    # not 12. Genuine hangs are
-    # unbounded (the wedged step sits with no progress and would never
-    # finish), so a larger budget costs only those extra minutes on the rare
-    # hang while sparing every slow-but-healthy run.
-    #
-    # Ubuntu raised from 6 to 9 on 2026-10-27. By then main's passing Ubuntu legs
-    # had a median of 4.75 minutes (200-318s across 18 legs of the last five
-    # runs), already within a minute of 6, and the stop and Force Stop stone
-    # tests added about a minute more of real waiting (a stopped run is given
-    # 2.5s before Jasper stops waiting): legs took 307-389s. 9 is ~1.9x main's
-    # median, the same ratio as above. Windows (343-550s) and macOS (426-544s)
-    # still fit their 12.
-    #
-    # macOS raised from 12 to 15 on 2026-11-17 (#952). Passing macOS legs had
-    # grown to a median of 10:58 (Nov 10-17), and 50 jobs since Oct 21 were
-    # killed at 12:00 with every test passing. The growth is the suite, not
-    # the runners: every platform's median rose 2-3 minutes the week the
-    # stop and Force Stop stone tests landed (Oct 26 - Nov 3). Ten trial runs of one commit
-    # with a 15:00 limit took 8:28-14:09. 15 is only ~1.4x the median, below
-    # the ratio above: #928 should shorten every leg, and the limit can be
-    # revisited then.
-    timeout-minutes: ${{ fromJSON('{"ubuntu-latest":9,"windows-latest":12,"macos-latest":15}')[matrix.platform] }}
-    name: ${{ matrix.platform }} ${{ matrix.gemstone-version }}${{ matrix.node-version && format(' (Node {0})', matrix.node-version) || '' }}
-    needs: prepare
-    if: needs.prepare.outputs.already-tested != 'true'
-    runs-on: ${{ matrix.platform }}
-    # zizmor(template-injection): bind the untrusted matrix values to an env
-    # var instead of interpolating ${{ }} directly into a script
-    env:
-      # One name (for upload-artifact's `name`) and one path (for
-      # VITEST_JSON_OUTPUT and upload-artifact's `path`) per skip-report
-      # file. Both include matrix.platform, gemstone-version and
-      # node-version so the Linux and Windows legs of the same
-      # version/node combo don't produce same-named files — upload-artifact
-      # rejects duplicate names within a run, and report-skips'
-      # merge-multiple download would clobber same-named files. Paths are
-      # absolute (github.workspace-rooted): VITEST_JSON_OUTPUT is read by
-      # each npm workspace's vitest run, which cwds into client/, server/,
-      # or mcp-server/, so a relative path would land inside whichever
-      # workspace ran last instead of one shared test-results/ at the repo
-      # root.
-      #
-      # Each var spells out the matrix expression on its own rather than
-      # building on a shared base var: GitHub Actions' env context can't
-      # see sibling keys from the same env mapping (they'd silently
-      # resolve empty), so there's no legal way to factor this out further
-      # short of an extra step writing to $GITHUB_ENV.
-      SKIP_REPORT_BARE_NAME: skips-${{ matrix.platform }}-${{ matrix.gemstone-version }}-${{ matrix.node-version || 'nvmrc' }}-bare
-      SKIP_REPORT_BARE_PATH: ${{ github.workspace }}/test-results/skips-${{ matrix.platform }}-${{ matrix.gemstone-version }}-${{ matrix.node-version || 'nvmrc' }}-bare.json
-      SKIP_REPORT_PLUGIN_NAME: skips-${{ matrix.platform }}-${{ matrix.gemstone-version }}-${{ matrix.node-version || 'nvmrc' }}-plugin
-      SKIP_REPORT_PLUGIN_PATH: ${{ github.workspace }}/test-results/skips-${{ matrix.platform }}-${{ matrix.gemstone-version }}-${{ matrix.node-version || 'nvmrc' }}-plugin.json
-      # GemStone 3.6.x marks its shared libraries (libpgsvr, libgcits, ...)
-      # as needing an executable stack, and glibc 2.41+ (ubuntu-latest has
-      # been 26.04 with glibc 2.43 since 2026-10-19) refuses to dlopen them.
-      # The failure is silent: copydbf exits 3 with no output, so the
-      # GemStone setup step dies right after its "Extracting" line. This tunable
-      # restores the old behavior; 3.7.x needs no executable stack and is
-      # unaffected. Harmless on the macOS and Windows hosts, which don't use
-      # glibc.
-      GLIBC_TUNABLES: glibc.rtld.execstack=2
-      # lintSupplyChain.test.ts runs once in the lint job, not per leg.
-      JASPER_SKIP_SUPPLY_CHAIN_TEST: '1'
-      # Queue only: a failing client test gets one retry, so a flake doesn't
-      # eject the PR. PR and main runs don't retry, so they show every flake.
-      # The retry-report steps test this, not the event, so they follow it.
-      VITEST_RETRY: ${{ github.event_name == 'merge_group' && '1' || '0' }}
+  repeat:
+    name: repeat ${{ matrix.load }} x${{ matrix.count }} (${{ matrix.copy }})
+    runs-on: windows-latest
+    timeout-minutes: 25
     strategy:
+      fail-fast: false
+      max-parallel: 20
       matrix:
-        # macOS is deliberately absent from this axis — it gets a single
-        # leg via the `include` below instead of the full version sweep.
-        platform: [ubuntu-latest, windows-latest]
-        gemstone-version: ${{ fromJson(needs.prepare.outputs.versions) }}
-        node-version: ['']            # empty ⇒ dev jobs resolve Node from .nvmrc (node-version-file); floor include overrides
-        # node-version's declared axis value is only '' (which falls back to
-        # the .nvmrc Node version); '22.15.1' isn't one of the declared
-        # values, so GitHub can't merge this into an existing combination —
-        # it adds an additional job pinned to the oldest GemStone version
-        # and the Node floor, as a smoke test to verify tests run on the
-        # Node floor too. This is to support older VS Code versions.
+        copy: [1, 2, 3]
+        load: [none, cpu, wslcpu, wslspawn, disk]
+        count: [4]
+        exclude:
+          - load: none
         include:
-          # Temporary: macOS ran the full version sweep like the other two
-          # platforms, but its runners show far more duration variance than
-          # ubuntu or windows, so those legs were the ones most likely to
-          # trip the timeout on a bad-runner day — noise that says nothing
-          # about the code under test. Cut to one leg while that variance is
-          # investigated; restore the platform to the axis above once it is
-          # understood. The macOS-specific mechanics are version-independent
-          # (the DMG mount and shared-memory setup are the same on every
-          # release), so one leg still covers those. What it gives up: the
-          # dropped legs were the only place a newer release's darwin GCI
-          # client got exercised.
-          #
-          # There is a second reason to keep it at one: GitHub runs at most 5
-          # macOS jobs at once across the whole GemTalk organization, shared
-          # with its other repos. Legs run in parallel, so extra macOS legs
-          # barely lengthen a run, but each one cuts how many PRs can run
-          # macOS CI at the same time. With few people pushing at once that
-          # limit matters less, and the legs could return.
-          #
-          # It runs the *oldest* supported version, not the newest: the newest
-          # is already exercised on ubuntu and windows, whereas the oldest is
-          # where GCI API gaps surface, and pairing that with the platform
-          # whose setup differs most is the combination least covered
-          # elsewhere.
-          - platform: macos-latest
-            gemstone-version: ${{ needs.prepare.outputs.oldest-version }}
-            node-version: '' # resolve Node from .nvmrc, like the dev legs above
-          - platform: ubuntu-latest # smoke test only cares about the Node floor, not the OS-specific WSL/GCI-DLL path
-            gemstone-version: ${{ needs.prepare.outputs.oldest-version }}
-            node-version: '22.15.1'   # pin the floor for the smoke-test
-
+          - { load: none, count: 0, copy: 1 }
+          - { load: none, count: 0, copy: 2 }
+          - { load: none, count: 0, copy: 3 }
     steps:
-      - name: Checkout code
-        # zizmor(unpinned-uses): actions must be pinned to a commit SHA,
-        # not a mutable tag like @v6
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          # zizmor(artipacked): checkout must not persist the token past
-          # this job
           persist-credentials: false
-      # Two setup-node steps, split on the same predicate as the matrix
-      # `include` below: the dev legs leave node-version empty and resolve
-      # Node from .nvmrc, while the floor leg pins it. They're separate steps
-      # rather than one parameterized step because the floor leg has to turn
-      # off *both* cache inputs (see its comment), and expressing that as a
-      # pair of coordinated ${{ }} ternaries on one step is easy to get
-      # subtly wrong.
-      - name: Setup Node.js
-        if: ${{ !matrix.node-version }}
-        # zizmor(unpinned-uses): actions must be pinned to a commit SHA,
-        # not a mutable tag like @v6
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: '.nvmrc'
-          cache: 'npm'
-      # The floor leg's Node 22 bundles npm 10, which can't satisfy this
-      # repo's devEngines.packageManager floor (npm >=11.16.0, onFail:
-      # error) — so *any project-scoped* npm invocation on it fails with
-      # EBADDEVENGINES, including the innocuous `npm config get cache` that
-      # setup-node runs itself to locate the cache directory. That happens
-      # during setup, before the "Pin npm to an exact version that owns the lockfile"
-      # step below can upgrade npm, so the cache lookup has to be suppressed
-      # outright.
-      #
-      # Both inputs are required. setup-node only consults
-      # package-manager-cache when `cache` is unset (`if (cache) ... else if
-      # (packagemanagercache) ...`), so `cache: 'npm'` silently overrides it;
-      # but leaving `cache` unset isn't enough either, because the auto-
-      # detection it falls back to reads devEngines.packageManager — which
-      # this repo now sets — and enables npm caching anyway.
-      #
-      # Dropping the cache only costs this one smoke-test leg a warm npm
-      # cache; the dev legs above keep theirs.
-      - name: Setup Node.js (Node floor smoke-test leg)
-        if: ${{ matrix.node-version }}
-        # zizmor(unpinned-uses): actions must be pinned to a commit SHA,
-        # not a mutable tag like @v6
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ matrix.node-version }}
           package-manager-cache: false
-        # package-lock.json is generated by npm 11, which prunes nested
-        # optional-peer entries (e.g. jsdom's @noble/hashes) that npm 10
-        # still expects. npm 10 walks the tree, doesn't find them, and fails
-        # `npm ci` with EUSAGE "Missing: ... from lock file". The floor
-        # include job's Node 22 bundles npm 10, so bring it up to an exact
-        # npm 11 that owns the lockfile. The `if` restricts this to the Node 22
-        # floor job: the dev jobs leave node-version empty, resolve Node from
-        # .nvmrc, and already ship npm 11. Update the guard when the floor
-        # moves to a new major — and drop the step entirely once the floor
-        # reaches npm >= 11.16 (no Node 22 release ever will: the 22 line
-        # caps at npm 10.9.8).
-        #
-        # zizmor(adhoc-packages): installing a package outside a lockfile is
-        # flagged as supply-chain surface, but no Node 22 release bundles npm
-        # 11 (the earliest that does is v24.0.0), so the floor job can't get
-        # it any other way. Pinned to an exact version rather than the `11`
-        # dist-tag so this leg installs the same toolchain on every run and a
-        # fresh npm release can't change it underneath us — bump it
-        # deliberately, together with the same pin in acceptance/Dockerfile.
-      - name: Pin npm to an exact version that owns the lockfile
-        if: startsWith(matrix.node-version, '22.')
-        run: npm install --global npm@11.17.0 # zizmor: ignore[adhoc-packages] -- npm 11 owns the lockfile and no Node 22 release bundles it
-      - name: Install dependencies
-        run: npm ci
-      - name: Compile
-        run: npm run compile
-      - name: Cache GemStone server download
-        # zizmor(unpinned-uses): actions must be pinned to a commit SHA,
-        # not a mutable tag like @v6
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - run: npm ci
+      - run: npm run compile
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: client/tmp/downloads
-          # The Windows leg's server install also runs as Linux (inside WSL,
-          # see setup-gemstone-in-windows), so it downloads the same archive
-          # as the ubuntu-latest legs for a given version: grouping both
-          # under one 'linux' key lets either leg warm the cache for the
-          # other. macOS gets its own 'darwin' key because gs-config.sh
-          # resolves a different filename there (a .dmg, not the shared
-          # .zip). Reusing the Linux key would restore a cache hit whose
-          # contents never match the archive macOS actually needs, so it
-          # would always still re-download, and then never save (actions/
-          # cache skips saving after a hit), leaving the leg permanently
-          # uncached.
-          key: gemstone-server-download-${{ runner.os == 'macOS' && 'darwin' || 'linux' }}-${{ matrix.gemstone-version }}
-          # enableCrossOsArchive is required for the ubuntu/windows sharing
-          # above to actually happen: actions/cache scopes its restore
-          # lookup by key *and* a version hash that silently appends a
-          # windows-only tag on Windows runners unless this is set, so
-          # without it the two platforms would never satisfy each other's
-          # cache despite using the same key string.
+          key: gemstone-server-download-linux-3.7.5
           enableCrossOsArchive: true
-      # rerun-frozen-windows-setup.yml finds this step by its name: rename
-      # both together.
-      - name: Setup GemStone in Windows
-        if: runner.os == 'Windows'
-        # Diagnostic as much as a guard. About 1% of Windows jobs hang in
-        # this step and get force-killed at the job cap with no log, the
-        # signature reported in actions/runner-images#14938 as the runner
-        # itself freezing during WSL provisioning. Healthy runs take about
-        # 1 min (45-74 s over 60 legs, 2026-12-30). If a hang still ends at
-        # the job cap, the runner froze and nothing in this step can help
-        # (rerun-frozen-windows-setup.yml reruns it); if it ends here with
-        # a log, a process hung instead and the log shows which one.
-        # Composite action steps don't accept timeout-minutes, so it lives
-        # here.
-        timeout-minutes: 4
-        # actionlint 1.7.12 (latest release) doesn't recognize GitHub's
-        # newer '$/...' self-repository syntax yet, so it rejects that form
-        # as a malformed remote reference. './...' is understood by both
-        # linters; it's just not zizmor's preferred pinning form.
-        uses: ./.github/actions/setup-gemstone-in-windows # zizmor: ignore[self-repository]
+      - uses: ./.github/actions/setup-gemstone-in-windows
         with:
-          gemstone-version: ${{ matrix.gemstone-version }}
-      - name: Configure macOS shared memory
-        # GemStone's Stone process attaches a System V shared page cache;
-        # macOS's default kern.sysv.shmmax/shmall are far too small for it
-        # (Stone fails with "fork of cache monitor failed, Monitor process
-        # did not start"), and macOS doesn't apply /etc/sysctl.conf-style
-        # config on its own. resources/setSharedMemory.sh is the same script
-        # end users run once via the extension's setup wizard; applying it
-        # with sysctl -w takes effect immediately, no reboot needed, which
-        # is what a same-boot CI runner needs.
-        if: runner.os == 'macOS'
-        run: sudo ./resources/setSharedMemory.sh
-      - name: Setup GemStone in Linux
-        if: runner.os != 'Windows'
-        # zizmor(template-injection): bind the untrusted matrix value to an
-        # env var instead of interpolating ${{ }} directly into the script
-        env:
-          GEMSTONE_VERSION: ${{ matrix.gemstone-version }}
-          # Unzip only what the test stone uses (see gs-install.sh).
-          GS_INSTALL_SLIM: '1'
-        run: npm run test:server:start -- "$GEMSTONE_VERSION"
+          gemstone-version: 3.7.5
+      - run: node probe/repeat.mjs 20 ${{ matrix.load }} ${{ matrix.count }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: probe-repeat-${{ matrix.load }}-${{ matrix.copy }}
+          path: ${{ runner.temp }}/probe-*.jsonl
+  suite:
+    name: suite ${{ matrix.copy }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      GLIBC_TUNABLES: glibc.rtld.execstack=2
+      JASPER_SKIP_SUPPLY_CHAIN_TEST: '1'
+      VITEST_RETRY: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: '.nvmrc'
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run compile
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: client/tmp/downloads
+          key: gemstone-server-download-linux-3.7.5
+          enableCrossOsArchive: true
+      - uses: ./.github/actions/setup-gemstone-in-windows
+        with:
+          gemstone-version: 3.7.5
       - name: Run tests (without server plugin)
         env:
-          VITEST_JSON_OUTPUT: ${{ env.SKIP_REPORT_BARE_PATH }}
-          # vitest's default is CPUs - 1, so 3 here. The integration files
-          # mostly wait on the stone, so extra workers overlap that waiting: on
-          # 4 CPUs, 6 cut this run by ~30% (#1179). Past ~6 the stone's 9 test
-          # sessions are the limit and files only queue.
           JASPER_TEST_MAX_WORKERS: '6'
-        run: npm test
-      - name: Relativize skip report paths (without server plugin)
-        env:
-          SKIP_REPORT_PATH: ${{ env.SKIP_REPORT_BARE_PATH }}
-        # windows-latest defaults to pwsh, which doesn't understand bash's
-        # $VAR syntax — force bash (present on both runner images) so this
-        # one shell script works unchanged on either platform.
-        shell: bash
-        run: node scripts/relativize-skip-report.mjs "$SKIP_REPORT_PATH" "$GITHUB_WORKSPACE"
-      - name: Report tests that passed only on retry (without server plugin)
-        # always(): a leg that still failed may have had other tests pass on
-        # retry, and those flakes belong in the report too.
-        if: always() && env.VITEST_RETRY != '0'
-        env:
-          SKIP_REPORT_PATH: ${{ env.SKIP_REPORT_BARE_PATH }}
-        shell: bash
-        run: node scripts/report-retried-tests.mjs "$SKIP_REPORT_PATH"
-      - name: Upload skip report (without server plugin)
-        # zizmor(unpinned-uses): actions must be pinned to a commit SHA,
-        # not a mutable tag like @v7
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          PROBE1197_OUT: ${{ runner.temp }}/probe-suite.jsonl
+        run: npm test --workspace client
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
         with:
-          name: ${{ env.SKIP_REPORT_BARE_NAME }}
-          path: ${{ env.SKIP_REPORT_BARE_PATH }}
-          if-no-files-found: ignore
-      - name: Install server plugin
-        run: npm run test:server:install-plugin
-      - name: Run tests (with server plugin)
-        env:
-          VITEST_JSON_OUTPUT: ${{ env.SKIP_REPORT_PLUGIN_PATH }}
-          # Integration files only: 5 workers ran as fast as 6 with half the
-          # waiting for the stone's sessions (#1179).
-          JASPER_TEST_MAX_WORKERS: '5'
-        # The plugin lives in the stone, so it can change only the results of
-        # tests that log into it: the client's *.integration.test.ts files.
-        # Everything else, the server and mcp-server workspaces included (the
-        # MCP tests mock the GCI), already ran in the step above with the
-        # same result.
-        run: npm run test:stone
-      - name: Relativize skip report paths (with server plugin)
-        env:
-          SKIP_REPORT_PATH: ${{ env.SKIP_REPORT_PLUGIN_PATH }}
-        # windows-latest defaults to pwsh, which doesn't understand bash's
-        # $VAR syntax — force bash (present on both runner images) so this
-        # one shell script works unchanged on either platform.
-        shell: bash
-        run: node scripts/relativize-skip-report.mjs "$SKIP_REPORT_PATH" "$GITHUB_WORKSPACE"
-      - name: Report tests that passed only on retry (with server plugin)
-        # always(): a leg that still failed may have had other tests pass on
-        # retry, and those flakes belong in the report too.
-        if: always() && env.VITEST_RETRY != '0'
-        env:
-          SKIP_REPORT_PATH: ${{ env.SKIP_REPORT_PLUGIN_PATH }}
-        shell: bash
-        run: node scripts/report-retried-tests.mjs "$SKIP_REPORT_PATH"
-      - name: Upload skip report (with server plugin)
-        # zizmor(unpinned-uses): actions must be pinned to a commit SHA,
-        # not a mutable tag like @v7
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ env.SKIP_REPORT_PLUGIN_NAME }}
-          path: ${{ env.SKIP_REPORT_PLUGIN_PATH }}
-          if-no-files-found: ignore
-      # A native GCI crash on Windows (SEH exception inside gcits.dll,
-      # e.g. "GciWindowsExceptionFilter called ...") doesn't fail a test —
-      # it kills a vitest fork worker, which vitest only reports as a
-      # generic "[vitest-pool]: Worker forks emitted error" / "Worker
-      # exited unexpectedly", with no indication of what actually crashed.
-      # GemStone's own exception filter already writes the real call stack
-      # to a %TEMP%\GCI*.tmp file when this happens, but nothing captured
-      # it before now — it was silently discarded when the runner was torn
-      # down. Copy it into the workspace first (upload-artifact's `path`
-      # doesn't expand shell/OS env vars like %TEMP%, only its own globs),
-      # then upload only if something's actually there.
-      - name: Collect GCI crash dumps
-        if: always() && runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path gci-crash-dumps | Out-Null
-          $dumps = Get-ChildItem "$env:TEMP\GCI*.tmp" -ErrorAction SilentlyContinue
-          Write-Host "Found $($dumps.Count) GCI crash dump(s) in $env:TEMP"
-          if ($dumps) { $dumps | Copy-Item -Destination gci-crash-dumps }
-      - name: Upload GCI crash dumps
-        if: always() && runner.os == 'Windows'
-        # zizmor(unpinned-uses): actions must be pinned to a commit SHA,
-        # not a mutable tag like @v7
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: gci-crash-dumps-${{ matrix.platform }}-${{ matrix.gemstone-version }}
-          path: gci-crash-dumps
-          if-no-files-found: ignore
-
-  # Packages and secret-scans exactly as a release does, so a packaging
-  # break or a leaked secret fails the PR that causes it instead of the
-  # release. Neither is visible to npm ci / lint / compile / test; packaging
-  # alone has broken a release twice (see issue #351).
-  package-check:
-    name: Package
-    needs: prepare
-    if: needs.prepare.outputs.already-tested != 'true'
-    permissions:
-      contents: read
-    # './...' rather than zizmor's preferred '$/...', which actionlint
-    # rejects (see "Setup GemStone in Windows" above).
-    uses: ./.github/workflows/package-and-scan.yml # zizmor: ignore[self-repository]
-    with:
-      # Nothing here consumes this .vsix, so "Re-run all jobs" should
-      # replace it rather than fail. It is kept 7 days, long enough for a
-      # reviewer to install it while the PR waits for review, rather than
-      # storing a ~14 MB copy per push for the repository default.
-      overwrite-vsix: true
-      vsix-retention-days: 7
-
-  # Single stable check for branch protection / the merge queue to require.
-  # The matrix job's own check names embed the matrix values, so requiring
-  # `test` directly is brittle; this fans them in to one name instead.
-  # `if: always()` is essential: without it the job would be SKIPPED whenever a
-  # dependency fails, a required check would never report a conclusion, and the
-  # PR (or queue entry) would hang forever.
-  ci-complete:
-    name: ci-complete
-    if: always()
-    needs: [prepare, lint-workflows, lint, health-check, package-check]
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    steps:
-      # zizmor(unpinned-uses): actions must be pinned to a commit SHA, not
-      # a mutable tag like @v6
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: |
-            scripts/verify-ci-complete.mjs
-          sparse-checkout-cone-mode: false
-          # zizmor(artipacked): checkout must not persist the token past
-          # this job
-          persist-credentials: false
-      - name: Verify all CI jobs succeeded
-        env:
-          NEEDS_JSON: ${{ toJSON(needs) }}
-        run: node scripts/verify-ci-complete.mjs
-      # The proof a later merge-queue run looks for before skipping the tests
-      # (see find-tested-tree.sh).
-      - name: Write the tested-tree record
-        if: github.event_name == 'pull_request'
-        env:
-          TREE: ${{ needs.prepare.outputs.tree }}
-        run: echo "$TREE" > tested-tree.txt
-      - name: Upload the tested-tree record
-        if: github.event_name == 'pull_request'
-        # Failing to record only costs a later queue run its skip, so it must
-        # not turn a green PR red.
-        continue-on-error: true
-        # zizmor(unpinned-uses): actions must be pinned to a commit SHA,
-        # not a mutable tag like @v7
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tested-tree-${{ needs.prepare.outputs.tree }}
-          path: tested-tree.txt
-          # A re-run of a green run uploads the same name again.
-          overwrite: true
-          # How long a green PR run still lets the queue skip its tests: long
-          # enough for a PR to wait for review, short enough that the runner
-          # images and downloads the skip relies on haven't drifted far.
-          retention-days: 14
-
-  # Report-only, first step toward a future gate: aggregates the per-suite-run
-  # JSON reports (one per GemStone version x bare/plugin run) to find tests that
-  # are skipped (ctx.skip / it.skip / .todo) in every suite run — i.e. never
-  # actually executed anywhere — and posts them to the job summary. Never fails
-  # the build; see summarize-skipped-tests.mjs. Deliberately independent of
-  # ci-complete: it's report-only and never fails, so branch protection / the
-  # merge queue neither waits for it nor cares about its outcome.
-  #
-  # No `if:` on purpose, so the default applies and this runs only once every
-  # `needs` job has succeeded. The report's claim — "skipped in EVERY suite run"
-  # — is an intersection over the whole matrix, so it means nothing unless the
-  # whole matrix finished: a leg that died contributes a partial report (or
-  # none), and the tests missing from it would be reported as never executed
-  # anywhere. On a red matrix this job is skipped rather than posting a summary
-  # the run can't support. Nothing gates on it, so skipping it blocks nothing.
-  report-skips:
-    name: Skipped tests report
-    timeout-minutes: 1
-    needs: [prepare, health-check]
-    runs-on: ubuntu-latest
-    outputs:
-      never-run: ${{ steps.summarize.outputs.never-run }}
-      # The same id the run page's #summary-<id> anchor uses
-      job-id: ${{ job.check_run_id }}
-    # download-artifact needs actions:read to list/fetch artifacts from this
-    # run; the top-level contents:read block doesn't cover that
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - name: Checkout code
-        # zizmor(unpinned-uses): actions must be pinned to a commit SHA,
-        # not a mutable tag like @v7
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: |
-            scripts/summarize-skipped-tests.mjs
-          sparse-checkout-cone-mode: false
-          # zizmor(artipacked): checkout must not persist the token past
-          # this job
-          persist-credentials: false
-      - name: Download skip reports
-        # zizmor(unpinned-uses): actions must be pinned to a commit SHA,
-        # not a mutable tag like @v8
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: skips-*
-          path: test-results
-          merge-multiple: true
-      - name: Summarize skipped tests
-        id: summarize
-        run: node scripts/summarize-skipped-tests.mjs test-results
-
-  # The report's summary lands below every leg's, far down the run page. A job's
-  # box in the graph shows only its name, so this job exists to carry the count
-  # in its name; clicking the box opens its log, which links to the full list.
-  # always(): a skipped job's box shows its name expression unevaluated.
-  never-run-count:
-    name: ${{ needs.report-skips.result != 'success' && 'Never-run count unavailable' || needs.report-skips.outputs.never-run == '0' && 'Every test runs somewhere' || needs.report-skips.outputs.never-run == '1' && '⚠️ 1 test never runs' || format('⚠️ {0} tests never run', needs.report-skips.outputs.never-run) }}
-    if: always()
-    timeout-minutes: 1
-    needs: report-skips
-    runs-on: ubuntu-latest
-    permissions: {}
-    steps:
-      - name: Link to the list of tests that never run
-        env:
-          REPORT_RESULT: ${{ needs.report-skips.result }}
-          NEVER_RUN: ${{ needs.report-skips.outputs.never-run }}
-          REPORT_JOB_ID: ${{ needs.report-skips.outputs.job-id }}
-          REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-        run: |
-          if [ "$REPORT_RESULT" != success ]; then
-            echo "No count: the skipped-tests report didn't finish."
-            exit 0
-          fi
-          if [ "$NEVER_RUN" = 0 ]; then
-            echo "Every test runs on at least one leg."
-            exit 0
-          fi
-          if [ "$NEVER_RUN" = 1 ]; then
-            echo "1 test never runs on any leg. The list:"
-          else
-            echo "$NEVER_RUN tests never run on any leg. The list:"
-          fi
-          echo "https://github.com/$REPO/actions/runs/$RUN_ID#summary-$REPORT_JOB_ID"
+          name: probe-suite-${{ matrix.copy }}
+          path: ${{ runner.temp }}/probe-*.jsonl

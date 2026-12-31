@@ -7,6 +7,16 @@ import { execFileSync } from 'child_process';
 import type { AddressInfo } from 'net';
 
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
+vi.mock('child_process', async () => {
+  const real = await vi.importActual<typeof import('child_process')>('child_process');
+  const { timed } = await import('./probe1197');
+  return {
+    ...real,
+    execFileSync: timed('execFileSync', real.execFileSync),
+    execSync: timed('execSync', real.execSync),
+    spawnSync: timed('spawnSync', real.spawnSync),
+  };
+});
 vi.mock('../sysadminChannel', () => ({ appendSysadmin: vi.fn(), showSysadmin: vi.fn() }));
 
 const clientServer = vi.hoisted(() => ({ port: 0 }));
@@ -36,6 +46,7 @@ import {
   wslExecSync,
 } from '../wslBridge';
 import { wslExistsSync, wslReaddirSync, wslWriteFileSync } from '../wslFs';
+import { markFnEnd, markFnStart } from './probe1197';
 
 /**
  * The GemStone folder on a real Windows machine, through the real WSL: the
@@ -110,6 +121,10 @@ describe.runIf(onWindowsWithWsl)(
       fs.rmSync(winDir, { recursive: true, force: true });
       wslExecSync(`rm -rf '${wslDir}'`);
     });
+
+    // Probe #1197: registered last, so this runs just before each test body and the afterEach just after it.
+    beforeEach(markFnStart);
+    afterEach(markFnEnd);
 
     // Each test that asks for a client names its own version: Jasper makes a second
     // request for a version wait on the first, so a stuck one would fail the rest.
