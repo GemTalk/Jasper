@@ -27,6 +27,11 @@ function rowName(r: OmniResult): string {
     : r.label;
 }
 
+/** Each page's latest question or stop, so one overtaken while its row's code is read never
+ *  starts. */
+const latest = new WeakMap<object, number>();
+let asked = 0;
+
 /**
  * Answer a question asked in a search view's Ask pop-up. `where` says, in a sentence, which
  * view the user is in and what it shows, `title` names it in the chat; `resultFor` and `sourceOf` read the row the selection is in, so Claude gets its code.
@@ -40,6 +45,8 @@ export async function onSearchQuestion(
   sourceOf: (r: OmniResult) => string | Promise<string>,
   post: (r: unknown) => void,
 ): Promise<void> {
+  const mine = ++asked;
+  latest.set(page, mine);
   let about = '';
   if (m.command !== 'quickStop') {
     about = where;
@@ -58,6 +65,13 @@ export async function onSearchQuestion(
       about += `\n${picked.length ? 'They are asking about' : 'The text is in'} the row for ${rowName(one)}${source ? `, whose source is:\n${source}` : ''}`;
     }
     about += selectedLine(m.selection);
+    if (latest.get(page) !== mine) return;
   }
   onQuickMessage(quickAskNow(), page, m, about, title, post);
+}
+
+/** Stop the question `page` is having answered, as it closes. */
+export function stopSearchQuestion(page: object): void {
+  latest.set(page, ++asked);
+  quickAskNow()?.stop(page);
 }

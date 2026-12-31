@@ -38,9 +38,9 @@ export interface CardsToShow extends MethodCards {
 type Inbound =
   | { command: 'ready' }
   | { command: 'open'; card: number }
-  | { command: 'follow'; card: number; selector: string }
-  | { command: 'pick'; card: number; selector: string; choice: number }
-  | (QuickMessage & { card?: number });
+  | { command: 'follow'; card: number; selector: string; click?: number }
+  | { command: 'pick'; card: number; selector: string; choice: number; click?: number }
+  | (QuickMessage & { card?: number; shown?: unknown });
 
 interface OpenCards {
   panel: vscode.WebviewPanel;
@@ -49,8 +49,10 @@ interface OpenCards {
   when: string;
   /** Every card the tab has held, the Assistant's first; a card's id is its place here. */
   cards: MethodCard[];
-  /** The methods last offered for a selector with several implementors. */
+  /** The methods last offered for a selector with several implementors, and the click they
+   *  answer: a pick from an older list opens nothing. */
   offered: MethodSearchResult[];
+  offeredFor?: number;
 }
 
 function sameMethod(a: MethodSearchResult, b: MethodSearchResult): boolean {
@@ -68,6 +70,16 @@ function methodName(m: MethodSearchResult): string {
 }
 
 /** What the page draws for card `id`. */
+/** The cards a page says it shows, with the number each shows (none on a card shown alone). */
+function shownCards(shown: unknown): { id: number; order?: number }[] | undefined {
+  if (!Array.isArray(shown)) return undefined;
+  return shown.flatMap((s: { id?: unknown; order?: unknown }) =>
+    typeof s?.id === 'number'
+      ? [{ id: s.id, order: typeof s.order === 'number' ? s.order : undefined }]
+      : [],
+  );
+}
+
 function cardView(card: MethodCard, id: number) {
   return {
     id,
@@ -132,6 +144,7 @@ export class CardPanels {
       source: entry.source,
       when: entry.when,
       cards: shown.cards.map(cardView),
+      canAsk: this.deps.quickAsk?.() !== undefined,
       links: shown.links,
     });
   }
@@ -141,32 +154,49 @@ export class CardPanels {
   }
 
   /** Put a card for `method` beside card `from`, joined to it by a line labelled `selector`:
-   *  the card already there for it, if there is one. */
+   *  the card already there for it, if there is one. Looked for again after the read, which a
+   *  second click on the same message, or the cards laid out anew, can overtake. */
   private async addCard(
     entry: OpenCards,
     from: number,
     selector: string,
     method: MethodSearchResult,
+    click: number | undefined,
   ): Promise<void> {
-    let id = entry.cards.findIndex((c) => sameMethod(c.method, method));
+    const shown = entry.shown;
+    const existing = () => entry.cards.findIndex((c) => sameMethod(c.method, method));
+    let id = existing();
     if (id < 0) {
-      const card = await this.deps.readCard(entry.shown.sessionId, method);
+      const card = await this.deps.readCard(shown.sessionId, method);
+      if (entry.shown !== shown) return;
       if (!card) return this.say(entry, `${methodName(method)} is no longer there.`);
-      id = entry.cards.length;
-      entry.cards.push(card);
+      id = existing();
+      if (id < 0) id = entry.cards.push(card) - 1;
     }
     void entry.panel.webview.postMessage({
       command: 'addCard',
       from,
       selector,
+      click,
       card: cardView(entry.cards[id], id),
     });
   }
 
-  /** What Claude is told the tab shows, for a question asked about card `card`. */
-  private about(entry: OpenCards, card: number | undefined, selection?: string): string {
-    const listed = entry.cards
-      .map((c, k) => `${k + 1}. ${methodName(c.method)}${c.note ? `: ${c.note}` : ''}`)
+  /** What Claude is told the tab shows, for a question asked about card `card`: the cards the page
+   *  says it still shows (`shown`), under its numbers; every card if it doesn't say. */
+  private about(
+    entry: OpenCards,
+    card: number | undefined,
+    selection: string | undefined,
+    shown: unknown,
+  ): string {
+    const onPage = shownCards(shown) ?? entry.cards.map((_, id) => ({ id, order: id + 1 }));
+    const listed = onPage
+      .flatMap(({ id, order }) => {
+        const c = entry.cards[id];
+        if (!c) return [];
+        return `${order ? `${order}.` : '-'} ${methodName(c.method)}${c.note ? `: ${c.note}` : ''}`;
+      })
       .join('\n');
     const subtitle = entry.shown.subtitle ? ` (${entry.shown.subtitle})` : '';
     let about = `The user is looking at method cards titled "${entry.shown.title}"${subtitle}, read from ${entry.source}. The cards:\n${listed}`;
@@ -179,7 +209,8 @@ export class CardPanels {
 
   private async onMessage(entry: OpenCards, m: Inbound): Promise<void> {
     if (isQuickMessage(m)) {
-      const about = m.command === 'quickStop' ? '' : this.about(entry, m.card, m.selection);
+      const about =
+        m.command === 'quickStop' ? '' : this.about(entry, m.card, m.selection, m.shown);
       return onQuickMessage(
         this.deps.quickAsk?.(),
         entry,
@@ -201,28 +232,31 @@ export class CardPanels {
         case 'follow': {
           const card = entry.cards[m.card];
           if (!card) return;
-          const found = await this.deps.implementors(
-            entry.shown.sessionId,
-            m.selector,
-            card.method,
-          );
+          const shown = entry.shown;
+          const found = await this.deps.implementors(shown.sessionId, m.selector, card.method);
+          if (entry.shown !== shown) return;
           if (found.length === 0) {
             return this.say(entry, `No method implements #${m.selector}.`);
           }
-          if (found.length === 1) return await this.addCard(entry, m.card, m.selector, found[0]);
+          if (found.length === 1) {
+            return await this.addCard(entry, m.card, m.selector, found[0], m.click);
+          }
           entry.offered = found;
+          entry.offeredFor = m.click;
           void entry.panel.webview.postMessage({
             command: 'choices',
             from: m.card,
             selector: m.selector,
+            click: m.click,
             more: found.length >= IMPLEMENTORS_OFFERED,
             methods: found.map((f) => ({ name: methodName(f), dict: f.dictName })),
           });
           return;
         }
         case 'pick': {
+          if (m.click !== entry.offeredFor) return;
           const method = entry.offered[m.choice];
-          if (method) await this.addCard(entry, m.card, m.selector, method);
+          if (method) await this.addCard(entry, m.card, m.selector, method, m.click);
           return;
         }
       }

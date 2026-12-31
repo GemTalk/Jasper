@@ -5,6 +5,7 @@ export const askPopupJs = readWebviewScript('askPopup.js', 'assistant');
 
 export const ASK_POPUP_CSS = `
     .ask-open { align-self: center; background: var(--vscode-button-background); color: var(--vscode-button-foreground); border: none; border-radius: 4px; padding: 3px 12px; font: inherit; cursor: pointer; }
+    .ask-off .ask-open, .ask-off .card-ask { display: none; }
     .ask-open:hover, .ask-send:hover, .ask-chip:hover { background: var(--vscode-button-hoverBackground); }
     .ask-chip { position: fixed; z-index: 50; background: var(--vscode-button-background); color: var(--vscode-button-foreground); border: none; border-radius: 10px; padding: 2px 10px; font: inherit; font-size: 12px; cursor: pointer; box-shadow: 0 2px 6px var(--vscode-widget-shadow, #0004); }
     .ask-pop { position: fixed; z-index: 60; width: 420px; max-height: 70vh; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px 10px; background: var(--vscode-editorWidget-background, var(--vscode-editor-background)); color: var(--vscode-editorWidget-foreground, var(--vscode-foreground)); border: 1px solid var(--vscode-editorWidget-border, var(--vscode-widget-border, #8886)); border-radius: 6px; box-shadow: 0 4px 16px var(--vscode-widget-shadow, #0005); user-select: text; }

@@ -362,9 +362,10 @@ import {
   AssistantPanel,
   AssistantPanelDeps,
   AskAbout,
-  searchForClaude,
+  locateClaudeWith,
   showsResultsInJasper,
 } from './assistant/assistantPanel';
+import { type LoginShellAnswer, askLoginShell } from './assistant/findClaude';
 import {
   CARRY_QUICK_ANSWER_COMMAND,
   type CarriedAnswer,
@@ -3892,8 +3893,11 @@ export function activate(context: vscode.ExtensionContext) {
     return session;
   };
   const cardPanels = new CardPanels({
-    openMethod: (_sessionId, method) =>
-      omniSearch.openAnswerRow({ cells: [], opens: { kind: 'method', method } }),
+    openMethod: (sessionId, method) =>
+      omniSearch.openAnswerRow(
+        { cells: [], opens: { kind: 'method', method } },
+        cardSession(sessionId).id,
+      ),
     implementors: (sessionId, selector, near) =>
       implementorsNear(methodCardsExecutor(cardSession(sessionId)), selector, near),
     readCard: (sessionId, method) => readCard(methodCardsExecutor(cardSession(sessionId)), method),
@@ -3979,12 +3983,21 @@ export function activate(context: vscode.ExtensionContext) {
     omniSearch.setQuestionSource(() => heldDisplay.question ?? reshownQuestion);
     const answers = new AnswerStore();
     draftAssistantPrompt = (prompt) => AssistantPanel.draft(assistantDeps(), prompt);
+    // Asked once, as the chat does; again after an answer that ran out of time.
+    let quickShell: Promise<LoginShellAnswer> | undefined;
     quickAsk = new QuickAsk({
-      findClaude: () => searchForClaude(undefined, true),
+      findClaude: async () => {
+        const { found, shellTimedOut } = await locateClaudeWith(
+          () => (quickShell ??= askLoginShell()),
+        );
+        if (shellTimedOut) quickShell = undefined;
+        return found;
+      },
       proxyScriptPath: proxyScriptPath(context.extensionPath),
       socketPath: () => assistantDeps().socketPath(),
     });
     setQuickAsk(quickAsk);
+    context.subscriptions.push(quickAsk);
     context.subscriptions.push(registerEditorAsk(() => quickAsk));
     context.subscriptions.push(AssistantPanel.reviveWith(() => assistantDeps()));
     // A proposal's changes were read from one session, and are applied to that one alone.

@@ -9,6 +9,7 @@ import * as crypto from 'crypto';
 import { codePointMatchesToUtf16 } from '../matchOffsets';
 import { readWebviewScript } from '../webviewAssets';
 import { ASK_POPUP_CSS, askPopupJs } from '../assistant/askPopupPage';
+import { quickAskNow } from '../assistant/quickAskHolder';
 import { CATEGORY_BY_ID, OmniCategory, OmniCategoryId, OmniConfig, OmniResult } from './omniTypes';
 import { MatchMode } from './omniMatch';
 import { OmniEngine, OmniEngineDeps, OmniViewData } from './omniEngine';
@@ -233,6 +234,8 @@ export function configMessage(
 ): Record<string, unknown> {
   return {
     command: 'config',
+    // The Ask pop-up offers nothing while no one can answer (the Jasper Assistant is off).
+    canAsk: quickAskNow() !== undefined,
     categories: tabCategoriesFrom(config.enabledCategories),
     scopeId: engineState.scopeId,
     // Engine-owned: a session without regex support starts with .* off whatever the setting says.

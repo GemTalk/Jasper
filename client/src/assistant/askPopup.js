@@ -22,6 +22,9 @@
     // Set when the pop-up was opened about something in particular (a card), not a selection.
     var about = /** @type {object | null} */ (null);
     var PLACEHOLDER = 'Ask about what you see here, then press Enter';
+    // Off while the Jasper Assistant is: a message carrying `canAsk` says which. The `ask-off`
+    // class on the body hides the Ask buttons, the page's own included.
+    var enabled = true;
 
     function el(tag, cls, parent, text) {
       var e = doc.createElement(tag);
@@ -137,6 +140,14 @@
       );
     }
 
+    function setEnabled(on) {
+      enabled = on;
+      doc.body.classList.toggle('ask-off', !on);
+      if (on) return;
+      chip.hidden = true;
+      if (!pop.hidden) hide();
+    }
+
     function stop() {
       vscode.postMessage({ command: 'quickStop' });
       asking = 0;
@@ -158,7 +169,7 @@
       if (pop.contains(/** @type {Node} */ (ev.target)) || ev.target === chip) return;
       // The selection is final only once the mouseup has been handled.
       win.setTimeout(function () {
-        var s = selection();
+        var s = enabled ? selection() : null;
         if (!s) {
           chip.hidden = true;
           return;
@@ -227,7 +238,7 @@
     doc.addEventListener('keydown', function (ev) {
       var t = /** @type {HTMLElement} */ (ev.target);
       var typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA');
-      if (ev.key === '?' && !typing && pop.hidden && opts.button !== false) {
+      if (ev.key === '?' && !typing && pop.hidden && opts.button !== false && enabled) {
         ev.preventDefault();
         openButton.click();
       }
@@ -237,6 +248,7 @@
       /** Open the pop-up about `context` (what the page sends with the question, such as a card's
        *  id), named `name` in its prompt, at `x`, `y`. */
       openAbout: function (context, name, x, y) {
+        if (!enabled) return;
         picked = { text: '', node: null };
         about = context;
         show('', x, y);
@@ -244,6 +256,7 @@
       },
       /** Handles the extension's reply to a question; true when `msg` was one. */
       onMessage: function (msg) {
+        if (msg && typeof msg.canAsk === 'boolean') setEnabled(msg.canAsk);
         if (!msg || typeof msg.command !== 'string' || msg.command.indexOf('quick') !== 0) {
           return false;
         }

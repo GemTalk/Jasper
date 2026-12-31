@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
 import { type QuickAsk, setQuickAsk } from '../../assistant/quickAsk';
-import { onSearchQuestion } from '../searchAsk';
+import { onSearchQuestion, stopSearchQuestion } from '../searchAsk';
 import type { OmniResult } from '../omniTypes';
 
 const row = {
@@ -114,6 +114,74 @@ describe('asking about text selected in a search view', () => {
       context: 'The user is looking at GemStone Search.',
       question: 'Why?',
       answer: 'Because.',
+    });
+  });
+
+  describe('while the code of the row asked about is still being read', () => {
+    function slowRead() {
+      let finish: (source: string) => void = () => undefined;
+      const source = new Promise<string>((r) => (finish = r));
+      return { source, finish: (s = 'code') => finish(s) };
+    }
+    const ask = (page: object, id: number, sourceOf: () => Promise<string>) =>
+      onSearchQuestion(
+        page,
+        { command: 'quickAsk', id, question: 'What?', selection: 'utf', row: 9 },
+        'Search.',
+        'GemStone Search',
+        () => row,
+        sourceOf,
+        vi.fn(),
+      );
+
+    it('starts nothing for a question stopped meanwhile', async () => {
+      const quick = { ask: vi.fn(), stop: vi.fn() };
+      setQuickAsk(quick as unknown as QuickAsk);
+      const page = {};
+      const read = slowRead();
+      const asking = ask(page, 1, () => read.source);
+
+      await onSearchQuestion(
+        page,
+        { command: 'quickStop' },
+        '',
+        '',
+        () => undefined,
+        () => '',
+        vi.fn(),
+      );
+      read.finish();
+      await asking;
+
+      expect(quick.ask).not.toHaveBeenCalled();
+    });
+
+    it('starts nothing for a view closed meanwhile', async () => {
+      const quick = { ask: vi.fn(), stop: vi.fn() };
+      setQuickAsk(quick as unknown as QuickAsk);
+      const page = {};
+      const read = slowRead();
+      const asking = ask(page, 1, () => read.source);
+
+      stopSearchQuestion(page);
+      read.finish();
+      await asking;
+
+      expect(quick.ask).not.toHaveBeenCalled();
+    });
+
+    it('keeps only the newest question when an older one finishes reading last', async () => {
+      const quick = { ask: vi.fn(), stop: vi.fn() };
+      setQuickAsk(quick as unknown as QuickAsk);
+      const page = {};
+      const slow = slowRead();
+      const first = ask(page, 1, () => slow.source);
+
+      await ask(page, 2, () => Promise.resolve('fast'));
+      slow.finish();
+      await first;
+
+      expect(quick.ask.mock.calls.map((c) => c[1])).toEqual([2]);
     });
   });
 });

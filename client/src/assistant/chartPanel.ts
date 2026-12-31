@@ -341,18 +341,6 @@ export function markName(chart: Chart, kind: MarkKind, index: number): string | 
 
 /** What the chat is told when the user asks about `name` from the chart in `entry`: the chart, the
  *  prompt that made it, and what the chart says about that one thing. */
-/** The most of a chart's data a quick question carries. */
-const CHART_DATA_LIMIT = 6000;
-
-/** What Claude is told a chart tab shows, for a quick question asked in it. */
-function chartAbout(entry: OpenChart, selection?: string): string {
-  const data = JSON.stringify(entry.chart);
-  const cut =
-    data.length > CHART_DATA_LIMIT ? data.slice(0, CHART_DATA_LIMIT) + '... (cut short)' : data;
-  const asked = entry.prompt ? `\nIt answers the prompt: ${entry.prompt}` : '';
-  return `The user is looking at a ${entry.chart.type} chart titled "${entry.chart.title}", from ${entry.source}.${asked}\nIts data: ${cut}${selectedLine(selection)}`;
-}
-
 function askAboutMark(entry: OpenChart, kind: MarkKind, index: number, name: string): AskAbout {
   const { chart } = entry;
   const facts: string[] = [];
@@ -408,6 +396,18 @@ function askAboutMark(entry: OpenChart, kind: MarkKind, index: number, name: str
     e.details.forEach(([k, v]) => facts.push(`${k}: ${v}`));
   }
   return factsMessage(entry, name, facts);
+}
+
+/** The most of a chart's data a quick question carries. */
+const CHART_DATA_LIMIT = 6000;
+
+/** What Claude is told a chart tab shows, for a quick question asked in it. */
+function chartAbout(entry: OpenChart, selection?: string): string {
+  const data = JSON.stringify(entry.chart);
+  const cut =
+    data.length > CHART_DATA_LIMIT ? data.slice(0, CHART_DATA_LIMIT) + '... (cut short)' : data;
+  const asked = entry.prompt ? `\nIt answers the prompt: ${entry.prompt}` : '';
+  return `The user is looking at a ${entry.chart.type} chart titled "${entry.chart.title}", from ${entry.source}.${asked}\nIts data: ${cut}${selectedLine(selection)}`;
 }
 
 function factsMessage({ chart, prompt }: OpenChart, name: string, facts: string[]): AskAbout {

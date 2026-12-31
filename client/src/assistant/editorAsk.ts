@@ -143,7 +143,7 @@ export function registerEditorAsk(quick: () => QuickAsk | undefined): vscode.Dis
     };
     threads.set(thread, t);
     show(t);
-    answerer.ask(thread, 1, t.question, t.about, (r: QuickReply) => {
+    void answerer.ask(thread, 1, t.question, t.about, (r: QuickReply) => {
       if (!threads.has(thread)) return;
       if (r.command === 'quickText') {
         t.answer += r.text;

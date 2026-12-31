@@ -8,11 +8,11 @@ import * as vscode from 'vscode';
 import { spawn, ChildProcessWithoutNullStreams } from 'child_process';
 import type { FoundClaude } from './findClaude';
 
-/** The tools a quick answer may use: those that only read. Any other is refused, since
+/** The tools a quick answer may use: those that only read. Not the failing-test tools, which run
+ *  the user's tests, and a test can change objects or commit. Any other is refused, since
  *  `--permission-prompts none` refuses what is not allowed. */
 export const QUICK_ASK_TOOLS = [
   'describe_class',
-  'describe_test_failure',
   'export_class_source',
   'find_implementors',
   'find_references_to',
@@ -25,7 +25,6 @@ export const QUICK_ASK_TOOLS = [
   'list_classes',
   'list_dictionaries',
   'list_dictionary_entries',
-  'list_failing_tests',
   'list_methods',
   'list_test_classes',
   'search_method_source',
@@ -41,11 +40,11 @@ export function quickAskMessage(question: string, about: string): string {
   return about ? `${about}\n\nTheir question: ${question}` : question;
 }
 
-/** The arguments `claude` is started with to answer one quick question. */
-export function quickAskArgs(message: string, mcpConfig: object): string[] {
+/** The arguments `claude` is started with to answer one quick question. The question goes on
+ *  its input instead: a command line shows in `ps`, and Windows caps one near 32,000 characters. */
+export function quickAskArgs(mcpConfig: object): string[] {
   return [
     '-p',
-    message,
     '--output-format',
     'stream-json',
     '--verbose',
@@ -109,7 +108,7 @@ export type QuickReply =
   | { command: 'quickDone'; id: number; text: string; error?: string };
 
 export interface QuickAskDeps {
-  findClaude(): FoundClaude | undefined;
+  findClaude(): FoundClaude | undefined | Promise<FoundClaude | undefined>;
   proxyScriptPath: string;
   socketPath(): string;
 }
@@ -120,14 +119,37 @@ export interface QuickAskDeps {
  */
 export class QuickAsk {
   private readonly running = new Map<object, ChildProcessWithoutNullStreams>();
+  /** Each page's latest question, so one asked again or stopped while Claude is looked for
+   *  never starts. */
+  private readonly latest = new Map<object, number>();
+  private asked = 0;
 
   constructor(private readonly deps: QuickAskDeps) {}
 
   /** Answer `question`, asked from `page` about `about`, through `reply`. */
-  ask(page: object, id: number, question: string, about: string, reply: (r: QuickReply) => void) {
+  async ask(
+    page: object,
+    id: number,
+    question: string,
+    about: string,
+    reply: (r: QuickReply) => void,
+  ): Promise<void> {
     this.stop(page);
+    const asked = ++this.asked;
+    this.latest.set(page, asked);
     const fail = (error: string) => reply({ command: 'quickDone', id, text: '', error });
-    const claude = this.deps.findClaude();
+    let claude: FoundClaude | undefined;
+    try {
+      claude = await this.deps.findClaude();
+    } catch (err) {
+      if (this.latest.get(page) !== asked) return;
+      this.latest.delete(page);
+      return fail(
+        `Could not look for Claude Code: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    if (this.latest.get(page) !== asked) return;
+    this.latest.delete(page);
     if (!claude) {
       return fail(
         'Claude Code was not found. Open the Jasper Assistant to see how to install it or say where it is.',
@@ -148,14 +170,10 @@ export class QuickAsk {
     };
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = spawn(
-        claude.command,
-        [...claude.prefix, ...quickAskArgs(quickAskMessage(question, about), mcpConfig)],
-        {
-          cwd: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir(),
-          env: { ...process.env, ...(claude.viaNode ? { ELECTRON_RUN_AS_NODE: '1' } : {}) },
-        },
-      );
+      child = spawn(claude.command, [...claude.prefix, ...quickAskArgs(mcpConfig)], {
+        cwd: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir(),
+        env: { ...process.env, ...(claude.viaNode ? { ELECTRON_RUN_AS_NODE: '1' } : {}) },
+      });
     } catch (err) {
       return fail(`Could not start Claude Code: ${String(err)}`);
     }
@@ -170,7 +188,7 @@ export class QuickAsk {
       reply(r);
     };
     child.stdin.on('error', () => {});
-    child.stdin.end();
+    child.stdin.end(quickAskMessage(question, about));
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
       out += chunk;
@@ -202,8 +220,16 @@ export class QuickAsk {
 
   /** Stop `page`'s question, if one is being answered. */
   stop(page: object): void {
+    this.latest.delete(page);
     this.running.get(page)?.kill();
     this.running.delete(page);
+  }
+
+  /** Stop every question still being answered, as the extension shuts down. */
+  dispose(): void {
+    for (const child of this.running.values()) child.kill();
+    this.running.clear();
+    this.latest.clear();
   }
 }
 
@@ -266,18 +292,7 @@ export function onQuickMessage(
     });
     return;
   }
-  quick.ask(page, m.id, m.question, about, post);
+  void quick.ask(page, m.id, m.question, about, post);
 }
 
-let current: QuickAsk | undefined;
-
-/** Make `quick` what answers the Ask questions of views built without it in their
- *  dependencies (GemStone Search, Assistant Results, the editor); undefined while the Jasper
- *  Assistant is off. */
-export function setQuickAsk(quick: QuickAsk | undefined): void {
-  current = quick;
-}
-
-export function quickAskNow(): QuickAsk | undefined {
-  return current;
-}
+export { setQuickAsk, quickAskNow } from './quickAskHolder';

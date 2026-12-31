@@ -5,6 +5,7 @@ import * as path from 'path';
 
 interface AskApi {
   onMessage(msg: unknown): boolean;
+  openAbout(context: object, name: string, x: number, y: number): void;
 }
 interface AskGlobal {
   wire(
@@ -141,6 +142,34 @@ describe('the Ask pop-up in a diagram', () => {
 
     expect(answer().textContent).toBe('');
     expect(posted.filter((m) => m.command === 'quickStop')).toHaveLength(2);
+  });
+
+  it('offers no way to ask while the Assistant is off, and offers it again once it is on', async () => {
+    api.onMessage({ command: 'cards', canAsk: false });
+    selectInCode('_utfPath:');
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: '?', bubbles: true }));
+    api.openAbout({ card: 2 }, 'Order>>total', 10, 10);
+
+    expect(document.querySelector<HTMLElement>('.ask-chip')!.hidden).toBe(true);
+    expect(pop().hidden).toBe(true);
+    expect(document.body.classList.contains('ask-off')).toBe(true);
+
+    api.onMessage({ command: 'askState', canAsk: true });
+
+    expect(document.body.classList.contains('ask-off')).toBe(false);
+  });
+
+  it('closes the pop-up and stops its question when the Assistant goes off', () => {
+    document.querySelector<HTMLButtonElement>('.ask-open')!.click();
+    box().value = 'What is it?';
+    askWithEnter();
+
+    api.onMessage({ command: 'askState', canAsk: false });
+
+    expect(pop().hidden).toBe(true);
+    expect(posted.at(-1)).toEqual({ command: 'quickStop' });
   });
 
   it('opens with the ? key, unless the user is typing', () => {

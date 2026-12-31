@@ -195,6 +195,20 @@ describe('what the tab says it shows', () => {
     );
   });
 
+  it('reads the class of a binary method whose selector starts with >', () => {
+    mount(
+      [
+        { ...check, id: 0, name: 'Magnitude>>>=' },
+        { ...check, id: 1, name: 'Integer>>>>' },
+      ],
+      [],
+    );
+
+    const chips = [...document.querySelectorAll<HTMLElement>('#classes .class-chip')];
+
+    expect(chips.map((c) => c.textContent)).toEqual(['Magnitude', 'Integer']);
+  });
+
   it('numbers the cards in the order the Assistant gave them, marking where to start', () => {
     mount();
 
@@ -230,7 +244,7 @@ describe('following a message from a card', () => {
 
     sendSpan(0, 'price').dispatchEvent(new MouseEvent('click', { bubbles: true }));
 
-    expect(posted).toContainEqual({ command: 'follow', card: 0, selector: 'price' });
+    expect(posted).toContainEqual({ command: 'follow', card: 0, selector: 'price', click: 1 });
   });
 
   it('opens the method as a new card to the right, numbered next, with a line from the click', () => {
@@ -283,6 +297,7 @@ describe('following a message from a card', () => {
         command: 'choices',
         from: 0,
         selector: 'price',
+        click: 1,
         methods: [
           { name: 'OrderLine>>price', dict: 'UserGlobals' },
           { name: 'Fee>>price', dict: 'UserGlobals' },
@@ -293,8 +308,67 @@ describe('following a message from a card', () => {
     items[1].click();
 
     expect(items.map((b) => b.textContent)).toEqual(['OrderLine>>price', 'Fee>>price']);
-    expect(posted).toContainEqual({ command: 'pick', card: 0, selector: 'price', choice: 1 });
+    expect(posted).toContainEqual({
+      command: 'pick',
+      card: 0,
+      selector: 'price',
+      choice: 1,
+      click: 1,
+    });
     expect(document.getElementById('menu')!.hidden).toBe(true);
+  });
+
+  it('numbers a new card after every card shown, even after one was closed', () => {
+    mount([receive, check, { ...check, id: 2, name: 'OrderLine>>price' }], []);
+    document.querySelector<HTMLButtonElement>('[data-card="1"] .card-close')!.click();
+    sendSpan(0, 'price').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+    api.onMessage({
+      data: {
+        command: 'addCard',
+        from: 0,
+        selector: 'price',
+        click: 1,
+        card: { ...check, id: 3, name: 'Fee>>price' },
+      },
+    });
+
+    const numbers = [...document.querySelectorAll('.card-order')].map((n) => n.textContent);
+    expect(numbers).toEqual(['1', '3', '4']);
+  });
+
+  it('places the methods offered for a click where that click was, when a later click answers first', () => {
+    mount();
+    sendSpan(0, 'price').dispatchEvent(
+      new MouseEvent('click', { bubbles: true, clientX: 100, clientY: 50 }),
+    );
+    sendSpan(0, 'check').dispatchEvent(
+      new MouseEvent('click', { bubbles: true, clientX: 300, clientY: 90 }),
+    );
+
+    api.onMessage({
+      data: {
+        command: 'choices',
+        from: 0,
+        selector: 'price',
+        click: 1,
+        methods: [
+          { name: 'OrderLine>>price', dict: 'UserGlobals' },
+          { name: 'Fee>>price', dict: 'UserGlobals' },
+        ],
+      },
+    });
+    document.querySelectorAll<HTMLButtonElement>('#menu button')[0].click();
+
+    const menu = document.getElementById('menu')!;
+    expect([menu.style.left, menu.style.top]).toEqual(['100px', '50px']);
+    expect(posted.at(-1)).toEqual({
+      command: 'pick',
+      card: 0,
+      selector: 'price',
+      choice: 0,
+      click: 1,
+    });
   });
 
   it('says why nothing opened', () => {
@@ -480,7 +554,26 @@ describe("a card's buttons", () => {
       question: 'What does it check?',
       selection: '',
       card: 1,
+      shown: [
+        { id: 0, order: 1 },
+        { id: 1, order: 2 },
+      ],
     });
+  });
+
+  it('leaves a closed card out of the cards a question says are shown', () => {
+    mount();
+    cardsView().wireAsk(document, {
+      postMessage: (m) => posted.push(m as Record<string, unknown>),
+    });
+    document.querySelector<HTMLButtonElement>('[data-card="0"] .card-close')!.click();
+    document.querySelector<HTMLButtonElement>('[data-card="1"] .card-ask')!.click();
+    const box = document.querySelector<HTMLTextAreaElement>('.ask-box')!;
+    box.value = 'Why?';
+
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+
+    expect(posted.at(-1)).toEqual(expect.objectContaining({ shown: [{ id: 1, order: 2 }] }));
   });
 
   it('opens its method in an editor', () => {

@@ -37,7 +37,7 @@ function lastPanel() {
   const handler = vi.mocked(panel.webview.onDidReceiveMessage).mock.calls[0][0] as (
     m: Record<string, unknown>,
   ) => Promise<void>;
-  const posted = () =>
+  const posted = (): Record<string, unknown>[] =>
     vi
       .mocked(panel.webview.postMessage)
       .mock.calls.map((c: unknown[]) => c[0] as Record<string, unknown>);
@@ -130,6 +130,49 @@ describe('the method cards tab', () => {
     expect(deps.readCard).not.toHaveBeenCalled();
   });
 
+  it('adds one card for a method, however fast its message is clicked twice', async () => {
+    panels.show(shown, '');
+    const { send, posted } = lastPanel();
+
+    await Promise.all([
+      send({ command: 'follow', card: 0, selector: 'price' }),
+      send({ command: 'follow', card: 0, selector: 'price' }),
+    ]);
+
+    const added = posted().filter((m) => m.command === 'addCard');
+    expect(added.map((m) => (m.card as { id: number }).id)).toEqual([1, 1]);
+  });
+
+  it('adds nothing to cards laid out again while a clicked method was being read', async () => {
+    let read: (c: ReturnType<typeof card>) => void = () => {};
+    deps.readCard.mockReturnValue(new Promise((r) => (read = r)));
+    panels.show(shown, '');
+    const { send, posted } = lastPanel();
+    const clicked = send({ command: 'follow', card: 0, selector: 'price' });
+    await vi.waitFor(() => expect(deps.readCard).toHaveBeenCalled());
+
+    panels.show({ ...shown, cards: [card(receive), card(fee)] }, '');
+    read(card(price));
+    await clicked;
+
+    expect(posted().filter((m) => m.command === 'addCard')).toEqual([]);
+  });
+
+  it('offers nothing for cards laid out again while the implementors were being looked up', async () => {
+    let answer: (m: MethodSearchResult[]) => void = () => {};
+    deps.implementors.mockReturnValue(new Promise((r) => (answer = r)));
+    panels.show(shown, '');
+    const { send, posted } = lastPanel();
+    const clicked = send({ command: 'follow', card: 0, selector: 'price' });
+    await vi.waitFor(() => expect(deps.implementors).toHaveBeenCalled());
+
+    panels.show({ ...shown, cards: [card(fee)] }, '');
+    answer([price, fee]);
+    await clicked;
+
+    expect(posted().filter((m) => m.command === 'choices' || m.command === 'addCard')).toEqual([]);
+  });
+
   it('offers the methods when several implement a message, and opens the one picked', async () => {
     deps.implementors.mockResolvedValue([price, fee]);
     panels.show(shown, '');
@@ -150,6 +193,29 @@ describe('the method cards tab', () => {
       ),
     );
     expect(deps.readCard).toHaveBeenCalledWith(7, fee);
+  });
+
+  it('answers a click with its own id, so the page knows which click a card or a list is for', async () => {
+    panels.show(shown, '');
+    const { send, posted } = lastPanel();
+
+    await send({ command: 'follow', card: 0, selector: 'price', click: 5 });
+
+    await vi.waitFor(() =>
+      expect(posted()).toContainEqual(expect.objectContaining({ command: 'addCard', click: 5 })),
+    );
+  });
+
+  it('opens nothing for a pick from a list a later click has replaced', async () => {
+    deps.implementors.mockResolvedValueOnce([price, fee]).mockResolvedValueOnce([fee, price]);
+    panels.show(shown, '');
+    const { send } = lastPanel();
+    await send({ command: 'follow', card: 0, selector: 'price', click: 1 });
+    await send({ command: 'follow', card: 0, selector: 'price', click: 2 });
+
+    await send({ command: 'pick', card: 0, selector: 'price', choice: 1, click: 1 });
+
+    expect(deps.readCard).not.toHaveBeenCalled();
   });
 
   it('says so when no method implements a message', async () => {
@@ -229,6 +295,26 @@ describe('the method cards tab', () => {
     expect(about).toContain('They selected this text in it: "price"');
   });
 
+  it('tells Claude only the cards still shown, under the numbers the tab shows', async () => {
+    panels.show({ ...shown, cards: [card(receive), card(price), card(fee)] }, '');
+    const { send } = lastPanel();
+
+    await send({
+      command: 'quickAsk',
+      id: 1,
+      question: 'What does card 3 do?',
+      shown: [
+        { id: 0, order: 1 },
+        { id: 2, order: 3 },
+      ],
+    });
+
+    const about: string = quick.ask.mock.calls[0][3];
+    expect(about).toContain('1. Order>>receive');
+    expect(about).toContain('3. Fee>>price');
+    expect(about).not.toContain('OrderLine>>price');
+  });
+
   it("stops the tab's question when it is closed", () => {
     panels.show(shown, 'DataCurator on gs64stone');
     const { panel } = lastPanel();
@@ -254,6 +340,21 @@ describe('the method cards tab', () => {
         context: expect.stringContaining('the card for Order>>receive'),
       }),
     );
+  });
+
+  it('tells the page whether it may ask the Assistant, which it may not while nothing can answer', async () => {
+    const canAsk = async (title: string) => {
+      panels.show({ ...shown, title }, '');
+      const { send, posted } = lastPanel();
+      await send({ command: 'ready' });
+      return posted().find((m) => m.command === 'cards')?.canAsk;
+    };
+
+    const on = await canAsk('With the Assistant');
+    deps.quickAsk.mockReturnValue(undefined);
+    const off = await canAsk('Without it');
+
+    expect([on, off]).toEqual([true, false]);
   });
 
   it('says the Assistant is off when nothing can answer', async () => {

@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { isQuickMessage } from '../assistant/quickAsk';
-import { type SearchQuestion, onSearchQuestion } from './searchAsk';
+import { type SearchQuestion, onSearchQuestion, stopSearchQuestion } from './searchAsk';
 import { codePointMatchesToUtf16 } from '../matchOffsets';
 import { OmniResult } from './omniTypes';
 import { findFocus } from '../assistant/queries/trail';
@@ -90,6 +90,7 @@ export class AssistantResultsView implements vscode.WebviewViewProvider {
     view.webview.html = renderOmniHtml({ showPin: false, resultsOnly: true });
     view.webview.onDidReceiveMessage((m: Inbound) => void this.onMessage(m));
     view.onDidDispose(() => {
+      stopSearchQuestion(this);
       if (this.view === view) this.view = undefined;
     });
   }

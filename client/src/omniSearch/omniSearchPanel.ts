@@ -13,7 +13,7 @@
  * is built by `omniSearchCommand.ts` and injected, so this file needs no stone session directly.
  */
 import { isQuickMessage } from '../assistant/quickAsk';
-import { type SearchQuestion, onSearchQuestion } from './searchAsk';
+import { type SearchQuestion, onSearchQuestion, stopSearchQuestion } from './searchAsk';
 import * as vscode from 'vscode';
 import { SessionPanelTitle } from '../activeSessionDisplay';
 import { OmniConfig, OmniResult } from './omniTypes';
@@ -457,6 +457,7 @@ export class OmniSearchPanel {
   }
 
   private dispose(): void {
+    stopSearchQuestion(this);
     if (OmniSearchPanel.current === this) OmniSearchPanel.current = undefined;
     this.engine?.dispose();
     this.waitingForRun.dispose();

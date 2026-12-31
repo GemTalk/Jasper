@@ -282,6 +282,22 @@ export function searchForClaude(
   });
 }
 
+/** Claude Code as the chat and quick questions find it: the setting, the PATH and the usual
+ *  folders, which answer at once; then, only when they find nothing and no setting names one,
+ *  the login shell (`askShell`, which callers ask once and keep) and the Claude Code extension. */
+export async function locateClaudeWith(
+  askShell: () => Promise<LoginShellAnswer>,
+  search: typeof searchForClaude = searchForClaude,
+): Promise<{ found: FoundClaude | undefined; shellTimedOut: boolean }> {
+  const quick = search(undefined, false);
+  const setting = vscode.workspace
+    .getConfiguration('jasper.assistant')
+    .get<string>('claudePath', '');
+  if (quick || setting.trim()) return { found: quick, shellTimedOut: false };
+  const shell = process.platform === 'win32' ? undefined : await askShell();
+  return { found: search(shell?.path, true), shellTimedOut: shell?.timedOut ?? false };
+}
+
 export class AssistantPanel {
   static readonly viewType = 'jasperAssistant';
   private static current: AssistantPanel | undefined;
@@ -659,20 +675,16 @@ export class AssistantPanel {
     return vscode.workspace.getConfiguration('jasper.assistant').get<string>('claudePath', '');
   }
 
-  /** The setting, the PATH and the usual folders, which answer at once; then, only when they
-   *  find nothing, the login shell (asked once while the chat is open) and the Claude Code
-   *  extension. `fresh` asks the shell again. */
+  /** Claude Code, found as `locateClaudeWith` says, the login shell asked once while the chat is
+   *  open. `fresh` asks the shell again. */
   private async locateClaude(fresh = false): Promise<FoundClaude | undefined> {
     this.shellTimedOut = false;
-    const quick = searchForClaude(undefined, false);
-    if (quick || this.claudeSetting().trim()) return quick;
-    let shell: LoginShellAnswer | undefined;
-    if (process.platform !== 'win32') {
+    const { found, shellTimedOut } = await locateClaudeWith(() => {
       if (fresh || !this.shellAnswer) this.shellAnswer = askLoginShell();
-      shell = await this.shellAnswer;
-      this.shellTimedOut = shell.timedOut;
-    }
-    return searchForClaude(shell?.path, true);
+      return this.shellAnswer;
+    });
+    this.shellTimedOut = shellTimedOut;
+    return found;
   }
 
   /** Tell the page whether Claude Code can be found: it shows how to fix it when not, and, once it

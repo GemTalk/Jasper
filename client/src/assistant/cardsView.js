@@ -243,7 +243,11 @@
     var order = [];
     var links = [];
     var view = { x: 24, y: 24, z: 1 };
-    var lastClick = null;
+    // Each click's place, by the id its follow and pick carry back: replies can come late and
+    // out of order, since a read waits out a run.
+    var clicks = {};
+    var clickCount = 0;
+    var lastNumber = 0;
     var shown = null;
     var shownLink = null;
     var top = 1;
@@ -260,9 +264,10 @@
       return classColours[cls];
     }
 
-    /** `Order class>>new` as its class and its selector. */
+    /** `Order class>>new` as its class and its selector. The first `>>`: a class name has no
+     *  `>`, and a binary selector can start with one (`Magnitude>>>=`). */
     function nameParts(name) {
-      var cut = name.lastIndexOf('>>');
+      var cut = name.indexOf('>>');
       return cut < 0
         ? { cls: '', selector: name }
         : { cls: name.slice(0, cut), selector: name.slice(cut + 2) };
@@ -510,6 +515,7 @@
       });
       cards[c.id] = c;
       order.push(c.id);
+      if (data.order) lastNumber = Math.max(lastNumber, data.order);
       place(c);
       c.el.style.zIndex = String(++top);
       return c;
@@ -843,8 +849,9 @@
     function follow(c, selectors, span, ev) {
       hideMenu();
       var codeTop = span.offsetTop - (span.parentNode ? span.parentNode.scrollTop : 0);
-      lastClick = { from: c.id, anchor: codeTop + 8, span: span, x: ev.clientX, y: ev.clientY };
-      if (selectors.length === 1) return send(c.id, selectors[0]);
+      var click = ++clickCount;
+      clicks[click] = { anchor: codeTop + 8, span: span, x: ev.clientX, y: ev.clientY };
+      if (selectors.length === 1) return send(c.id, selectors[0], click);
       showMenu(
         ev.clientX,
         ev.clientY,
@@ -853,16 +860,16 @@
           return {
             label: '#' + s,
             pick: function () {
-              send(c.id, s);
+              send(c.id, s, click);
             },
           };
         }),
       );
     }
 
-    function send(from, selector) {
+    function send(from, selector, click) {
       say('Looking for #' + selector + '...');
-      vscode.postMessage({ command: 'follow', card: from, selector: selector });
+      vscode.postMessage({ command: 'follow', card: from, selector: selector, click: click });
     }
 
     function showMenu(x, y, heading, items) {
@@ -905,8 +912,8 @@
       return { x: x, y: y };
     }
 
-    function linkFollowed(from, to, selector) {
-      var span = lastClick && lastClick.from === from ? lastClick.span : undefined;
+    function linkFollowed(from, to, selector, at) {
+      var span = at ? at.span : undefined;
       var same = links.filter(function (l) {
         return l.from === from && l.to === to && l.followed;
       })[0];
@@ -930,6 +937,8 @@
       });
       cards = {};
       order = [];
+      clicks = {};
+      lastNumber = 0;
       steps = 0;
       classColours = {};
       var depth = columns(data.cards.length, data.links);
@@ -997,19 +1006,18 @@
       } else if (msg.command === 'addCard') {
         var existing = cards[msg.card.id];
         var c = existing;
+        var at = clicks[msg.click];
+        delete clicks[msg.click];
         if (!c) {
-          var spot = freeSpot(
-            msg.from,
-            lastClick && lastClick.from === msg.from ? lastClick.anchor : 0,
-          );
+          var spot = freeSpot(msg.from, at ? at.anchor : 0);
           c = addCard(
-            Object.assign({}, msg.card, { order: order.length + 1, followed: true }),
+            Object.assign({}, msg.card, { order: Math.max(lastNumber, 1) + 1, followed: true }),
             spot.x,
             spot.y,
           );
         }
         if (msg.from !== undefined && cards[msg.from] && msg.from !== c.id)
-          linkFollowed(msg.from, c.id, msg.selector);
+          linkFollowed(msg.from, c.id, msg.selector, at);
         flash(c);
         fitOrReveal(c);
         describe();
@@ -1017,10 +1025,10 @@
           existing ? msg.card.name + ' is already on the canvas: the line goes to its card.' : '',
         );
       } else if (msg.command === 'choices') {
-        var at = lastClick || { x: 40, y: 40 };
+        var where = clicks[msg.click] || { x: 40, y: 40 };
         showMenu(
-          at.x,
-          at.y,
+          where.x,
+          where.y,
           msg.methods.length + (msg.more ? '+' : '') + ' methods implement #' + msg.selector + ':',
           msg.methods.map(function (m, k) {
             return {
@@ -1032,6 +1040,7 @@
                   card: msg.from,
                   selector: msg.selector,
                   choice: k,
+                  click: msg.click,
                 });
               },
             };
@@ -1190,15 +1199,24 @@
     };
   }
 
-  /** The Ask pop-up, a question about code selected in a card naming that card. */
+  /** The Ask pop-up, a question about code selected in a card naming that card. Each question
+   *  says which cards are still on the canvas, under the numbers they show. */
   function wireAsk(doc, vscode) {
     if (!window.JasperAskPopup) return null;
+    function shownCards() {
+      return Array.prototype.map.call(doc.querySelectorAll('.card[data-card]'), function (e) {
+        var n = e.querySelector('.card-order');
+        return { id: Number(e.getAttribute('data-card')), order: n ? Number(n.textContent) : null };
+      });
+    }
     var ask = window.JasperAskPopup.wire(doc, vscode, {
       scope: doc.getElementById('canvas'),
       context: function (node) {
         var e = node && (node.nodeType === 1 ? node : node.parentElement);
         var card = e && e.closest('[data-card]');
-        return card ? { card: Number(card.getAttribute('data-card')) } : {};
+        return card
+          ? { card: Number(card.getAttribute('data-card')), shown: shownCards() }
+          : { shown: shownCards() };
       },
     });
     doc.defaultView.addEventListener('message', function (event) {
@@ -1206,7 +1224,7 @@
     });
     doc.addEventListener('jasper-ask-card', function (ev) {
       var d = ev.detail;
-      ask.openAbout({ card: d.card }, d.name, d.x, d.y);
+      ask.openAbout({ card: d.card, shown: shownCards() }, d.name, d.x, d.y);
     });
     return ask;
   }

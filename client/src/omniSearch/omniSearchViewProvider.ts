@@ -50,7 +50,7 @@ import {
   OmniViewData,
 } from './omniEngine';
 import { isQuickMessage } from '../assistant/quickAsk';
-import { onSearchQuestion } from './searchAsk';
+import { onSearchQuestion, stopSearchQuestion } from './searchAsk';
 import { OmniPanelDeps } from './omniSearchPanel';
 import { revealTestForResult } from './omniActions';
 import { methodRowsToResults } from './references';
@@ -168,6 +168,7 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
     view.onDidChangeVisibility(() => {
       if (view.visible) void this.onShown();
     });
+    view.onDidDispose(() => stopSearchQuestion(this));
     this.onDidResolveView.fire(); // the definitive "the view exists now" signal — see focus()
   }
 
@@ -443,11 +444,12 @@ export class OmniSearchViewProvider implements vscode.WebviewViewProvider {
     return { shownCount: results.length };
   }
 
-  /** Open the class or method `row` stands for, as its row in Assistant Results would. */
-  async openAnswerRow(row: TableRow): Promise<void> {
+  /** Open the class or method `row` stands for, as its row in Assistant Results would: in session
+   *  `sessionId` when given (the one a diagram was read from), else the selected one. */
+  async openAnswerRow(row: TableRow, sessionId?: number): Promise<void> {
     const ctx = await this.resolveContext();
     if (!ctx) throw new Error(NO_SESSION_MESSAGE);
-    const [result] = tableResults([row], ctx.sessionId);
+    const [result] = tableResults([row], sessionId ?? ctx.sessionId);
     await ctx.deps.activate(result, { beside: false, preserveFocus: false });
   }
 

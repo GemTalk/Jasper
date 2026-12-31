@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
 import * as vscode from 'vscode';
@@ -6,6 +6,7 @@ import { AssistantResultsView, askAboutContext } from '../assistantResultsView';
 import { OMNI_DEFAULTS } from '../omniConfig';
 import type { OmniPanelDeps } from '../omniSearchPanel';
 import type { OmniResult } from '../omniTypes';
+import { type QuickAsk, setQuickAsk } from '../../assistant/quickAsk';
 
 function method(selector: string): OmniResult {
   return {
@@ -53,7 +54,15 @@ function mount() {
     },
     postMessage: vi.fn(),
   };
-  const view = { webview, show: vi.fn(), onDidDispose: () => ({ dispose() {} }) };
+  let closed = () => {};
+  const view = {
+    webview,
+    show: vi.fn(),
+    onDidDispose: (cb: () => void) => {
+      closed = cb;
+      return { dispose() {} };
+    },
+  };
   results.resolveWebviewView(view as never);
   // Tall enough that showing a list never waits to grow the panel.
   void handler({ command: 'viewHeight', px: 1000 });
@@ -74,7 +83,7 @@ function mount() {
     await handler(m);
     await new Promise((resolve) => setTimeout(resolve, 0));
   };
-  return { results, view, html: webview.html, send, posted, rows, tabs };
+  return { results, view, html: webview.html, send, posted, rows, tabs, close: () => closed() };
 }
 
 const library = { title: 'Methods in Library', results: [method('addBook:'), method('lend:to:')] };
@@ -464,5 +473,19 @@ describe('a trail step that points at its code', () => {
     await send({ command: 'activate', id: 0 });
 
     expect(vi.mocked(d.activate).mock.calls[0][0].action).not.toHaveProperty('matches');
+  });
+});
+
+describe('a quick question asked in Assistant Results', () => {
+  afterEach(() => setQuickAsk(undefined));
+
+  it('stops when the Results view closes, so its Claude Code process does not run on', () => {
+    const stop = vi.fn();
+    setQuickAsk({ ask: vi.fn(), stop } as unknown as QuickAsk);
+    const { results, close } = mount();
+
+    close();
+
+    expect(stop).toHaveBeenCalledWith(results);
   });
 });
