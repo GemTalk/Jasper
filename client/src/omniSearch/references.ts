@@ -37,8 +37,9 @@ export function referenceRequestFor(result: OmniResult): ReferenceRequest | null
   return null;
 }
 
-/** A search the stone cuts off at `METHOD_SEARCH_RESULT_LIMIT` has more matches than it returned, and
- *  no setting raises that limit, so Load more can't reach them. */
+/** A search that returns `METHOD_SEARCH_RESULT_LIMIT` rows was probably cut off there, and no setting
+ *  raises that limit, so Load more can't reach the rest. The stone doesn't say whether it cut, so
+ *  exactly that many matches is reported as cut off too. */
 export function reportIfAtStoneLimit(
   categoryId: OmniCategoryId,
   rows: readonly MethodSearchResult[],

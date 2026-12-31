@@ -1036,6 +1036,9 @@
       var methodsCapped = capped.some(function (t) {
         return t.categoryId === 'methods';
       });
+      var othersCapped = capped.some(function (t) {
+        return t.categoryId !== 'methods';
+      });
       capNoteEl.title =
         (methodsCapped
           ? 'This search walks every selector of every class in your symbol list, so it stops once it has ' +
@@ -1045,7 +1048,10 @@
         'the limit is on what gets fetched, not on what gets displayed.\n\n' +
         (methodsCapped
           ? 'Narrow the search term to see the rest, or raise the limit with the setting ' +
-            '"gemstone.omniSearch.maxServerScan" (a wider net costs a slower search on every keystroke).'
+            '"gemstone.omniSearch.maxServerScan" (a wider net costs a slower search on every keystroke).' +
+            (othersCapped
+              ? ' Source and Literals stop at a fixed limit that no setting changes.'
+              : '')
           : 'Narrow the search term to see the rest.');
       capNoteEl.style.visibility = 'visible';
     }

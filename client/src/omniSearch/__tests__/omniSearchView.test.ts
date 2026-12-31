@@ -866,6 +866,17 @@ describe('GemStone Search view — footer count + load controls', () => {
       expect(note.title).not.toContain('every selector');
     });
 
+    it('says in the hover that the setting does not help Source when Methods and Source both cap', () => {
+      const { handle } = mount();
+      const both = [capped[0], { ...capped[0], categoryId: 'source', categoryLabel: 'Source' }];
+      handle.renderResults(
+        resultsMsg({ rows: [row(0, 'a')], shownCount: 200, hasMore: false, truncations: both }),
+      );
+      const help = (document.getElementById('capnote') as HTMLElement).title;
+      expect(help).toContain('gemstone.omniSearch.maxServerScan');
+      expect(help).toContain('Source and Literals stop at a fixed limit that no setting changes');
+    });
+
     it('names every capped scope when several cap in the same all-scope run', () => {
       const { handle } = mount();
       handle.renderResults(

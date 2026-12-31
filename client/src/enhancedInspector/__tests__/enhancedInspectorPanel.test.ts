@@ -991,6 +991,15 @@ describe('a JSON view', () => {
 
     expect(colourOf(page, '"key" :')).toBe('rgb(156, 220, 254)');
   });
+
+  it('colours a whole string as a string when it holds <, &, or an escaped quote', () => {
+    const page = servedPageShowingJson('{"a": "x < 5 is true", "b": "say \\"hi\\" & go"}');
+
+    expect(colourOf(page, '"x < 5 is true"')).toBe('rgb(206, 145, 120)');
+    expect(colourOf(page, '"say \\"hi\\" & go"')).toBe('rgb(206, 145, 120)');
+    expect(colourOf(page, '"b":')).toBe('rgb(156, 220, 254)');
+    expect(colourOf(page, 'true')).toBeUndefined();
+  });
 });
 
 describe('the symbol legend', () => {
