@@ -8,6 +8,7 @@ import {
   readMethodSlotState,
 } from './undo/recordMethodEdit';
 import { slotLabel } from './undo/undoTypes';
+import { methodDropReport, readableStoneReason } from './methodDropReport';
 import { notifyUndoable, notifyUndoableFailure } from './undo/undoableToast';
 import {
   CLASS_CATEGORIES_CHANGED_COMMAND,
@@ -10103,41 +10104,62 @@ export class ExplorerController {
     }));
     const recording = beginMethodEdit(session, slots);
 
-    // Counted before each write, so a throw at write N means N-1 landed.
-    let movedCount = 0;
-    try {
-      await runWithAutoCommitDeferred(session, 'method drag', () => {
-        for (const p of toMove) {
-          movedCount++;
-          queries.recategorizeMethod(
-            session,
-            p.className,
-            p.isMeta,
-            p.selector,
-            category,
-            p.dictIndex,
-          );
+    // A refusal is reported and the rest still move. The commit waits for a drop that landed
+    // whole, so a half-moved selection stays out of the repository.
+    const moved: typeof slots = [];
+    const failures: (MethodDragPayload & { reason: string })[] = [];
+    await runWithAutoCommitDeferred(
+      session,
+      'method drag',
+      () => {
+        for (const [i, p] of toMove.entries()) {
+          try {
+            queries.recategorizeMethod(
+              session,
+              p.className,
+              p.isMeta,
+              p.selector,
+              category,
+              p.dictIndex,
+            );
+            moved.push(slots[i]);
+          } catch (e: unknown) {
+            failures.push({
+              ...p,
+              reason: readableStoneReason(e instanceof Error ? e.message : String(e)),
+            });
+          }
         }
-      });
-    } catch (e) {
-      void vscode.window.showErrorMessage(
-        `Move failed: ${e instanceof Error ? e.message : String(e)}.` +
-          (movedCount > 1 ? heldBackNote(session.id) : ''),
+      },
+      () => failures.length === 0,
+    );
+    if (moved.length > 0) this.reloadIfCurrent(moved[0].className, moved[0].dict);
+
+    const label =
+      moved.length === 1
+        ? `Move ${slotLabel(moved[0])} to '${category}'`
+        : `Move ${moved.length} methods to '${category}'`;
+    const after = recording && moved.length > 0 ? readMethodSlotState(session, moved) : undefined;
+    const entry = after && recording ? recording.commit(label, after, moved) : undefined;
+
+    if (failures.length > 0) {
+      notifyUndoableFailure(
+        methodDropReport({
+          verb: 'move',
+          from: toMove[0].className,
+          to: `'${category}'`,
+          done: moved,
+          failed: failures,
+        }) + (moved.length > 0 ? heldBackNote(session.id) : ''),
+        entry,
       );
       return;
     }
-    this.reloadIfCurrent(toMove[0].className, toMove[0].dictIndex);
-
     const message =
       toMove.length === 1
         ? `Moved #${toMove[0].selector} to '${category}'.`
         : `Moved ${toMove.length} methods to '${category}'.`;
-    const label =
-      slots.length === 1
-        ? `Move ${slotLabel(slots[0])} to '${category}'`
-        : `Move ${slots.length} methods to '${category}'`;
-    const after = recording ? readMethodSlotState(session, slots) : undefined;
-    notifyUndoable(message, after && recording ? recording.commit(label, after) : undefined);
+    notifyUndoable(message, entry);
   }
 
   /** Announce that `className`'s definition source changed in the stone. Best-effort: a
@@ -10252,30 +10274,50 @@ export class ExplorerController {
     if (!session) return;
     const toCopy = payloads.filter((p) => p.className !== targetClass);
     if (toCopy.length === 0) return;
-    let copiedCount = 0;
-    try {
-      await runWithAutoCommitDeferred(session, 'method copy', () => {
+    // The query answers a refusal it can see (a method or class not found) as a sentence rather
+    // than raising, so the answer is read. A refusal is reported and the rest are still copied;
+    // the commit waits for a drop that landed whole.
+    const copied: MethodDragPayload[] = [];
+    const failures: (MethodDragPayload & { reason: string })[] = [];
+    await runWithAutoCommitDeferred(
+      session,
+      'method copy',
+      () => {
         for (const p of toCopy) {
-          copiedCount++;
-          queries.copyMethodToClass(
-            session,
-            p.className,
-            targetClass,
-            p.isMeta,
-            p.selector,
-            0,
-            p.dictIndex,
-          );
+          let result: string;
+          try {
+            result = queries.copyMethodToClass(
+              session,
+              p.className,
+              targetClass,
+              p.isMeta,
+              p.selector,
+              0,
+              p.dictIndex,
+            );
+          } catch (e: unknown) {
+            result = e instanceof Error ? e.message : String(e);
+          }
+          if (result.startsWith('Copied:')) copied.push(p);
+          else failures.push({ ...p, reason: readableStoneReason(result) });
         }
-      });
-    } catch (e) {
+      },
+      () => failures.length === 0,
+    );
+    if (copied.length > 0) this.reloadIfCurrent(targetClass, copied[0].dictIndex);
+
+    if (failures.length > 0) {
       void vscode.window.showErrorMessage(
-        `Copy failed: ${e instanceof Error ? e.message : String(e)}.` +
-          (copiedCount > 1 ? heldBackNote(session.id) : ''),
+        methodDropReport({
+          verb: 'copy',
+          from: toCopy[0].className,
+          to: targetClass,
+          done: copied,
+          failed: failures,
+        }) + (copied.length > 0 ? heldBackNote(session.id) : ''),
       );
       return;
     }
-    this.reloadIfCurrent(targetClass, toCopy[0].dictIndex);
     void vscode.window.showInformationMessage(
       toCopy.length === 1
         ? `Copied #${toCopy[0].selector} to ${targetClass}.`

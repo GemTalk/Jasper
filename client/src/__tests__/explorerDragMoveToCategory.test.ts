@@ -226,6 +226,99 @@ describe('ExplorerController.dragMoveToCategory', () => {
 });
 
 /**
+ * A drop of several methods where the stone refuses some of them. The rest still move, and the
+ * notice says which did not and why, and which did, so the user never has to work out from the
+ * pane what happened.
+ */
+describe('dragMoveToCategory when some of the methods cannot be moved', () => {
+  const refusing = (...refused: string[]) =>
+    vi.mocked(queries.recategorizeMethod).mockImplementation((_s, _c, _m, selector) => {
+      if (refused.includes(selector)) throw new Error(`cannot move ${selector}`);
+      return 'ok';
+    });
+  const three = [
+    payload('one', 'computing'),
+    payload('two', 'computing'),
+    payload('three', 'computing'),
+  ];
+
+  it('still moves the methods after one that failed', async () => {
+    refusing('two');
+    const { ctl } = makeController();
+
+    await ctl.dragMoveToCategory(three, 'accessing');
+
+    expect(queries.recategorizeMethod).toHaveBeenCalledTimes(3);
+  });
+
+  it('names the method that was not moved, with the reason, and the ones that were', async () => {
+    refusing('two');
+    const { ctl } = makeController();
+
+    await ctl.dragMoveToCategory(three, 'accessing');
+
+    const message = String(vi.mocked(vscode.window.showErrorMessage).mock.calls[0]?.[0]);
+    expect(message).toContain(
+      "Moved 2 of 3 methods from UndoDemoAccount2 to 'accessing': #one, #three.",
+    );
+    expect(message).toContain('Not moved: #two (cannot move two).');
+    expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+  });
+
+  it('says the class side when the method that failed is on it', async () => {
+    refusing('make');
+    const { ctl } = makeController();
+
+    await ctl.dragMoveToCategory(
+      [payload('make', 'instance creation', true), payload('one', 'computing')],
+      'accessing',
+    );
+
+    expect(String(vi.mocked(vscode.window.showErrorMessage).mock.calls[0]?.[0])).toContain(
+      'Not moved: class #make (cannot move make).',
+    );
+  });
+
+  it('refreshes the pane for the methods that did move', async () => {
+    refusing('two');
+    const { ctl, reload } = makeController();
+
+    await ctl.dragMoveToCategory(three, 'accessing');
+
+    expect(reload).toHaveBeenCalledWith('UndoDemoAccount2', 3);
+  });
+
+  it('records an undo for just the methods that moved, and offers it on the failure notice', async () => {
+    refusing('two');
+    const { ctl } = makeController();
+
+    await ctl.dragMoveToCategory(three, 'accessing');
+
+    expect(undoStackDepth(1)).toBe(1);
+    const entry = peekUndoEntry(1);
+    expect(entry?.label).toBe("Move 2 methods to 'accessing'");
+    expect(entry?.kind === 'methodEdit' && entry.slots.map((sl) => sl.selector)).toEqual([
+      'one',
+      'three',
+    ]);
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(expect.any(String), 'Undo');
+  });
+
+  it('says plainly that none moved when every one failed, and records nothing', async () => {
+    refusing('one', 'two', 'three');
+    const { ctl, reload } = makeController();
+
+    await ctl.dragMoveToCategory(three, 'accessing');
+
+    expect(String(vi.mocked(vscode.window.showErrorMessage).mock.calls[0]?.[0])).toContain(
+      "Moved 0 of 3 methods from UndoDemoAccount2 to 'accessing'.",
+    );
+    expect(reload).not.toHaveBeenCalled();
+    expect(undoStackDepth(1)).toBe(0);
+  });
+});
+
+/**
  * One drag is one commit on an auto-commit session (issue #254).
  *
  * The grouping is not invented here: this drop already records ONE undo entry because the
@@ -278,6 +371,9 @@ describe('dragMoveToCategory and auto-commit', () => {
     // The controller reports the failure rather than rethrowing, but the deferred region saw
     // it come apart, so a half-moved selection stays out of the repository.
     expect(commit).not.toHaveBeenCalled();
+    expect(String(vi.mocked(vscode.window.showErrorMessage).mock.calls[0]?.[0])).toContain(
+      'Nothing was committed',
+    );
   });
 
   it('commits nothing on a session that never armed it', async () => {
