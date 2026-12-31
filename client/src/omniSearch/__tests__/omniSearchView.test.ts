@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 beforeAll(() => {
+  new Function(fs.readFileSync(path.resolve(__dirname, '../../assistant/askPopup.js'), 'utf8'))();
   const source = fs.readFileSync(path.resolve(__dirname, '../omniSearchView.js'), 'utf8');
   new Function(source)();
   // jsdom has no layout, so scrollIntoView is unimplemented — stub it so keyboard navigation can call
@@ -23,6 +24,17 @@ interface ViewApi {
     activeRowId: () => number | null;
     rowCount: () => number;
   };
+}
+
+/** Asks a question in the Ask pop-up Ask about this opened, and answers the rows it is about. */
+function askedAbout(vscode: { postMessage: ReturnType<typeof vi.fn> }): unknown {
+  const box = document.querySelector<HTMLTextAreaElement>('.ask-box:not([hidden] *)')!;
+  box.value = 'Why?';
+  box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  const asked = vscode.postMessage.mock.calls
+    .map((c) => c[0] as { command: string; rows?: number[] })
+    .filter((m) => m.command === 'quickAsk');
+  return asked.at(-1)?.rows;
 }
 
 function api(): ViewApi {
@@ -422,7 +434,7 @@ describe('GemStone Search view — results rendering (flat, no grouping)', () =>
 
       cardButton('Ask about this')!.click();
 
-      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'askAbout', ids: [1] });
+      expect(askedAbout(vscode)).toEqual([1]);
     });
 
     it('shows no card for a list that is not a trail', () => {
@@ -560,7 +572,7 @@ describe('GemStone Search view — results rendering (flat, no grouping)', () =>
       ask.click();
 
       expect(ask.textContent).toBe('Ask about this');
-      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'askAbout', ids: [2] });
+      expect(askedAbout(vscode)).toEqual([2]);
     });
 
     it('adds rows with Ctrl+click and takes one out with another', () => {
@@ -573,7 +585,7 @@ describe('GemStone Search view — results rendering (flat, no grouping)', () =>
       ask.click();
 
       expect(ask.textContent).toBe('Ask about 2');
-      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'askAbout', ids: [0, 3] });
+      expect(askedAbout(vscode)).toEqual([0, 3]);
     });
 
     it('picks every row between with Shift+click', () => {
@@ -589,7 +601,7 @@ describe('GemStone Search view — results rendering (flat, no grouping)', () =>
         true,
         true,
       ]);
-      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'askAbout', ids: [1, 2, 3] });
+      expect(askedAbout(vscode)).toEqual([1, 2, 3]);
     });
 
     it('selects, not unselects, the row a new list selected by itself', () => {
@@ -623,7 +635,7 @@ describe('GemStone Search view — results rendering (flat, no grouping)', () =>
 
       ask.click();
 
-      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'askAbout', ids: [1] });
+      expect(askedAbout(vscode)).toEqual([1]);
     });
 
     const rightClick = (i: number) => {
@@ -657,7 +669,7 @@ describe('GemStone Search view — results rendering (flat, no grouping)', () =>
       rowMenu()!.querySelector<HTMLButtonElement>('[data-action="askAbout"]')!.click();
 
       expect(items).toEqual(['Copy 2 names', 'Ask about 2']);
-      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'askAbout', ids: [1, 3] });
+      expect(askedAbout(vscode)).toEqual([1, 3]);
     });
 
     it('shows no menu, nor cut, copy and paste, on a row of GemStone Search', () => {

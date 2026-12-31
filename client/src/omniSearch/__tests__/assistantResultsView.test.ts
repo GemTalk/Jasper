@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
 import * as vscode from 'vscode';
@@ -6,6 +6,7 @@ import { AssistantResultsView, askAboutContext } from '../assistantResultsView';
 import { OMNI_DEFAULTS } from '../omniConfig';
 import type { OmniPanelDeps } from '../omniSearchPanel';
 import type { OmniResult } from '../omniTypes';
+import { type QuickAsk, setQuickAsk } from '../../assistant/quickAsk';
 
 function method(selector: string): OmniResult {
   return {
@@ -53,7 +54,15 @@ function mount() {
     },
     postMessage: vi.fn(),
   };
-  const view = { webview, show: vi.fn(), onDidDispose: () => ({ dispose() {} }) };
+  let closed = () => {};
+  const view = {
+    webview,
+    show: vi.fn(),
+    onDidDispose: (cb: () => void) => {
+      closed = cb;
+      return { dispose() {} };
+    },
+  };
   results.resolveWebviewView(view as never);
   // Tall enough that showing a list never waits to grow the panel.
   void handler({ command: 'viewHeight', px: 1000 });
@@ -74,7 +83,7 @@ function mount() {
     await handler(m);
     await new Promise((resolve) => setTimeout(resolve, 0));
   };
-  return { results, view, html: webview.html, send, posted, rows, tabs };
+  return { results, view, html: webview.html, send, posted, rows, tabs, close: () => closed() };
 }
 
 const library = { title: 'Methods in Library', results: [method('addBook:'), method('lend:to:')] };
@@ -244,18 +253,6 @@ describe('the Assistant Results view', () => {
     expect(results.selectByTitle('Closed long ago')).toBe(false);
   });
 
-  it('opens the chat to ask about the selected row', async () => {
-    const { results, send } = mount();
-    await results.open(deps(), trail);
-
-    await send({ command: 'askAbout', ids: [0] });
-
-    expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
-      'jasper.askAbout',
-      expect.objectContaining({ label: 'Results 1: Library>>lend:to:' }),
-    );
-  });
-
   it('copies the right-clicked rows by name, a method by its class and selector', async () => {
     const { results, send } = mount();
     await results.open(deps(), library);
@@ -353,19 +350,7 @@ describe('what Ask about this tells the assistant', () => {
     expect(context).toContain('They have "Library>>isOnLoan" selected.');
   });
 
-  it('asks for a trail into a method only when the question is about the whole method', () => {
-    const { context } = askAboutContext(
-      { label: 'Results 1', title: 'How lending works', results: steps },
-      [steps[0]],
-    );
-
-    expect(context).toContain('show a trail into it with show_trail_in_search');
-    expect(context).toContain('Only if their question is about how that method works as a whole');
-    expect(context).toContain('A question about one detail of it');
-    expect(context).toContain('"Inside Library>>lend:to:"');
-  });
-
-  it('sends a table with its headings, a row as all its cells, and asks for no trail', () => {
+  it('sends a table with its headings, and a row as all its cells', () => {
     const row = {
       ...method('lend:to:'),
       label: 'Library>>lend:to: · 120',
@@ -379,30 +364,6 @@ describe('what Ask about this tells the assistant', () => {
 
     expect(label).toBe('Results 4: Library>>lend:to: · 120');
     expect(context).toContain('Its rows, with columns Method · Bytes:');
-    expect(context).not.toContain('show_trail_in_search');
-  });
-
-  it('asks for no trail into a class', () => {
-    const cls = {
-      categoryId: 'classes' as const,
-      label: 'Library',
-      score: 0,
-      ranges: [],
-      action: {
-        kind: 'openClass' as const,
-        sessionId: 1,
-        dictName: 'UserGlobals',
-        className: 'Library',
-        dictIndex: 1,
-      },
-    };
-
-    const { context } = askAboutContext(
-      { label: 'Results 1', title: 'Classes created', results: [cls] },
-      [cls],
-    );
-
-    expect(context).not.toContain('show_trail_in_search');
   });
 
   it('names a method listed under its class with that class', () => {
@@ -438,7 +399,6 @@ describe('what Ask about this tells the assistant', () => {
     expect(context).toContain(
       'They have these selected:\n- Library>>lend:to:\n- Library>>isOnLoan',
     );
-    expect(context).not.toContain('show_trail_in_search');
   });
 });
 
@@ -513,5 +473,19 @@ describe('a trail step that points at its code', () => {
     await send({ command: 'activate', id: 0 });
 
     expect(vi.mocked(d.activate).mock.calls[0][0].action).not.toHaveProperty('matches');
+  });
+});
+
+describe('a quick question asked in Assistant Results', () => {
+  afterEach(() => setQuickAsk(undefined));
+
+  it('stops when the Results view closes, so its Claude Code process does not run on', () => {
+    const stop = vi.fn();
+    setQuickAsk({ ask: vi.fn(), stop } as unknown as QuickAsk);
+    const { results, close } = mount();
+
+    close();
+
+    expect(stop).toHaveBeenCalledWith(results);
   });
 });

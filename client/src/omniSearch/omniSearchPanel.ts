@@ -12,6 +12,8 @@
  * jsdom-tested `omniSearchView.js`. The session-bound wiring (providers, activation, preview source)
  * is built by `omniSearchCommand.ts` and injected, so this file needs no stone session directly.
  */
+import { isQuickMessage } from '../assistant/quickAsk';
+import { type SearchQuestion, onSearchQuestion, stopSearchQuestion } from './searchAsk';
 import * as vscode from 'vscode';
 import { SessionPanelTitle } from '../activeSessionDisplay';
 import { OmniConfig, OmniResult } from './omniTypes';
@@ -54,6 +56,7 @@ export interface OmniPanelDeps extends OmniEngineDeps {
 
 /** Messages the webview sends to the host. */
 type OmniInbound =
+  | SearchQuestion
   | { command: 'ready' }
   | { command: 'query'; value: string }
   | { command: 'setScope'; scopeId: OmniConfig['enabledCategories'][number] | null }
@@ -329,6 +332,18 @@ export class OmniSearchPanel {
       return;
     }
     try {
+      if (isQuickMessage(m)) {
+        const term = engine.state().term;
+        return await onSearchQuestion(
+          this,
+          m,
+          `The user is looking at Jasper's GemStone Search${term ? `, searching for "${term}"` : ''}.`,
+          'GemStone Search',
+          (id) => engine.resultFor(id),
+          (r) => readPreviewSource(this.deps, r),
+          (r) => void this.panel.webview.postMessage(r),
+        );
+      }
       const engineOp = dispatchEngineMessage(engine, m);
       if (engineOp) {
         await this.run(() => engineOp);
@@ -442,6 +457,7 @@ export class OmniSearchPanel {
   }
 
   private dispose(): void {
+    stopSearchQuestion(this);
     if (OmniSearchPanel.current === this) OmniSearchPanel.current = undefined;
     this.engine?.dispose();
     this.waitingForRun.dispose();

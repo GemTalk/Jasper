@@ -409,9 +409,14 @@
         return b;
       }
       var id = activeRowId();
-      button('Ask about this', 'Ask the Jasper Assistant about this step', function () {
-        post('askAbout', { ids: pickedIds() });
-      }).className = 'secondary';
+      var askStep = button(
+        'Ask about this',
+        'Ask the Jasper Assistant about this step',
+        function () {
+          askAboutPicked(askStep);
+        },
+      );
+      askStep.className = 'secondary';
       button('Open', 'Open this method in an editor', function () {
         post('activate', { id: id, side: false });
       }).className = 'secondary';
@@ -1272,6 +1277,7 @@
     // ── Inbound host messages ───────────────────────────────────────
     function onMessage(event) {
       var msg = event.data || {};
+      if (ask && ask.onMessage(msg)) return;
       switch (msg.command) {
         case 'config':
           setSettingsOnly(msg.settingsOnly);
@@ -2528,7 +2534,7 @@
 
     if (askBtn) {
       askBtn.addEventListener('click', function () {
-        if (picked.length) post('askAbout', { ids: pickedIds() });
+        askAboutPicked(askBtn);
       });
     }
 
@@ -2701,7 +2707,8 @@
         b.textContent = item[1];
         b.addEventListener('click', function () {
           hideRowMenu();
-          post(item[0], { ids: pickedIds() });
+          if (item[0] === 'askAbout') askAboutPicked(rows[picked[0]]);
+          else post(item[0], { ids: pickedIds() });
         });
         rowMenu.appendChild(b);
       });
@@ -2711,6 +2718,31 @@
         Math.max(0, Math.min(x, win.innerWidth - rowMenu.offsetWidth - 4)) + 'px';
       rowMenu.style.top =
         Math.max(0, Math.min(y, win.innerHeight - rowMenu.offsetHeight - 4)) + 'px';
+    }
+
+    // Ask about this, on text selected in the rows or the preview: the row it is in, or the one
+    // the preview shows, goes with the question.
+    var ask = doc.defaultView.JasperAskPopup
+      ? doc.defaultView.JasperAskPopup.wire(doc, vscode, {
+          button: false,
+          scope: doc.getElementById('body'),
+          context: function (node) {
+            var e = node && (node.nodeType === 1 ? node : node.parentElement);
+            var rowEl = e && e.closest('#results [data-id]');
+            var id = rowEl ? Number(rowEl.getAttribute('data-id')) : activeRowId();
+            return id === null ? {} : { row: id };
+          },
+        })
+      : null;
+    /** Open the Ask pop-up under `anchor`, about the picked rows. */
+    function askAboutPicked(anchor) {
+      if (!ask || !picked.length || !rows[picked[0]]) return;
+      var name =
+        picked.length > 1
+          ? picked.length + ' rows'
+          : rows[picked[0]].textContent.trim().replace(/\s+/g, ' ').slice(0, 60);
+      var r = anchor.getBoundingClientRect();
+      ask.openAbout({ rows: pickedIds() }, name, r.left, r.bottom + 6);
     }
 
     doc.defaultView.addEventListener('message', onMessage);

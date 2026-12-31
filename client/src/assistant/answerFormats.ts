@@ -6,6 +6,7 @@ import { ClassChain, hierarchyTree } from './queries/hierarchy';
 import { Profile, ProfileNode, profileNodeName } from './queries/profileFromCode';
 import { CallGraph, callTree } from './queries/callGraph';
 import type { Sequence, SequenceFrame } from './queries/sequence';
+import type { MethodCards } from './queries/methodCards';
 import type { ClassDiagram, DiagramClass, DiagramLink } from './queries/classDiagram';
 import {
   ChartTourStep,
@@ -89,6 +90,8 @@ export type AnswerData =
   // `measures` are read when the assistant asks for the graph coloured by `colourBy`.
   | ({ kind: 'callGraph'; title: string; subtitle?: string } & CallGraph & Toured & Colouring)
   | ({ kind: 'sequence'; title: string; subtitle?: string } & Sequence)
+  // The session the cards were read from, which their clicks read more from.
+  | ({ kind: 'cards'; title: string; subtitle?: string; sessionId: number } & MethodCards)
   | ({ kind: 'classDiagram'; title: string; subtitle?: string } & ClassDiagram & Toured & Colouring)
   // The session the proposal was read from, which Show Answer As applies it to.
   | ({ kind: 'changes'; sessionId: number } & Proposal)
@@ -170,6 +173,7 @@ export type AnswerFormat =
   | 'timeline'
   | 'callGraph'
   | 'sequenceDiagram'
+  | 'methodCards'
   | 'classDiagram'
   | 'referenceGraph'
   | 'rootPath'
@@ -193,6 +197,7 @@ export const FORMAT_LABELS: Record<AnswerFormat, string> = {
   timeline: 'Timeline',
   callGraph: 'Call Graph',
   sequenceDiagram: 'Sequence Diagram',
+  methodCards: 'Method Cards',
   classDiagram: 'Class Diagram',
   referenceGraph: 'Reference Graph',
   rootPath: 'Path to Root',
@@ -220,6 +225,8 @@ export const FORMAT_USES: Record<AnswerFormat, string> = {
   callGraph: 'Which methods call which: follow a chain of sends.',
   sequenceDiagram:
     'Steps in order between classes: an arrow for each message, from the sender to the receiver.',
+  methodCards:
+    'Methods as cards side by side, each with its code: click a message to open what it runs.',
   classDiagram: 'How classes relate: what each inherits from, holds and uses.',
   referenceGraph: 'What points at an object: each class of referrer, with how many.',
   rootPath: 'Why an object is alive: the chain of objects from a root that holds it.',
@@ -283,6 +290,7 @@ export type AnswerKind =
   | 'profile'
   | 'callGraph'
   | 'sequence'
+  | 'cards'
   | 'classDiagram'
   | 'references'
   | 'rootPath'
@@ -320,6 +328,7 @@ export const SUGGESTED_FORMATS: Record<AnswerKind, AnswerFormat[]> = {
   profile: ['flameGraph', 'table', 'barChart', 'text'],
   callGraph: ['callGraph', 'trail', 'table', 'text'],
   sequence: ['sequenceDiagram', 'trail', 'table', 'text'],
+  cards: ['methodCards', 'trail', 'table', 'text'],
   classDiagram: ['classDiagram', 'table', 'text'],
   references: ['referenceGraph', 'table', 'barChart', 'text'],
   rootPath: ['rootPath', 'table', 'text'],
@@ -373,6 +382,7 @@ export function needsAssistant(data: AnswerData, format: AnswerFormat): boolean 
   if (format === 'flameGraph') return data.kind !== 'profile';
   if (format === 'callGraph') return data.kind !== 'callGraph';
   if (format === 'sequenceDiagram') return data.kind !== 'sequence';
+  if (format === 'methodCards') return data.kind !== 'cards';
   // A proposal's classes and their code are in it, so Jasper draws them without asking.
   if (format === 'classDiagram') return data.kind !== 'classDiagram' && data.kind !== 'changes';
   if (format === 'referenceGraph') return data.kind !== 'references';
@@ -434,6 +444,9 @@ const HOW_TO_SHOW: Partial<Record<AnswerFormat, string>> = {
   sequenceDiagram:
     'as a sequence diagram with show_sequence_diagram_in_jasper: the messages these methods send ' +
     'each other, in the order they run, that help answer the question it came from',
+  methodCards:
+    'as method cards with show_method_cards_in_jasper: the methods to read side by side to ' +
+    'answer the question it came from, each with a note, and the sends that join them',
   callGraph:
     'as a call graph with show_call_graph_in_jasper: the calls between these methods, or the ' +
     'methods that call them or that they call, that help answer the question it came from',
@@ -518,6 +531,14 @@ export function answerMethods(data: AnswerData): {
       methods.push(m);
     }
     return { methods, notes };
+  }
+  if (data.kind === 'cards') {
+    const notes = new Map<string, MethodNote>();
+    for (const { method: m, note } of data.cards) {
+      if (note)
+        notes.set(methodNoteKey(m.className, m.isMeta, m.selector), { text: note, tip: note });
+    }
+    return { methods: data.cards.map((c) => c.method), notes };
   }
   if (data.kind === 'highlights') return { methods: [data.method] };
   if (
@@ -619,6 +640,22 @@ export function answerTable(data: AnswerData): { columns: string[]; rows: TableR
       rows: hotMethods(data).map((h) => ({
         cells: [h.name, share(h.self, data.samples), share(h.total, data.samples)],
         ...(h.method ? { opens: { kind: 'method' as const, method: h.method } } : {}),
+      })),
+    };
+  }
+  if (data.kind === 'cards') {
+    return {
+      columns: ['Method', 'Note', 'Sends to'],
+      rows: data.cards.map((c, i) => ({
+        cells: [
+          plainMethodName(c.method),
+          c.note ?? '',
+          data.links
+            .filter((l) => l.from === i)
+            .map((l) => plainMethodName(data.cards[l.to].method) + (l.found ? '' : ' (not found)'))
+            .join(', '),
+        ],
+        opens: { kind: 'method' as const, method: c.method },
       })),
     };
   }
@@ -1694,7 +1731,19 @@ export function answerText(data: AnswerData): string {
     tour.forEach((t, i) => lines.push(`${i + 1}. ${withNote(`\`${t.at}\``, t.note)}`));
     lines.push('', 'The whole diagram:', '');
   }
-  if (data.kind === 'profile') {
+  if (data.kind === 'cards') {
+    data.cards.forEach((c, i) => lines.push(`${i + 1}. ${withNote(methodName(c.method), c.note)}`));
+    if (data.links.length) {
+      lines.push('', 'The sends between them:', '');
+      for (const l of data.links) {
+        const unfound = l.found ? '' : " (not found in its sender's code)";
+        const note = l.note ? `: ${l.note}` : '';
+        lines.push(
+          `- ${methodName(data.cards[l.from].method)} -> ${methodName(data.cards[l.to].method)}${note}${unfound}`,
+        );
+      }
+    }
+  } else if (data.kind === 'profile') {
     const hot = hotMethods(data);
     lines.push(`${data.samples} samples in ${data.ms} ms. Where the time goes, busiest first:`, '');
     hot.slice(0, 15).forEach((h, i) => {

@@ -18,3 +18,8 @@ export function assistantCodeExecutor(session: ActiveSession): NbQueryExecutor {
 export function classDiagramExecutor(session: ActiveSession): NbQueryExecutor {
   return queuedNbQueryExecutorUsing(session, 'GemStone: Reading classes for a diagram…');
 }
+
+/** Method cards read the methods the user follows to, without blocking. */
+export function methodCardsExecutor(session: ActiveSession): NbQueryExecutor {
+  return queuedNbQueryExecutorUsing(session, 'GemStone: Reading a method for the cards…');
+}

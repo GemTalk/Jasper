@@ -1,5 +1,6 @@
 import * as crypto from 'crypto';
 import { readWebviewScript } from '../webviewAssets';
+import { ASK_POPUP_CSS, askPopupJs } from './askPopupPage';
 import { COLOUR_BY, COLOUR_BY_WORDS } from './queries/methodMeasures';
 
 const chartViewJs = readWebviewScript('chartView.js', 'assistant');
@@ -88,6 +89,7 @@ export function chartHtml(): string {
     #menu button:hover { background: var(--vscode-menu-selectionBackground, var(--vscode-list-hoverBackground)); color: var(--vscode-menu-selectionForeground, inherit); }
     .tip-hint { margin-top: 4px; color: var(--vscode-descriptionForeground); }
     .tip-note { margin-top: 2px; }
+  ${ASK_POPUP_CSS}
   </style>
 </head>
 <body>
@@ -169,6 +171,7 @@ export function chartHtml(): string {
   <pre id="report" hidden></pre>
   <div id="tip" role="tooltip" hidden></div>
   <div id="menu" role="menu" hidden></div>
+  <script nonce="${nonce}">${askPopupJs}</script>
   <script nonce="${nonce}">${chartViewJs}</script>
 </body>
 </html>`;

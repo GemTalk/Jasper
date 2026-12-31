@@ -604,6 +604,12 @@ export const SYMBOLS = {
     meaning: 'Forward again.',
     hasHover: true,
   },
+  moveToChat: {
+    where: 'in the Ask pop-up',
+    glyph: '↪',
+    meaning: 'Move the question and its answer to the Jasper Assistant chat.',
+    hasHover: true,
+  },
   copy: {
     where: '',
     glyph: '📋',

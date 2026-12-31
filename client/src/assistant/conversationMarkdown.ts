@@ -10,6 +10,8 @@ export type LogMessage =
   /** Something the chat says about the conversation itself, such as what it could not keep. */
   | { command: 'note'; text: string }
   | { command: 'stopped' }
+  /** A question asked in an Ask pop-up or an editor's thread, and its answer, moved here. */
+  | { command: 'carried'; about: string; question: string; answer: string }
   /** Text in Chat: a list Jasper wrote out itself, not the assistant. */
   | { command: 'shown'; text: string }
   /** The user's answer to a request for approval; `closed` when it ended unanswered. */
@@ -76,6 +78,9 @@ export function conversationMarkdown(log: readonly LogMessage[]): string {
         break;
       case 'shown':
         out.push('## Shown by Jasper', m.text);
+        break;
+      case 'carried':
+        out.push('## You', `*Asked in: ${m.about}*`, m.question, '## Assistant', m.answer);
         break;
       case 'approvalAnswered':
         out.push(

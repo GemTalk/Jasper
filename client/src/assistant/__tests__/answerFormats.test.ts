@@ -70,9 +70,9 @@ describe('the formats an answer is offered in', () => {
     const counts = Object.values(ordinary).map((m) => m.suggested.length + m.more.length);
     const menu = formatMenu();
 
-    expect(new Set(counts)).toEqual(new Set([19]));
+    expect(new Set(counts)).toEqual(new Set([20]));
     expect([methodHistory, configuration].map((m) => m.suggested.length + m.more.length)).toEqual([
-      20, 20,
+      21, 21,
     ]);
     expect(menu.methods.more.map((f) => f.label)).toEqual([
       'Bar Chart',
@@ -83,6 +83,7 @@ describe('the formats an answer is offered in', () => {
       'Highlights',
       'Inspector',
       'Line Chart',
+      'Method Cards',
       'Path to Root',
       'Proposed Changes',
       'Reference Graph',
@@ -2027,5 +2028,59 @@ describe('a call graph or class diagram coloured by what the stone says', () => 
 
     expect(text).toContain('- `Order>>m19`: 81 lines\n- and 5 more');
     expect(text).not.toContain('Order>>m20`');
+  });
+});
+
+describe('method cards as an answer', () => {
+  const cards: AnswerData = {
+    kind: 'cards',
+    title: 'Receiving an order',
+    sessionId: 7,
+    cards: [
+      { method: method('Order', 'receive'), source: 'receive', sends: [], note: 'takes it in' },
+      { method: method('Order', 'check'), source: 'check', sends: [] },
+    ],
+    links: [
+      { from: 0, to: 1, note: 'checks it first', found: true },
+      { from: 1, to: 0, found: false },
+    ],
+  };
+
+  it('opens as method cards first, which Jasper draws without the Assistant', () => {
+    expect(defaultFormat(cards)).toBe('methodCards');
+    expect(needsAssistant(cards, 'methodCards')).toBe(false);
+    expect(needsAssistant(methods, 'methodCards')).toBe(true);
+  });
+
+  it('lists the methods as steps, each with its note', () => {
+    expect(answerSteps(cards).map((s) => [s.method.selector, s.note])).toEqual([
+      ['receive', 'takes it in'],
+      ['check', ''],
+    ]);
+  });
+
+  it('tables each method with its note and the cards it sends to, each row opening its method', () => {
+    const { columns, rows } = answerTable(cards);
+
+    expect(columns).toEqual(['Method', 'Note', 'Sends to']);
+    expect(rows.map((r) => r.cells)).toEqual([
+      ['Order>>receive', 'takes it in', 'Order>>check'],
+      ['Order>>check', '', 'Order>>receive (not found)'],
+    ]);
+    expect(rows[1].opens).toEqual({ kind: 'method', method: method('Order', 'check') });
+  });
+
+  it('writes the methods and the sends between them in the chat', () => {
+    expect(answerText(cards)).toContain(
+      [
+        '1. `Order>>receive` — takes it in',
+        '2. `Order>>check`',
+        '',
+        'The sends between them:',
+        '',
+        '- `Order>>receive` -> `Order>>check`: checks it first',
+        "- `Order>>check` -> `Order>>receive` (not found in its sender's code)",
+      ].join('\n'),
+    );
   });
 });

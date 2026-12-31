@@ -36,6 +36,7 @@ import {
 } from './answerFormats';
 import { HeldDisplay } from './heldDisplay';
 import { conversationMarkdown, LogMessage } from './conversationMarkdown';
+import type { CarriedAnswer } from './quickAsk';
 import type { ApprovalItem } from './assistantGuard';
 import { SYMBOLS } from '../symbolGuide/symbolGuide';
 import {
@@ -154,6 +155,7 @@ const GUI_TOOLS = [
   'mcp__jasper__profile_in_jasper',
   'mcp__jasper__show_call_graph_in_jasper',
   'mcp__jasper__show_sequence_diagram_in_jasper',
+  'mcp__jasper__show_method_cards_in_jasper',
   'mcp__jasper__show_class_diagram_in_jasper',
   'mcp__jasper__highlight_code_in_jasper',
   'mcp__jasper__mark_frames_in_jasper',
@@ -182,6 +184,7 @@ When the user asks about stone or gem configuration settings, open them with sho
 When the user asks how something works, trace the real sends and show them with show_trail_in_search, titled for example "How an order is priced", one note per step.
 When the user asks where something happens ("where do orders get saved?", "where does a commit get logged?"), answer with show_sequence_diagram_in_jasper whenever there is an order of events to follow: the steps that lead there, with answersQuestion on the step or steps where it happens. Only when the question is about where data lives or which class does a job, or nothing happens in an order, answer on show_class_diagram_in_jasper or show_call_graph_in_jasper with a tour, its stops the classes or methods that answer it, in order, each with a note. When they ask where the methods are that are never sent, longest or changed most ("where is the dead code in these classes?"), draw the class diagram or call graph of what they name with colourBy (unsent, length or changes), and answer from the values it gives back, rather than searching senders or reading the methods yourself. Use show_trail_in_search instead when they ask which methods to read.
 When the user asks to be walked through what happens, in order, across several classes ("walk me through an order from receiving it to payment"), follow the real sends and show the steps with show_sequence_diagram_in_jasper, one note per step, with frames for the steps that loop, branch, happen only sometimes or exit early, and a step that can end the story (a refusal, an error) in a break frame, never only in its note; use show_trail_in_search instead when they ask which methods to read.
+When the user wants to read several methods side by side and explore from them ("lay out the methods that price an order", "put the implementors of #total side by side", "what would I touch to add a discount?"), show them as cards with show_method_cards_in_jasper, the most important first, each with a note and a focus, and a link for each send between two cards worth following; the user opens more cards by clicking messages in them.
 When the user asks about call chains (what calls a method, what it ends up calling, how one method reaches another), follow the real sends and show them with show_call_graph_in_jasper rather than drawing arrows in chat.
 When the user asks for a class diagram, or how classes relate, interact or fit together, draw it with show_class_diagram_in_jasper, never as text or ASCII art in chat. It draws classes you have proposed and the user has not applied yet too: name the proposal by its title. When you propose new classes, say with holds what each instance variable that refers to another of your classes holds.
 When the user asks which of the methods or classes you would draw change most, are never sent (dead code), or are longest, draw the call graph or class diagram with colourBy (changes, unsent or length) rather than reading each method: Jasper reads the values from the stone, colours the boxes, and gives you the values to answer from.
@@ -254,6 +257,45 @@ export interface AskAbout {
 /** What Claude is sent for a question typed in the chat, with what it is about in front. */
 export function messageFor(about: AskAbout | undefined, question: string): string {
   return about ? `${about.context}\n\nTheir question: ${question}` : question;
+}
+
+/** Claude Code as the setting, the PATH, the usual folders, `shellPath` (the login shell's
+ *  answer) and, when `extension`, the Claude Code extension name it. */
+export function searchForClaude(
+  shellPath: string | undefined,
+  extension: boolean,
+): FoundClaude | undefined {
+  return findClaude({
+    setting: vscode.workspace.getConfiguration('jasper.assistant').get<string>('claudePath', ''),
+    pathEnv: process.env.PATH,
+    home: os.homedir(),
+    platform: process.platform,
+    appData: process.env.APPDATA,
+    localAppData: process.env.LOCALAPPDATA,
+    asdfDataDir: process.env.ASDF_DATA_DIR,
+    shellPath,
+    extensionPath: extension
+      ? vscode.extensions.getExtension(CLAUDE_CODE_EXTENSION_ID)?.extensionPath
+      : undefined,
+    nodePath: process.execPath,
+    files: realFiles,
+  });
+}
+
+/** Claude Code as the chat and quick questions find it: the setting, the PATH and the usual
+ *  folders, which answer at once; then, only when they find nothing and no setting names one,
+ *  the login shell (`askShell`, which callers ask once and keep) and the Claude Code extension. */
+export async function locateClaudeWith(
+  askShell: () => Promise<LoginShellAnswer>,
+  search: typeof searchForClaude = searchForClaude,
+): Promise<{ found: FoundClaude | undefined; shellTimedOut: boolean }> {
+  const quick = search(undefined, false);
+  const setting = vscode.workspace
+    .getConfiguration('jasper.assistant')
+    .get<string>('claudePath', '');
+  if (quick || setting.trim()) return { found: quick, shellTimedOut: false };
+  const shell = process.platform === 'win32' ? undefined : await askShell();
+  return { found: search(shell?.path, true), shellTimedOut: shell?.timedOut ?? false };
 }
 
 export class AssistantPanel {
@@ -379,6 +421,25 @@ export class AssistantPanel {
   static askAbout(deps: AssistantPanelDeps, about: AskAbout): void {
     AssistantPanel.show(deps);
     AssistantPanel.current?.setAbout(about);
+  }
+
+  /** Show `carried`, a question answered in an Ask pop-up, in the chat, and let the next
+   *  question there follow on from it. */
+  static carryQuickAnswer(deps: AssistantPanelDeps, carried: CarriedAnswer): void {
+    AssistantPanel.show(deps);
+    const panel = AssistantPanel.current;
+    if (!panel) return;
+    panel.postLog({
+      command: 'carried',
+      about: carried.label,
+      question: carried.question,
+      answer: carried.answer,
+    });
+    const answered = carried.answer ? `\nYou answered there:\n${carried.answer}` : '';
+    panel.setAbout({
+      label: carried.label,
+      context: `${carried.context}\n\nThey asked there: ${carried.question}${answered}\n\nThis is their follow-up.`,
+    });
   }
 
   /** Open the chat with `text` in its message box, unsent, to change before sending. */
@@ -542,14 +603,16 @@ export class AssistantPanel {
         await vscode.commands.executeCommand(`${OMNI_VIEW_ID}.focus`);
         return;
       case 'revealResults': {
-        // A chart, and proposed changes, open in an editor tab of their own; a tab the user
+        // A chart, method cards and proposed changes open in an editor tab of their own; a tab the user
         // closed is drawn again. Highlights are shown again in their method's editor, marked
         // frames in their Debugger, and an object in a new Inspector.
         const tab = msg.format;
         if ((tab === 'highlights' || tab === 'frames' || tab === 'inspector') && msg.title) {
           return await this.showAnswerAs(msg.title, tab);
         }
-        if (msg.title && tab && (CHART_FORMATS.includes(tab) || tab === 'changes')) {
+        const ownTab =
+          tab && (CHART_FORMATS.includes(tab) || tab === 'changes' || tab === 'methodCards');
+        if (msg.title && tab && ownTab) {
           if (!this.deps.revealChart(msg.title, tab)) await this.showAnswerAs(msg.title, tab);
           return;
         }
@@ -612,41 +675,16 @@ export class AssistantPanel {
     return vscode.workspace.getConfiguration('jasper.assistant').get<string>('claudePath', '');
   }
 
-  private searchForClaude(
-    shellPath: string | undefined,
-    extension: boolean,
-  ): FoundClaude | undefined {
-    return findClaude({
-      setting: this.claudeSetting(),
-      pathEnv: process.env.PATH,
-      home: os.homedir(),
-      platform: process.platform,
-      appData: process.env.APPDATA,
-      localAppData: process.env.LOCALAPPDATA,
-      asdfDataDir: process.env.ASDF_DATA_DIR,
-      shellPath,
-      extensionPath: extension
-        ? vscode.extensions.getExtension(CLAUDE_CODE_EXTENSION_ID)?.extensionPath
-        : undefined,
-      nodePath: process.execPath,
-      files: realFiles,
-    });
-  }
-
-  /** The setting, the PATH and the usual folders, which answer at once; then, only when they
-   *  find nothing, the login shell (asked once while the chat is open) and the Claude Code
-   *  extension. `fresh` asks the shell again. */
+  /** Claude Code, found as `locateClaudeWith` says, the login shell asked once while the chat is
+   *  open. `fresh` asks the shell again. */
   private async locateClaude(fresh = false): Promise<FoundClaude | undefined> {
     this.shellTimedOut = false;
-    const quick = this.searchForClaude(undefined, false);
-    if (quick || this.claudeSetting().trim()) return quick;
-    let shell: LoginShellAnswer | undefined;
-    if (process.platform !== 'win32') {
+    const { found, shellTimedOut } = await locateClaudeWith(() => {
       if (fresh || !this.shellAnswer) this.shellAnswer = askLoginShell();
-      shell = await this.shellAnswer;
-      this.shellTimedOut = shell.timedOut;
-    }
-    return this.searchForClaude(shell?.path, true);
+      return this.shellAnswer;
+    });
+    this.shellTimedOut = shellTimedOut;
+    return found;
   }
 
   /** Tell the page whether Claude Code can be found: it shows how to fix it when not, and, once it
@@ -754,7 +792,7 @@ export class AssistantPanel {
       this.killChild();
     }
     if (this.child) return this.write(this.child, text, question);
-    const quick = this.searchForClaude(undefined, false);
+    const quick = searchForClaude(undefined, false);
     if (quick) {
       this.postClaudeStatus(quick);
       const child = this.startChild(quick);

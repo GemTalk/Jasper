@@ -65,6 +65,7 @@ work on `main`.
 | Explorer clicks in every pane, class-row expands, and Back, Forward and history jumps wait for a run (see below) | D        | #1169 |
 | The search for what still uses something the Explorer removes (see below)                                        | E        | #1168 |
 | Every GemStone Search tab, its opening loads and preview, and an agent's source search wait for a run            | D        | #1171 |
+| The Jasper Assistant's method cards: following a message to a new card, and the methods offered for it           | E        | #1186 |
 
 The **Show References** row covers both Inspectors' menus and the Jasper Assistant: the repository scans, a
 reference graph's class click, and the Assistant's own code that finds the object. They are

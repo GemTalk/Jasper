@@ -8,6 +8,8 @@
  * feature has silently become a duplicate of the setting it was meant to replace.
  */
 import { describe, it, expect } from 'vitest';
+import type { QuickAsk } from '../../assistant/quickAsk';
+import { setQuickAsk } from '../../assistant/quickAskHolder';
 import { createOmniEngine, providersInScope } from '../omniEngine';
 import { OMNI_DEFAULTS, readOmniConfig } from '../omniConfig';
 import { resultsMessage, configMessage } from '../omniSearchShared';
@@ -232,6 +234,24 @@ describe('webview message payloads', () => {
       term: '',
     });
     expect(Object.keys(msg)).not.toContain('previewPane');
+  });
+
+  it('the config message says whether the page may ask the Jasper Assistant, which is off unless it runs', () => {
+    const state = {
+      scopeId: null,
+      regex: false,
+      regexAvailable: false,
+      caseSensitive: false,
+      matchMode: 'fuzzy' as const,
+      excludedFromAll: [],
+    };
+
+    const off = configMessage(cfg({}), false, state);
+    setQuickAsk({} as QuickAsk);
+    const on = configMessage(cfg({}), false, state);
+    setQuickAsk(undefined);
+
+    expect([off.canAsk, on.canAsk]).toEqual([false, true]);
   });
 
   it('the config message carries both starting values', () => {

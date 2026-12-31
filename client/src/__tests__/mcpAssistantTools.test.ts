@@ -56,6 +56,7 @@ function fakeUi(): McpUiHooks {
     showProfile: vi.fn(async () => 'profile shown.'),
     showCallGraph: vi.fn(async () => 'graph shown.'),
     showSequence: vi.fn(async () => 'sequence shown.'),
+    showMethodCards: vi.fn(async () => 'cards shown.'),
     showClassDiagram: vi.fn(async () => 'diagram shown.'),
     proposals: vi.fn(() => []),
     showCodeHighlights: vi.fn(async () => 'highlights shown.'),
@@ -103,6 +104,7 @@ const UI_TOOLS = [
   'show_bar_chart_in_jasper',
   'show_call_graph_in_jasper',
   'show_sequence_diagram_in_jasper',
+  'show_method_cards_in_jasper',
   'show_class_diagram_in_jasper',
   'show_classes_in_search',
   'show_configuration_in_jasper',
@@ -628,6 +630,39 @@ describe("the assistant's tools that show answers in Jasper", () => {
 
     const [, , sequence] = vi.mocked(ui.showSequence).mock.calls[0];
     expect(sequence.steps.map((st) => st.answersQuestion)).toEqual([undefined, true]);
+  });
+
+  it('lays out method cards with their code, naming what is not a method and the sends not found', async () => {
+    stoneAnswers([
+      [/withValue: 30/, 'check\nreceive\n\tself check\u001e\ncheck\n\t^true'],
+      [/_selectorPool/, '0'],
+      [TRAIL, [`${method('Order', 'receive')}\t1`, `${method('Order', 'check')}\t2`].join('\n')],
+    ]);
+
+    const result = await tools.get('show_method_cards_in_jasper')!({
+      title: 'Receiving an order',
+      cards: [
+        { method: 'Order>>receive', note: 'takes it in', focus: 'self check' },
+        { method: 'Order>>check' },
+        { method: 'not a method' },
+      ],
+      links: [{ from: 'Order>>check', to: 'Order>>receive' }],
+    });
+
+    const [title, , cards, sessionId] = vi.mocked(ui.showMethodCards).mock.calls[0];
+    expect(title).toBe('Receiving an order');
+    expect(sessionId).toBe(1);
+    expect(cards.cards.map((c) => [c.method.selector, c.sends, c.note])).toEqual([
+      ['receive', ['check'], 'takes it in'],
+      ['check', [], undefined],
+    ]);
+    expect(
+      cards.cards[0].source.slice(cards.cards[0].focus!.start, cards.cards[0].focus!.end),
+    ).toBe('self check');
+    expect(result.content[0].text).toBe(
+      'cards shown. Left out, since no such method exists: not a method. Drawn dashed, since ' +
+        "the first card's code does not send the second one's selector: Order>>check -> Order>>receive.",
+    );
   });
 
   it('colour a call graph by what the stone says when asked, giving the graph what was read', async () => {
