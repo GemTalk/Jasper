@@ -238,9 +238,6 @@ const VIEW_DICTS = 'gemstoneExplorerDicts';
 const VIEW_CATEGORIES = 'gemstoneExplorerCategories';
 const VIEW_CLASSES = 'gemstoneExplorerClasses';
 const VIEW_METHODS = 'gemstoneExplorerMethods';
-// The side-by-side panes, shown only while opened from the Methods pane (see sideBySideOpen).
-// They live in a Panel container of their own: a seventh Explorer pane pushes the sidebar past
-// the height at which VS Code stops drawing sashes.
 const VIEW_HIERARCHY = 'gemstoneExplorerClassHierarchy';
 // Panes that support the live filter (the Hierarchy pane doesn't).
 const EXPLORER_VIEWS = [VIEW_DICTS, VIEW_CATEGORIES, VIEW_CLASSES, VIEW_METHODS];
@@ -612,8 +609,11 @@ export class MethodItem extends vscode.TreeItem {
   inSideBySidePane = false;
 
   // A row of a side-by-side list: it expands to show its source, and its hover says so.
-  showInSideBySide(): void {
+  // VS Code keeps a row expanded by its id, so the id names the class: without it, a method
+  // expanded in one class would come up expanded, and be read, in the next class that has it.
+  showInSideBySide(className: string): void {
     this.inSideBySidePane = true;
+    this.id = `msel:${className}:${this.isMeta}:${this.displayCategory ?? ''}:${this.info.selector}`;
     this.collapsibleState = vscode.TreeItemCollapsibleState.Collapsed;
     // A test result replaces the hover with a plain note, which has no hint to change.
     if (this.tooltip instanceof vscode.MarkdownString) {
@@ -985,7 +985,6 @@ interface MethodRemovalPlace extends RemovalTarget {
 /** What a removal's "was not removed" notice names. */
 type RemovalNotice = Pick<SafeDeleteTarget, 'kind' | 'label'>;
 
-/** How a method reads by its side: `Foo` or `Foo class`. */
 /** What a guarded delete's reference scan found (see `scanReferences`). */
 interface ReferenceScan {
   references: queries.MethodSearchResult[];
@@ -1978,11 +1977,10 @@ export class ExplorerController {
           (i) => i.selector === selectedSelector,
         );
         if (!info) return;
-        await this.revealCascade(
-          this.views?.[pane],
-          this.methodRowNode(isMeta, info, this.sideBySideGrouped()),
-          { select: true, expand: true },
-        );
+        await this.revealCascade(this.views?.[pane], this.sideRowNode(isMeta, info), {
+          select: true,
+          expand: true,
+        });
         return;
       }
     }
@@ -6796,7 +6794,9 @@ export class ExplorerController {
     }
     this.state.selectedSelector = info.selector;
     const target = this.methodRevealTarget(isMeta);
-    const item = this.methodRowNode(isMeta, info, target.grouped);
+    const item = this._sideBySideOpen
+      ? this.sideRowNode(isMeta, info)
+      : this.methodRowNode(isMeta, info, target.grouped);
     // A focus:false reveal selects AND scrolls the row into view, so an editor-driven reveal
     // never takes the tree's focus and there is nothing to hand back. Only the explicit
     // Reveal in GemStone Explorer (keepTreeFocus) takes it: being put in the pane is what the
@@ -6813,11 +6813,7 @@ export class ExplorerController {
       { select: true, focus: takesFocus, expand: true },
       `Explorer method reveal failed for ${side} method ${info.selector}`,
     );
-    if (this._sideBySideOpen) {
-      // It is a side-by-side list's row, so a wait for it shows in that list.
-      item.showInSideBySide();
-      this.showInPreview(item);
-    }
+    if (this._sideBySideOpen) this.showInPreview(item);
   }
 
   // The environments OTHER than 0 in which this class implements `selector` on this side.
@@ -6872,6 +6868,13 @@ export class ExplorerController {
       grouped ? info.category : undefined,
       this.methodSourceUri(isMeta, info),
     );
+  }
+
+  // A side-by-side list's row, built as that list renders it, so a reveal finds it by id.
+  private sideRowNode(isMeta: boolean, info: SelectorInfo): MethodItem {
+    const item = this.methodRowNode(isMeta, info, this.sideBySideGrouped());
+    item.showInSideBySide(this.state.className ?? '');
+    return item;
   }
 
   selectorsFor(isMeta: boolean, category: string): SelectorInfo[] {
@@ -10926,7 +10929,8 @@ class MethodProvider extends RefreshableProvider<MethodNode> {
   }
   private marked<T extends MethodNode>(rows: T[]): T[] {
     if (this.sideBySide !== undefined)
-      for (const row of rows) if (row instanceof MethodItem) row.showInSideBySide();
+      for (const row of rows)
+        if (row instanceof MethodItem) row.showInSideBySide(this.ctl.state.className ?? '');
     return rows;
   }
   // Walk up the category ▸ selector tree so TreeView.reveal can locate a method

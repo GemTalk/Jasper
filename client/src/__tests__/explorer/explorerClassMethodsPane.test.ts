@@ -261,6 +261,42 @@ describe('the side-by-side method panes', () => {
     expect(row.displayCategory).toBe('instance creation');
   });
 
+  it('give each class its own rows, so a method expanded in one class starts collapsed in the next', async () => {
+    const ctl = await openSideBySide();
+    const newRow = () => {
+      const [category] = ctl.classMethodProvider.getChildren() as MethodCategoryItem[];
+      const rows = ctl.classMethodProvider.getChildren(category) as MethodItem[];
+      return rows.find((r) => r.info.selector === 'new');
+    };
+    const inDemo = newRow();
+
+    ctl.state.className = 'Other';
+    const inOther = newRow();
+
+    // VS Code keeps a row expanded by its id.
+    expect(inOther?.id).toBeDefined();
+    expect(inOther?.id).not.toBe(inDemo?.id);
+  });
+
+  it('reveal a jumped-to row, and a row coming back into view, with the id the list gave it', async () => {
+    const ctl = await openSideBySide();
+    const views = attachViews(ctl);
+    const [category] = ctl.classMethodProvider.getChildren() as MethodCategoryItem[];
+    const listed = (ctl.classMethodProvider.getChildren(category) as MethodItem[])[0];
+    const reveal = (
+      ctl as unknown as {
+        revealMethodRow(m: boolean, i: ReturnType<typeof info>): Promise<void>;
+      }
+    ).revealMethodRow.bind(ctl);
+
+    await reveal(true, info('new', 'instance creation'));
+    ctl.onSidePaneVisibilityChanged('class', true);
+    await vi.waitFor(() => expect(views.classMethod.reveal).toHaveBeenCalledTimes(2));
+
+    for (const [row] of views.classMethod.reveal.mock.calls as unknown as [MethodItem][])
+      expect(row.id).toBe(listed.id);
+  });
+
   it('leave a jump to the Methods pane while they are closed', async () => {
     const ctl = makeController();
     const views = attachViews(ctl);

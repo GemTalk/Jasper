@@ -12,6 +12,10 @@ import type { MethodItem } from './gemstoneExplorer';
 // in place to show its source, and the Source view beside them. The lists themselves are the
 // Explorer's (MethodProvider); this holds what reads and shows a method's source there.
 
+// The side-by-side panes, shown only while opened from the Methods pane (see
+// ExplorerController.sideBySideOpen).
+// They live in a Panel container of their own: a seventh Explorer pane pushes the sidebar past
+// the height at which VS Code stops drawing sashes.
 export const VIEW_INSTANCE_METHODS = 'gemstoneExplorerInstanceMethods';
 export const VIEW_CLASS_METHODS = 'gemstoneExplorerClassMethods';
 
