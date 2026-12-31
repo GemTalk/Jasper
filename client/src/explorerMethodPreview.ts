@@ -80,6 +80,11 @@ export class MethodPreviewViewProvider implements vscode.WebviewViewProvider {
 
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
+    // Hidden or closed, the view is disposed and VS Code resolves a new one when it comes back;
+    // the content is kept for that, and writing to the old one would throw.
+    view.onDidDispose(() => {
+      if (this.view === view) this.view = undefined;
+    });
     view.webview.options = { enableScripts: true, localResourceRoots: [] };
     view.webview.onDidReceiveMessage((raw: unknown) => {
       if ((raw as { kind?: unknown } | undefined)?.kind === 'open') this.onOpen();

@@ -52,6 +52,14 @@ import { SESSION_BUSY_MESSAGE } from './gciLibraryError';
 import { RetryWhenFree } from './retryWhenFree';
 import { messageOf } from './messageOf';
 import { METHOD_PREVIEW_VIEW_ID, MethodPreviewViewProvider } from './explorerMethodPreview';
+import {
+  MethodSourceLineItem,
+  SideBySideSource,
+  SourceLineDecorationProvider,
+  VIEW_CLASS_METHODS,
+  VIEW_INSTANCE_METHODS,
+  sideOf,
+} from './explorerSideBySide';
 import { ALL_METHODS_CATEGORY, SESSION_METHODS_CATEGORY } from './systemBrowser';
 import {
   escapeSelectorSlashes,
@@ -233,17 +241,8 @@ const VIEW_METHODS = 'gemstoneExplorerMethods';
 // The side-by-side panes, shown only while opened from the Methods pane (see sideBySideOpen).
 // They live in a Panel container of their own: a seventh Explorer pane pushes the sidebar past
 // the height at which VS Code stops drawing sashes.
-const VIEW_INSTANCE_METHODS = 'gemstoneExplorerInstanceMethods';
-const VIEW_CLASS_METHODS = 'gemstoneExplorerClassMethods';
 const VIEW_HIERARCHY = 'gemstoneExplorerClassHierarchy';
 // Panes that support the live filter (the Hierarchy pane doesn't).
-// An expanded method in a side-by-side list shows at most this many lines of its source.
-const MAX_SOURCE_LINES = 200;
-// A read nothing takes back: an expanded method's source is read once and kept.
-const NEVER_WITHDRAWN = {
-  isCancellationRequested: false,
-  onCancellationRequested: () => ({ dispose() {} }),
-} as unknown as vscode.CancellationToken;
 const EXPLORER_VIEWS = [VIEW_DICTS, VIEW_CATEGORIES, VIEW_CLASSES, VIEW_METHODS];
 
 /** Shown in the Dictionaries pane while a run refuses to let it be read. */
@@ -605,9 +604,27 @@ export class MethodCategoryItem extends vscode.TreeItem {
   }
 }
 
+const OPEN_HINT = 'Single-click previews (one reusable tab) · double-click or $(pin) keeps it open';
+const SIDE_BY_SIDE_HINT = 'Click to show the source · double-click to open it for editing';
+
 export class MethodItem extends vscode.TreeItem {
-  // Set on the rows of the side-by-side panes, whose click previews instead of opening.
+  // Set on the rows of the side-by-side lists, whose click shows the source instead of opening.
   inSideBySidePane = false;
+
+  // A row of a side-by-side list: it expands to show its source, and its hover says so.
+  showInSideBySide(): void {
+    this.inSideBySidePane = true;
+    this.collapsibleState = vscode.TreeItemCollapsibleState.Collapsed;
+    // A test result replaces the hover with a plain note, which has no hint to change.
+    if (this.tooltip instanceof vscode.MarkdownString) {
+      const tooltip = new vscode.MarkdownString(
+        this.tooltip.value.replace(OPEN_HINT, SIDE_BY_SIDE_HINT),
+      );
+      tooltip.supportThemeIcons = true;
+      tooltip.isTrusted = true;
+      this.tooltip = tooltip;
+    }
+  }
   // `displayCategory` is the category node this row is shown *under* (a real
   // category, SESSION METHODS, or undefined when category grouping is off). It's
   // needed so MethodProvider.getParent can walk up for reveal().
@@ -653,9 +670,7 @@ export class MethodItem extends vscode.TreeItem {
     const arg = encodeURIComponent(JSON.stringify([{ selector: info.selector, isMeta }]));
     const cmd = (id: string) => `command:gemstone.explorer.${id}?${arg}`;
 
-    const lines = [
-      'Single-click previews (one reusable tab) · double-click or $(pin) keeps it open',
-    ];
+    const lines = [OPEN_HINT];
     lines.push(`[Implementors](${cmd('implementorsOf')}) · [Senders](${cmd('sendersOf')})`);
     if (info.overrideBits & 1) {
       lines.push(
@@ -734,59 +749,6 @@ export class FilterChipItem extends vscode.TreeItem {
         ? `Active filter: ${pattern} — click to search within it, ${SYMBOLS.close.glyph} to clear`
         : `Active filter: ${pattern} — click to edit, ${SYMBOLS.close.glyph} to clear`;
     this.command = { command: `${viewId}.filter`, title: '' };
-  }
-}
-
-// The address a source line carries so SourceLineDecorationProvider can colour its text: a
-// tree row's text takes a colour only through a file decoration.
-const SOURCE_LINE_SCHEME = 'gemstone-source-line';
-
-// Colours the source lines under an expanded method as code, the colour VS Code gives inline
-// code in hovers and Markdown, so they stand apart from the selectors around them.
-export class SourceLineDecorationProvider implements vscode.FileDecorationProvider {
-  provideFileDecoration(uri: vscode.Uri): vscode.FileDecoration | undefined {
-    if (uri.scheme !== SOURCE_LINE_SCHEME) return undefined;
-    return { color: new vscode.ThemeColor('textPreformat.foreground'), propagate: false };
-  }
-}
-
-// A line of an expanded method's source, under the method in a side-by-side list, drawn as a
-// quote: a bar down its left and its text coloured as code. Its context value avoids the
-// substring "explorerMethod", so no method menu matches it.
-export class MethodSourceLineItem extends vscode.TreeItem {
-  constructor(
-    public readonly method: MethodItem,
-    index: number,
-    text: string,
-    asSource = true,
-  ) {
-    // Tabs as spaces: a tree row would otherwise show a tab as a single space.
-    const line = text.replace(/\t/g, '    ');
-    super(
-      asSource ? `${SYMBOLS.sourceLine.glyph} ${line}` : line,
-      vscode.TreeItemCollapsibleState.None,
-    );
-    this.id = `${method.id}:src:${index}`;
-    if (asSource) {
-      this.resourceUri = vscode.Uri.from({ scheme: SOURCE_LINE_SCHEME, path: `/${this.id}` });
-      // Without an icon VS Code would draw a file icon for the address above.
-      this.iconPath = new vscode.ThemeIcon('blank');
-    }
-    this.contextValue = 'explorerSourceLine';
-    this.tooltip = 'Double-click to open the method for editing';
-    this.command = {
-      command: 'gemstone.explorer.sourceLineClicked',
-      title: '',
-      arguments: [this],
-    };
-  }
-
-  // A row that says something about the source instead of showing a line of it.
-  static message(method: MethodItem, text: string): MethodSourceLineItem {
-    const row = new MethodSourceLineItem(method, -1, text, false);
-    row.id = `${method.id}:src:message`;
-    row.iconPath = new vscode.ThemeIcon('info');
-    return row;
   }
 }
 
@@ -1024,10 +986,6 @@ interface MethodRemovalPlace extends RemovalTarget {
 type RemovalNotice = Pick<SafeDeleteTarget, 'kind' | 'label'>;
 
 /** How a method reads by its side: `Foo` or `Foo class`. */
-function sideOf(className: string, node: MethodItem): string {
-  return node.isMeta ? `${className} class` : className;
-}
-
 /** What a guarded delete's reference scan found (see `scanReferences`). */
 interface ReferenceScan {
   references: queries.MethodSearchResult[];
@@ -2044,7 +2002,16 @@ export class ExplorerController {
     return vscode.workspace.getConfiguration('gemstone').get<number>('maxEnvironment', 0);
   }
 
+  // Whether a class is selected, for the side-by-side lists' empty-list message
+  // (package.json viewsWelcome), sent only when it changes.
+  private hasClassShown?: boolean;
+
   private syncTitles(): void {
+    const hasClass = this.state.className !== undefined;
+    if (hasClass !== this.hasClassShown) {
+      this.hasClassShown = hasClass;
+      void vscode.commands.executeCommand('setContext', 'gemstone.explorer.hasClass', hasClass);
+    }
     if (!this.views) return;
     // Show the live "Filter: …" label while this pane's filter input is open
     // (even over a prior selection) or whenever a filter is set with nothing
@@ -2224,6 +2191,9 @@ export class ExplorerController {
     // Loads the access map the filter reads before anything changes, so for the class already
     // selected, a refusal leaves the side and the filter as they were.
     if (!this.unlessBusy(() => this.methodIvarAccess())) return;
+    // The filter is the Methods pane's, which shows only a link while the side-by-side lists
+    // are open, so they close and the filtered methods show there.
+    if (this._sideBySideOpen) void this.setSideBySideOpen(false);
     this.setMethodSide(false);
     this.setFilterState(VIEW_METHODS, `${kind}:${ivarName}`);
   }
@@ -2781,6 +2751,8 @@ export class ExplorerController {
             this.maxEnv(),
           )
         : [];
+    // A refactoring rewrote methods: expanded ones and the Source view read their source again.
+    this.forgetSourceReads();
     this.methodProvider.refresh();
     this.hierarchyProvider.refresh();
     this.classProvider.refresh();
@@ -3562,156 +3534,53 @@ export class ExplorerController {
     this.state.selectedSelector = node.info.selector;
     this.recordLanding({ selector: node.info.selector, isMeta: node.isMeta });
     this.showInPreview(node);
+    // VS Code expands a row that has a command only from its arrow, so the click expands it.
+    void Promise.resolve(
+      this.methodRevealTarget(node.isMeta).view?.reveal(node, {
+        expand: true,
+        select: false,
+        focus: false,
+      }),
+    ).catch(() => undefined);
     return true;
   }
 
-  // Sources read for expanded methods, by session, class and method. Dropped on Refresh and
-  // after a save, so an expanded method then shows what is on the stone.
-  private sourceReads = new Map<string, Promise<string>>();
+  // Expanded methods' source and the Source view beside the lists (explorerSideBySide.ts).
+  private readonly sideSource = new SideBySideSource({
+    session: () => this.session(),
+    state: () => this.state,
+    isOpen: () => this._sideBySideOpen,
+    open: (node) => this.openClickedMethod(node, 'keep'),
+    clickWait,
+    environmentId: EXPLORER_METHOD_ENVIRONMENT,
+  });
 
   forgetSourceReads(): void {
-    this.sourceReads.clear();
-    // The Source view reads its method again too.
-    if (this.previewed && this.previewStillShown(this.previewed))
-      this.showInPreview(this.previewed.node);
+    this.sideSource.forget();
   }
 
-  // The rows under an expanded method: its source, a line a row. A long method shows its first
-  // lines and says how many more there are; a source that cannot be read says why.
-  async methodSourceLines(node: MethodItem): Promise<MethodSourceLineItem[]> {
-    const key = this.sourceKey(node);
-    if (key === undefined) return [];
-    let source: string;
-    try {
-      source = await this.readSource(node, key);
-    } catch (e) {
-      return [MethodSourceLineItem.message(node, `Could not read the source: ${messageOf(e)}`)];
-    }
-    if (!source)
-      return [MethodSourceLineItem.message(node, 'This method is no longer in the class.')];
-    return this.sourceRows(node, source);
+  methodSourceLines(node: MethodItem): Promise<MethodSourceLineItem[]> {
+    return this.sideSource.methodSourceLines(node);
   }
-
-  // The method's source in the Explorer's current session and class, or undefined without one.
-  private sourceKey(node: MethodItem): string | undefined {
-    const session = this.session();
-    const { className, dictIndex } = this.state;
-    if (!session || className === undefined) return undefined;
-    return `${session.id}:${dictIndex}:${className}:${node.isMeta}:${node.info.selector}`;
-  }
-
-  // The expanded rows and the Source view share one read per method. A failed read is not
-  // kept, so asking again tries again.
-  private readSource(node: MethodItem, key: string): Promise<string> {
-    const session = this.session();
-    const { className, dictIndex, dictName } = this.state;
-    if (!session || className === undefined) return Promise.resolve('');
-    let read = this.sourceReads.get(key);
-    if (!read) {
-      const paneId = node.isMeta ? VIEW_CLASS_METHODS : VIEW_INSTANCE_METHODS;
-      const waiting = clickWait(paneId, NEVER_WITHDRAWN, session);
-      read = queries
-        .methodSource(
-          session,
-          className,
-          node.isMeta,
-          node.info.selector,
-          EXPLORER_METHOD_ENVIRONMENT,
-          dictIndex ?? dictName,
-          waiting.wait,
-        )
-        .finally(() => waiting.done());
-      this.sourceReads.set(key, read);
-      read.catch(() => {
-        if (this.sourceReads.get(key) === read) this.sourceReads.delete(key);
-      });
-    }
-    return read;
-  }
-
-  private sourceRows(node: MethodItem, source: string): MethodSourceLineItem[] {
-    const lines = source.split(/\r\n|\r|\n/);
-    const shown = lines
-      .slice(0, MAX_SOURCE_LINES)
-      .map((text, i) => new MethodSourceLineItem(node, i, text));
-    if (lines.length > MAX_SOURCE_LINES) {
-      shown.push(
-        MethodSourceLineItem.message(
-          node,
-          `… ${lines.length - MAX_SOURCE_LINES} more lines; double-click to open the method`,
-        ),
-      );
-    }
-    return shown;
-  }
-
-  // The Source view beside the side-by-side lists, once registered. It shows the method last
-  // clicked or jumped to in them, read as the expanded rows are (see readSource).
-  private methodPreview?: MethodPreviewViewProvider;
-  private previewed?: { node: MethodItem; key: string };
-  // Counts what the view was asked to show, so a slower read can't replace a newer one.
-  private previews = 0;
 
   setMethodPreview(preview: MethodPreviewViewProvider): void {
-    this.methodPreview = preview;
+    this.sideSource.setPreview(preview);
   }
 
   showInPreview(node: MethodItem): void {
-    const preview = this.methodPreview;
-    const key = this.sourceKey(node);
-    if (!preview || key === undefined) return;
-    const turn = ++this.previews;
-    const title = `${this.state.className}${node.isMeta ? ' class' : ''}>>${node.info.selector}`;
-    this.previewed = { node, key };
-    preview.show({ kind: 'reading', title });
-    this.readSource(node, key).then(
-      (source) => {
-        if (turn !== this.previews) return;
-        preview.show(
-          source
-            ? { kind: 'source', title, source }
-            : { kind: 'problem', title, message: 'This method is no longer in the class.' },
-        );
-      },
-      (e: unknown) => {
-        if (turn !== this.previews) return;
-        preview.show({
-          kind: 'problem',
-          title,
-          message: `Could not read the source: ${messageOf(e)}`,
-        });
-      },
-    );
+    this.sideSource.show(node);
   }
 
-  // Double-click in the Source view opens the method it shows, while the Explorer is still on
-  // its class: a row builds its source address from the class shown.
   openPreviewedMethod(): void {
-    const shown = this.previewed;
-    if (shown && this.previewStillShown(shown)) void this.openClickedMethod(shown.node, 'keep');
+    this.sideSource.openPreviewed();
   }
 
-  private previewStillShown(shown: { node: MethodItem; key: string }): boolean {
-    return this._sideBySideOpen && this.sourceKey(shown.node) === shown.key;
-  }
-
-  // On every redraw of the lists: a method of a class the Explorer has moved off, or with the
-  // lists closed, leaves the view blank rather than standing in for the new class.
   private clearStalePreview(): void {
-    if (this.previewed && !this.previewStillShown(this.previewed)) {
-      this.previewed = undefined;
-      this.previews++;
-      this.methodPreview?.show({ kind: 'empty' });
-    }
+    this.sideSource.clearStale();
   }
 
-  // Double-clicking a source line opens its method for editing, as double-clicking the method
-  // does. A single click does nothing: the line is only there to be read.
-  private readonly sourceLineClicks = new DoubleClickDetector(500);
   handleSourceLineClick(line: MethodSourceLineItem): void {
-    const { method } = line;
-    if (this.sourceLineClicks.click(`${method.isMeta}:${method.info.selector}`).completesPair)
-      void this.openClickedMethod(method, 'keep');
+    this.sideSource.handleSourceLineClick(line);
   }
 
   openClickedDefinition(item?: ClassItem, pin = false): void {
@@ -3735,7 +3604,9 @@ export class ExplorerController {
     // next one can't pair with it.
     if (
       !this.methodOpeningFor(node, 'preview') &&
-      this.state.selectedSelector === node.info.selector
+      this.state.selectedSelector === node.info.selector &&
+      // The same selector on the other side is another method; an unrecorded side is not.
+      (this.state.selectedIsMeta ?? node.isMeta) === node.isMeta
     )
       return;
     void this.openClickedMethod(node).then((ok) => {
@@ -4295,6 +4166,7 @@ export class ExplorerController {
     this.retryWhenFree.dispose();
     this.sidePanesFollowMethods.dispose();
     this.compileReload.dispose();
+    this.sideSource.dispose();
   }
 
   // The selected session refused `read` because a run holds it: read it again once it is free.
@@ -6941,7 +6813,11 @@ export class ExplorerController {
       { select: true, focus: takesFocus, expand: true },
       `Explorer method reveal failed for ${side} method ${info.selector}`,
     );
-    if (this._sideBySideOpen) this.showInPreview(item);
+    if (this._sideBySideOpen) {
+      // It is a side-by-side list's row, so a wait for it shows in that list.
+      item.showInSideBySide();
+      this.showInPreview(item);
+    }
   }
 
   // The environments OTHER than 0 in which this class implements `selector` on this side.
@@ -10778,7 +10654,8 @@ export class ExplorerController {
     // of the panes. A newer save's read takes this one back.
     this.compileReload = renewed(this.compileReload);
     const withdraw = this.compileReload.token;
-    void this.inReadOrderWaiting(VIEW_METHODS, withdraw, async (wait) => {
+    const paneId = this._sideBySideOpen ? VIEW_INSTANCE_METHODS : VIEW_METHODS;
+    void this.inReadOrderWaiting(paneId, withdraw, async (wait) => {
       const envLines = await queries.getClassEnvironmentsAsync(
         session,
         dictIndex,
@@ -11047,15 +10924,9 @@ class MethodProvider extends RefreshableProvider<MethodNode> {
     if (this.sideBySide === undefined) return VIEW_METHODS;
     return this.sideBySide ? VIEW_CLASS_METHODS : VIEW_INSTANCE_METHODS;
   }
-  // A side-by-side list's method rows expand to show their source.
   private marked<T extends MethodNode>(rows: T[]): T[] {
     if (this.sideBySide !== undefined)
-      for (const row of rows) {
-        if (row instanceof MethodItem) {
-          row.inSideBySidePane = true;
-          row.collapsibleState = vscode.TreeItemCollapsibleState.Collapsed;
-        }
-      }
+      for (const row of rows) if (row instanceof MethodItem) row.showInSideBySide();
     return rows;
   }
   // Walk up the category ▸ selector tree so TreeView.reveal can locate a method
@@ -11755,7 +11626,9 @@ export function registerGemStoneExplorer(
             : pane === 'instance'
               ? instanceMethodView
               : methodView;
-        const node = view.selection[0];
+        const selected = view.selection[0];
+        // A source line under an expanded method opens that method.
+        const node = selected instanceof MethodSourceLineItem ? selected.method : selected;
         if (node instanceof MethodItem) void ctl.openClickedMethod(node, 'pin');
       },
     ),

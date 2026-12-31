@@ -774,6 +774,26 @@
     },
     "viewsWelcome": [
       {
+        "view": "gemstoneExplorerInstanceMethods",
+        "contents": "This class has no instance methods.",
+        "when": "gemstone.explorer.hasClass"
+      },
+      {
+        "view": "gemstoneExplorerInstanceMethods",
+        "contents": "Select a class to see its methods.",
+        "when": "!gemstone.explorer.hasClass"
+      },
+      {
+        "view": "gemstoneExplorerClassMethods",
+        "contents": "This class has no class methods.",
+        "when": "gemstone.explorer.hasClass"
+      },
+      {
+        "view": "gemstoneExplorerClassMethods",
+        "contents": "Select a class to see its methods.",
+        "when": "!gemstone.explorer.hasClass"
+      },
+      {
         "view": "gemstoneExplorerMethods",
         "contents": "This class's methods are shown side by side in the Panel below.\n[Show Methods Here Instead](command:gemstone.explorer.closeMethodsSideBySide)",
         "when": "gemstone.explorer.sideBySide"
@@ -3443,17 +3463,17 @@
         },
         {
           "command": "gemstone.explorer.newMethodCategory",
-          "when": "view == gemstoneExplorerMethods",
+          "when": "view == gemstoneExplorerMethods && !gemstone.explorer.sideBySide",
           "group": "navigation@4"
         },
         {
           "command": "gemstone.explorer.searchClassMethods",
-          "when": "view == gemstoneExplorerMethods",
+          "when": "view == gemstoneExplorerMethods && !gemstone.explorer.sideBySide",
           "group": "navigation@0"
         },
         {
           "command": "gemstone.explorer.newMethod",
-          "when": "view == gemstoneExplorerMethods",
+          "when": "view == gemstoneExplorerMethods && !gemstone.explorer.sideBySide",
           "group": "navigation@5"
         },
         {

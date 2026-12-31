@@ -4,12 +4,8 @@ vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 vi.mock('../../browserQueries', () => ({}));
 
 import * as vscode from '../../__mocks__/vscode';
-import {
-  ExplorerController,
-  MethodItem,
-  MethodSourceLineItem,
-  registerGemStoneExplorer,
-} from '../../gemstoneExplorer';
+import { ExplorerController, MethodItem, registerGemStoneExplorer } from '../../gemstoneExplorer';
+import { MethodSourceLineItem } from '../../explorerSideBySide';
 import type { SessionManager, ActiveSession } from '../../sessionManager';
 
 /**
@@ -100,6 +96,15 @@ describe('the side-by-side views, as registered', () => {
       expect(proto.openClickedMethod).toHaveBeenCalledWith(views[viewId].selection[0], 'pin');
     },
   );
+
+  it('open the method of a selected source line to the side on Ctrl+Enter', () => {
+    const method = row(true, 'new');
+    views.gemstoneExplorerClassMethods.selection = [new MethodSourceLineItem(method, 0, 'new')];
+
+    command('gemstone.explorer.openSelectedMethodToSide')('class');
+
+    expect(proto.openClickedMethod).toHaveBeenCalledWith(method, 'pin');
+  });
 
   it.each(['gemstoneExplorerInstanceMethods', 'gemstoneExplorerClassMethods'])(
     'send a click on a method in %s through the same path as the Methods pane',

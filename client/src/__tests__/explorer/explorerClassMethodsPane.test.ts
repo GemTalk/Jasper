@@ -135,7 +135,7 @@ describe('the side-by-side method panes', () => {
     expect(cats.map((c) => c.category)).toEqual(['instance creation']);
   });
 
-  it('mark their rows to preview when clicked, unlike the Methods pane rows', async () => {
+  it('mark their rows to show their source when clicked, unlike the Methods pane rows', async () => {
     const ctl = await openSideBySide();
 
     const [category] = ctl.instanceMethodProvider.getChildren() as MethodCategoryItem[];
@@ -351,6 +351,22 @@ describe('the side-by-side method panes', () => {
       expect(executeCommand).toHaveBeenCalledWith('gemstone.search', seed);
     },
   );
+
+  it('say whether a class is selected, once each time that changes, for their empty message', () => {
+    const ctl = makeController();
+    attachViews(ctl);
+    const sent = () =>
+      executeCommand.mock.calls.filter(
+        (c) => c[0] === 'setContext' && c[1] === 'gemstone.explorer.hasClass',
+      );
+    expect(sent().map((c) => c[2])).toEqual([true]);
+
+    attachViews(ctl);
+    ctl.state.className = undefined;
+    attachViews(ctl);
+
+    expect(sent().map((c) => c[2])).toEqual([true, false]);
+  });
 
   it('redraw whenever the Methods pane redraws', () => {
     const ctl = makeController();
@@ -568,6 +584,23 @@ describe('the side-by-side panes in the manifest', () => {
     },
   );
 
+  it.each([
+    ['gemstoneExplorerInstanceMethods', 'This class has no instance methods.'],
+    ['gemstoneExplorerClassMethods', 'This class has no class methods.'],
+  ])('says why %s is empty: no methods on that side, or no class selected', (view, none) => {
+    const welcome = pkg.contributes.viewsWelcome.filter((w) => w.view === view);
+
+    expect(welcome).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ contents: none, when: 'gemstone.explorer.hasClass' }),
+        expect.objectContaining({
+          contents: 'Select a class to see its methods.',
+          when: '!gemstone.explorer.hasClass',
+        }),
+      ]),
+    );
+  });
+
   it('leaves the Methods pane a link back while the lists are open', () => {
     const welcome = pkg.contributes.viewsWelcome.find((w) => w.view === 'gemstoneExplorerMethods');
 
@@ -613,6 +646,9 @@ describe('the side-by-side panes in the manifest', () => {
     'gemstone.explorer.showMethodsFlat',
     'gemstone.explorer.groupMethodsByCategory',
     'gemstone.clearTestResults',
+    'gemstone.explorer.newMethodCategory',
+    'gemstone.explorer.newMethod',
+    'gemstone.explorer.searchClassMethods',
   ])('hides %s on the Methods pane while it has no rows to act on', (command) => {
     const entry = pkg.contributes.menus['view/title'].find(
       (m) => m.command === command && (m.when ?? '').startsWith('view == gemstoneExplorerMethods'),

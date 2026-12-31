@@ -4,6 +4,7 @@ vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 const methodSource = vi.fn<(...args: unknown[]) => Promise<string>>();
 vi.mock('../../browserQueries', () => ({
   methodSource: (...a: unknown[]) => methodSource(...a),
+  getClassEnvironments: () => [],
   // The reload a save makes of the class's method list.
   getClassEnvironmentsAsync: async () => [
     { isMeta: true, envId: 0, category: 'instance creation', selectors: ['new', 'named:'] },
@@ -11,48 +12,14 @@ vi.mock('../../browserQueries', () => ({
 }));
 
 import { TreeItemCollapsibleState, Uri } from '../../__mocks__/vscode';
-import {
-  ExplorerController,
-  MethodItem,
-  MethodSourceLineItem,
-  SourceLineDecorationProvider,
-} from '../../gemstoneExplorer';
-import type { SessionManager, ActiveSession } from '../../sessionManager';
-import type { EnvCategoryLine } from '../../browserQueries';
+import { ExplorerController, MethodItem } from '../../gemstoneExplorer';
+import { MethodSourceLineItem, SourceLineDecorationProvider } from '../../explorerSideBySide';
+import { sideRow, starshipController } from '../helpers/sideBySideStarship';
 
-// With the side-by-side lists open, unless `open` is false.
-function makeController(open = true) {
-  const session = { id: 1, connection: {} } as unknown as ActiveSession;
-  const sessionManager = { getSelectedSession: () => session } as unknown as SessionManager;
-  const ctl = new ExplorerController(sessionManager);
-  ctl.state.dictName = 'UserGlobals';
-  ctl.state.className = 'Starship';
-  ctl.state.dictIndex = 1;
-  (ctl as unknown as { envLines: EnvCategoryLine[] }).envLines = [
-    { isMeta: false, envId: 0, category: 'accessing', selectors: ['name'] },
-    { isMeta: true, envId: 0, category: 'instance creation', selectors: ['new', 'named:'] },
-  ];
-  void ctl.setSideBySideOpen(open);
-  const openMethod = vi.fn(async () => {});
-  (ctl as unknown as { openMethod: typeof openMethod }).openMethod = openMethod;
-  return { ctl, openMethod };
-}
+const makeController = starshipController;
 
 // A row of the side-by-side lists; `inExplorer` makes it a row of the Explorer's Methods pane.
-const row = (
-  isMeta: boolean,
-  selector: string,
-  category = 'instance creation',
-  inExplorer = false,
-) => {
-  const item = new MethodItem(
-    isMeta,
-    { selector, category, overrideBits: 0, sessionBit: 0 },
-    category,
-  );
-  item.inSideBySidePane = !inExplorer;
-  return item;
-};
+const row = sideRow;
 
 const labels = (rows: MethodSourceLineItem[]) => rows.map((r) => r.label);
 
@@ -102,7 +69,80 @@ describe('clicking a method in a side-by-side list', () => {
   });
 });
 
+describe('clicking a method in a side-by-side list, as VS Code delivers it', () => {
+  function withViews(ctl: ExplorerController) {
+    const view = () => ({
+      description: '',
+      visible: true,
+      reveal: vi.fn(async (_row: unknown, _opts?: unknown) => {}),
+      selection: [] as unknown[],
+    });
+    const views = {
+      dict: view(),
+      category: view(),
+      klass: view(),
+      hierarchy: view(),
+      method: view(),
+      instanceMethod: view(),
+      classMethod: view(),
+    };
+    ctl.setViews(views as never);
+    return views;
+  }
+
+  // VS Code expands a row with a click command only from its arrow.
+  it('expands the row itself, in the list for its side', async () => {
+    const { ctl } = makeController();
+    const views = withViews(ctl);
+    methodSource.mockResolvedValue('new ^1');
+    const method = row(true, 'new');
+
+    await ctl.openClickedMethod(method);
+
+    expect(views.classMethod.reveal).toHaveBeenCalledWith(
+      method,
+      expect.objectContaining({ expand: true }),
+    );
+    expect(views.instanceMethod.reveal).not.toHaveBeenCalled();
+  });
+
+  it('answers a click on a selector the other side was last clicked on', async () => {
+    const { ctl } = makeController();
+    methodSource.mockResolvedValue('initialize ^self');
+    const open = vi.spyOn(ctl, 'openClickedMethod');
+    await ctl.openClickedMethod(row(false, 'initialize', 'initialization'));
+    await ctl.openClickedMethod(row(true, 'initialize', 'initialization'));
+    open.mockClear();
+
+    ctl.handleMethodClick(row(false, 'initialize', 'initialization'));
+
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(ctl.state.selectedIsMeta).toBe(false);
+  });
+
+  it('says in its hover that a click shows the source, where a Methods pane row says it previews', () => {
+    const { ctl } = makeController();
+    const [category] = ctl.classMethodProvider.getChildren();
+    const [side] = ctl.classMethodProvider.getChildren(category as never) as MethodItem[];
+    const plain = row(true, 'new', 'instance creation', true);
+
+    expect((side.tooltip as { value: string }).value).toContain('Click to show the source');
+    expect((side.tooltip as { value: string }).value).not.toContain('Single-click previews');
+    expect((plain.tooltip as { value: string }).value).toContain('Single-click previews');
+  });
+});
+
 describe('an expanded method in a side-by-side list', () => {
+  it('reads its source again after a refactoring rewrites the class', async () => {
+    const { ctl } = makeController();
+    methodSource.mockResolvedValueOnce('foo ^self bar').mockResolvedValueOnce('foo ^self baz');
+    await ctl.methodSourceLines(row(true, 'new'));
+
+    ctl.reloadCurrentClassMethods();
+
+    expect(labels(await ctl.methodSourceLines(row(true, 'new')))).toEqual(['│ foo ^self baz']);
+  });
+
   it('can be expanded, where a Methods pane row cannot', () => {
     const { ctl } = makeController();
     const [category] = ctl.classMethodProvider.getChildren();

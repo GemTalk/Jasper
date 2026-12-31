@@ -10,46 +10,25 @@ vi.mock('../../browserQueries', () => ({
   ],
 }));
 
-import { ExplorerController, MethodItem } from '../../gemstoneExplorer';
+import { MethodItem } from '../../gemstoneExplorer';
 import {
   MethodPreviewViewProvider,
   renderMethodPreviewHtml,
   type MethodPreviewContent,
 } from '../../explorerMethodPreview';
-import type { SessionManager, ActiveSession } from '../../sessionManager';
-import type { EnvCategoryLine } from '../../browserQueries';
+import { sideRow, starshipController } from '../helpers/sideBySideStarship';
 
-// With the side-by-side lists open, and a Source view that records what it is asked to show.
+// With the lists open, and a Source view that records what it is asked to show.
 function makeController() {
-  const session = { id: 1, connection: {} } as unknown as ActiveSession;
-  const sessionManager = { getSelectedSession: () => session } as unknown as SessionManager;
-  const ctl = new ExplorerController(sessionManager);
-  ctl.state.dictName = 'UserGlobals';
-  ctl.state.className = 'Starship';
-  ctl.state.dictIndex = 1;
-  (ctl as unknown as { envLines: EnvCategoryLine[] }).envLines = [
-    { isMeta: false, envId: 0, category: 'accessing', selectors: ['name'] },
-    { isMeta: true, envId: 0, category: 'instance creation', selectors: ['new', 'named:'] },
-  ];
-  void ctl.setSideBySideOpen(true);
+  const { ctl, openMethod } = starshipController();
   const shown: MethodPreviewContent[] = [];
   ctl.setMethodPreview({
     show: (c: MethodPreviewContent) => shown.push(c),
   } as unknown as MethodPreviewViewProvider);
-  const openMethod = vi.fn(async () => {});
-  (ctl as unknown as { openMethod: typeof openMethod }).openMethod = openMethod;
   return { ctl, shown, openMethod };
 }
 
-const row = (isMeta: boolean, selector: string, category = 'instance creation') => {
-  const item = new MethodItem(
-    isMeta,
-    { selector, category, overrideBits: 0, sessionBit: 0 },
-    category,
-  );
-  item.inSideBySidePane = true;
-  return item;
-};
+const row = sideRow;
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
@@ -101,6 +80,24 @@ describe('the Source view beside the side-by-side lists', () => {
     await settle();
 
     expect(shown.at(-1)).toEqual(expect.objectContaining({ title: 'Starship class>>new' }));
+  });
+
+  it('opens a jumped-to method as a side-by-side row, so its wait shows in that list', async () => {
+    const { ctl, openMethod } = makeController();
+    methodSource.mockResolvedValue('new ^1');
+    const reveal = (
+      ctl as unknown as {
+        revealMethodRow(m: boolean, i: MethodItem['info']): Promise<void>;
+      }
+    ).revealMethodRow.bind(ctl);
+    await reveal(true, row(true, 'new').info);
+
+    ctl.openPreviewedMethod();
+
+    expect(openMethod).toHaveBeenCalledWith(
+      expect.objectContaining({ inSideBySidePane: true }),
+      'keep',
+    );
   });
 
   it('ends on the method clicked last, however the reads finish', async () => {
@@ -195,7 +192,13 @@ describe('the Source view beside the side-by-side lists', () => {
 describe('the Source view page', () => {
   function fakeView() {
     let onMessage: (m: unknown) => void = () => {};
+    let onDispose: () => void = () => {};
     const view = {
+      onDidDispose: (f: () => void) => {
+        onDispose = f;
+        return { dispose: () => {} };
+      },
+      dispose: () => onDispose(),
       webview: {
         options: {},
         html: '',
@@ -231,6 +234,21 @@ describe('the Source view page', () => {
     preview.resolveWebviewView(view as never);
 
     expect(view.webview.html).toContain('Starship class&gt;&gt;new');
+  });
+
+  it('keeps working once VS Code disposes the page, and draws the latest on the next one', () => {
+    const preview = new MethodPreviewViewProvider(() => {});
+    const first = fakeView();
+    preview.resolveWebviewView(first.view as never);
+    first.view.webview.html = 'disposed';
+    first.view.dispose();
+
+    preview.show({ kind: 'source', title: 'Starship class>>new', source: 'new ^1' });
+    const second = fakeView();
+    preview.resolveWebviewView(second.view as never);
+
+    expect(first.view.webview.html).toBe('disposed');
+    expect(second.view.webview.html).toContain('Starship class&gt;&gt;new');
   });
 
   it('opens the method on a double-click in the page, and on nothing else', () => {

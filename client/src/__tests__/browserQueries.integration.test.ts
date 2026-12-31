@@ -866,6 +866,31 @@ describe('browser queries (integration)', () => {
       expect(said.stillRunning).not.toHaveBeenCalled();
     });
 
+    // The Methods Side by Side lists read a method's source this way, class side included.
+    it("reads a class-side method's source once the run ends", async () => {
+      const on = loggedInSession();
+      const dict = globalsIndex(on);
+      const [classMethod] = queries.getMethodList(on, 'Array').filter((m) => m.isMeta);
+      expect(classMethod).toBeDefined();
+      const expected = queries.getMethodSource(on, 'Array', true, classMethod.selector);
+      notices();
+      const search = startSearch(on, 500);
+
+      const source = queries.methodSource(
+        on,
+        'Array',
+        true,
+        classMethod.selector,
+        0,
+        dict,
+        clickWait(),
+      );
+
+      await expect(search).resolves.toBe('searched');
+      expect(await source).toBe(expected);
+      expect(expected.length).toBeGreaterThan(0);
+    });
+
     it('loads a class and its hierarchy once the run ends', async () => {
       const on = loggedInSession();
       const dict = globalsIndex(on);
