@@ -19,6 +19,7 @@
   var strip, ctxMenu, methodCtxMenu, headerCtxMenu, statusLine, vscode, PAGE_SIZE, Columns;
   var ctxTarget = null; // rowContext() of the row right-clicked, plus `selection`: the rows it acts on
   var methodCtxTarget = null; // { oop, selector, isMeta } — the Meta tab's selector rows
+  var bookmarks; // the header's bookmark button (webview/columnBookmarks.js)
   var headerCtxTarget = null; // { text, what } for Copy, plus the column's { oop, label }
 
   // ── Small helpers ─────────────────────────
@@ -306,6 +307,7 @@
       '<span class="obj-sep" style="display:none">&#8250;</span>' +
       '<span class="obj-label"></span>' +
       '<span class="header-oop"></span>' +
+      bookmarks.markup +
       '<span class="col-close" title="Close">' +
       JasperSymbols.close +
       '</span>' +
@@ -322,6 +324,7 @@
       objSep: root.querySelector('.obj-sep'),
       objLabel: root.querySelector('.obj-label'),
       headerOop: root.querySelector('.header-oop'),
+      bookmark: root.querySelector('.col-bookmark'),
       tabBar: root.querySelector('.tab-bar'),
       contentPane: root.querySelector('.content-pane'),
     };
@@ -394,6 +397,7 @@
     e.objLabel.textContent = col.label;
     e.objLabel.title = col.header ? col.header.printString : '';
     e.headerOop.textContent = 'oop ' + col.oop;
+    bookmarks.render(col);
     renderNav(col);
 
     if (msg.failed !== undefined) {
@@ -1895,6 +1899,10 @@
         Columns.close(col);
         return;
       }
+      if (ev.target.closest('.col-bookmark')) {
+        bookmarks.toggle(col);
+        return;
+      }
       if (ev.target.closest('.nav-back')) {
         navigate(col, -1);
         return;
@@ -2236,6 +2244,9 @@
   function handleHostMessage(msg) {
     var col;
     switch (msg.command) {
+      case 'bookmarked':
+        bookmarks.setBookmarked(msg.oops, Columns.columns);
+        return;
       case 'addRoot':
         Columns.addRoot(msg);
         return;
@@ -2545,6 +2556,10 @@
     statusLine = buildStatusLine(opts.statusLine);
     vscode = opts.vscode;
     PAGE_SIZE = opts.pageSize;
+    bookmarks = (opts.columnBookmarks || ColumnBookmarks).create({
+      icons: opts.bookmarkIcons,
+      post: post,
+    });
 
     Columns = (opts.millerColumns || MillerColumns).createColumnStrip({
       strip: strip,

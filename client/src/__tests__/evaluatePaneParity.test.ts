@@ -39,6 +39,7 @@ beforeAll(() => {
     '../webview/evaluatePane.js',
     '../debugger/debuggerView.js',
     '../webview/millerColumns.js',
+    '../webview/columnBookmarks.js',
     '../basicInspector/basicInspectorView.js',
   ]) {
     new Function(fs.readFileSync(path.resolve(__dirname, file), 'utf8'))();

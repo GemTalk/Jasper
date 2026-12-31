@@ -37,6 +37,8 @@ describe('editor/context menu', () => {
       'gemstone.sendersOf',
       'gemstone.implementorsOf',
       'gemstone.methodHistoryFromEditor',
+      'gemstone.bookmarks.add',
+      'gemstone.bookmarks.remove',
       'gemstone.search.selection',
       'gemstone.breakpoints.toggleAtCursor',
       'gemstone.breakpoints.enableAtCursor',

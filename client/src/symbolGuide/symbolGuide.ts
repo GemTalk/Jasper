@@ -242,6 +242,14 @@ export const SYMBOLS = {
     meaning: 'A session method (`+` or `±`).',
     hasHover: true,
   },
+  bookmarked: {
+    where:
+      'on a class or method in the Explorer, in Bookmarks, on an editor’s title bar and in an Inspector column’s header',
+    icon: 'bookmark',
+    meaning:
+      'A bookmark button: an outline to add a bookmark, filled while it is bookmarked. Click the filled one to remove it.',
+    hasHover: true,
+  },
   readsVariable: {
     where: 'after a method',
     glyph: 'r',

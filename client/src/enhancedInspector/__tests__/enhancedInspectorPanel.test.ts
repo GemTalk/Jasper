@@ -10,6 +10,7 @@ vi.mock('vscode', () => ({
     onDidChangeConfiguration: () => ({ dispose() {} }),
   },
   ViewColumn: { Beside: 2 },
+  commands: { executeCommand: vi.fn() },
 }));
 
 vi.mock('../../debugger/debugQueries', () => ({
@@ -55,6 +56,8 @@ import * as debug from '../../debugger/debugQueries';
 import * as queries from '../queries/getEnhancedInspectorViewSpecs';
 import { SystemBrowser } from '../../systemBrowser';
 import { EnhancedInspector } from '../enhancedInspector';
+import { forgetBookmarkedObjects, markBookmarked } from '../../bookmarks/bookmarkedObjects';
+import { BOOKMARK_FILLED_SVG, BOOKMARK_OUTLINE_SVG } from '../../bookmarks/bookmarkIcons';
 import { ActiveSession } from '../../sessionManager';
 import { fakeActiveSession, startNonBlockingCall } from '../../__tests__/fakeActiveSession';
 import * as pins from '../../exportSetPins';
@@ -1592,5 +1595,81 @@ describe('Browse, when a run refuses its read', () => {
 
     expect(warn).toHaveBeenCalledWith('Cannot browse size: session busy', 'Try Again');
     await vi.waitFor(() => expect(SystemBrowser.navigateBeside).toHaveBeenCalled());
+  });
+});
+
+describe('the bookmark button on each column', () => {
+  beforeEach(() => forgetBookmarkedObjects(1));
+
+  const bookmarkedPosts = () =>
+    mock.postMessage.mock.calls
+      .map(([m]) => m as Record<string, unknown>)
+      .filter((m) => m.command === 'bookmarked');
+
+  it('tells the page which objects are bookmarked once it is ready', () => {
+    markBookmarked(1, 1000n);
+    setup(1000n);
+
+    mock.sendMessage({ command: 'ready' });
+
+    expect(bookmarkedPosts().at(-1)).toEqual({ command: 'bookmarked', oops: ['1000'] });
+    mock.close();
+  });
+
+  it('tells the page again whenever this session’s bookmarks change', () => {
+    setup(1000n);
+    mock.sendMessage({ command: 'ready' });
+
+    markBookmarked(1, 1000n);
+
+    expect(bookmarkedPosts().at(-1)).toEqual({ command: 'bookmarked', oops: ['1000'] });
+    mock.close();
+  });
+
+  it('says nothing to the page when another session’s bookmarks change', () => {
+    setup(1000n);
+    mock.sendMessage({ command: 'ready' });
+    const before = bookmarkedPosts().length;
+
+    markBookmarked(2, 1000n);
+
+    expect(bookmarkedPosts()).toHaveLength(before);
+    mock.close();
+    forgetBookmarkedObjects(2);
+  });
+
+  it('stops telling the page once the Inspector is closed', () => {
+    setup(1000n);
+    mock.sendMessage({ command: 'ready' });
+    mock.close();
+    const before = bookmarkedPosts().length;
+
+    markBookmarked(1, 1000n);
+
+    expect(bookmarkedPosts()).toHaveLength(before);
+  });
+
+  it('gives the page both bookmark icons to draw the button with', () => {
+    setup(1000n);
+
+    expect(
+      [BOOKMARK_OUTLINE_SVG, BOOKMARK_FILLED_SVG].map((svg) =>
+        mock.html.includes(JSON.stringify(svg)),
+      ),
+    ).toEqual([true, true]);
+    mock.close();
+  });
+
+  it('toggles the bookmark of the clicked column’s object, in this session', () => {
+    setup(1000n);
+
+    mock.sendMessage({ command: 'toggleBookmark', oop: '4711', label: 'an Account' });
+
+    expect(vscode.commands.executeCommand).toHaveBeenCalledWith('gemstone.bookmarks.toggleObject', {
+      session,
+      oop: 4711n,
+      label: 'an Account',
+    });
+    mock.close();
   });
 });

@@ -37,6 +37,8 @@ import {
   dictionaryInspectTarget,
   methodInspectTarget,
 } from './explorerInspect/inspectTarget';
+import type { CodeBookmark } from './bookmarks/bookmarkStore';
+import { ExplorerRowMarks, type BookmarkSource } from './bookmarks/explorerRowMarks';
 import * as queries from './browserQueries';
 import { unboundHierarchyMarker, unboundHierarchyTooltip } from './hierarchyBinding';
 import { allEnvironments, sweepEnvironmentsAsync } from './methodEnvironments';
@@ -9792,6 +9794,48 @@ export class ExplorerController {
     return undefined;
   }
 
+  /** The class or method a right-clicked row stands for, as a bookmark. */
+  bookmarkFor(node: unknown): CodeBookmark | undefined {
+    if (node instanceof HierarchyItem && declineIfUnbound(node, 'Bookmark')) return undefined;
+    return this.bookmarkOf(node);
+  }
+
+  private readonly rowMarks = new ExplorerRowMarks((row) => this.bookmarkOf(row));
+
+  /** Mark bookmarked rows from `source`, and redraw the panes that show them when it changes. */
+  watchBookmarks(source: BookmarkSource): vscode.Disposable {
+    return this.rowMarks.watch(source, () => {
+      this.classProvider.refresh();
+      this.hierarchyProvider.refresh();
+      this.methodProvider.refresh();
+    });
+  }
+
+  markBookmarked(item: vscode.TreeItem): void {
+    this.rowMarks.mark(item);
+  }
+
+  private bookmarkOf(node: unknown): CodeBookmark | undefined {
+    if (node instanceof HierarchyItem && node.binding !== 'bound') return undefined;
+    if (node instanceof ClassItem || node instanceof HierarchyItem) {
+      const dictName = node instanceof HierarchyItem ? node.dictName : this.state.dictName;
+      if (dictName === undefined) return undefined;
+      return { kind: 'class', dictionary: dictName, className: node.className };
+    }
+    if (node instanceof MethodItem) {
+      const { className, dictName } = this.state;
+      if (className === undefined || dictName === undefined) return undefined;
+      return {
+        kind: 'method',
+        dictionary: dictName,
+        className,
+        isMeta: node.isMeta,
+        selector: node.info.selector,
+      };
+    }
+    return undefined;
+  }
+
   /** File out every class in a dictionary — definitions, comments and methods, in
    *  superclass-first order (the organizer's own ordering), behind a preamble that
    *  recreates the dictionary itself on a stone that lacks it. */
@@ -10860,6 +10904,10 @@ class ClassProvider extends RefreshableProvider<ClassNode | FilterChipItem> {
   constructor(private readonly ctl: ExplorerController) {
     super();
   }
+  getTreeItem(element: ClassNode | FilterChipItem): vscode.TreeItem {
+    if (element instanceof ClassItem) this.ctl.markBookmarked(element);
+    return element;
+  }
   getParent(element: ClassNode | FilterChipItem): ClassNode | undefined {
     if (element instanceof IvarItem) return new VarSideItem(element.className, false);
     if (element instanceof ClassVarItem) return new VarSideItem(element.className, true);
@@ -10906,6 +10954,10 @@ class HierarchyProvider extends RefreshableProvider<HierarchyItem> {
   constructor(private readonly ctl: ExplorerController) {
     super();
   }
+  getTreeItem(element: HierarchyItem): vscode.TreeItem {
+    this.ctl.markBookmarked(element);
+    return element;
+  }
   getParent(element: HierarchyItem): HierarchyItem | undefined {
     return this.ctl.hierarchyParent(element);
   }
@@ -10922,6 +10974,10 @@ class MethodProvider extends RefreshableProvider<MethodNode> {
     private readonly sideBySide?: boolean,
   ) {
     super();
+  }
+  getTreeItem(element: MethodNode): vscode.TreeItem {
+    if (element instanceof MethodItem) this.ctl.markBookmarked(element);
+    return element;
   }
   private get viewId(): string {
     if (this.sideBySide === undefined) return VIEW_METHODS;
@@ -11201,6 +11257,10 @@ export interface ExplorerHandle {
   openMethodHistoryForUri(uri: vscode.Uri): Promise<void>;
   /** The object a right-clicked row stands for; see ExplorerController.inspectTargetFor. */
   inspectTargetFor(node: unknown): { session: ActiveSession; target: InspectTarget } | undefined;
+  /** The class or method a right-clicked row stands for; see ExplorerController.bookmarkFor. */
+  bookmarkFor(node: unknown): CodeBookmark | undefined;
+  /** See ExplorerController.watchBookmarks. */
+  watchBookmarks(source: BookmarkSource): vscode.Disposable;
 }
 
 /** What opening a method's history came to: the versions shown, a panel already open for it,
@@ -12273,5 +12333,7 @@ export function registerGemStoneExplorer(
     revealDocument: (uri) => ctl.revealDocument(uri),
     openMethodHistoryForUri: (uri) => ctl.openMethodHistoryForUri(uri),
     inspectTargetFor: (node) => ctl.inspectTargetFor(node),
+    bookmarkFor: (node) => ctl.bookmarkFor(node),
+    watchBookmarks: (source) => ctl.watchBookmarks(source),
   };
 }

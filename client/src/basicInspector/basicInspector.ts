@@ -21,6 +21,8 @@ import * as crypto from 'crypto';
 import { ActiveSession } from '../sessionManager';
 import * as debug from '../debugger/debugQueries';
 import * as pins from '../exportSetPins';
+import { ColumnBookmarks, toggleColumnBookmark } from '../bookmarks/columnBookmarksHost';
+import { BOOKMARK_FILLED_SVG, BOOKMARK_OUTLINE_SVG } from '../bookmarks/bookmarkIcons';
 import {
   announceWriteLanded,
   autoCommitAfterWrite,
@@ -61,7 +63,7 @@ import { SYMBOLS } from '../symbolGuide/symbolGuide';
 import { runReferenceScan, type ReferenceScan } from '../assistant/referenceScans';
 import { messageOf } from '../messageOf';
 
-// All three webview scripts are read at runtime and injected as <script> tags —
+// All four webview scripts are read at runtime and injected as <script> tags —
 // they are NOT compiled into the bundle (see webviewAssets.ts, and the `!` lines
 // in .vscodeignore that keep them in the package).
 // The evaluate tab's keys and expression history, shared with the debugger's
@@ -70,6 +72,7 @@ import { messageOf } from '../messageOf';
 // through the global this registers, so it has to be injected first.
 const evaluatePaneJs = readWebviewScript('evaluatePane.js', 'webview');
 const millerColumnsJs = readWebviewScript('millerColumns.js', 'webview');
+const columnBookmarksJs = readWebviewScript('columnBookmarks.js', 'webview');
 const basicInspectorViewJs = readWebviewScript('basicInspectorView.js', 'basicInspector');
 
 /** Preferred starting width of a column; it grows to fill spare space. */
@@ -294,6 +297,7 @@ type BasicInspectorMessage =
   | { command: 'copyText'; text: string; what: string }
   | { command: 'openSetting'; id: string }
   | { command: 'setTitle'; title: string }
+  | { command: 'toggleBookmark'; oop: string; label: string }
   | { command: 'closePanel' };
 
 export class BasicInspector {
@@ -445,7 +449,11 @@ export class BasicInspector {
       null,
       this.disposables,
     );
+    this.bookmarks = new ColumnBookmarks(this.sessionId, this.panel.webview);
+    this.disposables.push(this.bookmarks);
   }
+
+  private readonly bookmarks: ColumnBookmarks;
 
   private dispose(): void {
     this.disposed = true;
@@ -491,6 +499,10 @@ export class BasicInspector {
       switch (msg.command) {
         case 'ready':
           this.postColumn('addRoot', 0, this.rootOop, this.rootLabel);
+          this.bookmarks.tellPage();
+          return;
+        case 'toggleBookmark':
+          toggleColumnBookmark(this.session, msg.oop, msg.label);
           return;
         case 'fetchTab':
           if (msg.tab === 'print') {
@@ -1657,6 +1669,10 @@ export class BasicInspector {
       line-height: 1; padding: 0 2px; user-select: none;
     }
     .col-close:hover { opacity: 1; color: var(--vscode-errorForeground); }
+    .col-bookmark {
+      cursor: pointer; flex-shrink: 0; opacity: 0.5; display: inline-flex; padding: 0 2px;
+    }
+    .col-bookmark:hover, .col-bookmark.on { opacity: 1; }
     /* ── Tab bar ─────────────────────────────── */
     .tab-bar {
       display: flex; border-bottom: 1px solid var(--vscode-panel-border);
@@ -1967,6 +1983,7 @@ export class BasicInspector {
   </div>
   <script nonce="${nonce}">${evaluatePaneJs}</script>
   <script nonce="${nonce}">${millerColumnsJs}</script>
+  <script nonce="${nonce}">${columnBookmarksJs}</script>
   <script nonce="${nonce}">${basicInspectorViewJs}</script>
   <script nonce="${nonce}">
     BasicInspectorView.init({
@@ -1979,6 +1996,7 @@ export class BasicInspector {
       pageSize: ${PAGE_SIZE},
       defaultColumnWidth: ${DEFAULT_COLUMN_WIDTH},
       minColumnWidth: ${MIN_COLUMN_WIDTH},
+      bookmarkIcons: { outline: ${JSON.stringify(BOOKMARK_OUTLINE_SVG)}, filled: ${JSON.stringify(BOOKMARK_FILLED_SVG)} },
     });
   </script>
 </body>

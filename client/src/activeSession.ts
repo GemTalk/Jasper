@@ -18,6 +18,7 @@ import { breakUpsetsDelayTimer, SETTLE_DELAY_TIMER } from './delayTimerAfterBrea
 import { GemStoneLogin, gemNrsFor, stoneNrsFor } from './loginTypes';
 import { isGemAutoAbort, type TransactionMode } from './queries/transactionMode';
 import { pinCount } from './exportSetPinCounts';
+import { isBookmarkedObject } from './bookmarks/bookmarkedObjects';
 import { objectsErrorExported } from './gciErrorObjects';
 
 const loggedOut = (): never => {
@@ -36,6 +37,9 @@ const refusedAsInProgress = (): GciError => ({
   message: SESSION_BUSY_MESSAGE,
   reason: '',
 });
+
+/** The empty `err` of a clear that was skipped because the process is bookmarked. */
+const NO_CLEAR_ERROR: GciError = { ...refusedAsInProgress(), number: 0, message: '' };
 
 /** A GemStone error thrown to the library, as the `err` a GciTs call answers. */
 const asGciError = (e: GciLibraryError): GciError => ({
@@ -409,8 +413,11 @@ export class ActiveSession {
    * See {@link GciLibrary.GciTsClearStack}. Once cleared, unexports what failed
    * runs that stopped in `gsProcess` left behind; see {@link keepLeftBehind}. A
    * clear that fails keeps them, as the process may still be suspended.
+   *
+   * A process the user bookmarked is left running, and answered as cleared so no caller retries.
    */
   GciTsClearStack(gsProcess: bigint) {
+    if (isBookmarkedObject(this.id, gsProcess)) return { success: true, err: NO_CLEAR_ERROR };
     // Clears even after an automatic abort: it runs none of the user's code on the
     // stale view, and refusing would leave the process and its `ensure:` blocks
     // uncleared. `onGemAutoAbort`'s listeners still hear of the abort.
@@ -422,6 +429,7 @@ export class ActiveSession {
 
   /** See {@link GciLibrary.GciTsClearStackAsync}, and {@link GciTsClearStack} for what follows it. */
   async GciTsClearStackAsync(gsProcess: bigint) {
+    if (isBookmarkedObject(this.id, gsProcess)) return { success: true, err: NO_CLEAR_ERROR };
     this.settleDelayTimer(); // clears even after an automatic abort; see GciTsClearStack
     const cleared = await this.trackWorkerCall(
       (handle) => this.gci.GciTsClearStackAsync(handle, gsProcess),
@@ -1010,7 +1018,7 @@ function releaseLeftBehindBy(session: ActiveSession, gsProcess: bigint): void {
   releaseLeftBehind(session, [...objects]);
 }
 
-/** Best-effort, and never an object an Inspector or the Debugger has pinned. */
+/** Best-effort, and never an object an Inspector, the Debugger or a bookmark has pinned. */
 function releaseLeftBehind(session: ActiveSession, objects: bigint[]): void {
   const unpinned = [...new Set(objects)].filter((oop) => pinCount(session.id, oop) === 0);
   if (unpinned.length === 0) return;

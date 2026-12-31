@@ -70,7 +70,6 @@ Several former entries now live in the issue tracker or as roadmap themes (see t
   `workspaceRepos` (both marked `TODO` in the source).
 - **Code Snippets** — tracked as [#305](https://github.com/GemTalk/Jasper/issues/305).
 - **Lint / Warnings** — tracked under roadmap theme [#294](https://github.com/GemTalk/Jasper/issues/294) (code critics / lint).
-- **Bookmarks** — tracked as [#306](https://github.com/GemTalk/Jasper/issues/306).
 - **Notebook API for Workspaces** — Smalltalk workspace with persistent bindings per cell.
 - **Method History / Versions** — tracked under roadmap theme [#290](https://github.com/GemTalk/Jasper/issues/290) (method-level code history).
 - **Split systemBrowser.ts** — Extract HTML and handlers into separate files.

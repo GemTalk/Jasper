@@ -92,6 +92,8 @@ vi.mock('../../debugger/debugQueries', () => ({
 
 import * as vscode from 'vscode';
 import { BasicInspector } from '../basicInspector';
+import { forgetBookmarkedObjects, markBookmarked } from '../../bookmarks/bookmarkedObjects';
+import { BOOKMARK_FILLED_SVG, BOOKMARK_OUTLINE_SVG } from '../../bookmarks/bookmarkIcons';
 import { SessionPanelRegistry } from '../../sessionPanelRegistry';
 import * as queries from '../queries/basicInspectorQueries';
 import * as debug from '../../debugger/debugQueries';
@@ -243,14 +245,14 @@ describe('opening the panel', () => {
   it('serves a page whose scripts are locked to a single nonce', () => {
     open();
 
-    // Four script tags: the shared evaluate pane, the shared column model, this
-    // panel's view, and the one-line bootstrap that wires them together.
+    // Five script tags: the shared evaluate pane, the shared column model, the shared
+    // column bookmark button, this panel's view, and the bootstrap that wires them together.
     // Counting them (rather than scanning for `<script`) keeps the assertion off
     // the `<script>` mentions inside the injected files' own comments.
     const nonce = /script-src 'nonce-([0-9a-f]{32})'/.exec(panel.webview.html)?.[1];
     expect(nonce).toBeDefined();
     expect(panel.webview.html).not.toContain('<script src');
-    expect(panel.webview.html.split(`<script nonce="${nonce}">`)).toHaveLength(5);
+    expect(panel.webview.html.split(`<script nonce="${nonce}">`)).toHaveLength(6);
   });
 
   it('serves the shared evaluate-pane script, ahead of the view that uses it', () => {
@@ -275,7 +277,7 @@ describe('opening the panel', () => {
 
     // A `</script>` inside an injected file would close the block early and
     // strand the rest of it as page text, whatever the nonce says.
-    expect(panel.webview.html.match(/<\/script>/g)).toHaveLength(4);
+    expect(panel.webview.html.match(/<\/script>/g)).toHaveLength(5);
   });
 
   it("builds the header rows' menu of Copy and the column object's scans, and hands it to the view", () => {
@@ -2977,5 +2979,76 @@ describe('Browse, when a run refuses its read', () => {
         'UserGlobals',
       ),
     );
+  });
+});
+
+describe('the bookmark button on each column', () => {
+  beforeEach(() => forgetBookmarkedObjects(1));
+
+  it('tells the page which objects are bookmarked once it is ready', () => {
+    markBookmarked(1, 100n);
+    const inspector = open(100n);
+
+    send({ command: 'ready' });
+
+    expect(postsOf('bookmarked').at(-1)).toEqual({ command: 'bookmarked', oops: ['100'] });
+    inspector.close();
+  });
+
+  it('tells the page again whenever this session’s bookmarks change', () => {
+    const inspector = open(100n);
+    send({ command: 'ready' });
+
+    markBookmarked(1, 100n);
+
+    expect(postsOf('bookmarked').at(-1)).toEqual({ command: 'bookmarked', oops: ['100'] });
+    inspector.close();
+  });
+
+  it('says nothing to the page when another session’s bookmarks change', () => {
+    const inspector = open(100n);
+    send({ command: 'ready' });
+    const before = postsOf('bookmarked').length;
+
+    markBookmarked(2, 100n);
+
+    expect(postsOf('bookmarked')).toHaveLength(before);
+    inspector.close();
+    forgetBookmarkedObjects(2);
+  });
+
+  it('stops telling the page once the Inspector is closed', () => {
+    const inspector = open(100n);
+    send({ command: 'ready' });
+    inspector.close();
+    const before = postsOf('bookmarked').length;
+
+    markBookmarked(1, 100n);
+
+    expect(postsOf('bookmarked')).toHaveLength(before);
+  });
+
+  it('gives the page both bookmark icons to draw the button with', () => {
+    const inspector = open(100n);
+
+    expect(
+      [BOOKMARK_OUTLINE_SVG, BOOKMARK_FILLED_SVG].map((svg) =>
+        panel.webview.html.includes(JSON.stringify(svg)),
+      ),
+    ).toEqual([true, true]);
+    inspector.close();
+  });
+
+  it('toggles the bookmark of the clicked column’s object, in this session', () => {
+    const inspector = open(100n);
+
+    send({ command: 'toggleBookmark', oop: '4711', label: 'anAccount' });
+
+    expect(vscode.commands.executeCommand).toHaveBeenCalledWith('gemstone.bookmarks.toggleObject', {
+      session,
+      oop: 4711n,
+      label: 'anAccount',
+    });
+    inspector.close();
   });
 });
