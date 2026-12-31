@@ -34,7 +34,7 @@ export function successReplyChecks(): SuccessReplyCheck[] {
       .flatMap((line, i) =>
         [...line.matchAll(CHECK)].map((m) => ({
           prefix: m[1],
-          where: `${path.relative(SRC, file)}:${i + 1}`,
+          where: `${path.relative(SRC, file).split(path.sep).join('/')}:${i + 1}`,
         })),
       ),
   );
