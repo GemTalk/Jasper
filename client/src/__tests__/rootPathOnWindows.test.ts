@@ -9,7 +9,7 @@ import type { AddressInfo } from 'net';
 vi.mock('vscode', () => import('../__mocks__/vscode.js'));
 vi.mock('child_process', async () => {
   const real = await vi.importActual<typeof import('child_process')>('child_process');
-  const { timed } = await import('./probe1197');
+  const { timed } = await import('./probe1197.js');
   return {
     ...real,
     execFileSync: timed('execFileSync', real.execFileSync),
