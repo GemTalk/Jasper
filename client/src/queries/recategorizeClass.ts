@@ -10,6 +10,8 @@ export function recategorizeClass(
   dict?: number | string,
 ): string {
   const esc = escapeString(className);
+  // Callers read the start of the success reply to tell it worked; don't reword it without them
+  // (__tests__/successReplies.test.ts fails and names each one).
   const code = `| cls |
 cls := ${classLookupExpr(className, dict)}.
 cls ifNil: [^ 'Class not found: ${esc}'].

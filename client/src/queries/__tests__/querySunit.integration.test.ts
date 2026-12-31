@@ -18,7 +18,7 @@ import { useIntegrationTest } from '../../__tests__/useIntegrationTest';
 import { GciLibrary } from '../../gciLibrary';
 import * as q from '../../browserQueries';
 import type { ActiveSession } from '../../sessionManager';
-import { runTestMethod } from '../runTestMethod';
+import { RUN_TEST_CASE_BLOCK, runTestMethod } from '../runTestMethod';
 import { runTestClass } from '../runTestClass';
 import { runFailingTests, MAX_RUN_CLASSES } from '../runFailingTests';
 import { describeTestFailure } from '../describeTestFailure';
@@ -29,6 +29,24 @@ import {
   SUNIT_PROBE_PASSING_SELECTOR,
   SUNIT_PROBE_FAILING_SELECTOR,
   SUNIT_PROBE_ERRORING_SELECTOR,
+  installTearDownProbeFixture,
+  installVerdictProbeFixture,
+  VERDICT_PROBE_TEST_CLASS,
+  WRAPPED_PROBE_TEST_CLASS,
+  RESUMABLE_PROBE_TEST_CLASS,
+  wrappedProbeCounts,
+  resumableProbeRanOn,
+  ABSTRACT_PROBE_TEST_CLASS,
+  CONCRETE_PROBE_TEST_CLASS,
+  NEEDS_RESOURCE_PROBE_TEST_CLASS,
+  probeResourceWasReset,
+  needsResourceSetUps,
+  setTearDownProbeMode,
+  setTearDownProbeStop,
+  tearDownProbeMarkLeft,
+  tearDownProbeRunPosition,
+  tearDownProbeSetUps,
+  TEAR_DOWN_PROBE_TEST_CLASS,
 } from './sunitProbeFixture';
 import { anyRunLimitProbeSuiteRan, installRunLimitProbeClasses } from './runLimitProbeFixture';
 import { testActiveSession } from '../../__tests__/testActiveSession';
@@ -288,6 +306,334 @@ cls compileMethod: 'testSendsToOwnReceiver  ^ ${OWN_PRINT_STRING_CLASS} new jasp
       const details = describeTestFailure(exec, 'JasperOwnReceiverTest', 'testSendsToOwnReceiver');
 
       expect(details.mnuReceiver).toBe(OWN_PRINT_STRING);
+    });
+  });
+
+  // Each of these runs a test whose setUp leaves a mark in UserGlobals and whose tearDown
+  // removes it; a mark still there afterwards is a fixture left behind in the session.
+  describe('each test runs once', () => {
+    beforeEach(() => {
+      installTearDownProbeFixture(exec);
+    });
+
+    it('runs each test of a class once, and still reports why each failing one failed', () => {
+      const results = runTestClass(exec, TEAR_DOWN_PROBE_TEST_CLASS);
+      const bySel = new Map(results.map((r) => [r.selector, r]));
+
+      expect(tearDownProbeSetUps(exec)).toBe(4);
+      expect(bySel.get('testFails')?.message).toContain('TestFailure');
+      expect(bySel.get('testErrors')?.message).toContain('MessageNotUnderstood');
+      expect(bySel.get('testSetUpFails')?.message).toContain('setUp failed');
+    });
+
+    it('runs each test once when the failing tests are listed, and says why each failed', () => {
+      const results = runFailingTests(exec, [TEAR_DOWN_PROBE_TEST_CLASS]);
+      const bySel = new Map(results.map((r) => [r.selector, r]));
+
+      expect(tearDownProbeSetUps(exec)).toBe(4);
+      expect(bySel.get('testFails')?.message).toContain('TestFailure');
+      expect(bySel.get('testErrors')?.message).toContain('MessageNotUnderstood');
+      expect(bySel.get('testSetUpFails')?.message).toContain('setUp failed');
+    });
+  });
+
+  describe('the verdict each test gets, as SUnit would give it', () => {
+    beforeEach(() => {
+      installVerdictProbeFixture(exec);
+    });
+
+    it('passes a test that signals a notification and carries on', () => {
+      const results = runTestClass(exec, VERDICT_PROBE_TEST_CLASS);
+      const notifies = results.find((r) => r.selector === 'testNotifies');
+
+      expect(notifies?.status).toBe('passed');
+    });
+
+    it("reports a halt in a test as that test's error, and goes on to the class's other tests", () => {
+      const results = runTestClass(exec, VERDICT_PROBE_TEST_CLASS);
+      const halts = results.find((r) => r.selector === 'testHalts');
+
+      expect(halts?.status).toBe('error');
+      expect(halts?.message).toContain('Halt');
+      expect(results).toHaveLength(4);
+    });
+
+    it("reports an exception class of the user's own as that test's error, and goes on", () => {
+      const results = runTestClass(exec, VERDICT_PROBE_TEST_CLASS);
+      const own = results.find((r) => r.selector === 'testRaisesOwnException');
+
+      expect(own?.status).toBe('error');
+      expect(own?.message).toContain('my own trouble');
+      expect(results).toHaveLength(4);
+    });
+
+    it("reports a single test's own exception class as its error", () => {
+      const result = runTestMethod(exec, VERDICT_PROBE_TEST_CLASS, 'testRaisesOwnException');
+
+      expect(result.status).toBe('error');
+      expect(result.message).toContain('my own trouble');
+    });
+
+    it('passes a single test that signals a notification and carries on', () => {
+      expect(runTestMethod(exec, VERDICT_PROBE_TEST_CLASS, 'testNotifies').status).toBe('passed');
+    });
+
+    it("passes a test that signals an event of the user's own whose default handling resumes", () => {
+      const results = runTestClass(exec, VERDICT_PROBE_TEST_CLASS);
+
+      expect(results.find((r) => r.selector === 'testSignalsQuietEvent')?.status).toBe('passed');
+    });
+
+    it("resets a single test's resources once it has run", () => {
+      runTestMethod(exec, VERDICT_PROBE_TEST_CLASS, 'testNotifies');
+
+      expect(probeResourceWasReset(exec)).toBe(true);
+    });
+
+    it('resets the resources of a test whose failure is described, once it has run', () => {
+      describeTestFailure(exec, VERDICT_PROBE_TEST_CLASS, 'testHalts');
+
+      expect(probeResourceWasReset(exec)).toBe(true);
+    });
+
+    it("resets the class's test resources once its run ends", () => {
+      runTestClass(exec, VERDICT_PROBE_TEST_CLASS);
+
+      expect(probeResourceWasReset(exec)).toBe(true);
+    });
+
+    it('fails a test whose resource is unavailable, without running its setUp', () => {
+      const results = runTestClass(exec, NEEDS_RESOURCE_PROBE_TEST_CLASS);
+
+      expect(results).toMatchObject([{ selector: 'testNeedsResource', status: 'failed' }]);
+      expect(results[0].message).toContain('Unavailable resource');
+      expect(needsResourceSetUps(exec)).toBe(0);
+    });
+
+    it("runs an abstract test class's tests in its concrete subclasses", () => {
+      const results = runTestClass(exec, ABSTRACT_PROBE_TEST_CLASS);
+
+      expect(results).toMatchObject([
+        { className: CONCRETE_PROBE_TEST_CLASS, selector: 'testInherited', status: 'failed' },
+      ]);
+    });
+
+    it("runs each test of a class through the class's own runCase, when it has one", () => {
+      const results = runTestClass(exec, WRAPPED_PROBE_TEST_CLASS);
+      const bySel = new Map(results.map((r) => [r.selector, r]));
+
+      expect(wrappedProbeCounts(exec)).toEqual({ runCase: 2, tearDown: 2 });
+      expect(bySel.get('testPasses')?.status).toBe('passed');
+      expect(bySel.get('testFails')?.status).toBe('failed');
+      expect(bySel.get('testFails')?.message).toContain('wrapped and failed');
+    });
+
+    it("runs a single test through its class's own runCase, when it has one", () => {
+      const result = runTestMethod(exec, WRAPPED_PROBE_TEST_CLASS, 'testFails');
+
+      expect(wrappedProbeCounts(exec)).toEqual({ runCase: 1, tearDown: 1 });
+      expect(result.status).toBe('failed');
+    });
+
+    it('lists the failing tests of a class with its own runCase, running each once', () => {
+      const results = runFailingTests(exec, [WRAPPED_PROBE_TEST_CLASS]);
+
+      expect(results).toMatchObject([{ selector: 'testFails', status: 'failed' }]);
+      expect(wrappedProbeCounts(exec).runCase).toBe(2);
+    });
+
+    it('runs the rest of a test after a resumable failure, and reports the first failure', () => {
+      const results = runTestClass(exec, RESUMABLE_PROBE_TEST_CLASS);
+
+      expect(results).toMatchObject([{ selector: 'testResumes', status: 'failed' }]);
+      expect(results[0].message).toContain('first check');
+      expect(resumableProbeRanOn(exec)).toBe(true);
+    });
+
+    it('runs the rest of a single test after a resumable failure', () => {
+      const result = runTestMethod(exec, RESUMABLE_PROBE_TEST_CLASS, 'testResumes');
+
+      expect(result.status).toBe('failed');
+      expect(result.message).toContain('first check');
+      expect(resumableProbeRanOn(exec)).toBe(true);
+    });
+
+    it('lists the failing tests of an abstract class in its concrete subclasses', () => {
+      const results = runFailingTests(exec, [ABSTRACT_PROBE_TEST_CLASS]);
+
+      expect(results).toMatchObject([
+        { className: CONCRETE_PROBE_TEST_CLASS, selector: 'testInherited', status: 'failed' },
+      ]);
+    });
+  });
+
+  describe("a failing test's tearDown", () => {
+    beforeEach(() => {
+      installTearDownProbeFixture(exec);
+    });
+
+    it('runs when a test class is run, so no failing test leaves its fixture behind', () => {
+      const results = runTestClass(exec, TEAR_DOWN_PROBE_TEST_CLASS);
+      const bySel = new Map(results.map((r) => [r.selector, r.status]));
+
+      expect(bySel.get('testFails')).toBe('failed');
+      expect(bySel.get('testErrors')).toBe('error');
+      expect(bySel.get('testSetUpFails')).toBe('error');
+      expect(tearDownProbeMarkLeft(exec)).toBe(false);
+    });
+
+    it('runs when the failing tests are listed, so none leaves its fixture behind', () => {
+      const results = runFailingTests(exec, [TEAR_DOWN_PROBE_TEST_CLASS]);
+
+      expect(results.map((r) => r.selector).sort()).toEqual([
+        'testErrors',
+        'testFails',
+        'testSetUpFails',
+      ]);
+      expect(tearDownProbeMarkLeft(exec)).toBe(false);
+    });
+
+    it.each([
+      ['testFails', 'TestFailure'],
+      ['testErrors', 'MessageNotUnderstood'],
+      ['testSetUpFails', 'setUp failed'],
+    ])(
+      'runs when the single test %s is run, which still reports what it raised',
+      (selector, raised) => {
+        const result = runTestMethod(exec, TEAR_DOWN_PROBE_TEST_CLASS, selector);
+
+        expect(result.message).toContain(raised);
+        expect(tearDownProbeMarkLeft(exec)).toBe(false);
+      },
+    );
+
+    it.each([
+      ['testFails', 'TestFailure'],
+      ['testSetUpFails', 'setUp failed'],
+    ])(
+      'runs when the failure of %s is described, which still reports what that test raised',
+      (selector, raised) => {
+        const details = describeTestFailure(exec, TEAR_DOWN_PROBE_TEST_CLASS, selector);
+
+        expect(`${details.exceptionClass}: ${details.messageText}`).toContain(raised);
+        expect(tearDownProbeMarkLeft(exec)).toBe(false);
+      },
+    );
+
+    // A Break the test raises itself is not a stop: tearDown carries on past it, and the test's
+    // verdict stands.
+    it('finishes a tearDown that a Break of its own interrupts, and still reports the test failure', () => {
+      setTearDownProbeMode(exec, 'break');
+      const result = runTestMethod(exec, TEAR_DOWN_PROBE_TEST_CLASS, 'testFails');
+
+      expect(result.status).toBe('failed');
+      expect(result.message).toContain('TestFailure');
+      expect(tearDownProbeMarkLeft(exec)).toBe(false);
+    });
+
+    it('finishes a tearDown that a Break of its own interrupts while a failure is described', () => {
+      setTearDownProbeMode(exec, 'break');
+      const details = describeTestFailure(exec, TEAR_DOWN_PROBE_TEST_CLASS, 'testFails');
+
+      expect(details.exceptionClass).toBe('TestFailure');
+      expect(tearDownProbeMarkLeft(exec)).toBe(false);
+    });
+
+    it('reports a tearDown that raises after a passing test', () => {
+      setTearDownProbeMode(exec, 'raise');
+      const result = runTestMethod(exec, TEAR_DOWN_PROBE_TEST_CLASS, 'testPasses');
+
+      expect(result.status).toBe('error');
+      expect(result.message).toContain('tearDown failed');
+    });
+
+    it("reports the test's own failure, not the tearDown that raised after it", () => {
+      setTearDownProbeMode(exec, 'raise');
+      const result = runTestMethod(exec, TEAR_DOWN_PROBE_TEST_CLASS, 'testFails');
+      const details = describeTestFailure(exec, TEAR_DOWN_PROBE_TEST_CLASS, 'testFails');
+
+      expect(result.message).toContain('TestFailure');
+      expect(details.exceptionClass).toBe('TestFailure');
+    });
+
+    it('reports the failure of each failing test when its tearDown also raises', () => {
+      setTearDownProbeMode(exec, 'raise');
+      const results = runFailingTests(exec, [TEAR_DOWN_PROBE_TEST_CLASS]);
+      const fails = results.find((r) => r.selector === 'testFails');
+
+      expect(fails?.message).toContain('TestFailure');
+      expect(tearDownProbeMarkLeft(exec)).toBe(false);
+    });
+  });
+
+  // A stop arrives as a Break. These signal one from inside the probe, with the soft break's
+  // error number, so every way of running a test can be checked without racing a real stop;
+  // sunitRunNb.integration.test.ts presses a real one.
+  describe('a stop during a test', () => {
+    const PHASES = ['setUp', 'body', 'tearDown'] as const;
+
+    beforeEach(() => {
+      installTearDownProbeFixture(exec);
+    });
+
+    // The stop point is in testFails, so a run the stop ended has made no setUp after its own.
+    it.each(PHASES)(
+      'in the %s of a failing test in a class run ends the run, after its tearDown',
+      (phase) => {
+        setTearDownProbeStop(exec, phase, 1);
+
+        expect(() => runTestClass(exec, TEAR_DOWN_PROBE_TEST_CLASS)).toThrow(/6003/);
+        expect(tearDownProbeMarkLeft(exec)).toBe(false);
+        expect(tearDownProbeSetUps(exec)).toBe(tearDownProbeRunPosition(exec, 'testFails'));
+      },
+    );
+
+    it.each(PHASES)(
+      'in the %s of a failing test while failing tests are listed ends the listing, after its tearDown',
+      (phase) => {
+        setTearDownProbeStop(exec, phase, 1);
+
+        expect(() => runFailingTests(exec, [TEAR_DOWN_PROBE_TEST_CLASS])).toThrow(/6003/);
+        expect(tearDownProbeMarkLeft(exec)).toBe(false);
+        expect(tearDownProbeSetUps(exec)).toBe(tearDownProbeRunPosition(exec, 'testFails'));
+      },
+    );
+
+    it.each(PHASES)('in the %s of a single test ends the run, after its tearDown', (phase) => {
+      setTearDownProbeStop(exec, phase, 1);
+
+      expect(() => runTestMethod(exec, TEAR_DOWN_PROBE_TEST_CLASS, 'testFails')).toThrow(/6003/);
+      expect(tearDownProbeMarkLeft(exec)).toBe(false);
+    });
+
+    it.each(PHASES)(
+      'in the %s of a test whose failure is described ends it, after its tearDown',
+      (phase) => {
+        setTearDownProbeStop(exec, phase, 1);
+
+        expect(() => describeTestFailure(exec, TEAR_DOWN_PROBE_TEST_CLASS, 'testFails')).toThrow(
+          /6003/,
+        );
+        expect(tearDownProbeMarkLeft(exec)).toBe(false);
+      },
+    );
+
+    // A stop can land while the test's exception is being handled (the failing-line lookup runs
+    // inside the handler, where the handler no longer catches), so it reaches the client
+    // unhandled. The tearDown runs as the stopped stack is cleared.
+    it("in the handling of a test's failure still runs its tearDown", () => {
+      expect(() =>
+        exec(`${RUN_TEST_CASE_BLOCK}
+          value: (${TEAR_DOWN_PROBE_TEST_CLASS} selector: #testFails)
+          value: [:e | (Break new _number: 6003; yourself) signal: 'stopped while handling']`),
+      ).toThrow(/6003/);
+      expect(tearDownProbeMarkLeft(exec)).toBe(false);
+    });
+
+    it('only after the stop point is reached, so the runs before it still answer', () => {
+      setTearDownProbeStop(exec, 'setUp', 100);
+
+      expect(runTestClass(exec, TEAR_DOWN_PROBE_TEST_CLASS)).toHaveLength(4);
     });
   });
 });

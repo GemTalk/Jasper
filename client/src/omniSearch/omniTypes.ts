@@ -253,9 +253,10 @@ export interface OmniTruncation {
    *  only when the scan came back full, i.e. `rows.length >= serverLimit`, so it equals the rows
    *  collected too, but the slice size is what it names.) */
   scanned: number;
-  /** The CONFIGURED ceiling (`maxServerScan`) — the number to show the user, because it is the one
-   *  they set. `scanned` can be lower when the over-fetch was the tighter bound, and it changes as
-   *  the display cap grows, so showing it made the message read as a limit nobody configured. */
+  /** The ceiling to show the user: for Methods the CONFIGURED `maxServerScan`, the one they set; for
+   *  Source and Literals the stone's fixed `METHOD_SEARCH_RESULT_LIMIT`. `scanned` can be lower when
+   *  the over-fetch was the tighter bound, and it changes as the display cap grows, so showing it
+   *  made the message read as a limit nobody configured. */
   ceiling: number;
   /**
    * True when the configured ceiling is what bound the scan, so **Load-more cannot fetch any more** —

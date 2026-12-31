@@ -1581,10 +1581,11 @@ export class EnhancedInspector {
       return html;
     }
 
-    // A1: JSON syntax highlighting
+    // JSON syntax highlighting. It runs on the HTML-escaped text, so inside a string an '&'
+    // that doesn't start '&quot;' is an escaped <, > or & and doesn't end the string.
     function highlightJson(str) {
       return esc(str).replace(
-        /(&quot;(\\\\u[a-fA-F0-9]{4}|\\\\[^u]|[^\\\\&])*&quot;(\\s*:)?|\\b(true|false|null)\\b|-?\\d+(?:\\.\\d*)?(?:[eE][+\\-]?\\d+)?)/g,
+        /(&quot;(\\\\u[a-fA-F0-9]{4}|\\\\[^u]|&(?!quot;)|[^\\\\&])*&quot;(\\s*:)?|\\b(true|false|null)\\b|-?\\d+(?:\\.\\d*)?(?:[eE][+\\-]?\\d+)?)/g,
         m => {
           let kind = 'json-number';
           if (m.startsWith('&quot;')) kind = m.endsWith(':') ? 'json-key' : 'json-string';

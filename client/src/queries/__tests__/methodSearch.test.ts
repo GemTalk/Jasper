@@ -586,6 +586,16 @@ describe('finding methods that use a string literal', () => {
     expect(code).toContain('JasperClassOrganizer_2');
     expect(code).not.toContain('JasperClassOrganizer_0');
   });
+
+  // GemStone 3.6.x fails to compile a doit holding any non-ASCII character (ComStrmSetCursor).
+  it('sends only ASCII source when the string has accented letters or emoji', async () => {
+    const execute = vi.fn<NbQueryExecutor>(async () => '');
+
+    await stringLiteralReferencesAsync(execute, "café can't 🎉", true);
+
+    const code = execute.mock.calls[0][0];
+    expect([...code].every((ch) => ch.charCodeAt(0) < 128)).toBe(true);
+  });
 });
 
 // Guards the Python-alias navigation fix: a class's home dictionary must be the
