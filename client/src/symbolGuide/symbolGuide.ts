@@ -604,6 +604,12 @@ export const SYMBOLS = {
     meaning: 'Forward again.',
     hasHover: true,
   },
+  moveToChat: {
+    where: 'in the Ask pop-up',
+    glyph: '↪',
+    meaning: 'Move the question and its answer to the Jasper Assistant chat.',
+    hasHover: true,
+  },
   copy: {
     where: '',
     glyph: '📋',
@@ -935,6 +941,17 @@ export const SYMBOLS = {
     color: 'symbolIcon.methodForeground',
     meaning: 'A method.',
   },
+  sourceLine: {
+    where: 'in the Explorer, under a method expanded in Methods Side by Side',
+    glyph: '│',
+    meaning: "A line of the method's source.",
+  },
+  objectClassMethod: {
+    where: 'in the Explorer',
+    icon: 'symbol-method',
+    color: 'symbolIcon.classForeground',
+    meaning: 'A class-side method, such as `new`.',
+  },
   objectInstVar: {
     where: 'in the Explorer and autocomplete',
     icon: 'symbol-field',
@@ -1057,6 +1074,8 @@ export const SYMBOL_AREAS: readonly SymbolArea[] = [
     'objectDictionary',
     'objectGlobal',
     'objectMethod',
+    'objectClassMethod',
+    'sourceLine',
     'objectInstVar',
     'objectClassVar',
   ]),

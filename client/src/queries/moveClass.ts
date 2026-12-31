@@ -14,6 +14,8 @@ export function moveClass(
   className: string,
 ): string {
   const esc = escapeString(className);
+  // Callers read the start of the success reply to tell it worked; don't reword it without them
+  // (__tests__/successReplies.test.ts fails and names each one).
   const code = `| cls srcDict destDict existing |
 srcDict := System myUserProfile symbolList at: ${srcDictIndex}.
 destDict := System myUserProfile symbolList at: ${destDictIndex}.

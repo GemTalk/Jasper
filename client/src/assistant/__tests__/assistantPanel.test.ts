@@ -409,6 +409,39 @@ describe('a prompt to change and send again', () => {
   });
 });
 
+describe('a question answered in an Ask pop-up, moved to the chat', () => {
+  afterEach(() => vi.mocked(vscode.window.createWebviewPanel).mock.results.at(-1)?.value.dispose());
+
+  it('shows the question and its answer, and lets the next question follow on from them', async () => {
+    vi.clearAllMocks();
+    const { deps, send, posted } = open();
+
+    AssistantPanel.carryQuickAnswer(deps, {
+      label: 'How System commits',
+      context: 'Cards about commits.',
+      question: 'Local commit versus commit?',
+      answer: 'A local commit skips the coordinator.',
+    });
+    await send({ command: 'ready' });
+
+    const replayed = posted().find((m) => m.command === 'replay') as { log: Msg[] };
+    expect(replayed.log).toContainEqual({
+      command: 'carried',
+      about: 'How System commits',
+      question: 'Local commit versus commit?',
+      answer: 'A local commit skips the coordinator.',
+    });
+    expect(
+      posted()
+        .filter((m) => m.command === 'about')
+        .at(-1),
+    ).toEqual({
+      command: 'about',
+      label: 'How System commits',
+    });
+  });
+});
+
 describe("the assistant's instructions about walk-throughs", () => {
   it('draw a step that can end the story as a break frame', () => {
     const line = SYSTEM_PROMPT.split('\n').find((l) =>

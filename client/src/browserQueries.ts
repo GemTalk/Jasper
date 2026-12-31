@@ -1376,9 +1376,10 @@ export function methodSource(
   selector: string,
   environmentId: number = 0,
   dict?: number | string,
+  click?: ClickWait,
 ): Promise<string> {
   return sharedMethodSource(
-    queuedNbQueryExecutorUsing(session, OPENING_METHOD),
+    readExecutor(session, OPENING_METHOD, click),
     className,
     isMeta,
     selector,

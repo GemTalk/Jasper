@@ -36,6 +36,7 @@ describe("the assistant's display tools on the stone (integration)", () => {
       showProfile: vi.fn(async () => 'shown'),
       showCallGraph: vi.fn(async () => 'shown'),
       showSequence: vi.fn(async () => 'shown'),
+      showMethodCards: vi.fn(async () => 'shown'),
       showClassDiagram: vi.fn(async () => 'diagram shown.'),
       proposals: vi.fn(() => []),
       showCodeHighlights: vi.fn(async () => 'shown'),
@@ -145,6 +146,31 @@ rows`;
     expect(sequence.steps.map((st) => [st.from, st.to, st.found])).toEqual([
       [undefined, 0, true],
       [0, 1, false],
+    ]);
+    expect(reply.content[0].text).toContain('Object>>noSuchSelectorHere');
+  });
+
+  it("lays out method cards holding each method's code, checking each line against the sender's code", async () => {
+    const reply = await tools.get('show_method_cards_in_jasper')!({
+      title: 'Printing an object',
+      cards: [
+        { method: 'Object>>printString', note: 'asked for its print string' },
+        { method: 'Object>>printOn:' },
+        { method: 'Object>>noSuchSelectorHere' },
+      ],
+      links: [
+        { from: 'Object>>printString', to: 'Object>>printOn:' },
+        { from: 'Object>>printOn:', to: 'Object>>printString' },
+      ],
+    });
+
+    const [, , cards] = vi.mocked(ui.showMethodCards).mock.calls[0];
+    expect(cards.cards.map((c) => c.method.selector)).toEqual(['printString', 'printOn:']);
+    expect(cards.cards[0].source).toContain('printString');
+    expect(cards.cards[0].sends).toContain('printOn:');
+    expect(cards.links.map((l) => [l.from, l.to, l.found])).toEqual([
+      [0, 1, true],
+      [1, 0, false],
     ]);
     expect(reply.content[0].text).toContain('Object>>noSuchSelectorHere');
   });

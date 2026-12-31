@@ -12,6 +12,8 @@ export function deleteMethod(
 ): string {
   const esc = escapeString(className);
   const sel = escapeString(selector);
+  // Callers read the start of the success reply to tell it worked; don't reword it without them
+  // (__tests__/successReplies.test.ts fails and names each one).
   const code = `| base target |
 base := ${classLookupExpr(className, dict)}.
 base ifNil: [^ 'Class not found: ${esc}'].

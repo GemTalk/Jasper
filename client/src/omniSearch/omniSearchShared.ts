@@ -8,6 +8,8 @@
 import * as crypto from 'crypto';
 import { codePointMatchesToUtf16 } from '../matchOffsets';
 import { readWebviewScript } from '../webviewAssets';
+import { ASK_POPUP_CSS, askPopupJs } from '../assistant/askPopupPage';
+import { quickAskNow } from '../assistant/quickAskHolder';
 import { CATEGORY_BY_ID, OmniCategory, OmniCategoryId, OmniConfig, OmniResult } from './omniTypes';
 import { MatchMode } from './omniMatch';
 import { OmniEngine, OmniEngineDeps, OmniViewData } from './omniEngine';
@@ -232,6 +234,8 @@ export function configMessage(
 ): Record<string, unknown> {
   return {
     command: 'config',
+    // The Ask pop-up offers nothing while no one can answer (the Jasper Assistant is off).
+    canAsk: quickAskNow() !== undefined,
     categories: tabCategoriesFrom(config.enabledCategories),
     scopeId: engineState.scopeId,
     // Engine-owned: a session without regex support starts with .* off whatever the setting says.
@@ -738,7 +742,7 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
       margin-top: 6px;
     }
     #count { flex: 0 0 auto; }
-    /* Sits immediately after the count so the two read as one statement: "200+ shown — Methods scan
+    /* Sits immediately after the count so the two read as one statement: "200 shown — Methods scan
        capped at 200". A capped scan is otherwise invisible: the results just stop, with
        nothing on screen saying the scan gave up rather than ran out. Warning-toned, not error-toned —
        the results shown are correct, merely incomplete. */
@@ -887,6 +891,7 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
       color: inherit;
       border-radius: 2px;
     }
+${ASK_POPUP_CSS}
   </style>
 </head>
 <body${opts.resultsOnly ? ' class="results-only"' : ''}>
@@ -946,6 +951,7 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
       ${renderSymbolLegendHtml('search', 'up', opts.resultsOnly ? [] : searchControls(opts.showPin))}
     </div>
   </div>
+  <script nonce="${nonce}">${askPopupJs}</script>
   <script nonce="${nonce}">${script}</script>
 </body>
 </html>`;

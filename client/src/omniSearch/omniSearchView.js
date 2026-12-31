@@ -409,9 +409,14 @@
         return b;
       }
       var id = activeRowId();
-      button('Ask about this', 'Ask the Jasper Assistant about this step', function () {
-        post('askAbout', { ids: pickedIds() });
-      }).className = 'secondary';
+      var askStep = button(
+        'Ask about this',
+        'Ask the Jasper Assistant about this step',
+        function () {
+          askAboutPicked(askStep);
+        },
+      );
+      askStep.className = 'secondary';
       button('Open', 'Open this method in an editor', function () {
         post('activate', { id: id, side: false });
       }).className = 'secondary';
@@ -968,9 +973,8 @@
 
     // ── Footer (count + elegant load controls — replaces the two synthetic list rows) ──
     // Scopes whose own server scan was capped this run (see OmniViewData.truncations). A capped scan
-    // stops early, so its rows are a floor: the count gets a "+" and the note next to it names the
-    // scope and the number. Before this, hitting the wall looked identical to having
-    // found everything, in the footer AND in the count.
+    // stops early, so its rows are a floor: the note next to the count names the scope and the number.
+    // Before this, hitting the wall looked identical to having found everything.
     function truncationsOf(view) {
       return Array.isArray(view.truncations) ? view.truncations : [];
     }
@@ -978,23 +982,23 @@
     function updateFooter(view) {
       var n = view.shownCount || 0;
       var capped = truncationsOf(view);
+      // The walls Load-more cannot get past. Only these get the note: for the rest it would fire while
+      // "Load more" is sitting right there working, telling the user to narrow their search for no reason.
+      var walls = capped.filter(function (t) {
+        return t.atCeiling !== false;
+      });
       var text;
-      // A capped scan means the count is a floor, so show the "+" even when the display cap wasn't
-      // filled, and never print a bare, exact-looking total (at the ceiling both the `exact` and the
-      // neither-flag branch used to read "200 results", the one thing we know it isn't).
+      // Never print "N results" for a capped scan: at the ceiling both the `exact` and the neither-flag
+      // branch used to read "200 results", the one thing we know it isn't. With nothing left to load and
+      // the note beside it saying the search was cut off, the count is just what is shown: "500+ shown"
+      // read as if more than 500 were on screen.
       if (n === 0) text = inPivot ? 'No references' : '';
       else if (view.exact) text = n + (n === 1 ? ' result' : ' results');
+      else if (walls.length && !view.hasMore) text = n + ' shown';
       else if (view.hasMore || capped.length || view.moreMatch) text = n + '+ shown';
       else text = n + (n === 1 ? ' result' : ' results');
       countEl.textContent = text;
-      // The "+" above covers EVERY truncation (results are incomplete either way), but the note is
-      // only for the walls Load-more cannot get past — otherwise it fires while "Load more" is sitting
-      // right there working, telling the user to narrow their search for no reason.
-      updateCapNote(
-        capped.filter(function (t) {
-          return t.atCeiling !== false;
-        }),
-      );
+      updateCapNote(walls);
       var showLoad = !!view.hasMore && !view.exact;
       loadMoreEl.style.display = showLoad ? '' : 'none';
       loadAllEl.style.display = showLoad ? '' : 'none';
@@ -1032,14 +1036,28 @@
         ' ' +
         parts.join(' · ') +
         ' — narrow the search for the rest';
-      // Why the cap exists, why loading more can't help, and the setting that changes it.
+      // Why the cap exists, why loading more can't help, and the setting that changes it. Only the
+      // Methods scan has a setting; Source and Literals stop at a fixed limit on the stone.
+      var methodsCapped = capped.some(function (t) {
+        return t.categoryId === 'methods';
+      });
+      var othersCapped = capped.some(function (t) {
+        return t.categoryId !== 'methods';
+      });
       capNoteEl.title =
-        'This search walks every selector of every class in your symbol list, so it stops once it has ' +
-        'collected enough matches — otherwise every keystroke would scan the whole image.\n\n' +
+        (methodsCapped
+          ? 'This search walks every selector of every class in your symbol list, so it stops once it has ' +
+            'collected enough matches — otherwise every keystroke would scan the whole image.\n\n'
+          : 'This search answers at most a fixed number of methods, and no setting changes it.\n\n') +
         'That means more matches exist than are shown, and Load more / Load all cannot reach them: ' +
         'the limit is on what gets fetched, not on what gets displayed.\n\n' +
-        'Narrow the search term to see the rest, or raise the limit with the setting ' +
-        '"gemstone.omniSearch.maxServerScan" (a wider net costs a slower search on every keystroke).';
+        (methodsCapped
+          ? 'Narrow the search term to see the rest, or raise the limit with the setting ' +
+            '"gemstone.omniSearch.maxServerScan" (a wider net costs a slower search on every keystroke).' +
+            (othersCapped
+              ? ' Source and Literals stop at a fixed limit that no setting changes.'
+              : '')
+          : 'Narrow the search term to see the rest.');
       capNoteEl.style.visibility = 'visible';
     }
 
@@ -1259,6 +1277,7 @@
     // ── Inbound host messages ───────────────────────────────────────
     function onMessage(event) {
       var msg = event.data || {};
+      if (ask && ask.onMessage(msg)) return;
       switch (msg.command) {
         case 'config':
           setSettingsOnly(msg.settingsOnly);
@@ -2515,7 +2534,7 @@
 
     if (askBtn) {
       askBtn.addEventListener('click', function () {
-        if (picked.length) post('askAbout', { ids: pickedIds() });
+        askAboutPicked(askBtn);
       });
     }
 
@@ -2688,7 +2707,8 @@
         b.textContent = item[1];
         b.addEventListener('click', function () {
           hideRowMenu();
-          post(item[0], { ids: pickedIds() });
+          if (item[0] === 'askAbout') askAboutPicked(rows[picked[0]]);
+          else post(item[0], { ids: pickedIds() });
         });
         rowMenu.appendChild(b);
       });
@@ -2698,6 +2718,31 @@
         Math.max(0, Math.min(x, win.innerWidth - rowMenu.offsetWidth - 4)) + 'px';
       rowMenu.style.top =
         Math.max(0, Math.min(y, win.innerHeight - rowMenu.offsetHeight - 4)) + 'px';
+    }
+
+    // Ask about this, on text selected in the rows or the preview: the row it is in, or the one
+    // the preview shows, goes with the question.
+    var ask = doc.defaultView.JasperAskPopup
+      ? doc.defaultView.JasperAskPopup.wire(doc, vscode, {
+          button: false,
+          scope: doc.getElementById('body'),
+          context: function (node) {
+            var e = node && (node.nodeType === 1 ? node : node.parentElement);
+            var rowEl = e && e.closest('#results [data-id]');
+            var id = rowEl ? Number(rowEl.getAttribute('data-id')) : activeRowId();
+            return id === null ? {} : { row: id };
+          },
+        })
+      : null;
+    /** Open the Ask pop-up under `anchor`, about the picked rows. */
+    function askAboutPicked(anchor) {
+      if (!ask || !picked.length || !rows[picked[0]]) return;
+      var name =
+        picked.length > 1
+          ? picked.length + ' rows'
+          : rows[picked[0]].textContent.trim().replace(/\s+/g, ' ').slice(0, 60);
+      var r = anchor.getBoundingClientRect();
+      ask.openAbout({ rows: pickedIds() }, name, r.left, r.bottom + 6);
     }
 
     doc.defaultView.addEventListener('message', onMessage);

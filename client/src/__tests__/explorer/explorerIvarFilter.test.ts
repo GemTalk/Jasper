@@ -242,3 +242,16 @@ describe('source-editor ivar highlighting', () => {
     expect((editor.setDecorations.mock.calls[0][1] as unknown[]).length).toBe(2);
   });
 });
+
+describe('filtering by an instance variable with the side-by-side lists open', () => {
+  // The filter is the Methods pane's, and that pane shows only a link while the lists are open.
+  it('closes the lists, so the filtered methods show in the Methods pane', async () => {
+    const ctl = makeController();
+    await ctl.setSideBySideOpen(true);
+
+    ctl.filterMethodsByIvar('reads', 'count', 'Demo');
+
+    expect(ctl.sideBySideOpen).toBe(false);
+    expect(selectors(methodItems(ctl))).toEqual(['count']);
+  });
+});

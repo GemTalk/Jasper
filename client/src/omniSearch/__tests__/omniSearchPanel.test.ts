@@ -41,6 +41,7 @@ import * as vscode from 'vscode';
 import { OmniSearchPanel } from '../omniSearchPanel';
 import { createOmniEngine } from '../omniEngine';
 import { NO_SESSION_MESSAGE } from '../omniSearchShared';
+import { type QuickAsk, setQuickAsk } from '../../assistant/quickAsk';
 
 // Minimal deps: with createOmniEngine mocked, only sessionId (the identity the panel compares on) and
 // the shape matter; the rest are never touched on the show()/rebind paths.
@@ -563,5 +564,20 @@ describe("OmniSearchPanel — a search waiting for a user's run", () => {
     } finally {
       p.dispose();
     }
+  });
+});
+
+describe('a quick question asked in the GemStone Search tab', () => {
+  afterEach(() => setQuickAsk(undefined));
+
+  it('stops when the tab closes, so its Claude Code process does not run on', () => {
+    const stop = vi.fn();
+    setQuickAsk({ ask: vi.fn(), stop } as unknown as QuickAsk);
+    const panel = open();
+    const page = (OmniSearchPanel as unknown as { current: object }).current;
+
+    panel.dispose();
+
+    expect(stop).toHaveBeenCalledWith(page);
   });
 });

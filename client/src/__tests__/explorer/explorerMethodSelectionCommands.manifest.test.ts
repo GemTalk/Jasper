@@ -77,10 +77,13 @@ describe('Run Test(s) with a non-test in the selection', () => {
   it('is offered on any method row while the selection holds a test', () => {
     const when = entries('gemstone.explorer.runTestMethods')[0].when ?? '';
 
+    const methodPanes =
+      '(view == gemstoneExplorerMethods || view == gemstoneExplorerInstanceMethods || ' +
+      'view == gemstoneExplorerClassMethods)';
+
     expect(when).toBe(
-      'view == gemstoneExplorerMethods && viewItem =~ /\\.test$/ || ' +
-        'view == gemstoneExplorerMethods && viewItem =~ /^explorerMethod/ && ' +
-        'gemstone.explorer.methodSelectionHasTest',
+      `${methodPanes} && viewItem =~ /\\.test$/ || ` +
+        `${methodPanes} && viewItem =~ /^explorerMethod/ && gemstone.explorer.methodSelectionHasTest`,
     );
   });
 });

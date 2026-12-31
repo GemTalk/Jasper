@@ -193,6 +193,8 @@ Not listed: symbols whose hover already says what they mean, such as the buttons
 | `symbol-namespace` icon in the Explorer, GemStone Search and autocomplete | A symbol dictionary, such as `UserGlobals`. |
 | blue `symbol-variable` icon in GemStone Search and autocomplete | A global that is not a class, such as `Transcript`. |
 | purple `symbol-method` icon in the Explorer, GemStone Search and autocomplete | A method. |
+| orange `symbol-method` icon in the Explorer | A class-side method, such as `new`. |
+| `│` in the Explorer, under a method expanded in Methods Side by Side | A line of the method's source. |
 | blue `symbol-field` icon in the Explorer and autocomplete | An instance variable. |
 | `symbol-constant` icon in the Explorer | A class variable. |
 

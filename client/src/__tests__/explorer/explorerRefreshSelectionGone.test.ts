@@ -16,12 +16,15 @@ vi.mock('../../browserQueries', () => ({
   })),
   getClassEnvironments: vi.fn(() => [] as unknown[]),
   getClassHierarchy: vi.fn(() => [] as unknown[]),
+  // Refresh reads the selected class's methods and hierarchy without blocking.
+  getClassEnvironmentsAsync: vi.fn(async () => queries.getClassEnvironments({} as never, 0, '', 0)),
+  getClassHierarchyAsync: vi.fn(async () => [] as unknown[]),
   isBusyRefusal: vi.fn(() => false),
 }));
 
 import { window } from '../../__mocks__/vscode';
 import * as queries from '../../browserQueries';
-import { ClassItem, ExplorerController } from '../../gemstoneExplorer';
+import { ClassItem, ExplorerController, MethodItem } from '../../gemstoneExplorer';
 import type { SessionManager, ActiveSession } from '../../sessionManager';
 
 const getDictionaryNames = queries.getDictionaryNames as ReturnType<typeof vi.fn>;
@@ -244,5 +247,53 @@ describe('New Method after the selected class has been removed', () => {
 
     expect(state.className).toBe('Other');
     expect(create).toHaveBeenCalled();
+  });
+});
+
+describe('Refresh with the side-by-side lists open', () => {
+  it('selects again the method that was selected in a side-by-side list', async () => {
+    const { ctl, state } = makeController();
+    getDictionaryNames.mockReturnValue(['UserGlobals', 'Globals', 'GsRefactoring']);
+    getClassesWithCategory.mockReturnValue([{ category: 'accessing', className: 'Demo' }]);
+    getClassEnvironments.mockReturnValue([
+      { isMeta: true, envId: 0, category: 'instance creation', selectors: ['new'] },
+    ]);
+    state.className = 'Demo';
+    state.classCategory = 'accessing';
+    state.selectedIsMeta = true;
+    await ctl.setSideBySideOpen(true);
+    const pane = () => ({
+      description: '',
+      message: undefined as string | undefined,
+      reveal: vi.fn(async (_row: unknown, _opts?: unknown) => {}),
+      visible: true,
+      selection: [] as unknown[],
+    });
+    const selected = new MethodItem(
+      true,
+      { selector: 'new', category: 'instance creation', overrideBits: 0, sessionBit: 0 },
+      'instance creation',
+    );
+    const views = {
+      dict: pane(),
+      category: pane(),
+      klass: pane(),
+      hierarchy: pane(),
+      method: pane(),
+      instanceMethod: pane(),
+      classMethod: { ...pane(), selection: [selected] },
+    };
+    ctl.setViews(views as never);
+
+    await ctl.refreshRetainingSelection();
+
+    await vi.waitFor(() =>
+      expect(
+        views.classMethod.reveal.mock.calls.some(
+          ([row]) => row instanceof MethodItem && row.info.selector === 'new',
+        ),
+      ).toBe(true),
+    );
+    expect(views.method.reveal.mock.calls.some(([row]) => row instanceof MethodItem)).toBe(false);
   });
 });
