@@ -89,6 +89,13 @@ ${compiles}
     expect(await selectorsFound(s, "can't.*")).toEqual(['pattern']);
   });
 
+  it('finds a string with accented letters', async () => {
+    const s = sessionWithMethods({ accented: "'jasper café crème'" });
+
+    expect(await selectorsFound(s, 'jasper café crème')).toEqual(['accented']);
+    expect(await selectorsFound(s, 'JASPER CAFÉ CRÈME', true)).toEqual(['accented']);
+  });
+
   it('still finds only the exact string, not one that contains it', async () => {
     const s = sessionWithMethods({
       exact: "'jasper won''t'",

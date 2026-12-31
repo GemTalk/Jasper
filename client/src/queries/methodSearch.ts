@@ -643,9 +643,11 @@ function stringLiteralCode(text: string, ignoreCase: boolean, environmentId: num
   // characters); the literal-frame test is EXACT so `'name'` finds methods that use the literal
   // 'name' itself — not every string that merely CONTAINS "name" (className, filename, rename…),
   // which flooded the results and left nothing for the preview highlight to match.
+  // A stone can hand this query its literals as Unicode strings; `asString` on both sides of the
+  // compare keeps a plain String from meeting a Unicode one (error 2718).
   return `| ic needle candidates methods stream limit classDict sl |
 ic := ${ignoreCase}.
-needle := ic ifTrue: ['${esc}' asLowercase] ifFalse: ['${esc}'].
+needle := (ic ifTrue: ['${esc}' asLowercase] ifFalse: ['${esc}']) asString.
 candidates := (${classOrganizerExpr(environmentId)} substringSearch: '${asWrittenInSource}' ignoreCase: ic) at: 1.
 methods := candidates select: [:m |
   (m literals detect: [:l |
