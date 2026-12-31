@@ -152,6 +152,39 @@ describe('the Source view beside the side-by-side lists', () => {
     expect(shown.at(-1)).toEqual({ kind: 'empty' });
   });
 
+  it('goes blank, and opens nothing, once its method is removed', async () => {
+    const { ctl, shown, openMethod } = makeController();
+    methodSource.mockResolvedValue('new ^1');
+    await ctl.openClickedMethod(row(true, 'new'));
+
+    (ctl as unknown as { envLines: unknown[] }).envLines = [
+      { isMeta: true, envId: 0, category: 'instance creation', selectors: ['named:'] },
+    ];
+    ctl.methodProvider.refresh();
+    ctl.openPreviewedMethod();
+
+    expect(shown.at(-1)).toEqual({ kind: 'empty' });
+    expect(openMethod).not.toHaveBeenCalled();
+  });
+
+  it('opens a method moved to another category since it was clicked under its new category', async () => {
+    const { ctl, openMethod } = makeController();
+    methodSource.mockResolvedValue('new ^1');
+    await ctl.openClickedMethod(row(true, 'new'));
+
+    (ctl as unknown as { envLines: unknown[] }).envLines = [
+      { isMeta: true, envId: 0, category: 'creation', selectors: ['new'] },
+    ];
+    ctl.methodProvider.refresh();
+    ctl.openPreviewedMethod();
+
+    // The editor's address names the category, and a save compiles into it.
+    expect(openMethod).toHaveBeenCalledWith(
+      expect.objectContaining({ info: expect.objectContaining({ category: 'creation' }) }),
+      'keep',
+    );
+  });
+
   it('reads the method again after a save, or on Refresh', async () => {
     const { ctl, shown } = makeController();
     methodSource.mockResolvedValueOnce('new ^1').mockResolvedValueOnce('new ^2');

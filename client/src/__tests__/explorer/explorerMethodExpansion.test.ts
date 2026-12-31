@@ -220,6 +220,22 @@ describe('an expanded method in a side-by-side list', () => {
     expect(labels(retried)).toEqual(['│ new ^1']);
   });
 
+  it('reads a method whose source could not be read again when it is clicked again', async () => {
+    const { ctl } = makeController();
+    methodSource.mockRejectedValueOnce(new Error('the session is busy'));
+    const list = ctl.classMethodProvider;
+    const [category] = list.getChildren();
+    const method = (list.getChildren(category as never) as MethodItem[])[0];
+    await list.getChildren(method);
+    const asked: unknown[] = [];
+    list.onDidChangeTreeData((e) => asked.push(e));
+
+    await ctl.openClickedMethod(method);
+
+    // VS Code keeps an expanded row's lines until its list asks for that row again.
+    expect(asked).toContain(method);
+  });
+
   it('says so when the method is gone from the class', async () => {
     const { ctl } = makeController();
     methodSource.mockResolvedValue('');

@@ -89,6 +89,11 @@ export interface SideBySideHost {
   isOpen(): boolean;
   /** Open a method for editing, as a double-click on its row does. */
   open(node: MethodItem): unknown;
+  /** The method's row as the class has it now (its category may have moved), or undefined once
+   *  the method is gone. */
+  current(node: MethodItem): MethodItem | undefined;
+  /** Ask its list for an expanded method's source lines again. */
+  reloadRow(node: MethodItem): void;
   /** How a read waits for a run holding the session, with a view's progress bar. */
   clickWait(
     viewId: string,
@@ -112,6 +117,10 @@ export class SideBySideSource implements vscode.Disposable {
   // Counts what the view was asked to show, so a slower read can't replace a newer one.
   private previews = 0;
 
+  // Expanded methods whose source could not be read. VS Code keeps a row's children until its
+  // list asks again, so showing one of these again has to ask.
+  private readonly failedRows = new Set<string>();
+
   // Double-clicking a source line opens its method; a single click does nothing.
   private readonly lineClicks = new DoubleClickDetector(500);
 
@@ -132,6 +141,7 @@ export class SideBySideSource implements vscode.Disposable {
     try {
       source = await this.read(node, key);
     } catch (e) {
+      if (node.id) this.failedRows.add(node.id);
       return [MethodSourceLineItem.message(node, `Could not read the source: ${messageOf(e)}`)];
     }
     if (!source)
@@ -144,6 +154,7 @@ export class SideBySideSource implements vscode.Disposable {
   }
 
   show(node: MethodItem): void {
+    if (node.id && this.failedRows.delete(node.id)) this.host.reloadRow(node);
     const preview = this.preview;
     const key = this.keyOf(node);
     if (!preview || key === undefined) return;
@@ -172,16 +183,20 @@ export class SideBySideSource implements vscode.Disposable {
   }
 
   // Double-click in the Source view opens the method it shows, while the Explorer is still on
-  // its class: a row builds its source address from the class shown.
+  // its class: a row builds its source address from the class shown. The row is built afresh,
+  // because the address names the category and a save compiles into it: the row kept from the
+  // click would put a method moved since back into its old category.
   openPreviewed(): void {
     const shown = this.previewed;
-    if (shown && this.stillShown(shown)) void this.host.open(shown.node);
+    const current = shown && this.stillShown(shown) ? this.host.current(shown.node) : undefined;
+    if (current) void this.host.open(current);
   }
 
-  // On every redraw of the lists: a method of a class the Explorer has moved off, or with the
-  // lists closed, leaves the view blank rather than standing in for the new class.
+  // On every redraw of the lists: a method of a class the Explorer has moved off, a method
+  // removed, or the lists closed, leaves the view blank rather than standing in for it.
   clearStale(): void {
-    if (this.previewed && !this.stillShown(this.previewed)) {
+    const shown = this.previewed;
+    if (shown && !(this.stillShown(shown) && this.host.current(shown.node))) {
       this.previewed = undefined;
       this.previews++;
       this.preview?.show({ kind: 'empty' });

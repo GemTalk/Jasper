@@ -3549,6 +3549,14 @@ export class ExplorerController {
     state: () => this.state,
     isOpen: () => this._sideBySideOpen,
     open: (node) => this.openClickedMethod(node, 'keep'),
+    current: (node) => {
+      const info = this.selectorsFor(node.isMeta, ALL_METHODS_CATEGORY).find(
+        (i) => i.selector === node.info.selector,
+      );
+      return info && this.sideRowNode(node.isMeta, info);
+    },
+    reloadRow: (node) =>
+      (node.isMeta ? this.classMethodProvider : this.instanceMethodProvider).refresh(node),
     clickWait,
     environmentId: EXPLORER_METHOD_ENVIRONMENT,
   });
@@ -10788,8 +10796,9 @@ export class ExplorerController {
 abstract class RefreshableProvider<T> implements vscode.TreeDataProvider<T> {
   protected _onDidChangeTreeData = new vscode.EventEmitter<T | undefined>();
   readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
-  refresh(): void {
-    this._onDidChangeTreeData.fire(undefined);
+  // With an element, only that row and what is under it are asked for again.
+  refresh(element?: T): void {
+    this._onDidChangeTreeData.fire(element);
   }
   abstract getChildren(element?: T): T[] | Promise<T[]>;
   getTreeItem(element: T): vscode.TreeItem {
