@@ -8,6 +8,7 @@ vi.mock('../../browserQueries', () => ({
   clearInstVarPreview: vi.fn(),
   abortSessionTransaction: vi.fn(),
   sessionNeedsCommit: vi.fn(),
+  recordReverseRename: vi.fn(),
 }));
 vi.mock('../instVarRefactorPanel', () => ({
   showInstVarRefactorPanel: vi.fn(),
@@ -49,7 +50,7 @@ const req = (over: Partial<InstVarRefactorRequest> = {}): InstVarRefactorRequest
   session: { id: 1, rbSupportAvailable: true } as unknown as ActiveSession,
   op: 'add',
   className: 'Foo',
-  ivarName: 'bar',
+  ivarNames: 'bar',
   dict: 1,
   ...over,
 });
@@ -231,7 +232,9 @@ describe('add / remove instance variable command', () => {
     vi.mocked(queries.startInstVarPreview).mockResolvedValue(startJson());
     vi.mocked(showInstVarRefactorPanel).mockResolvedValue(applied());
 
-    const outcome = await runInstVarRefactor(req({ op: 'add', ivarName: 'bar', className: 'Foo' }));
+    const outcome = await runInstVarRefactor(
+      req({ op: 'add', ivarNames: 'bar', className: 'Foo' }),
+    );
 
     expect(outcome).toEqual({ applied: 2, committed: false, dropped: [], autoApplied: false });
     expect(vi.mocked(showInstVarRefactorPanel).mock.calls[0][0]).toBe('Add bar to Foo');
@@ -245,9 +248,46 @@ describe('add / remove instance variable command', () => {
     vi.mocked(queries.startInstVarPreview).mockResolvedValue(startJson());
     vi.mocked(showInstVarRefactorPanel).mockResolvedValue(applied());
 
-    await runInstVarRefactor(req({ op: 'remove', ivarName: 'bar', className: 'Foo' }));
+    await runInstVarRefactor(req({ op: 'remove', ivarNames: 'bar', className: 'Foo' }));
 
     expect(vi.mocked(showInstVarRefactorPanel).mock.calls[0][0]).toBe('Remove bar from Foo');
+  });
+
+  it('titles a removal of several variables by naming them all', async () => {
+    vi.mocked(queries.analyzeInstVar).mockResolvedValue(analysisJson({ operation: 'remove' }));
+    vi.mocked(queries.startInstVarPreview).mockResolvedValue(startJson());
+    vi.mocked(showInstVarRefactorPanel).mockResolvedValue(applied());
+
+    await runInstVarRefactor(req({ op: 'remove', ivarNames: ['bar', 'baz'], className: 'Foo' }));
+
+    expect(vi.mocked(showInstVarRefactorPanel).mock.calls[0][0]).toBe('Remove bar, baz from Foo');
+  });
+
+  it('previews several variables as one change, not one per variable', async () => {
+    vi.mocked(queries.analyzeInstVar).mockResolvedValue(analysisJson({ operation: 'remove' }));
+    vi.mocked(queries.startInstVarPreview).mockResolvedValue(startJson());
+    vi.mocked(showInstVarRefactorPanel).mockResolvedValue(applied());
+
+    await runInstVarRefactor(req({ op: 'remove', ivarNames: ['bar', 'baz'] }));
+
+    expect(queries.analyzeInstVar).toHaveBeenCalledTimes(1);
+    expect(queries.startInstVarPreview).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(queries.startInstVarPreview).mock.calls[0][3]).toEqual(['bar', 'baz']);
+    expect(showInstVarRefactorPanel).toHaveBeenCalledTimes(1);
+  });
+
+  it('records one undo that puts back every removed variable', async () => {
+    vi.mocked(queries.analyzeInstVar).mockResolvedValue(analysisJson({ operation: 'remove' }));
+    vi.mocked(queries.startInstVarPreview).mockResolvedValue(startJson());
+    vi.mocked(showInstVarRefactorPanel).mockResolvedValue(applied());
+
+    await runInstVarRefactor(req({ op: 'remove', ivarNames: ['bar', 'baz'] }));
+
+    expect(queries.recordReverseRename).toHaveBeenCalledTimes(1);
+    const [, kind, className, from] = vi.mocked(queries.recordReverseRename).mock.calls[0];
+    expect(kind).toBe('instVarRemove');
+    expect(className).toBe('Foo');
+    expect(from).toBe('bar baz');
   });
 
   it('notes the dropped methods and pluralizes when several did not recompile', async () => {

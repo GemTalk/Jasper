@@ -2114,3 +2114,49 @@ GsRefactoringUndoTest >> testUndoHistoryRevertRevertsTheClassInTheSecondOfTwoSam
 	 self assert: (first at: #GsUndoTwinClass) == decoy]
 		ensure: [self removeDictionaries: dicts]
 ]
+
+{ #category : 'tests - instvar add/remove' }
+GsRefactoringUndoTest >> testReversingARemovalOfSeveralPutsThemAllBack [
+	(GsInstVarRefactoring class: self fixture removeInstVars: #('balance' 'owner'))
+		applyDeselected: #() options: nil migrate: false deleteHistory: false.
+	self assert: (self ownInstVarsOf: #GsUndoAccount) isEmpty.
+
+	self recordInstVarRemoveOf: 'balance owner'.
+	self assert: GsRefactoringUndo currentEntry reverseUnavailableReason isNil.
+	self undoAll.
+
+	self assert: (self ownInstVarsOf: #GsUndoAccount) equals: #('balance' 'owner').
+	self assert: (self sourceOf: #gsuUntouched in: (UserGlobals at: #GsUndoAccount)) notNil
+]
+
+{ #category : 'tests - instvar add/remove' }
+GsRefactoringUndoTest >> testReversingARemovalOfSeveralKeepsAVariableAddedSince [
+	"A variable added after the removal is not part of it, so putting the removed ones back
+	 leaves it where it is."
+	(GsInstVarRefactoring class: self fixture removeInstVars: #('balance' 'owner'))
+		applyDeselected: #() options: nil migrate: false deleteHistory: false.
+	self recordInstVarRemoveOf: 'balance owner'.
+	(GsInstVarRefactoring class: (UserGlobals at: #GsUndoAccount) addInstVar: 'gsuLater')
+		applyDeselected: #() options: nil migrate: false deleteHistory: false.
+
+	self undoAll.
+
+	self assert: (self ownInstVarsOf: #GsUndoAccount) equals: #('gsuLater' 'balance' 'owner')
+]
+
+{ #category : 'tests - instvar add/remove' }
+GsRefactoringUndoTest >> testReversingARemovalOfSeveralDeclinesWhenOneIsDeclaredAgain [
+	"Adding back a name declared again since would duplicate it, which fails mid-apply; the undo
+	 says which name, and adds none of them."
+	| reason |
+	(GsInstVarRefactoring class: self fixture removeInstVars: #('balance' 'owner'))
+		applyDeselected: #() options: nil migrate: false deleteHistory: false.
+	self recordInstVarRemoveOf: 'balance owner'.
+	(GsInstVarRefactoring class: (UserGlobals at: #GsUndoAccount) addInstVar: 'owner')
+		applyDeselected: #() options: nil migrate: false deleteHistory: false.
+
+	reason := GsRefactoringUndo currentEntry reverseUnavailableReason.
+	self assert: reason notNil.
+	self assert: reason includesSubstring: 'instance variable named owner'.
+	self assert: (self ownInstVarsOf: #GsUndoAccount) equals: #('owner')
+]

@@ -6407,6 +6407,106 @@ testTheReshapedClassStaysBoundInItsOwnDictionary
 		ensure: [self removeSameNamedDictionaries: dicts]
 %
 
+category: 'fixture'
+method: GsInstVarRefactoringTest
+removeAll: someNames
+	^GsInstVarRefactoring class: self base removeInstVars: someNames
+%
+
+category: 'tests - several variables'
+method: GsInstVarRefactoringTest
+testRemoveSeveralStagesOneDefinitionEditWithoutAnyOfThem
+	| changes edits |
+	changes := (self removeAll: #('count' 'other')) changeSet changes.
+	edits := changes select: [:c | c kind = #classDefinitionEdit].
+	self assert: edits size equals: 1.
+	self deny: edits first newSource includesSubstring: 'count'.
+	self deny: edits first newSource includesSubstring: 'other'
+%
+
+category: 'tests - several variables'
+method: GsInstVarRefactoringTest
+testRemoveSeveralVersionsEachClassOnce
+	"Two names are one reshape: the subtree is versioned once, exactly as for one name."
+	self
+		assert: (self removeAll: #('count' 'other')) changeSet size
+		equals: (self remove: 'count') changeSet size
+%
+
+category: 'tests - several variables'
+method: GsInstVarRefactoringTest
+testRemoveSeveralCountsAMethodUsingTwoOfThemOnce
+	"combine reads both count and other; it is one method that will not recompile, not two.
+	 The others: getOther (other), doubleCount and leafCount (count)."
+	| refactoring json |
+	refactoring := self removeAll: #('count' 'other').
+	self assert: refactoring decline isNil.
+	self assert: refactoring willNotRecompileSelectorCount equals: 4.
+	json := refactoring willNotRecompileJsonString.
+	self assert: (json indexOfSubCollection: 'combine') > 0.
+	self assert: (json indexOfSubCollection: 'combine' startingAt: (json indexOfSubCollection: 'combine') + 1) equals: 0.
+	self assert: json includesSubstring: 'getOther'
+%
+
+category: 'tests - several variables'
+method: GsInstVarRefactoringTest
+testRemoveSeveralDeclinesNamingTheOneTheClassDoesNotDeclare
+	"subOwn belongs to the subclass, so the base cannot remove it; nothing is removed."
+	| refactoring |
+	refactoring := self removeAll: #('count' 'subOwn').
+	self assert: refactoring decline notNil.
+	self assert: refactoring decline includesSubstring: 'subOwn'.
+	self assert: refactoring changeSet isEmpty
+%
+
+category: 'tests - several variables'
+method: GsInstVarRefactoringTest
+testRemoveDeclinesANameGivenTwice
+	self assert: (self removeAll: #('count' 'count')) decline includesSubstring: 'more than once'
+%
+
+category: 'tests - several variables'
+method: GsInstVarRefactoringTest
+testRemoveDeclinesWhenNoNameIsGiven
+	self assert: (self removeAll: #()) decline notNil
+%
+
+category: 'tests - several variables'
+method: GsInstVarRefactoringTest
+testApplyRemoveSeveralMakesOneNewVersion
+	| historyBefore result |
+	historyBefore := self base classHistory size.
+	result := (self removeAll: #('count' 'other'))
+		applyDeselected: #() options: nil migrate: false deleteHistory: false.
+	self assert: result includesSubstring: '"failed":[]'.
+	self assert: self base classHistory size equals: historyBefore + 1.
+	self deny: (self base instVarNames includes: #count).
+	self deny: (self base instVarNames includes: #other).
+	"The subclass keeps its own variable, re-parented under the one new version."
+	self assert: (self sub instVarNames includes: #subOwn).
+	self assert: self sub superclass == self base
+%
+
+category: 'tests - several variables'
+method: GsInstVarRefactoringTest
+testAddSeveralAppendsThemAllInOrder
+	| result names |
+	result := (GsInstVarRefactoring class: self base addInstVars: #('tally' 'limit'))
+		applyDeselected: #() options: nil migrate: false deleteHistory: false.
+	self assert: result includesSubstring: '"failed":[]'.
+	names := (self base instVarNames collect: [:e | e asString]) asArray.
+	self assert: names equals: #('count' 'other' 'tally' 'limit')
+%
+
+category: 'tests - several variables'
+method: GsInstVarRefactoringTest
+testAddSeveralDeclinesWhenAnyNameIsTaken
+	| refactoring |
+	refactoring := GsInstVarRefactoring class: self base addInstVars: #('tally' 'count').
+	self assert: refactoring decline includesSubstring: 'count'.
+	self assert: refactoring changeSet isEmpty
+%
+
 category: 'asserting'
 method: GsInstVarStructureRefactoringTest
 assert: aString includesSubstring: aSubstring
@@ -12176,6 +12276,55 @@ testUndoHistoryRevertRevertsTheClassInTheSecondOfTwoSameNamedDictionaries
 		collect: [:e | e asString]) includes: 'gsuReshaped').
 	 self assert: (first at: #GsUndoTwinClass) == decoy]
 		ensure: [self removeDictionaries: dicts]
+%
+
+category: 'tests - instvar add/remove'
+method: GsRefactoringUndoTest
+testReversingARemovalOfSeveralPutsThemAllBack
+	(GsInstVarRefactoring class: self fixture removeInstVars: #('balance' 'owner'))
+		applyDeselected: #() options: nil migrate: false deleteHistory: false.
+	self assert: (self ownInstVarsOf: #GsUndoAccount) isEmpty.
+
+	self recordInstVarRemoveOf: 'balance owner'.
+	self assert: GsRefactoringUndo currentEntry reverseUnavailableReason isNil.
+	self undoAll.
+
+	self assert: (self ownInstVarsOf: #GsUndoAccount) equals: #('balance' 'owner').
+	self assert: (self sourceOf: #gsuUntouched in: (UserGlobals at: #GsUndoAccount)) notNil
+%
+
+category: 'tests - instvar add/remove'
+method: GsRefactoringUndoTest
+testReversingARemovalOfSeveralKeepsAVariableAddedSince
+	"A variable added after the removal is not part of it, so putting the removed ones back
+	 leaves it where it is."
+	(GsInstVarRefactoring class: self fixture removeInstVars: #('balance' 'owner'))
+		applyDeselected: #() options: nil migrate: false deleteHistory: false.
+	self recordInstVarRemoveOf: 'balance owner'.
+	(GsInstVarRefactoring class: (UserGlobals at: #GsUndoAccount) addInstVar: 'gsuLater')
+		applyDeselected: #() options: nil migrate: false deleteHistory: false.
+
+	self undoAll.
+
+	self assert: (self ownInstVarsOf: #GsUndoAccount) equals: #('gsuLater' 'balance' 'owner')
+%
+
+category: 'tests - instvar add/remove'
+method: GsRefactoringUndoTest
+testReversingARemovalOfSeveralDeclinesWhenOneIsDeclaredAgain
+	"Adding back a name declared again since would duplicate it, which fails mid-apply; the undo
+	 says which name, and adds none of them."
+	| reason |
+	(GsInstVarRefactoring class: self fixture removeInstVars: #('balance' 'owner'))
+		applyDeselected: #() options: nil migrate: false deleteHistory: false.
+	self recordInstVarRemoveOf: 'balance owner'.
+	(GsInstVarRefactoring class: (UserGlobals at: #GsUndoAccount) addInstVar: 'owner')
+		applyDeselected: #() options: nil migrate: false deleteHistory: false.
+
+	reason := GsRefactoringUndo currentEntry reverseUnavailableReason.
+	self assert: reason notNil.
+	self assert: reason includesSubstring: 'instance variable named owner'.
+	self assert: (self ownInstVarsOf: #GsUndoAccount) equals: #('owner')
 %
 
 category: 'asserting'

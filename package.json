@@ -2206,6 +2206,11 @@
         "icon": "$(trash)"
       },
       {
+        "command": "gemstone.explorer.removeInstVars",
+        "title": "Remove Instance Variable(s)…",
+        "category": "GemStone"
+      },
+      {
         "command": "gemstone.explorer.renameClassVariable",
         "title": "Rename Class Variable…",
         "category": "GemStone",
@@ -2946,6 +2951,10 @@
           "when": "false"
         },
         {
+          "command": "gemstone.explorer.removeInstVars",
+          "when": "false"
+        },
+        {
           "command": "gemstone.explorer.moveUpInstVar",
           "when": "false"
         },
@@ -3681,7 +3690,7 @@
           "group": "inline@4"
         },
         {
-          "command": "gemstone.explorer.removeInstVar",
+          "command": "gemstone.explorer.removeInstVars",
           "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerIvar/ && gemstone.rbSupportAvailable",
           "group": "3_refactor@1"
         },

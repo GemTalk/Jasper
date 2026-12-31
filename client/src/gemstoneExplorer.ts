@@ -495,7 +495,7 @@ export class ClassItem extends vscode.TreeItem {
 // A locally-defined instance variable, shown under its class's "instance"
 // variable-side node. The pencil (inline) action renames it; selecting the row
 // does not navigate.
-class IvarItem extends vscode.TreeItem {
+export class IvarItem extends vscode.TreeItem {
   constructor(
     public readonly className: string,
     public readonly ivarName: string,
@@ -4133,7 +4133,7 @@ export class ExplorerController {
       session,
       op: 'add',
       className,
-      ivarName: name,
+      ivarNames: name,
       dict,
       // Accessors are compiled by the engine IN THE SAME transaction as the reshape, so
       // they commit or abort atomically with the instance-variable add (not a separate
@@ -4432,12 +4432,27 @@ export class ExplorerController {
     return choice === undefined ? undefined : choice === YES;
   }
 
-  // 🗑 inline on an instance-variable row: remove it. Guarded like every other delete —
-  // a variable no method reads or writes goes straight through (no preview to show, since
-  // nothing can break) and is announced afterwards, while one that IS accessed raises a
-  // confirmation naming the accessors and then opens the will-not-recompile preview.
+  // Remove instance variables: the 🗑 on a row passes that row alone, the context menu the
+  // selection. Guarded like every other delete — variables no method reads or writes go
+  // straight through (no preview to show, since nothing can break) and are announced
+  // afterwards, while ones that ARE accessed raise a confirmation naming the accessors and then
+  // open the will-not-recompile preview. A selection spanning classes is one removal per class,
+  // since each class is its own reshape.
   async removeInstVar(item: IvarItem): Promise<void> {
-    await this.removeInstVarNamed(item.className, item.ivarName, this.state.dictIndex);
+    await this.removeInstVars([item]);
+  }
+
+  async removeInstVars(items: readonly IvarItem[]): Promise<void> {
+    const dict = this.state.dictIndex;
+    const byClass = new Map<string, string[]>();
+    for (const { className, ivarName } of items) {
+      const names = byClass.get(className) ?? [];
+      if (!names.includes(ivarName)) names.push(ivarName);
+      byClass.set(className, names);
+    }
+    for (const [className, names] of byClass) {
+      await this.removeInstVarsNamed(className, names, dict);
+    }
   }
 
   /** The remove-instance-variable flow, addressed by name. Asked for by the Jasper Assistant, it
@@ -4449,28 +4464,57 @@ export class ExplorerController {
     dict: number | string | undefined,
     forAssistant = false,
   ): Promise<void> {
-    await this.removalsUnderway.run(`instance variable|${dict}|${className}|${ivarName}`, () =>
-      this.removeInstVarNow(className, ivarName, dict, forAssistant),
+    await this.removeInstVarsNamed(className, [ivarName], dict, forAssistant);
+  }
+
+  private async removeInstVarsNamed(
+    className: string,
+    ivarNames: readonly string[],
+    dict: number | string | undefined,
+    forAssistant = false,
+  ): Promise<void> {
+    const key = [...ivarNames].sort().join(' ');
+    await this.removalsUnderway.run(`instance variable|${dict}|${className}|${key}`, () =>
+      this.removeInstVarsNow(className, ivarNames, dict, forAssistant),
     );
   }
 
-  private async removeInstVarNow(
+  private async removeInstVarsNow(
     className: string,
-    ivarName: string,
+    ivarNames: readonly string[],
     dict: number | string | undefined,
     forAssistant: boolean,
   ): Promise<void> {
     const session = this.session();
     if (!session) return;
     const shownBefore = this.shows(className, dict);
+    const several = ivarNames.length > 1;
+    const names = ivarNames.join(', ');
 
-    const scan = await this.scanReferences(`Finding methods that use ${ivarName}…`, (env, token) =>
-      queries.methodsAccessingInstVarAsync(session, className, ivarName, dict, env, token),
+    const scan = await this.scanReferences(
+      `Finding methods that use ${names}…`,
+      async (env, token) => {
+        const found: queries.MethodSearchResult[] = [];
+        for (const name of ivarNames) {
+          found.push(
+            ...(await queries.methodsAccessingInstVarAsync(
+              session,
+              className,
+              name,
+              dict,
+              env,
+              token,
+            )),
+          );
+        }
+        // Deduplicated before the cap check sees it: a method using two of the names is one row.
+        return dedupeMethodResults(found);
+      },
     );
     if (!scan) return;
     const target: SafeDeleteTarget = {
-      kind: 'instance variable',
-      label: `${ivarName} from ${className}`,
+      kind: several ? `${ivarNames.length} instance variables` : 'instance variable',
+      label: `${names} from ${className}`,
       references: scan.references,
       scanFailed: scan.scanFailed,
       truncated: scan.truncated,
@@ -4483,7 +4527,7 @@ export class ExplorerController {
       session,
       op: 'remove',
       className,
-      ivarName,
+      ivarNames,
       dict,
       autoApply: decision === 'silent' && !forAssistant,
     });
@@ -11447,9 +11491,28 @@ export function registerGemStoneExplorer(
       else if (item instanceof ClassVarItem)
         void ctl.generateAccessorsFor(item.className, item.classVarName, 'classvar');
     }),
+    // The row's 🗑 removes that row, even when it is one of several selected; Remove Instance
+    // Variables… on the context menu removes the selection (see removeMethods for why two).
     vscode.commands.registerCommand('gemstone.explorer.removeInstVar', (item?: IvarItem) => {
       if (item instanceof IvarItem) void ctl.removeInstVar(item);
     }),
+    vscode.commands.registerCommand(
+      'gemstone.explorer.removeInstVars',
+      (node?: unknown, selection?: unknown[]) => {
+        const selected = (Array.isArray(selection) ? selection : []).filter(
+          (n): n is IvarItem => n instanceof IvarItem,
+        );
+        const clicked = node instanceof IvarItem ? node : undefined;
+        const rows =
+          clicked && !selected.includes(clicked) ? [clicked] : selected.length > 0 ? selected : [];
+        if (rows.length === 0) return;
+        void ctl.removeInstVars(rows).catch((e: unknown) => {
+          void vscode.window.showErrorMessage(
+            `Remove instance variables failed: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        });
+      },
+    ),
     // Move an instance variable up to a chosen ancestor (▲) — ivar row context menu.
     vscode.commands.registerCommand('gemstone.explorer.moveUpInstVar', (item?: IvarItem) => {
       if (!(item instanceof IvarItem)) return;

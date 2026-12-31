@@ -1103,10 +1103,17 @@ GsRefactoringUndo >> reverseRefactoring [
 			class: cls renameClassVar: (reverseOp at: 3) to: (reverseOp at: 4)].
 	"An add and a remove are each other's opposite, performed by the same engine."
 	kind == #instVarAdd ifTrue: [
-		reverseRef := GsInstVarRefactoring class: cls removeInstVar: (reverseOp at: 3)].
+		reverseRef := GsInstVarRefactoring class: cls removeInstVars: self reverseInstVarNames].
 	kind == #instVarRemove ifTrue: [
-		reverseRef := GsInstVarRefactoring class: cls addInstVar: (reverseOp at: 3)].
+		reverseRef := GsInstVarRefactoring class: cls addInstVars: self reverseInstVarNames].
 	^reverseRef
+]
+
+{ #category : 'reverse rename' }
+GsRefactoringUndo >> reverseInstVarNames [
+	"The instance variables an add or remove acted on. Several are recorded space-separated in the
+	 one name slot; an instance-variable name cannot contain a space."
+	^((reverseOp at: 3) subStrings: ' ') reject: [:n | n isEmpty]
 ]
 
 { #category : 'reverse rename' }
@@ -1160,13 +1167,15 @@ GsRefactoringUndo >> reverseUnavailableReason [
 	 no longer there. Reversing a REMOVE means adding it back, which duplicates it if something
 	 has re-declared the name (the class-creation primitive rejects that mid-apply, error 2271)."
 	(reverseOp at: 1) == #instVarAdd ifTrue: [
-		((env ownInstVarNamesOf: cls) includes: (reverseOp at: 3)) ifFalse: [
-			^(self describeClass: cls), ' no longer declares an instance variable named ', (reverseOp at: 3),
-			  ', so there is nothing to take back out.']].
+		self reverseInstVarNames do: [:n |
+			((env ownInstVarNamesOf: cls) includes: n) ifFalse: [
+				^(self describeClass: cls), ' no longer declares an instance variable named ', n,
+				  ', so there is nothing to take back out.']]].
 	(reverseOp at: 1) == #instVarRemove ifTrue: [
-		((env ownInstVarNamesOf: cls) includes: (reverseOp at: 3)) ifTrue: [
-			^(self describeClass: cls), ' already declares an instance variable named ', (reverseOp at: 3),
-			  ' again, so it cannot be added back.']].
+		self reverseInstVarNames do: [:n |
+			((env ownInstVarNamesOf: cls) includes: n) ifTrue: [
+				^(self describeClass: cls), ' already declares an instance variable named ', n,
+				  ' again, so it cannot be added back.']]].
 	ref := self reverseRefactoring.
 	ref isNil ifTrue: [
 		^'The reversal of this rename can no longer be built.'].

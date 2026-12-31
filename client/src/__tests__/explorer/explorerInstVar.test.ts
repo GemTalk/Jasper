@@ -130,7 +130,7 @@ describe('ExplorerController add instance variable', () => {
     await ctl.addInstVarOnClass('Foo');
 
     expect(runInstVarRefactor).toHaveBeenCalledWith(
-      expect.objectContaining({ op: 'add', className: 'Foo', ivarName: 'newVar', dict: 1 }),
+      expect.objectContaining({ op: 'add', className: 'Foo', ivarNames: 'newVar', dict: 1 }),
     );
     expect(refresh).toHaveBeenCalledWith('Foo');
     expect(reveal).toHaveBeenCalledWith(
@@ -173,7 +173,7 @@ describe('ExplorerController add instance variable', () => {
       expect.objectContaining({
         op: 'add',
         className: 'Foo',
-        ivarName: 'amount',
+        ivarNames: 'amount',
         accessorSpecs: expect.arrayContaining([
           expect.objectContaining({ selector: 'amount' }),
           expect.objectContaining({ selector: 'amount:' }),
@@ -222,7 +222,7 @@ describe('ExplorerController add instance variable from the variable-side node',
     await ctl.addInstVarFromSide({ isMeta: false, className: 'Bar' });
 
     expect(runInstVarRefactor).toHaveBeenCalledWith(
-      expect.objectContaining({ op: 'add', className: 'Bar', ivarName: 'freshIvar' }),
+      expect.objectContaining({ op: 'add', className: 'Bar', ivarNames: 'freshIvar' }),
     );
   });
 });
@@ -253,7 +253,7 @@ describe('ExplorerController remove instance variable', () => {
     await ctl.removeInstVar({ className: 'Foo', ivarName: 'count' });
 
     expect(runInstVarRefactor).toHaveBeenCalledWith(
-      expect.objectContaining({ op: 'remove', className: 'Foo', ivarName: 'count', dict: 1 }),
+      expect.objectContaining({ op: 'remove', className: 'Foo', ivarNames: ['count'], dict: 1 }),
     );
     expect(refresh).toHaveBeenCalledWith('Foo');
   });
@@ -501,7 +501,118 @@ describe('ExplorerController.removeInstVar — while the access scan runs', () =
     await ctl.removeInstVar({ className: 'Foo', ivarName: 'count' });
 
     expect(runInstVarRefactor).toHaveBeenCalledWith(
-      expect.objectContaining({ className: 'Foo', ivarName: 'count', dict: 1 }),
+      expect.objectContaining({ className: 'Foo', ivarNames: ['count'], dict: 1 }),
+    );
+  });
+});
+
+describe('ExplorerController removing several instance variables at once', () => {
+  const accessor = (selector: string) => ({
+    dictName: 'UserGlobals',
+    className: 'Foo',
+    isMeta: false,
+    selector,
+    category: 'accessing',
+    environmentId: 0,
+  });
+  const rows = (...names: string[]) => names.map((ivarName) => ({ className: 'Foo', ivarName }));
+
+  it('removes every selected variable of a class in one reshape', async () => {
+    const { ctl, refresh } = makeController({} as ActiveSession);
+    vi.mocked(runInstVarRefactor).mockResolvedValue(outcome());
+
+    await ctl.removeInstVars(rows('count', 'other', 'total'));
+
+    expect(runInstVarRefactor).toHaveBeenCalledTimes(1);
+    expect(runInstVarRefactor).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: 'remove',
+        className: 'Foo',
+        ivarNames: ['count', 'other', 'total'],
+        dict: 1,
+      }),
+    );
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('searches for every variable before deciding', async () => {
+    const { ctl } = makeController({} as ActiveSession);
+    vi.mocked(runInstVarRefactor).mockResolvedValue(outcome());
+
+    await ctl.removeInstVars(rows('count', 'other'));
+
+    const searched = vi
+      .mocked(queries.methodsAccessingInstVarAsync)
+      .mock.calls.map((call) => call[2]);
+    expect(searched).toEqual(expect.arrayContaining(['count', 'other']));
+  });
+
+  it('asks one question for the whole selection when any of it is still used', async () => {
+    vi.mocked(queries.methodsAccessingInstVarAsync).mockImplementation(async (_s, _c, name) =>
+      name === 'other' ? [accessor('getOther')] : [],
+    );
+    const { ctl } = makeController({} as ActiveSession);
+
+    await ctl.removeInstVars(rows('count', 'other'));
+
+    expect(vscode.window.showWarningMessage).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(vscode.window.showWarningMessage).mock.calls[0][0]).toContain(
+      'Remove 2 instance variables count, other from Foo?',
+    );
+    expect(runInstVarRefactor).not.toHaveBeenCalled();
+  });
+
+  it('counts a method that uses two of the variables once', async () => {
+    vi.mocked(queries.methodsAccessingInstVarAsync).mockResolvedValue([accessor('combine')]);
+    const { ctl } = makeController({} as ActiveSession);
+
+    await ctl.removeInstVars(rows('count', 'other'));
+
+    const [, detail] = vi.mocked(vscode.window.showWarningMessage).mock.calls[0] as unknown as [
+      string,
+      { detail: string },
+    ];
+    expect(detail.detail).toMatch(/\b1 method\b/);
+  });
+
+  it('announces an unasked removal by naming every variable', async () => {
+    const { ctl } = makeController({} as ActiveSession);
+    vi.mocked(runInstVarRefactor).mockResolvedValue(outcome());
+
+    await ctl.removeInstVars(rows('count', 'other'));
+
+    expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(
+      expect.stringContaining('Removed 2 instance variables count, other from Foo'),
+    );
+  });
+
+  it('removes from each class separately when the selection spans classes', async () => {
+    const { ctl } = makeController({} as ActiveSession);
+    vi.mocked(runInstVarRefactor).mockResolvedValue(outcome());
+
+    await ctl.removeInstVars([
+      { className: 'Foo', ivarName: 'count' },
+      { className: 'Bar', ivarName: 'size' },
+      { className: 'Foo', ivarName: 'other' },
+    ] as never);
+
+    expect(runInstVarRefactor).toHaveBeenCalledTimes(2);
+    expect(runInstVarRefactor).toHaveBeenCalledWith(
+      expect.objectContaining({ className: 'Foo', ivarNames: ['count', 'other'] }),
+    );
+    expect(runInstVarRefactor).toHaveBeenCalledWith(
+      expect.objectContaining({ className: 'Bar', ivarNames: ['size'] }),
+    );
+  });
+
+  it('names a variable selected twice only once', async () => {
+    const { ctl } = makeController({} as ActiveSession);
+    vi.mocked(runInstVarRefactor).mockResolvedValue(outcome());
+
+    await ctl.removeInstVars(rows('count', 'count'));
+
+    expect(runInstVarRefactor).toHaveBeenCalledWith(
+      expect.objectContaining({ ivarNames: ['count'] }),
     );
   });
 });

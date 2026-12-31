@@ -34,6 +34,7 @@ const ENGINE_DEPENDENT = [
   'gemstone.explorer.moveUpInstVar',
   'gemstone.explorer.moveDownInstVar',
   'gemstone.explorer.removeInstVar',
+  'gemstone.explorer.removeInstVars',
   'gemstone.explorer.renameClassVariable',
   'gemstone.explorer.renameMethod',
   'gemstone.explorer.moveMethodToClass',
