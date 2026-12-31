@@ -21,12 +21,13 @@ const manifest = JSON.parse(
 const allViews = Object.values(manifest.contributes.views).flat();
 
 // The containers Jasper owns outright. A view in one of these is under Jasper's own heading
-// ("GemStone", "GemStone Explorer", "GemStone Search", "Assistant Results"), not in a pane shared
-// with other extensions, so its own name stays short.
+// ("GemStone", "GemStone Explorer", "GemStone Search", "Methods Side by Side", "Assistant Results"),
+// not in a pane shared with other extensions, so its own name stays short.
 const OWN_CONTAINERS = [
   'gemstone',
   'gemstoneExplorer',
   'gemstoneOmniSearchPanel',
+  'gemstoneClassMethodsPanel',
   'jasperAssistantResultsPanel',
 ];
 

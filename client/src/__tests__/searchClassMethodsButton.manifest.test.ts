@@ -13,7 +13,10 @@ describe("the Methods pane's search button", () => {
       (m) => m.command === COMMAND,
     );
     expect(entries).toHaveLength(1);
-    expect(entries[0].when).toBe('view == gemstoneExplorerMethods');
+    // Hidden while the side-by-side lists are open: they have their own.
+    expect(entries[0].when).toBe(
+      'view == gemstoneExplorerMethods && !gemstone.explorer.sideBySide',
+    );
     expect(entries[0].group).toMatch(/^navigation/);
   });
 

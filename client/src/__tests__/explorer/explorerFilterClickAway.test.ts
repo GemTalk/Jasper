@@ -229,7 +229,7 @@ describe('registerGemStoneExplorer', () => {
     const created = [...src.matchAll(/const (\w+View) = vscode\.window\.createTreeView\(/g)].map(
       (m) => m[1],
     );
-    expect(created).toHaveLength(5); // the Explorer's five panes
+    expect(created).toHaveLength(7); // the Explorer's five panes and the two side-by-side panes
 
     const call = /commitFilterOnRowSelection\(\s*ctl,([^)]*)\)/.exec(src);
     const wired = (call?.[1] ?? '')
