@@ -106,6 +106,10 @@ interface Run {
   jobsFound: boolean;
   /** Start the script without RUN_ID. */
   runIdUnset: boolean;
+  /** How many times GitHub answers the jobs read with a 502 before serving it. */
+  jobsServerErrors: number;
+  /** GitHub answers the rerun request with a 502. */
+  rerunServerError: boolean;
 }
 
 const failedPrRun: Run = {
@@ -117,6 +121,8 @@ const failedPrRun: Run = {
   newestOnBranch: RUN_ID,
   jobsFound: true,
   runIdUnset: false,
+  jobsServerErrors: 0,
+  rerunServerError: false,
 };
 
 const servers: http.Server[] = [];
@@ -128,6 +134,7 @@ afterEach(() => {
 async function rerunScript(jobs: Job[], run: Partial<Run> = {}) {
   const theRun = { ...failedPrRun, ...run };
   const requests: string[] = [];
+  let jobsServerErrors = theRun.jobsServerErrors;
   const server = http.createServer((request, response) => {
     const url = request.url ?? '';
     requests.push(`${request.method} ${url}`);
@@ -137,7 +144,14 @@ async function rerunScript(jobs: Job[], run: Partial<Run> = {}) {
     };
     const base = `/repos/${REPO}/actions`;
     if (url === `${base}/runs/${RUN_ID}`) {
-      const { newestOnBranch: _newest, jobsFound: _found, runIdUnset: _unset, ...fields } = theRun;
+      const {
+        newestOnBranch: _newest,
+        jobsFound: _found,
+        runIdUnset: _unset,
+        jobsServerErrors: _jobsErrors,
+        rerunServerError: _rerunError,
+        ...fields
+      } = theRun;
       return reply(200, { id: RUN_ID, workflow_id: WORKFLOW_ID, ...fields });
     }
     if (url.startsWith(`${base}/workflows/${WORKFLOW_ID}/runs?`)) {
@@ -147,10 +161,14 @@ async function rerunScript(jobs: Job[], run: Partial<Run> = {}) {
       theRun.jobsFound &&
       url === `${base}/runs/${RUN_ID}/attempts/${theRun.run_attempt}/jobs?per_page=100`
     ) {
+      if (jobsServerErrors > 0) {
+        jobsServerErrors--;
+        return reply(502, { message: 'Bad Gateway' });
+      }
       return reply(200, { total_count: jobs.length, jobs });
     }
     if (request.method === 'POST' && url === `${base}/runs/${RUN_ID}/rerun-failed-jobs`) {
-      return reply(201);
+      return theRun.rerunServerError ? reply(502, { message: 'Bad Gateway' }) : reply(201);
     }
     reply(404, { message: 'Not Found' });
   });
@@ -185,6 +203,7 @@ async function rerunScript(jobs: Job[], run: Partial<Run> = {}) {
       stdout,
       summary: fs.readFileSync(summaryPath, 'utf8'),
       reran: requests.some((r) => r.startsWith('POST ') && r.endsWith('/rerun-failed-jobs')),
+      rerunRequests: requests.filter((r) => r.startsWith('POST ')).length,
     };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -430,6 +449,35 @@ describe('rerun-frozen-windows-setup.mjs', () => {
       expect(result.status).toBe(1);
       expect(result.stdout).toContain('GH_TOKEN, REPO and RUN_ID must all be set');
       expect(result.reran).toBe(false);
+    });
+
+    it('tries a read again once when GitHub answers with a server error', async () => {
+      const result = await rerunScript([frozenLeg('windows-latest 3.6.2'), ciComplete()], {
+        jobsServerErrors: 1,
+      });
+
+      expect(result.status).toBe(0);
+      expect(result.reran).toBe(true);
+    }, 15_000);
+
+    it('fails visibly when a read gets a server error twice', async () => {
+      const result = await rerunScript([frozenLeg('windows-latest 3.6.2'), ciComplete()], {
+        jobsServerErrors: 2,
+      });
+
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain('HTTP 502');
+      expect(result.reran).toBe(false);
+    }, 15_000);
+
+    it('asks for the rerun only once, even when GitHub answers it with a server error', async () => {
+      const result = await rerunScript([frozenLeg('windows-latest 3.6.2'), ciComplete()], {
+        rerunServerError: true,
+      });
+
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain('HTTP 502');
+      expect(result.rerunRequests).toBe(1);
     });
 
     it('fails visibly when GitHub refuses a request', async () => {

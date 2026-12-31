@@ -83,16 +83,28 @@ function decide(jobs) {
   };
 }
 
+/** A read GitHub answers with a server error (5xx) is tried once more, after this pause. */
+const RETRY_DELAY_MS = 2_000;
+
 async function api(path, init = {}) {
   const base = process.env.GITHUB_API_URL ?? 'https://api.github.com';
-  const response = await fetch(`${base}${path}`, {
-    ...init,
-    headers: {
-      accept: 'application/vnd.github+json',
-      authorization: `Bearer ${process.env.GH_TOKEN}`,
-      'x-github-api-version': '2022-11-28',
-    },
-  });
+  const request = () =>
+    fetch(`${base}${path}`, {
+      ...init,
+      headers: {
+        accept: 'application/vnd.github+json',
+        authorization: `Bearer ${process.env.GH_TOKEN}`,
+        'x-github-api-version': '2022-11-28',
+      },
+    });
+  let response = await request();
+  // Not the rerun request: GitHub may have started the rerun before failing, and a second
+  // request would then be refused anyway.
+  if (response.status >= 500 && (init.method ?? 'GET') === 'GET') {
+    await response.body?.cancel();
+    await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+    response = await request();
+  }
   if (!response.ok || response.status === 201 || response.status === 204) {
     // An unread body keeps the connection open, and Node on Windows can then crash on exit.
     await response.body?.cancel();
