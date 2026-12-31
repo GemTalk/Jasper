@@ -85,8 +85,8 @@ export function runTestClassNb(
     onStart,
   ).then(
     (data) => parseTestClassResults(data, className),
-    // Neither SUnit's suite run nor the re-run of a failing test keeps a Break (see
-    // RUN_TEST_CASE_BLOCK), so every stop of a class ends here.
+    // A stop caught in a test is signalled again after its tearDown (see RUN_TEST_CASE_BLOCK),
+    // so every stop of a class ends here.
     async (e: unknown) => {
       if (e instanceof StoppedByBreakError) await stoppedRunClearedSaying(session);
       throw e;

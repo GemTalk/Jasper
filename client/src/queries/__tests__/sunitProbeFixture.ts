@@ -46,13 +46,12 @@ export function installSunitProbeFixture(exec: QueryExecutor): void {
 // A test class whose setUp leaves a mark in UserGlobals and whose tearDown removes it, so a test
 // can see whether tearDown ran. `testSetUpFails` makes setUp raise after leaving the mark. A
 // tearDown mode (setTearDownProbeMode) makes tearDown hit a Break before removing the mark, or
-// raise after removing it; it is off by default because a Break would also stop SUnit's own run.
+// raise after removing it.
 //
-// A stop point (setTearDownProbeStop) stops the run in setUp, in `testFails`, or in tearDown
-// before it removes the mark, from a given setUp onwards (setUps are counted), so it can land in
-// a class run's re-run of a failing test and not in SUnit's own run before it. It either signals
-// a stop itself, a Break with the soft break's error number, or keeps busy long enough for a real
-// stop to land.
+// A stop point (setTearDownProbeStop) stops `testFails` in its setUp, its body, or its tearDown
+// before that removes the mark, from a given setUp onwards (setUps are counted). It either
+// signals a stop itself, a Break with the soft break's error number, or keeps busy long enough
+// for a real stop to land.
 const TEAR_DOWN_PROBE_CLASS_NAME = 'JasperTearDownProbeTest';
 const TEAR_DOWN_MARK = 'JasperTearDownProbeMark';
 const TEAR_DOWN_MODE = 'JasperTearDownProbeMode';
@@ -83,7 +82,8 @@ probe := UserGlobals at: #'${TEAR_DOWN_PROBE_CLASS_NAME}' ifAbsent: [
   'stopPoint: phase
   | spec end n |
   spec := UserGlobals at: #${STOP_SPEC} ifAbsent: [^ self].
-  ((spec at: 1) == phase and: [(UserGlobals at: #${SET_UPS}) >= (spec at: 2)]) ifFalse: [^ self].
+  ((spec at: 1) == phase and: [self selector == #testFails
+    and: [(UserGlobals at: #${SET_UPS}) >= (spec at: 2)]]) ifFalse: [^ self].
   (spec at: 3) = 0 ifTrue: [^ (Break new _number: 6003; yourself) signal: ''stopped in '', phase].
   end := Time millisecondClockValue + (spec at: 3).
   n := 0.
@@ -137,7 +137,89 @@ export function setTearDownProbeStop(
   );
 }
 
+/** Where `selector` comes in the order a run of the probe class runs its tests, counting from 1. */
+export function tearDownProbeRunPosition(exec: QueryExecutor, selector: string): number {
+  return Number(
+    exec(
+      `((${TEAR_DOWN_PROBE_CLASS_NAME} suite tests collect: [:t | t selector]) indexOf: #${selector}) printString`,
+    ),
+  );
+}
+
 /** How many times the probe's setUp has run since the fixture was installed. */
 export function tearDownProbeSetUps(exec: QueryExecutor): number {
   return Number(exec(`(UserGlobals at: #${SET_UPS}) printString`));
+}
+
+// Tests whose verdict depends on what the runner catches or sets up: a Notification signalled and
+// carried on past (passes under SUnit), a quiet event of the user's (its default handling resumes,
+// so it passes too), a Halt, an exception class of the user's own, an abstract
+// class whose suite holds a concrete subclass's tests, and a class needing an unavailable test
+// resource. An available resource the verdict class uses marks UserGlobals when it is reset.
+const VERDICT_PROBE_CLASS_NAME = 'JasperVerdictProbeTest';
+const ABSTRACT_PROBE_CLASS_NAME = 'JasperAbstractProbeTest';
+const CONCRETE_PROBE_CLASS_NAME = 'JasperConcreteProbeTest';
+const NEEDS_RESOURCE_PROBE_CLASS_NAME = 'JasperNeedsResourceProbeTest';
+const RESOURCE_RESET_MARK = 'JasperProbeResourceReset';
+const NEEDS_RESOURCE_SET_UPS = 'JasperNeedsResourceSetUps';
+
+const VERDICT_PROBE_SOURCE = `[| define verdict abstract concrete ownEx quiet available unavailable needs compile |
+define := [:name :superclass | UserGlobals at: name asSymbol ifAbsent: [
+  superclass
+    subclass: name
+    instVarNames: #()
+    classVars: #()
+    classInstVars: #()
+    poolDictionaries: #()
+    inDictionary: UserGlobals]].
+compile := [:cls :src | cls compileMethod: src dictionaries: System myUserProfile symbolList category: 'probe'].
+ownEx := define value: 'JasperProbeOwnException' value: Exception.
+quiet := define value: 'JasperProbeQuietEvent' value: Exception.
+compile value: quiet value: 'defaultAction  ^ nil'.
+available := define value: 'JasperProbeAvailableResource' value: TestResource.
+unavailable := define value: 'JasperProbeUnavailableResource' value: TestResource.
+verdict := define value: '${VERDICT_PROBE_CLASS_NAME}' value: TestCase.
+abstract := define value: '${ABSTRACT_PROBE_CLASS_NAME}' value: TestCase.
+concrete := define value: '${CONCRETE_PROBE_CLASS_NAME}' value: abstract.
+needs := define value: '${NEEDS_RESOURCE_PROBE_CLASS_NAME}' value: TestCase.
+compile value: available value: 'tearDown  UserGlobals at: #${RESOURCE_RESET_MARK} put: true'.
+compile value: unavailable value: 'isAvailable  ^ false'.
+compile value: verdict class value: 'resources  ^ Array with: JasperProbeAvailableResource'.
+compile value: needs class value: 'resources  ^ Array with: JasperProbeUnavailableResource'.
+compile value: needs value: 'setUp  UserGlobals at: #${NEEDS_RESOURCE_SET_UPS} put: (UserGlobals at: #${NEEDS_RESOURCE_SET_UPS} ifAbsent: [0]) + 1'.
+compile value: needs value: 'testNeedsResource  self assert: true'.
+#('testNotifies  Notification signal: ''just saying''. self assert: true'
+  'testHalts  self halt'
+  'testRaisesOwnException  JasperProbeOwnException new signal: ''my own trouble'''
+  'testSignalsQuietEvent  JasperProbeQuietEvent new signal. self assert: true') do: [:src |
+    compile value: verdict value: src].
+UserGlobals removeKey: #${RESOURCE_RESET_MARK} ifAbsent: [].
+UserGlobals at: #${NEEDS_RESOURCE_SET_UPS} put: 0.
+abstract class
+  compileMethod: 'isAbstract  ^ self == ${ABSTRACT_PROBE_CLASS_NAME}'
+  dictionaries: System myUserProfile symbolList
+  category: 'testing'.
+abstract
+  compileMethod: 'testInherited  self assert: false'
+  dictionaries: System myUserProfile symbolList
+  category: 'tests'.
+'ok'] value`;
+
+export const VERDICT_PROBE_TEST_CLASS = VERDICT_PROBE_CLASS_NAME;
+export const ABSTRACT_PROBE_TEST_CLASS = ABSTRACT_PROBE_CLASS_NAME;
+export const CONCRETE_PROBE_TEST_CLASS = CONCRETE_PROBE_CLASS_NAME;
+export const NEEDS_RESOURCE_PROBE_TEST_CLASS = NEEDS_RESOURCE_PROBE_CLASS_NAME;
+
+/** Whether the verdict class's test resource has been reset since the fixture was installed. */
+export function probeResourceWasReset(exec: QueryExecutor): boolean {
+  return exec(`(UserGlobals includesKey: #${RESOURCE_RESET_MARK}) printString`) === 'true';
+}
+
+/** How many times the class needing an unavailable resource has run its setUp. */
+export function needsResourceSetUps(exec: QueryExecutor): number {
+  return Number(exec(`(UserGlobals at: #${NEEDS_RESOURCE_SET_UPS}) printString`));
+}
+
+export function installVerdictProbeFixture(exec: QueryExecutor): void {
+  exec(VERDICT_PROBE_SOURCE);
 }

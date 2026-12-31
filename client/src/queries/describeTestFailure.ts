@@ -1,7 +1,7 @@
 import { QueryExecutor } from './types';
 import { cappedPrintExpr } from './resultPrint';
 import { escapeString } from './util';
-import { RUN_TEST_CASE_BLOCK } from './runTestMethod';
+import { RUN_ONE_TEST_BLOCK } from './runTestMethod';
 
 // Structured details about a single SUnit test's outcome — the fields agents
 // need to diagnose a failure without re-reading the raw printString blob.
@@ -42,13 +42,7 @@ export function describeTestFailure(
 ): TestFailureDetails {
   const cls = escapeString(className);
   const sel = escapeString(selector);
-  // Why AbstractException (not Exception): GemStone's Exception class can be
-  // shadowed in user environments, and MessageNotUnderstood inherits from
-  // AbstractException directly in some session contexts — using Exception
-  // would let real errors escape past our handler. AbstractException is the
-  // documented root.
-  //
-  // Why RUN_TEST_CASE_BLOCK rather than TestCase>>run: `run` swallows the exception.
+  // Why RUN_ONE_TEST_BLOCK rather than TestCase>>run: `run` swallows the exception.
   //
   // Stack capture: the gem-level config GemExceptionSignalCapturesStack
   // controls whether primitive 2022 (AbstractException>>_signal) populates
@@ -69,7 +63,7 @@ stackText := nil.
   [System gemConfigurationAt: #GemExceptionSignalCapturesStack put: true]
     on: AbstractException do: [:ignored | "Setter rejected - proceed without stack capture."].
   tc := ${cls} selector: #'${sel}'.
-  captured := ${RUN_TEST_CASE_BLOCK} value: tc value: [:e | ].
+  captured := ${RUN_ONE_TEST_BLOCK} value: tc value: [:e | ].
   captured isNil ifFalse: [
     [stackText := captured stackReport]
       on: AbstractException do: [:ignored | stackText := nil]]

@@ -10,7 +10,7 @@ import { SESSION_BUSY_MESSAGE } from '../gciLibraryError';
 import { ActiveSession } from '../sessionManager';
 import * as sunit from '../sunitQueries';
 import { sessionOn, startNonBlockingCall } from './fakeActiveSession';
-import { RUN_TEST_CASE_BLOCK } from '../queries/runTestMethod';
+import { RUN_ONE_TEST_BLOCK, RUN_SUITE_BLOCK } from '../queries/runTestMethod';
 
 function createMockGci(executeFetchData = '') {
   return {
@@ -241,8 +241,7 @@ describe('sunitQueries', () => {
       const session = sessionOn(gci);
       sunit.runTestMethod(session, 'MyTestCase', 'testBad');
       const code = gci.executeAndFetchString.mock.calls[0][1];
-      expect(code).toContain('on: AbstractException');
-      expect(code).toContain(RUN_TEST_CASE_BLOCK);
+      expect(code).toContain(RUN_ONE_TEST_BLOCK);
       expect(code).toContain('value: testCase');
       expect(code).toContain('captured class name');
       expect(code).toContain('captured messageText');
@@ -333,19 +332,15 @@ describe('sunitQueries', () => {
       expect(code).not.toMatch(/testCase\s+selector/);
     });
 
-    // Failures and errors trigger a per-test re-run with our
-    // own AbstractException handler so the message column carries the live
-    // exception's class + messageText, not `each printString` (the SUnit
-    // debug recipe). Passed tests don't re-run.
-    it('captures live exception class + messageText for failures and errors via re-run', () => {
+    // Each test runs once, outside SUnit's suite run, so the message column carries the live
+    // exception's class + messageText rather than `each printString` (the SUnit debug recipe).
+    it('reports live exception class + messageText from each test run once', () => {
       const gci = createMockGci('');
       const session = sessionOn(gci);
       sunit.runTestClass(session, 'MyTestCase');
       const code = gci.executeAndFetchString.mock.calls[0][1];
-      expect(code).toContain('captureMessage');
-      expect(code).toContain('on: AbstractException');
-      expect(code).toContain(RUN_TEST_CASE_BLOCK);
-      expect(code).toContain('runCase value: t');
+      expect(code).toContain(RUN_SUITE_BLOCK);
+      expect(code).not.toContain('suite run');
       expect(code).toContain('captured class name');
       expect(code).toContain('captured messageText');
       expect(code).toContain('WriteStream on: Unicode7 new');
@@ -364,7 +359,7 @@ describe('sunitQueries', () => {
       const code = gci.executeAndFetchString.mock.calls[0][1];
       expect(code).toContain("objectNamed: #'Globals'");
       expect(code).toContain("at: #'AnnouncerTest'");
-      expect(code).toContain('suite := cls suite');
+      expect(code).toContain('value: cls suite value:');
       expect(code).toContain('cls isNil ifTrue:');
       // Must NOT send `suite` to a bare class-name receiver.
       expect(code).not.toMatch(/suite := AnnouncerTest suite/);
@@ -420,7 +415,9 @@ describe('sunitQueries', () => {
       expect(code).toContain('Error signal:');
       // The guard must precede the suite-running loop, or it can't prevent the
       // wedge it exists to stop.
-      expect(code.indexOf('classes size > 100')).toBeLessThan(code.indexOf('cls suite run'));
+      expect(code.indexOf('classes size > 100')).toBeLessThan(
+        code.indexOf('value: cls suite value:'),
+      );
     });
   });
 

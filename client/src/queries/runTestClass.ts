@@ -1,13 +1,11 @@
 import { QueryExecutor } from './types';
 import { classLookupOrRaiseExpr, splitLines } from './util';
 import {
-  FAILING_LINE_BLOCK,
   ONE_LINE_BLOCK,
-  RUN_TEST_CASE_BLOCK,
+  RUN_SUITE_BLOCK,
   TestRunResult,
   parseFailingLine,
   readableTestMessage,
-  testMethodExpr,
 } from './runTestMethod';
 
 /**
@@ -24,55 +22,28 @@ export function runTestClassCode(className: string, dictName?: string): string {
   // symbol-list winner and hide the other suite. nil -> raise so the caller
   // surfaces it as an execution error instead of running the wrong class.
   //
-  // `result passed`, `result failures`, `result errors` all contain the
-  // TestCase instances themselves (only `testSelector` ivar) — verified via
-  // probe. Don't send `each testCase`: the wrappers don't respond to it,
-  // and on a real failure that branch would DNU. The TestCase instance
-  // already carries `class name` and `selector`, same as the passed branch.
-  //
-  // For failures and errors we re-run the test through RUN_TEST_CASE_BLOCK to capture
-  // the live exception's class + messageText, instead of emitting the
-  // post-run TestCase printString (which is just the SUnit debug recipe).
-  // Doubles cost only for failing/erroring tests; passed tests don't re-run.
+  // Each test runs once, through RUN_SUITE_BLOCK rather than SUnit's `suite run`, so the
+  // message column carries the live exception's class and messageText rather than SUnit's
+  // debug recipe (`MyTest debug: #testFoo`), with no second run to get it.
   //
   // Output is built through a String-class WriteStream (widens for
   // non-ASCII codepoints) and converted to Utf8 once at the boundary.
   // See python.ts for the encoding-model rationale.
-  const code = `| cls suite result ws captureMessage failingLine oneLine runCase |
+  const code = `| cls ws oneLine |
 ${classLookupOrRaiseExpr(className, dictName)}
-suite := cls suite.
-result := suite run.
 ws := WriteStream on: Unicode7 new.
-failingLine := ${FAILING_LINE_BLOCK}.
 oneLine := ${ONE_LINE_BLOCK}.
-runCase := ${RUN_TEST_CASE_BLOCK}.
-captureMessage := [:t |
-  | captured line testMethod |
-  line := 0.
-  testMethod := ${testMethodExpr('t class', 't selector')}.
-  captured := runCase value: t value: [:e | line := failingLine value: testMethod].
+${RUN_SUITE_BLOCK} value: cls suite value: [:t :captured :line |
+  ws nextPutAll: t class name; tab; nextPutAll: t selector; tab.
   captured isNil
+    ifTrue: [ws nextPutAll: 'passed'; tab]
     ifFalse: [
+      ws nextPutAll: ((captured isKindOf: TestFailure) ifTrue: ['failed'] ifFalse: ['error']); tab.
       ws nextPutAll: captured class name asString.
       ws nextPutAll: ': '.
       ws nextPutAll: (oneLine value: captured messageText asString)].
   ws tab.
-  line > 0 ifTrue: [ws nextPutAll: line printString]].
-result passed do: [:each |
-  ws nextPutAll: each class name; tab;
-    nextPutAll: each selector; tab;
-    nextPutAll: 'passed'; tab; lf].
-result failures do: [:each |
-  ws nextPutAll: each class name; tab;
-    nextPutAll: each selector; tab;
-    nextPutAll: 'failed'; tab.
-  captureMessage value: each.
-  ws lf].
-result errors do: [:each |
-  ws nextPutAll: each class name; tab;
-    nextPutAll: each selector; tab;
-    nextPutAll: 'error'; tab.
-  captureMessage value: each.
+  line > 0 ifTrue: [ws nextPutAll: line printString].
   ws lf].
 ws contents encodeAsUTF8`;
   return code;

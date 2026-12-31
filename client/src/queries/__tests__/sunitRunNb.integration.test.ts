@@ -71,6 +71,7 @@ import {
   installTearDownProbeFixture,
   setTearDownProbeStop,
   tearDownProbeMarkLeft,
+  tearDownProbeRunPosition,
   tearDownProbeSetUps,
   TEAR_DOWN_PROBE_TEST_CLASS,
   type TearDownProbePhase,
@@ -442,10 +443,8 @@ describe('SUnit non-blocking runs (integration)', () => {
     });
   });
 
-  // A real stop pressed while the probe keeps busy in one phase of a test. The class run's own
-  // SUnit pass makes four setUps first, so the fifth is the re-run of its failing test, testFails.
+  // A real stop pressed while the probe keeps busy in one phase of its failing test, testFails.
   describe('a stop pressed during a test', () => {
-    const FIRST_RE_RUN = 5;
     // Long enough that a stop lands inside it (the gem takes a break at its own 2-second tick).
     // A busy tearDown is resumed past the stop and runs to its end, so it is kept short.
     const BUSY_MS: Record<TearDownProbePhase, number> = {
@@ -486,9 +485,9 @@ describe('SUnit non-blocking runs (integration)', () => {
     }
 
     it.each(['setUp', 'body', 'tearDown'] as const)(
-      'in the %s of a class run re-running a failing test ends the run, after its tearDown',
+      'in the %s of a failing test in a class run ends the run, after its tearDown',
       async (phase) => {
-        setTearDownProbeStop(exec, phase, FIRST_RE_RUN, BUSY_MS[phase]);
+        setTearDownProbeStop(exec, phase, 1, BUSY_MS[phase]);
 
         const settled = await pressStopDuring((onStart) =>
           runTestClassNb(session(), TEAR_DOWN_PROBE_TEST_CLASS, undefined, onStart),
@@ -501,8 +500,8 @@ describe('SUnit non-blocking runs (integration)', () => {
         ).toBe(true);
         await runPassingTestOnceTheStopIsCleared();
         expect(tearDownProbeMarkLeft(exec)).toBe(false);
-        // The stop ended the run: the class's other failing tests were not re-run after it.
-        expect(tearDownProbeSetUps(exec)).toBe(FIRST_RE_RUN);
+        // The stop ended the run: no test ran after the stopped one.
+        expect(tearDownProbeSetUps(exec)).toBe(tearDownProbeRunPosition(exec, 'testFails'));
       },
       120_000,
     );

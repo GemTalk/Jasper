@@ -1,6 +1,6 @@
 import { QueryExecutor } from './types';
 import { escapeString, splitLines } from './util';
-import { RUN_TEST_CASE_BLOCK, TestRunResult } from './runTestMethod';
+import { ONE_LINE_BLOCK, RUN_SUITE_BLOCK, TestRunResult } from './runTestMethod';
 
 // Per-message printString cap. Single-method runs use 4096 because there's
 // only one entry; batched runs across many TestCases need a tighter cap, since
@@ -56,60 +56,36 @@ export function runFailingTests(
     classesExpr = DISCOVER_ALL_TEST_CLASSES;
   }
 
-  // `result failures` and `result errors` contain the TestCase instances
-  // themselves (only `testSelector` ivar) — verified via probe. Don't send
-  // `t testCase`: the wrappers don't respond to it, and a real failure
-  // would DNU. Use `t class name` / `t selector` directly.
-  //
-  // Re-run each failing/erroring test through RUN_TEST_CASE_BLOCK to capture
-  // the real messageText. Without this
-  // the message column is just `t printString` — the SUnit debug recipe
-  // ("ClassTestCase debug: #testFooBar"), which says *which* test failed
-  // but nothing about *why*. Re-running doubles the cost for failing tests
-  // only; a project where most tests pass barely notices. Iteration stays
-  // in Smalltalk so it remains one GCI round-trip.
+  // Each test runs once, through RUN_SUITE_BLOCK rather than SUnit's `suite run`, so the
+  // message column carries the real exception (`MessageNotUnderstood: nil does not understand
+  // #foo`) rather than SUnit's debug recipe (`MyTest debug: #testFoo`), which says which test
+  // failed but not why. Iteration stays in Smalltalk so it remains one GCI round-trip.
   //
   // Build the entire output through a String-class WriteStream (which
   // widens to Unicode16 transparently if a captured messageText carries
   // non-ASCII codepoints), cap by character count, then convert to Utf8
   // once at the boundary. See python.ts for the full encoding rationale —
-  // both prior misfires (round-2 Unicode16 leak, round-3 Utf8 immutability)
+  // both prior misfires (a Unicode16 leak, then Utf8 immutability)
   // came from treating a transfer protocol as if it were storage.
-  const code = `| ws classes captureMessage runCase |
+  const code = `| ws classes oneLine message |
 classes := ${classesExpr}.
 classes size > ${MAX_RUN_CLASSES} ifTrue: [
   ^Error signal: 'runFailingTests: ', classes size printString,
     ' test classes selected - too many to run in one blocking call (limit ${MAX_RUN_CLASSES}). ',
     'Narrow the run with classNamePattern (e.g. ''MyApp*'') or pass explicit classNames.'].
-runCase := ${RUN_TEST_CASE_BLOCK}.
-captureMessage := [:t |
-  | captured |
-  captured := runCase value: t value: [:e | ].
-  captured isNil
-    ifTrue: ['(no exception on re-run)']
-    ifFalse: [
-      | inner s |
-      inner := WriteStream on: Unicode7 new.
-      inner nextPutAll: captured class name asString.
-      inner nextPutAll: ': '.
-      inner nextPutAll: captured messageText asString.
-      s := inner contents.
-      "Cap before transcoding so the cap is character-count, not byte-count."
-      s copyFrom: 1 to: (s size min: ${MAX_MSG})]].
+oneLine := ${ONE_LINE_BLOCK}.
+message := [:captured | | s |
+  s := oneLine value: captured class name asString, ': ', captured messageText asString.
+  "Cap before transcoding so the cap is character-count, not byte-count."
+  s copyFrom: 1 to: (s size min: ${MAX_MSG})].
 ws := WriteStream on: Unicode7 new.
 classes do: [:cls |
-  | result |
-  result := cls suite run.
-  result failures do: [:t |
-    ws nextPutAll: t class name; tab;
-      nextPutAll: t selector; tab;
-      nextPutAll: 'failed'; tab;
-      nextPutAll: (captureMessage value: t); lf].
-  result errors do: [:e |
-    ws nextPutAll: e class name; tab;
-      nextPutAll: e selector; tab;
-      nextPutAll: 'error'; tab;
-      nextPutAll: (captureMessage value: e); lf]].
+  ${RUN_SUITE_BLOCK} value: cls suite value: [:t :captured :line |
+    captured isNil ifFalse: [
+      ws nextPutAll: t class name; tab;
+        nextPutAll: t selector; tab;
+        nextPutAll: ((captured isKindOf: TestFailure) ifTrue: ['failed'] ifFalse: ['error']); tab;
+        nextPutAll: (message value: captured); lf]]].
 ws contents encodeAsUTF8`;
   const data = execute(code);
   return splitLines(data).map((line) => {
