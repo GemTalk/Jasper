@@ -322,10 +322,11 @@ const CLASS_METHODS: string[] = [
 
   `jsonEscape: aString
   "JSON string escaping emitting PURE ASCII (control chars and code points above
-   126 become \\\\uXXXX), so the client's non-blocking GCI fetch is never handed a
-   Unicode-promoted result."
-  | ws |
+   126 become \\\\uXXXX, and above 16rFFFF a UTF-16 surrogate pair of them), so the
+   client's non-blocking GCI fetch is never handed a Unicode-promoted result."
+  | ws unit |
   ws := WriteStream on: String new.
+  unit := [:n | ws nextPutAll: '\\u'; nextPutAll: (self hex2: n // 256); nextPutAll: (self hex2: n \\\\ 256)].
   aString do: [:ch | | code |
     code := ch asInteger.
     ch == $" ifTrue: [ws nextPutAll: '\\"']
@@ -335,9 +336,11 @@ const CLASS_METHODS: string[] = [
     ifFalse: [code = 9 ifTrue: [ws nextPutAll: '\\t']
     ifFalse: [code < 32 ifTrue: [ws nextPutAll: '\\u00'; nextPutAll: (self hex2: code)]
     ifFalse: [code > 126
-      ifTrue: [code > 65535
-        ifTrue: [ws nextPut: $?]
-        ifFalse: [ws nextPutAll: '\\u'; nextPutAll: (self hex2: code // 256); nextPutAll: (self hex2: code \\\\ 256)]]
+      ifTrue: [code > 16rFFFF
+        ifTrue: [
+          unit value: 16rD800 + ((code - 16r10000) // 1024).
+          unit value: 16rDC00 + ((code - 16r10000) \\\\ 1024)]
+        ifFalse: [unit value: code]]
       ifFalse: [ws nextPut: ch]]]]]]]].
   ^ws contents`,
 

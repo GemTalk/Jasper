@@ -637,6 +637,8 @@ export async function stringLiteralReferencesAsync(
 
 function stringLiteralCode(text: string, ignoreCase: boolean, environmentId: number): string {
   const esc = escapeString(text);
+  // Source spells an apostrophe inside a string literal as two, so the pre-filter looks for that.
+  const asWrittenInSource = escapeString(escapeString(text));
   // substringSearch is only a fast candidate pre-filter (methods whose source text contains the
   // characters); the literal-frame test is EXACT so `'name'` finds methods that use the literal
   // 'name' itself — not every string that merely CONTAINS "name" (className, filename, rename…),
@@ -644,7 +646,7 @@ function stringLiteralCode(text: string, ignoreCase: boolean, environmentId: num
   return `| ic needle candidates methods stream limit classDict sl |
 ic := ${ignoreCase}.
 needle := ic ifTrue: ['${esc}' asLowercase] ifFalse: ['${esc}'].
-candidates := (${classOrganizerExpr(environmentId)} substringSearch: '${esc}' ignoreCase: ic) at: 1.
+candidates := (${classOrganizerExpr(environmentId)} substringSearch: '${asWrittenInSource}' ignoreCase: ic) at: 1.
 methods := candidates select: [:m |
   (m literals detect: [:l |
     (l isKindOf: String) and: [l isSymbol not and: [

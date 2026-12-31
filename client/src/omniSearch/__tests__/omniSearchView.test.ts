@@ -789,12 +789,35 @@ describe('GemStone Search view — footer count + load controls', () => {
       },
     ];
 
-    it('marks the count as a floor even with no display cap left to fill', () => {
+    it('counts only what is shown once nothing more can load, leaving the note to say it was cut off', () => {
       const { handle } = mount();
       handle.renderResults(
         resultsMsg({ rows: [row(0, 'a')], shownCount: 200, hasMore: false, truncations: capped }),
       );
-      expect(document.getElementById('count')!.textContent).toBe('200+ shown');
+      expect(document.getElementById('count')!.textContent).toBe('200 shown');
+      expect((document.getElementById('capnote') as HTMLElement).style.visibility).toBe('visible');
+    });
+
+    it('keeps the "+" for a scan stopped short of its limit, which shows no note', () => {
+      const { handle } = mount();
+      handle.renderResults(
+        resultsMsg({
+          rows: [row(0, 'a')],
+          shownCount: 60,
+          hasMore: false,
+          truncations: [{ ...capped[0], scanned: 60, atCeiling: false }],
+        }),
+      );
+      expect(document.getElementById('count')!.textContent).toBe('60+ shown');
+      expect((document.getElementById('capnote') as HTMLElement).style.visibility).toBe('hidden');
+    });
+
+    it('still marks the count with a "+" while Load more can show more of a capped scan', () => {
+      const { handle } = mount();
+      handle.renderResults(
+        resultsMsg({ rows: [row(0, 'a')], shownCount: 60, hasMore: true, truncations: capped }),
+      );
+      expect(document.getElementById('count')!.textContent).toBe('60+ shown');
     });
 
     it('names the capped scope and its limit in a VISIBLE note beside the count', () => {
@@ -823,6 +846,24 @@ describe('GemStone Search view — footer count + load controls', () => {
       expect(help).toContain('keystroke');
       expect(help).toContain('Load all'); // why the load buttons cannot reach past it
       expect(help).toContain('gemstone.omniSearch.maxServerScan'); // how to raise it
+    });
+
+    it('offers no setting in the hover for a Source cap, since none raises it', () => {
+      const { handle } = mount();
+      const sourceCap = [{ ...capped[0], categoryId: 'source', categoryLabel: 'Source' }];
+      handle.renderResults(
+        resultsMsg({
+          rows: [row(0, 'a')],
+          shownCount: 200,
+          hasMore: false,
+          truncations: sourceCap,
+        }),
+      );
+      const note = document.getElementById('capnote') as HTMLElement;
+      expect(note.textContent).toContain('Source scan capped at 200');
+      expect(note.title).toContain('Load all');
+      expect(note.title).not.toContain('maxServerScan');
+      expect(note.title).not.toContain('every selector');
     });
 
     it('names every capped scope when several cap in the same all-scope run', () => {

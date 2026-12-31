@@ -954,6 +954,45 @@ describe('a row you can drill into', () => {
   });
 });
 
+describe('a JSON view', () => {
+  function servedPageShowingJson(json: string): ServedPage {
+    vi.mocked(queries.getEnhancedInspectorViewSpecs).mockReturnValue([
+      { methodSelector: 'gtJsonFor:', title: 'JSON', viewName: 'GtPhlowTextViewSpecification' },
+    ] as unknown as ReturnType<typeof queries.getEnhancedInspectorViewSpecs>);
+    vi.mocked(queries.fetchEnhancedInspectorTextData).mockReturnValue(
+      JSON.stringify({
+        string: json,
+        stylerSpecification: {
+          __typeLabel: 'remotePhlowTextParserStylerSpecification',
+          parserClassName: 'JSONParser',
+        },
+      }),
+    );
+    setup();
+    const page = loadServedPage(mock.html);
+    exchangeUntilQuiet(page, mock.sendMessage, mock.postMessage);
+    return page;
+  }
+
+  const colourOf = (page: ServedPage, text: string) =>
+    Array.from(page.document.querySelectorAll<HTMLElement>('.detail-value span')).find(
+      (s) => s.textContent === text,
+    )?.style.color;
+
+  it('colours true, false and null like the other values', () => {
+    const page = servedPageShowingJson('{"a": true, "b": false, "c": null}');
+
+    for (const word of ['true', 'false', 'null'])
+      expect(colourOf(page, word)).toBe('rgb(86, 156, 214)');
+  });
+
+  it('colours a key as a key when a space comes before its colon', () => {
+    const page = servedPageShowingJson('{"key" : 1}');
+
+    expect(colourOf(page, '"key" :')).toBe('rgb(156, 220, 254)');
+  });
+});
+
 describe('the symbol legend', () => {
   it('offers a ? that says what each type icon means', () => {
     setup();
