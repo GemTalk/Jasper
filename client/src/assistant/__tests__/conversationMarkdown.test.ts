@@ -28,6 +28,14 @@ const result = (text: string) => ({
 });
 
 describe('the conversation written out as Markdown', () => {
+  it('writes a question moved from an Ask pop-up with where it was asked, and its answer', () => {
+    const md = conversationMarkdown([
+      { command: 'carried', about: 'Commits', question: 'Why?', answer: 'Because.' },
+    ]);
+
+    expect(md).toContain('## You\n\n*Asked in: Commits*\n\nWhy?\n\n## Assistant\n\nBecause.');
+  });
+
   it('keeps the questions, answers and tools in order', () => {
     const md = conversationMarkdown([
       ask,

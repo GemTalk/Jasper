@@ -433,16 +433,20 @@ jobs:
           # without it the two platforms would never satisfy each other's
           # cache despite using the same key string.
           enableCrossOsArchive: true
+      # rerun-frozen-windows-setup.yml finds this step by its name: rename
+      # both together.
       - name: Setup GemStone in Windows
         if: runner.os == 'Windows'
         # Diagnostic as much as a guard. About 1% of Windows jobs hang in
         # this step and get force-killed at the job cap with no log, the
         # signature reported in actions/runner-images#14938 as the runner
         # itself freezing during WSL provisioning. Healthy runs take about
-        # 1.5 min. If a hang still ends at the job cap, the runner froze
-        # and nothing in this step can help; if it ends here with a log,
-        # a process hung instead and the log shows which one. Composite
-        # action steps don't accept timeout-minutes, so it lives here.
+        # 1 min (45-74 s over 60 legs, 2026-12-30). If a hang still ends at
+        # the job cap, the runner froze and nothing in this step can help
+        # (rerun-frozen-windows-setup.yml reruns it); if it ends here with
+        # a log, a process hung instead and the log shows which one.
+        # Composite action steps don't accept timeout-minutes, so it lives
+        # here.
         timeout-minutes: 4
         # actionlint 1.7.12 (latest release) doesn't recognize GitHub's
         # newer '$/...' self-repository syntax yet, so it rejects that form

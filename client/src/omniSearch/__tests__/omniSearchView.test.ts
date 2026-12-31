@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 beforeAll(() => {
+  new Function(fs.readFileSync(path.resolve(__dirname, '../../assistant/askPopup.js'), 'utf8'))();
   const source = fs.readFileSync(path.resolve(__dirname, '../omniSearchView.js'), 'utf8');
   new Function(source)();
   // jsdom has no layout, so scrollIntoView is unimplemented — stub it so keyboard navigation can call
@@ -23,6 +24,17 @@ interface ViewApi {
     activeRowId: () => number | null;
     rowCount: () => number;
   };
+}
+
+/** Asks a question in the Ask pop-up Ask about this opened, and answers the rows it is about. */
+function askedAbout(vscode: { postMessage: ReturnType<typeof vi.fn> }): unknown {
+  const box = document.querySelector<HTMLTextAreaElement>('.ask-box:not([hidden] *)')!;
+  box.value = 'Why?';
+  box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  const asked = vscode.postMessage.mock.calls
+    .map((c) => c[0] as { command: string; rows?: number[] })
+    .filter((m) => m.command === 'quickAsk');
+  return asked.at(-1)?.rows;
 }
 
 function api(): ViewApi {
@@ -422,7 +434,7 @@ describe('GemStone Search view — results rendering (flat, no grouping)', () =>
 
       cardButton('Ask about this')!.click();
 
-      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'askAbout', ids: [1] });
+      expect(askedAbout(vscode)).toEqual([1]);
     });
 
     it('shows no card for a list that is not a trail', () => {
@@ -560,7 +572,7 @@ describe('GemStone Search view — results rendering (flat, no grouping)', () =>
       ask.click();
 
       expect(ask.textContent).toBe('Ask about this');
-      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'askAbout', ids: [2] });
+      expect(askedAbout(vscode)).toEqual([2]);
     });
 
     it('adds rows with Ctrl+click and takes one out with another', () => {
@@ -573,7 +585,7 @@ describe('GemStone Search view — results rendering (flat, no grouping)', () =>
       ask.click();
 
       expect(ask.textContent).toBe('Ask about 2');
-      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'askAbout', ids: [0, 3] });
+      expect(askedAbout(vscode)).toEqual([0, 3]);
     });
 
     it('picks every row between with Shift+click', () => {
@@ -589,7 +601,7 @@ describe('GemStone Search view — results rendering (flat, no grouping)', () =>
         true,
         true,
       ]);
-      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'askAbout', ids: [1, 2, 3] });
+      expect(askedAbout(vscode)).toEqual([1, 2, 3]);
     });
 
     it('selects, not unselects, the row a new list selected by itself', () => {
@@ -623,7 +635,7 @@ describe('GemStone Search view — results rendering (flat, no grouping)', () =>
 
       ask.click();
 
-      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'askAbout', ids: [1] });
+      expect(askedAbout(vscode)).toEqual([1]);
     });
 
     const rightClick = (i: number) => {
@@ -657,7 +669,7 @@ describe('GemStone Search view — results rendering (flat, no grouping)', () =>
       rowMenu()!.querySelector<HTMLButtonElement>('[data-action="askAbout"]')!.click();
 
       expect(items).toEqual(['Copy 2 names', 'Ask about 2']);
-      expect(vscode.postMessage).toHaveBeenCalledWith({ command: 'askAbout', ids: [1, 3] });
+      expect(askedAbout(vscode)).toEqual([1, 3]);
     });
 
     it('shows no menu, nor cut, copy and paste, on a row of GemStone Search', () => {
@@ -789,12 +801,35 @@ describe('GemStone Search view — footer count + load controls', () => {
       },
     ];
 
-    it('marks the count as a floor even with no display cap left to fill', () => {
+    it('counts only what is shown once nothing more can load, leaving the note to say it was cut off', () => {
       const { handle } = mount();
       handle.renderResults(
         resultsMsg({ rows: [row(0, 'a')], shownCount: 200, hasMore: false, truncations: capped }),
       );
-      expect(document.getElementById('count')!.textContent).toBe('200+ shown');
+      expect(document.getElementById('count')!.textContent).toBe('200 shown');
+      expect((document.getElementById('capnote') as HTMLElement).style.visibility).toBe('visible');
+    });
+
+    it('keeps the "+" for a scan stopped short of its limit, which shows no note', () => {
+      const { handle } = mount();
+      handle.renderResults(
+        resultsMsg({
+          rows: [row(0, 'a')],
+          shownCount: 60,
+          hasMore: false,
+          truncations: [{ ...capped[0], scanned: 60, atCeiling: false }],
+        }),
+      );
+      expect(document.getElementById('count')!.textContent).toBe('60+ shown');
+      expect((document.getElementById('capnote') as HTMLElement).style.visibility).toBe('hidden');
+    });
+
+    it('still marks the count with a "+" while Load more can show more of a capped scan', () => {
+      const { handle } = mount();
+      handle.renderResults(
+        resultsMsg({ rows: [row(0, 'a')], shownCount: 60, hasMore: true, truncations: capped }),
+      );
+      expect(document.getElementById('count')!.textContent).toBe('60+ shown');
     });
 
     it('names the capped scope and its limit in a VISIBLE note beside the count', () => {
@@ -823,6 +858,35 @@ describe('GemStone Search view — footer count + load controls', () => {
       expect(help).toContain('keystroke');
       expect(help).toContain('Load all'); // why the load buttons cannot reach past it
       expect(help).toContain('gemstone.omniSearch.maxServerScan'); // how to raise it
+    });
+
+    it('offers no setting in the hover for a Source cap, since none raises it', () => {
+      const { handle } = mount();
+      const sourceCap = [{ ...capped[0], categoryId: 'source', categoryLabel: 'Source' }];
+      handle.renderResults(
+        resultsMsg({
+          rows: [row(0, 'a')],
+          shownCount: 200,
+          hasMore: false,
+          truncations: sourceCap,
+        }),
+      );
+      const note = document.getElementById('capnote') as HTMLElement;
+      expect(note.textContent).toContain('Source scan capped at 200');
+      expect(note.title).toContain('Load all');
+      expect(note.title).not.toContain('maxServerScan');
+      expect(note.title).not.toContain('every selector');
+    });
+
+    it('says in the hover that the setting does not help Source when Methods and Source both cap', () => {
+      const { handle } = mount();
+      const both = [capped[0], { ...capped[0], categoryId: 'source', categoryLabel: 'Source' }];
+      handle.renderResults(
+        resultsMsg({ rows: [row(0, 'a')], shownCount: 200, hasMore: false, truncations: both }),
+      );
+      const help = (document.getElementById('capnote') as HTMLElement).title;
+      expect(help).toContain('gemstone.omniSearch.maxServerScan');
+      expect(help).toContain('Source and Literals stop at a fixed limit that no setting changes');
     });
 
     it('names every capped scope when several cap in the same all-scope run', () => {

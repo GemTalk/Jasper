@@ -4530,5 +4530,16 @@
   }
 
   window.JasperChartView = { wire: wire, niceTicks: niceTicks, graphLayout: graphLayout };
-  if (typeof acquireVsCodeApi === 'function') wire(document, acquireVsCodeApi());
+  if (typeof acquireVsCodeApi === 'function') {
+    var vscodeApi = acquireVsCodeApi();
+    wire(document, vscodeApi);
+    if (window.JasperAskPopup) {
+      var ask = window.JasperAskPopup.wire(document, vscodeApi, {
+        scope: document.getElementById('plot'),
+      });
+      window.addEventListener('message', function (event) {
+        ask.onMessage(event.data);
+      });
+    }
+  }
 })();

@@ -1,9 +1,18 @@
+import * as path from 'path';
 import * as vscode from 'vscode';
 import type { Chart, InspectWhat, TableRow } from './answerFormats';
 import type { AskAbout } from './assistantPanel';
 import { chartHtml } from './chartPage';
 import { ASK_ABOUT_COMMAND } from '../omniSearch/assistantResultsView';
+import { rememberDirectory, rememberedDirectory } from '../fileTransfer/directory';
 import { type MeasuredMethod, type MethodMeasures, measureKey } from './queries/methodMeasures';
+import {
+  type QuickAsk,
+  type QuickMessage,
+  isQuickMessage,
+  onQuickMessage,
+  selectedLine,
+} from './quickAsk';
 
 export interface ChartPanelDeps {
   /** Open the class or method a bar, frame, event or call graph box stands for. */
@@ -24,6 +33,11 @@ export interface ChartPanelDeps {
   canAsk?(): boolean;
   /** Read what a graph's boxes are coloured by, for `methods`, in session `sessionId`. */
   measure?(sessionId: number, methods: MeasuredMethod[]): Promise<MethodMeasures>;
+  /** What answers a question asked in the tab's Ask pop-up; undefined while the Jasper
+   *  Assistant is off. */
+  quickAsk?(): QuickAsk | undefined;
+  /** Where the folder a chart is saved to is remembered, shared with File In and File Out. */
+  store?: vscode.Memento;
 }
 
 type Inbound =
@@ -38,6 +52,7 @@ type Inbound =
   | { command: 'copyPrompt' }
   | { command: 'editPrompt' }
   | { command: 'measure' }
+  | QuickMessage
   | {
       command: 'markMenu';
       action: 'copy' | 'ask' | 'openClass' | 'inspectClass';
@@ -93,6 +108,7 @@ export class ChartPanels {
     panel.webview.html = chartHtml();
     panel.webview.onDidReceiveMessage((m: Inbound) => void this.onMessage(entry, m));
     panel.onDidDispose(() => {
+      this.deps.quickAsk?.()?.stop(entry);
       if (this.open.get(subject) === entry) this.open.delete(subject);
     });
   }
@@ -156,6 +172,17 @@ export class ChartPanels {
   }
 
   private async onMessage(entry: OpenChart, m: Inbound): Promise<void> {
+    if (isQuickMessage(m)) {
+      const about = m.command === 'quickStop' ? '' : chartAbout(entry, m.selection);
+      return onQuickMessage(
+        this.deps.quickAsk?.(),
+        entry,
+        m,
+        about,
+        entry.chart.title,
+        (r) => void entry.panel.webview.postMessage(r),
+      );
+    }
     try {
       switch (m.command) {
         case 'ready':
@@ -191,7 +218,7 @@ export class ChartPanels {
           return;
         }
         case 'save':
-          return await save(entry.chart.title, m.format, m.data);
+          return await save(entry.chart.title, m.format, m.data, this.deps.store);
         case 'openCode':
           if (entry.chart.type === 'flame' && entry.chart.code) {
             await this.deps.openWorkspace(entry.chart.title, entry.chart.code, entry.prompt);
@@ -257,16 +284,30 @@ export class ChartPanels {
   }
 }
 
-async function save(title: string, format: 'svg' | 'png', data: string): Promise<void> {
+async function save(
+  title: string,
+  format: 'svg' | 'png',
+  data: string,
+  store: vscode.Memento | undefined,
+): Promise<void> {
   const name = title.replace(/[\\/:*?"<>|]+/g, '-').trim() || 'chart';
   const uri = await vscode.window.showSaveDialog({
     title: 'Save the chart',
-    defaultUri: vscode.Uri.file(`${name}.${format}`),
+    // A bare file name would be taken as one at the root of the disk.
+    defaultUri: vscode.Uri.file(path.join(rememberedDirectory(store), `${name}.${format}`)),
     filters: format === 'svg' ? { 'SVG image': ['svg'] } : { 'PNG image': ['png'] },
   });
   if (!uri) return;
   const bytes = format === 'svg' ? Buffer.from(data, 'utf8') : Buffer.from(data, 'base64');
-  await vscode.workspace.fs.writeFile(uri, bytes);
+  try {
+    await vscode.workspace.fs.writeFile(uri, bytes);
+  } catch (e: unknown) {
+    // VS Code's file system errors carry their own "Error: " at the front of the message.
+    const reason = (e instanceof Error ? e.message : String(e)).replace(/^Error: /, '');
+    void vscode.window.showErrorMessage(`Could not save the chart to ${uri.fsPath}: ${reason}`);
+    return;
+  }
+  await rememberDirectory(store, path.dirname(uri.fsPath));
 }
 
 /** What the bar, frame, event or box at `index` opens, if anything: a line chart's points open
@@ -373,6 +414,18 @@ function askAboutMark(entry: OpenChart, kind: MarkKind, index: number, name: str
     e.details.forEach(([k, v]) => facts.push(`${k}: ${v}`));
   }
   return factsMessage(entry, name, facts);
+}
+
+/** The most of a chart's data a quick question carries. */
+const CHART_DATA_LIMIT = 6000;
+
+/** What Claude is told a chart tab shows, for a quick question asked in it. */
+function chartAbout(entry: OpenChart, selection?: string): string {
+  const data = JSON.stringify(entry.chart);
+  const cut =
+    data.length > CHART_DATA_LIMIT ? data.slice(0, CHART_DATA_LIMIT) + '... (cut short)' : data;
+  const asked = entry.prompt ? `\nIt answers the prompt: ${entry.prompt}` : '';
+  return `The user is looking at a ${entry.chart.type} chart titled "${entry.chart.title}", from ${entry.source}.${asked}\nIts data: ${cut}${selectedLine(selection)}`;
 }
 
 function factsMessage({ chart, prompt }: OpenChart, name: string, facts: string[]): AskAbout {

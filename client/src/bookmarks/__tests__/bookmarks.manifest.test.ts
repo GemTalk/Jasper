@@ -29,6 +29,8 @@ const entries = (menu: string, id: string) => (menus[menu] ?? []).filter((e) => 
 function matchesRow(when: string, view: string, viewItem: string): boolean {
   return when.split('&&').every((clause) => {
     const c = clause.trim();
+    const anyView = /^\((view == \S+(?: \|\| view == \S+)*)\)$/.exec(c);
+    if (anyView) return anyView[1].split(' || ').some((v) => v === `view == ${view}`);
     const eq = /^(view|viewItem) == (\S+)$/.exec(c);
     if (eq) return (eq[1] === 'view' ? view : viewItem) === eq[2];
     const re = /^(view|viewItem) =~ \/(.*)\/$/.exec(c);
@@ -117,6 +119,8 @@ const explorerRows: [string, string, string][] = [
   ],
   ['a method', 'gemstoneExplorerMethods', 'explorerMethod.up.session'],
   ['a test method', 'gemstoneExplorerMethods', 'explorerMethod.test'],
+  ['an instance method listed side by side', 'gemstoneExplorerInstanceMethods', 'explorerMethod'],
+  ['a class method listed side by side', 'gemstoneExplorerClassMethods', 'explorerMethod.test'],
 ];
 
 describe('a bookmarked row in the Explorer', () => {

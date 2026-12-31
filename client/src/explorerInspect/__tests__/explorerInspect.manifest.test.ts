@@ -38,6 +38,7 @@ describe('Inspect in the Explorer menus', () => {
     ['a test class', 'gemstoneExplorerClasses', 'explorerClass.novars.test'],
     ['a class in the Hierarchy pane', 'gemstoneExplorerClassHierarchy', 'explorerHierClass'],
     ['a method', 'gemstoneExplorerMethods', 'explorerMethod.up.session'],
+    ['a method in the Class Methods pane', 'gemstoneExplorerClassMethods', 'explorerMethod'],
   ])('appears on %s row', (_what, view, viewItem) => {
     const matching = rowMenu.filter((e) => matchesRow(e.when ?? '', view, viewItem));
 
@@ -98,10 +99,13 @@ describe('the name an Explorer Inspector carries', () => {
   });
 });
 
-/** Evaluates a `when` clause of the form `view == X && viewItem == Y` / `viewItem =~ /re/`. */
+/** Evaluates a `when` clause of the form `view == X && viewItem == Y` / `viewItem =~ /re/`,
+ *  where the view part may be a parenthesized `(view == X || view == Y)`. */
 function matchesRow(when: string, view: string, viewItem: string): boolean {
   return when.split('&&').every((clause) => {
     const c = clause.trim();
+    const anyOf = /^\((.*)\)$/.exec(c);
+    if (anyOf) return anyOf[1].split('||').some((alt) => matchesRow(alt.trim(), view, viewItem));
     const eq = /^(view|viewItem) == (\S+)$/.exec(c);
     if (eq) return (eq[1] === 'view' ? view : viewItem) === eq[2];
     const re = /^(view|viewItem) =~ \/(.*)\/$/.exec(c);

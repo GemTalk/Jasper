@@ -92,6 +92,25 @@ describe('a reopened assistant panel', () => {
   });
 });
 
+describe('a question moved from an Ask pop-up', () => {
+  it('shows where it was asked, the question, and the answer, as an exchange', () => {
+    mount();
+
+    post({
+      command: 'carried',
+      about: 'How System commits',
+      question: 'Local commit versus commit?',
+      answer: 'A `_localCommit:` skips the coordinator.',
+    });
+
+    const user = document.querySelector('#log .msg.user')!;
+    const answer = document.querySelector('#log .msg.assistant')!;
+    expect(user.querySelector('.about-line')!.textContent).toBe('Asked in: How System commits');
+    expect(user.textContent).toContain('Local commit versus commit?');
+    expect(answer.querySelector('code')!.textContent).toBe('_localCommit:');
+  });
+});
+
 describe('the banner under a result shown in Jasper', () => {
   function showResult(
     tool: string,

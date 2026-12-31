@@ -101,6 +101,7 @@ import {
   parseMethodRef,
 } from './assistant/queries/callGraph';
 import { SEQUENCE_LIMIT, Sequence, sequenceFromSteps } from './assistant/queries/sequence';
+import { CARDS_LIMIT, MethodCards, cardsFromNamed } from './assistant/queries/methodCards';
 import {
   TOUR_LIMIT,
   Toured,
@@ -224,6 +225,14 @@ export interface McpUiHooks {
     title: string,
     subtitle: string | undefined,
     sequence: Sequence & Toured,
+  ): Promise<string>;
+  /** Methods as cards on a canvas, with lines between them, in a tab of its own, read from
+   *  session `sessionId`; clicking a message in a card opens the method it runs as a card. */
+  showMethodCards(
+    title: string,
+    subtitle: string | undefined,
+    cards: MethodCards,
+    sessionId: number,
   ): Promise<string>;
   /** Classes and how they relate as a diagram, in a tab of its own. */
   showClassDiagram(
@@ -1081,8 +1090,8 @@ export function registerMcpTools(
       'capped at 100 classes (running more in one blocking call wedges the session); ' +
       'an oversized selection errors and asks you to narrow it. The message ' +
       'column carries the actual exception class + messageText (e.g. ' +
-      '`MessageNotUnderstood: nil does not understand #foo`), captured by ' +
-      're-running each failing test with its own AbstractException handler. ' +
+      '`MessageNotUnderstood: nil does not understand #foo`), from the one run ' +
+      'each test gets; no test is run twice. ' +
       'Auto-refreshes the session view first when no uncommitted changes are pending. ' +
       'Returns "All tests passed." if every test passed; otherwise tab-separated ' +
       'lines: status, className, selector, message.',
@@ -1969,6 +1978,88 @@ export function registerMcpTools(
               "Drawn dashed, since the caller's code does not send the selector: steps " +
                 unfound.map(({ i }) => i + 1).join(', ') +
                 '.',
+            );
+          }
+          return said.join(' ');
+        })(),
+    );
+
+    server.tool(
+      'show_method_cards_in_jasper',
+      'Lay out methods as cards on a canvas in an editor tab of its own: each card holds a ' +
+        "method's code, with lines between the cards for the sends that join them. The user " +
+        'drags the cards about and clicks any message in a card to open the method it runs as ' +
+        'a new card beside it, with a line from the click, so the path they read stays on ' +
+        'screen. Use it when the user wants to read several methods side by side and explore ' +
+        'from them: "lay out the methods that price an order", "put the implementors of ' +
+        '#total side by side", "what would I touch to add a discount?". For steps in a set ' +
+        'order use show_sequence_diagram_in_jasper or show_trail_in_search instead. Give the ' +
+        'methods that matter most first, usually 3 to 8, each with a note on its part and a ' +
+        'focus. Give a link for each send between two cards that the user should follow; ' +
+        "Jasper checks it against the first card's compiled code and dashes one it does not " +
+        `send. At most ${CARDS_LIMIT} cards. Afterwards reply with one or two sentences; do ` +
+        'not repeat the code.',
+      {
+        title: z.string().min(1).describe('What the cards show, e.g. "Pricing an order"'),
+        subtitle: z
+          .string()
+          .optional()
+          .describe('A few words on what the cards show, beside the title'),
+        cards: z
+          .array(
+            z.object({
+              method: methodName.describe('The method on the card'),
+              note: z.string().optional().describe('Its part in the answer, under 80 characters'),
+              focus: z
+                .string()
+                .optional()
+                .describe(
+                  'The code in the method the note is about, copied exactly from its source: ' +
+                    'a statement or a few lines, which the card marks and scrolls to',
+                ),
+            }),
+          )
+          .min(1)
+          .max(CARDS_LIMIT * 2),
+        links: z
+          .array(
+            z.object({
+              from: methodName.describe('The card whose method sends the message'),
+              to: methodName.describe('The card whose method runs'),
+              note: z.string().optional().describe('What the send is for, a few words'),
+            }),
+          )
+          .optional()
+          .describe('Lines between cards, for the sends that join them'),
+      },
+      async (args) =>
+        await uiTool(async () => {
+          const session = getSession();
+          if (!session) throw new Error('No active GemStone session. Ask the user to log in.');
+          const { cards, unknown, overLimit } = cardsFromNamed(
+            (code) => executeString(session, code),
+            args.cards,
+            args.links,
+          );
+          if (cards.cards.length === 0) {
+            return (
+              'None of the cards names a method that exists, so nothing was shown.' +
+              (unknown.length ? ` Not methods: ${unknown.join(', ')}.` : '')
+            );
+          }
+          const said = [await ui.showMethodCards(args.title, args.subtitle, cards, session.id)];
+          if (unknown.length)
+            said.push(`Left out, since no such method exists: ${unknown.join(', ')}.`);
+          if (overLimit) said.push(`Only the first ${CARDS_LIMIT} cards are laid out.`);
+          const unfound = cards.links.filter((l) => !l.found);
+          if (unfound.length) {
+            const name = (i: number) => {
+              const m = cards.cards[i].method;
+              return `${m.className}${m.isMeta ? ' class' : ''}>>${m.selector}`;
+            };
+            said.push(
+              "Drawn dashed, since the first card's code does not send the second one's " +
+                `selector: ${unfound.map((l) => `${name(l.from)} -> ${name(l.to)}`).join(', ')}.`,
             );
           }
           return said.join(' ');

@@ -259,6 +259,40 @@ describe('literalsProvider', () => {
     expect(results).toHaveLength(1);
   });
 
+  it('ignores case for a string when the case button is off', async () => {
+    const runString = vi.fn(() => rows);
+    const p = createLiteralsProvider(1, vi.fn(), runString);
+
+    await p.search("'no such element'", cfg({ caseSensitive: false }), NEVER_CANCELLED);
+
+    expect(runString).toHaveBeenCalledWith('no such element', true, NEVER_CANCELLED);
+  });
+
+  it('searches for one apostrophe where the typed string has two', async () => {
+    const runString = vi.fn(() => rows);
+    const p = createLiteralsProvider(1, vi.fn(), runString);
+
+    await p.search("'can''t'", cfg(), NEVER_CANCELLED);
+
+    expect(runString).toHaveBeenCalledWith("can't", expect.any(Boolean), NEVER_CANCELLED);
+  });
+
+  it('searches for the same string whatever the match mode or regular-expression button', async () => {
+    const runString = vi.fn(() => rows);
+    const p = createLiteralsProvider(1, vi.fn(), runString);
+
+    for (const matchMode of ['fuzzy', 'substring', 'prefix'] as const) {
+      for (const regex of [false, true]) {
+        await p.search("'a.*b'", cfg({ matchMode, regex, caseSensitive: true }), NEVER_CANCELLED);
+      }
+    }
+
+    expect(runString).toHaveBeenCalledTimes(6);
+    for (const call of runString.mock.calls) {
+      expect(call).toEqual(['a.*b', false, NEVER_CANCELLED]);
+    }
+  });
+
   it('waits for a complete, non-empty string before searching', async () => {
     const runString = vi.fn(() => rows);
     const p = createLiteralsProvider(1, vi.fn(), runString);

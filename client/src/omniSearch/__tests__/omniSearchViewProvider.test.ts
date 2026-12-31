@@ -28,6 +28,7 @@ import {
   REVEAL_DEADLINE_MS,
 } from '../omniSearchViewProvider';
 import { NO_SESSION_MESSAGE } from '../omniSearchShared';
+import { type QuickAsk, setQuickAsk } from '../../assistant/quickAsk';
 
 function fakeContext(sessionId = 1): OmniViewContext {
   const config = {
@@ -50,7 +51,11 @@ function fakeContext(sessionId = 1): OmniViewContext {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 function fakeView(visible: boolean) {
-  const on = { message: (_m: unknown) => Promise.resolve(), visibility: () => {} };
+  const on = {
+    message: (_m: unknown) => Promise.resolve(),
+    visibility: () => {},
+    close: () => {},
+  };
   const view = {
     visible,
     webview: {
@@ -64,6 +69,10 @@ function fakeView(visible: boolean) {
     },
     onDidChangeVisibility: (cb: () => void) => {
       on.visibility = cb;
+      return { dispose() {} };
+    },
+    onDidDispose: (cb: () => void) => {
+      on.close = cb;
       return { dispose() {} };
     },
   };
@@ -1218,5 +1227,42 @@ describe("GemStone Search docked panel — a search waiting for a user's run", (
     await provider.onSessionSelectionChanged();
 
     expect(stopped).toHaveBeenCalled();
+  });
+});
+
+describe('a quick question asked in the docked GemStone Search view', () => {
+  afterEach(() => setQuickAsk(undefined));
+
+  it('stops when the view closes, so its Claude Code process does not run on', () => {
+    const stop = vi.fn();
+    setQuickAsk({ ask: vi.fn(), stop } as unknown as QuickAsk);
+    const provider = new OmniSearchViewProvider(vi.fn(async () => fakeContext()));
+    const { view, on } = fakeView(true);
+    provider.resolveWebviewView(view as never);
+
+    on.close();
+
+    expect(stop).toHaveBeenCalledWith(provider);
+  });
+});
+
+describe('opening a method a diagram names', () => {
+  it('opens it in the session the diagram was read from, not the one now selected', async () => {
+    const activate = vi.fn();
+    const ctx = fakeContext(2);
+    (ctx.deps as unknown as { activate: typeof activate }).activate = activate;
+    const provider = new OmniSearchViewProvider(vi.fn(async () => ctx));
+    const method = {
+      dictName: 'UserGlobals',
+      className: 'Order',
+      isMeta: false,
+      category: 'accessing',
+      selector: 'total',
+      environmentId: 0,
+    };
+
+    await provider.openAnswerRow({ cells: [], opens: { kind: 'method', method } } as never, 7);
+
+    expect(activate.mock.calls[0][0].action).toMatchObject({ kind: 'openMethod', sessionId: 7 });
   });
 });

@@ -58,11 +58,14 @@ work on `main`.
 | The **Breakpoints** view's read of the gem (see below)                                                           | E        | #1139 |
 | Class sync after a commit, an abort or a save: its check for changes and its class fetches                       | G        | #1155 |
 | An Inspector's edits wait for a run, with a notice whose Cancel takes them back (see below)                      | B        | #1166 |
+| A method's source in the side-by-side lists and their Source view, read on a click (new, so never blocked)       | D        | #1189 |
+| The Explorer's re-read of a class's methods after a method save, which a class sync refused                      | E        | #1189 |
 | The Explorer's dictionary listing, read again after Refresh, a dictionary command, a class jump or a class edit  | D        | #1180 |
 | The auto-commit after an Inspector edit                                                                          | C        | #1166 |
 | Explorer clicks in every pane, class-row expands, and Back, Forward and history jumps wait for a run (see below) | D        | #1169 |
 | The search for what still uses something the Explorer removes (see below)                                        | E        | #1168 |
 | Every GemStone Search tab, its opening loads and preview, and an agent's source search wait for a run            | D        | #1171 |
+| The Jasper Assistant's method cards: following a message to a new card, and the methods offered for it           | E        | #1186 |
 
 The **Show References** row covers both Inspectors' menus and the Jasper Assistant: the repository scans, a
 reference graph's class click, and the Assistant's own code that finds the object. They are

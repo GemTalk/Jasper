@@ -1028,14 +1028,14 @@ describe('tools', () => {
     // SUnit's framework swallows the exception — we have to bypass it.
     // The query must run setUp/perform/tearDown manually rather than
     // calling tc>>run.
-    it('bypasses TestCase>>run by invoking setUp / perform / tearDown directly', async () => {
+    it('bypasses TestCase>>run by invoking setUp, the test and tearDown itself', async () => {
       vi.mocked(session.executeFetchString).mockReturnValue('status: passed\n');
       const tool = server.getTool('describe_test_failure')!;
       await tool.handler({ className: 'ArrayTest', selector: 'testAny' });
 
       const queryCall = vi.mocked(session.executeFetchString).mock.calls.at(-1)![0];
       expect(queryCall).toContain('tc setUp');
-      expect(queryCall).toContain('tc perform:');
+      expect(queryCall).toContain('tc performTest');
       expect(queryCall).toContain('tc tearDown');
     });
   });
