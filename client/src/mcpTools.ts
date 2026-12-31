@@ -1081,8 +1081,8 @@ export function registerMcpTools(
       'capped at 100 classes (running more in one blocking call wedges the session); ' +
       'an oversized selection errors and asks you to narrow it. The message ' +
       'column carries the actual exception class + messageText (e.g. ' +
-      '`MessageNotUnderstood: nil does not understand #foo`), captured by ' +
-      're-running each failing test with its own AbstractException handler. ' +
+      '`MessageNotUnderstood: nil does not understand #foo`), from the one run ' +
+      'each test gets; no test is run twice. ' +
       'Auto-refreshes the session view first when no uncommitted changes are pending. ' +
       'Returns "All tests passed." if every test passed; otherwise tab-separated ' +
       'lines: status, className, selector, message.',

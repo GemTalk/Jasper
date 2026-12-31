@@ -52,7 +52,12 @@ import { useIntegrationTest } from '../../__tests__/useIntegrationTest';
 import { GciLibrary } from '../../gciLibrary';
 import * as q from '../../browserQueries';
 import type { ActiveSession } from '../../sessionManager';
-import { NbCancelledError, NbSessionBusyError, stoppedRunCleared } from '../../nbRunner';
+import {
+  NbCancelledError,
+  NbSessionBusyError,
+  stoppedRunCleared,
+  whenNoStoppedRunHolds,
+} from '../../nbRunner';
 import { runTestClassNb, runTestMethodNb } from '../../sunitQueries';
 import { discoverTestClasses } from '../discoverTestClasses';
 import { discoverTestMethods } from '../discoverTestMethods';
@@ -63,6 +68,13 @@ import {
   SUNIT_PROBE_PASSING_SELECTOR,
   SUNIT_PROBE_FAILING_SELECTOR,
   SUNIT_PROBE_ERRORING_SELECTOR,
+  installTearDownProbeFixture,
+  setTearDownProbeStop,
+  tearDownProbeMarkLeft,
+  tearDownProbeRunPosition,
+  tearDownProbeSetUps,
+  TEAR_DOWN_PROBE_TEST_CLASS,
+  type TearDownProbePhase,
 } from './sunitProbeFixture';
 import { testActiveSession } from '../../__tests__/testActiveSession';
 
@@ -429,5 +441,89 @@ describe('SUnit non-blocking runs (integration)', () => {
       category: 'initialize/release',
       selector: 'testInCategoryWithASlash',
     });
+  });
+
+  // A real stop pressed while the probe keeps busy in one phase of its failing test, testFails.
+  describe('a stop pressed during a test', () => {
+    // Long enough that a stop lands inside it (the gem takes a break at its own 2-second tick).
+    // A busy tearDown is resumed past the stop and runs to its end, so it is kept short.
+    const BUSY_MS: Record<TearDownProbePhase, number> = {
+      setUp: 30_000,
+      body: 30_000,
+      tearDown: 6_000,
+    };
+
+    beforeEach(() => {
+      installTearDownProbeFixture(exec);
+    });
+
+    /**
+     * Start a run, press Stop once it is under way, and answer how it settled, once the stopped
+     * run has let go of the session. A run whose tearDown keeps busy past the stop outlasts the
+     * runner's wait for an answer, which then stops waiting and collects it in the background.
+     */
+    async function pressStopDuring<T>(
+      start: (onStart: (cancel: () => void) => void) => Promise<T>,
+    ): Promise<{ value?: T; error?: unknown }> {
+      let cancel: (() => void) | undefined;
+      const run = start((c) => {
+        cancel = c;
+      });
+      run.catch(() => {});
+      await vi.waitFor(() => expect(cancel).toBeDefined());
+      await new Promise((r) => setTimeout(r, 250));
+      cancel!();
+      let settled: { value?: T; error?: unknown };
+      try {
+        settled = { value: await run };
+      } catch (error) {
+        settled = { error };
+      }
+      await whenNoStoppedRunHolds(session());
+      await stoppedRunCleared(session());
+      return settled;
+    }
+
+    it.each(['setUp', 'body', 'tearDown'] as const)(
+      'in the %s of a failing test in a class run ends the run, after its tearDown',
+      async (phase) => {
+        setTearDownProbeStop(exec, phase, 1, BUSY_MS[phase]);
+
+        const settled = await pressStopDuring((onStart) =>
+          runTestClassNb(session(), TEAR_DOWN_PROBE_TEST_CLASS, undefined, onStart),
+        );
+
+        expect(settled.value).toBeUndefined();
+        expect(
+          settled.error instanceof q.StoppedByBreakError ||
+            settled.error instanceof NbCancelledError,
+        ).toBe(true);
+        await runPassingTestOnceTheStopIsCleared();
+        expect(tearDownProbeMarkLeft(exec)).toBe(false);
+        // The stop ended the run: no test ran after the stopped one.
+        expect(tearDownProbeSetUps(exec)).toBe(tearDownProbeRunPosition(exec, 'testFails'));
+      },
+      120_000,
+    );
+
+    // Whether the stop's answer or the runner's giving up comes first is the gem's timing; either
+    // way the tearDown must have run to its end.
+    it('in the tearDown of a single test lets the tearDown finish, and ends as stopped', async () => {
+      setTearDownProbeStop(exec, 'tearDown', 1, BUSY_MS.tearDown);
+
+      const settled = await pressStopDuring((onStart) =>
+        runTestMethodNb(session(), TEAR_DOWN_PROBE_TEST_CLASS, 'testFails', undefined, onStart),
+      );
+
+      const endedAs =
+        settled.error instanceof NbCancelledError
+          ? 'stopped waiting'
+          : settled.value?.status === 'error' && /^Break: /.test(settled.value.message)
+            ? 'answered the stop'
+            : settled;
+      expect(['stopped waiting', 'answered the stop']).toContain(endedAs);
+      await runPassingTestOnceTheStopIsCleared();
+      expect(tearDownProbeMarkLeft(exec)).toBe(false);
+    }, 120_000);
   });
 });
