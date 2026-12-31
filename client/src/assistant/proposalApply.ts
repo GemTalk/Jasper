@@ -7,7 +7,8 @@ import {
   buildNewMethodUri,
 } from '../gemstoneFileSystemProvider';
 import { beginMethodDeletion } from '../undo/recordMethodEdit';
-import { beginClassDeletion, beginClassEdit } from '../undo/recordClassEdit';
+import { beginClassDeletion } from '../undo/recordClassEdit';
+import { moveClassUndoably } from '../undo/recordClassMove';
 import { beginClassCategoryEdit } from '../undo/recordClassCategoryEdit';
 import { beginClassCommentEdit } from '../undo/recordClassComment';
 import { closeEditorsForRemovedClasses, closeEditorsForRemovedMethods } from '../undo/afterUndo';
@@ -275,8 +276,8 @@ export function proposalApplyDeps(
   }
 }
 
-/** Move a class to another dictionary as the Explorer's Move to Dictionary does, recorded for
- *  Undo the way its move is. Answers the index of the dictionary it is now in. */
+/** Move a class to another dictionary with the same recorded move as the Explorer's Move to
+ *  Dictionary. Answers the index of the dictionary it is now in. */
 function moveToDictionary(
   session: ActiveSession,
   c: { className: string; dictName: string },
@@ -286,16 +287,8 @@ function moveToDictionary(
   const from = names.indexOf(c.dictName) + 1;
   const to = names.indexOf(toDictName) + 1;
   if (!from || !to) throw new Error(`${from ? toDictName : c.dictName} is not on the symbol list.`);
-  const recording = beginClassEdit(session, [
-    { dict: from, className: c.className },
-    { dict: to, className: c.className },
-  ]);
-  const moved = abandonIfThrown(recording, () => queries.moveClass(session, from, to, c.className));
-  if (!moved.startsWith('Moved class:')) {
-    recording?.abandon();
-    throw new Error(moved);
-  }
-  recording?.commit(`Move class ${c.className} to ${toDictName}`);
+  const outcome = moveClassUndoably(session, from, to, c.className, toDictName);
+  if (!outcome.moved) throw new Error(outcome.refusal);
   return to;
 }
 
@@ -313,15 +306,4 @@ function moveToCategory(
     recording?.commit(`Move class ${className} to category ${category}`);
   }
   return filed;
-}
-
-/** `step`'s answer; if it throws, `recording` is abandoned first, letting go of the stash keys
- *  it pinned. */
-function abandonIfThrown<T>(recording: { abandon(): void } | undefined, step: () => T): T {
-  try {
-    return step();
-  } catch (e: unknown) {
-    recording?.abandon();
-    throw e;
-  }
 }
