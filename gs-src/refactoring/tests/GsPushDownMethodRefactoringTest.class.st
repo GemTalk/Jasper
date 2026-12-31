@@ -449,3 +449,17 @@ GsPushDownMethodRefactoringTest >> testPushDownCompilesOntoTheRealSubclassesNotA
 	 self assert: (decoyClass compiledMethodAt: #pureCompute environmentId: 0 otherwise: nil) isNil]
 		ensure: [System myUserProfile removeDictionaryAt: 1]
 ]
+
+{ #category : 'tests - multi' }
+GsPushDownMethodRefactoringTest >> testApplyingSeveralMovesEveryOneDown [
+	"Several selected methods are one push: each arrives in every subclass and leaves the
+	 base, in one apply."
+	| json |
+	json := (self pushSelectors: #(#pureCompute #greet)) applyDeselected: #().
+
+	self assert: json includesSubstring: '"failed":[]'.
+	#(#pureCompute #greet) do: [:sel |
+		self assert: (self aFixture includesSelector: sel).
+		self assert: (self bFixture includesSelector: sel).
+		self deny: (self baseFixture includesSelector: sel)]
+]

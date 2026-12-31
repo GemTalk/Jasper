@@ -8696,6 +8696,21 @@ testPushDownCompilesOntoTheRealSubclassesNotAGlobalFirstMatch
 		ensure: [System myUserProfile removeDictionaryAt: 1]
 %
 
+category: 'tests - multi'
+method: GsPushDownMethodRefactoringTest
+testApplyingSeveralMovesEveryOneDown
+	"Several selected methods are one push: each arrives in every subclass and leaves the
+	 base, in one apply."
+	| json |
+	json := (self pushSelectors: #(#pureCompute #greet)) applyDeselected: #().
+
+	self assert: json includesSubstring: '"failed":[]'.
+	#(#pureCompute #greet) do: [:sel |
+		self assert: (self aFixture includesSelector: sel).
+		self assert: (self bFixture includesSelector: sel).
+		self deny: (self baseFixture includesSelector: sel)]
+%
+
 category: 'asserting'
 method: GsPushUpMethodRefactoringTest
 assert: aString includesSubstring: aSubstring
@@ -9208,6 +9223,21 @@ testPushUpCompilesOntoTheRealSuperclassNotAGlobalFirstMatch
 	 self assert: (self subFixture compiledMethodAt: #pureCompute environmentId: 0 otherwise: nil) isNil.
 	 self assert: (decoyClass compiledMethodAt: #pureCompute environmentId: 0 otherwise: nil) isNil]
 		ensure: [System myUserProfile removeDictionaryAt: 1]
+%
+
+category: 'tests - multi'
+method: GsPushUpMethodRefactoringTest
+testApplyingSeveralMovesEveryOneUp
+	"Several selected methods are one push: each arrives on the superclass and leaves the
+	 subclass, in one apply."
+	| json |
+	json := (self pushSelectors: #(#pureCompute #greet)) applyDeselected: #().
+
+	self assert: json includesSubstring: '"applied":4'.
+	self assert: json includesSubstring: '"failed":[]'.
+	#(#pureCompute #greet) do: [:sel |
+		self assert: (self superFixture includesSelector: sel).
+		self deny: (self subFixture includesSelector: sel)]
 %
 
 category: 'tests'
@@ -12325,6 +12355,43 @@ testReversingARemovalOfSeveralDeclinesWhenOneIsDeclaredAgain
 	self assert: reason notNil.
 	self assert: reason includesSubstring: 'instance variable named owner'.
 	self assert: (self ownInstVarsOf: #GsUndoAccount) equals: #('owner')
+%
+
+category: 'tests - push method'
+method: GsRefactoringUndoTest
+testUndoPushUpOfSeveralMethodsRestoresThemAll
+	| beforeParent beforeChild |
+	self compile: 'gsuSavingsPure ^ 3' in: self subFixture category: 'computing'.
+	self compile: 'gsuSavingsAlso ^ 4' in: self subFixture category: 'computing'.
+	beforeParent := self snapshotOf: self fixture.
+	beforeChild := self snapshotOf: self subFixture.
+	self applyRecording: (GsPushUpMethodRefactoring
+		sourceClass: self subFixture
+		selectors: #('gsuSavingsPure' 'gsuSavingsAlso')
+		meta: false).
+	self assert: (self sourceOf: #gsuSavingsPure in: self fixture) notNil.
+	self assert: (self sourceOf: #gsuSavingsAlso in: self fixture) notNil.
+	self undoAll.
+	self assertSnapshot: beforeParent restoredFor: self fixture.
+	self assertSnapshot: beforeChild restoredFor: self subFixture
+%
+
+category: 'tests - push method'
+method: GsRefactoringUndoTest
+testUndoPushDownOfSeveralMethodsRestoresThemAll
+	| beforeParent beforeChild |
+	self compile: 'gsuPureToo ^ 5' in: self fixture category: 'computing'.
+	beforeParent := self snapshotOf: self fixture.
+	beforeChild := self snapshotOf: self subFixture.
+	self applyRecording: (GsPushDownMethodRefactoring
+		sourceClass: self fixture
+		selectors: #('gsuPure' 'gsuPureToo')
+		meta: false).
+	self assert: (self sourceOf: #gsuPure in: self subFixture) notNil.
+	self assert: (self sourceOf: #gsuPureToo in: self subFixture) notNil.
+	self undoAll.
+	self assertSnapshot: beforeParent restoredFor: self fixture.
+	self assertSnapshot: beforeChild restoredFor: self subFixture
 %
 
 category: 'asserting'

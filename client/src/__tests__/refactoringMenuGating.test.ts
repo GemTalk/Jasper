@@ -42,6 +42,8 @@ const ENGINE_DEPENDENT = [
   'gemstone.explorer.changeSignature',
   'gemstone.explorer.pushUpMethod',
   'gemstone.explorer.pushDownMethod',
+  'gemstone.explorer.pushUpMethods',
+  'gemstone.explorer.pushDownMethods',
   'gemstone.explorer.renameClass',
   'gemstone.explorer.classHistory',
   'gemstone.explorer.insertSuperclass',

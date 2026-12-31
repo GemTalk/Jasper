@@ -2160,3 +2160,38 @@ GsRefactoringUndoTest >> testReversingARemovalOfSeveralDeclinesWhenOneIsDeclared
 	self assert: reason includesSubstring: 'instance variable named owner'.
 	self assert: (self ownInstVarsOf: #GsUndoAccount) equals: #('owner')
 ]
+
+{ #category : 'tests - push method' }
+GsRefactoringUndoTest >> testUndoPushUpOfSeveralMethodsRestoresThemAll [
+	| beforeParent beforeChild |
+	self compile: 'gsuSavingsPure ^ 3' in: self subFixture category: 'computing'.
+	self compile: 'gsuSavingsAlso ^ 4' in: self subFixture category: 'computing'.
+	beforeParent := self snapshotOf: self fixture.
+	beforeChild := self snapshotOf: self subFixture.
+	self applyRecording: (GsPushUpMethodRefactoring
+		sourceClass: self subFixture
+		selectors: #('gsuSavingsPure' 'gsuSavingsAlso')
+		meta: false).
+	self assert: (self sourceOf: #gsuSavingsPure in: self fixture) notNil.
+	self assert: (self sourceOf: #gsuSavingsAlso in: self fixture) notNil.
+	self undoAll.
+	self assertSnapshot: beforeParent restoredFor: self fixture.
+	self assertSnapshot: beforeChild restoredFor: self subFixture
+]
+
+{ #category : 'tests - push method' }
+GsRefactoringUndoTest >> testUndoPushDownOfSeveralMethodsRestoresThemAll [
+	| beforeParent beforeChild |
+	self compile: 'gsuPureToo ^ 5' in: self fixture category: 'computing'.
+	beforeParent := self snapshotOf: self fixture.
+	beforeChild := self snapshotOf: self subFixture.
+	self applyRecording: (GsPushDownMethodRefactoring
+		sourceClass: self fixture
+		selectors: #('gsuPure' 'gsuPureToo')
+		meta: false).
+	self assert: (self sourceOf: #gsuPure in: self subFixture) notNil.
+	self assert: (self sourceOf: #gsuPureToo in: self subFixture) notNil.
+	self undoAll.
+	self assertSnapshot: beforeParent restoredFor: self fixture.
+	self assertSnapshot: beforeChild restoredFor: self subFixture
+]

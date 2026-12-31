@@ -116,3 +116,93 @@ describe('ExplorerController.pushMethod', () => {
     expect(reload).not.toHaveBeenCalled();
   });
 });
+
+describe('pushing several selected methods', () => {
+  const row = (selector: string, isMeta = false) => ({ info: { selector }, isMeta }) as never;
+
+  it('pushes every selected method in one refactoring, so there is one preview and one undo', async () => {
+    const { ctl } = makeController({} as ActiveSession);
+    vi.mocked(pushMethod).mockResolvedValue(outcome({ moved: ['a', 'b', 'c'] }));
+
+    await ctl.pushMethods([row('a'), row('b'), row('c')], 'up');
+
+    expect(pushMethod).toHaveBeenCalledTimes(1);
+    expect(pushMethod).toHaveBeenCalledWith(
+      expect.objectContaining({
+        direction: 'up',
+        sourceClass: 'Sub',
+        selectors: ['a', 'b', 'c'],
+        isMeta: false,
+      }),
+    );
+  });
+
+  it('pushes down the same way', async () => {
+    const { ctl } = makeController({} as ActiveSession);
+    vi.mocked(pushMethod).mockResolvedValue(outcome({ moved: ['a', 'b'], revealClass: 'Leaf' }));
+
+    await ctl.pushMethods([row('a'), row('b')], 'down');
+
+    expect(pushMethod).toHaveBeenCalledWith(
+      expect.objectContaining({ direction: 'down', selectors: ['a', 'b'] }),
+    );
+  });
+
+  it('pushes instance-side and class-side methods each on their own side', async () => {
+    const { ctl } = makeController({} as ActiveSession);
+    vi.mocked(pushMethod).mockResolvedValue(outcome());
+
+    await ctl.pushMethods([row('a'), row('make', true), row('b')], 'up');
+
+    expect(pushMethod).toHaveBeenCalledTimes(2);
+    expect(pushMethod).toHaveBeenCalledWith(
+      expect.objectContaining({ selectors: ['a', 'b'], isMeta: false }),
+    );
+    expect(pushMethod).toHaveBeenCalledWith(
+      expect.objectContaining({ selectors: ['make'], isMeta: true }),
+    );
+  });
+
+  it('stops after the first side when its push is cancelled', async () => {
+    const { ctl } = makeController({} as ActiveSession);
+    vi.mocked(pushMethod).mockResolvedValue(undefined);
+
+    await ctl.pushMethods([row('a'), row('make', true)], 'up');
+
+    expect(pushMethod).toHaveBeenCalledTimes(1);
+    expect(pushMethod).toHaveBeenCalledWith(expect.objectContaining({ isMeta: false }));
+  });
+
+  it('pushes the second side from the dictionary the selection was in, even after browsing away', async () => {
+    const { ctl } = makeController({} as ActiveSession);
+    vi.mocked(pushMethod).mockImplementationOnce(() => {
+      ctl.state.dictName = 'Globals';
+      ctl.state.dictIndex = 2;
+      return Promise.resolve(outcome());
+    });
+    vi.mocked(pushMethod).mockResolvedValue(outcome());
+
+    await ctl.pushMethods([row('a'), row('make', true)], 'up');
+
+    expect(pushMethod).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sourceClass: 'Sub', isMeta: true, dict: 1 }),
+    );
+  });
+
+  it('names a method selected twice only once', async () => {
+    const { ctl } = makeController({} as ActiveSession);
+    vi.mocked(pushMethod).mockResolvedValue(outcome());
+
+    await ctl.pushMethods([row('a'), row('a')], 'up');
+
+    expect(pushMethod).toHaveBeenCalledWith(expect.objectContaining({ selectors: ['a'] }));
+  });
+
+  it('does nothing for an empty selection', async () => {
+    const { ctl } = makeController({} as ActiveSession);
+
+    await ctl.pushMethods([], 'up');
+
+    expect(pushMethod).not.toHaveBeenCalled();
+  });
+});

@@ -984,6 +984,29 @@ function methodSelection(
   return source.filter((n): n is MethodItem => n instanceof MethodItem);
 }
 
+// The rows a context-menu command acts on. The selection wins when the right-clicked row is
+// part of it; VS Code does not select a row right-clicked outside the selection, so that row
+// means itself alone.
+function rowsToActOn<T>(
+  node: unknown,
+  selection: unknown[] | undefined,
+  isRow: (n: unknown) => n is T,
+): T[] {
+  const selected = (Array.isArray(selection) ? selection : []).filter(isRow);
+  if (isRow(node) && !selected.includes(node)) return [node];
+  return selected.length > 0 ? selected : isRow(node) ? [node] : [];
+}
+const isMethodItem = (n: unknown): n is MethodItem => n instanceof MethodItem;
+const isIvarItem = (n: unknown): n is IvarItem => n instanceof IvarItem;
+
+const reportRunTestsFailure = (e: unknown) => {
+  void vscode.window.showErrorMessage(`Run tests failed: ${messageOf(e)}`);
+};
+
+const reportPushFailure = (direction: PushDirection) => (e: unknown) => {
+  void vscode.window.showErrorMessage(`Push ${direction} failed: ${messageOf(e)}`);
+};
+
 // Views the controller updates with the current selection (shown as the greyed
 // description beside each pane title).
 interface ExplorerViews {
@@ -5264,26 +5287,75 @@ export class ExplorerController {
     );
   }
 
-  // Push a method up to its superclass (M7) or down into its subclasses (M8), from the
-  // method row's context menu. The engine resolves the target(s) and declines with a
-  // clear reason when impossible (no superclass / no subclasses / precondition). After a
-  // successful push, navigate to where the method landed and highlight it: the superclass
-  // for push-up, the first recipient subclass for push-down. If there is nowhere to reveal
-  // (or we lack the dict context), just reload the source list so the removed row vanishes.
+  // Push up to the superclass or down into the subclasses. The engine declines, with a
+  // reason, a method it can't push (no superclass, no subclasses, a failed precondition).
   async pushMethod(item: MethodItem, direction: PushDirection): Promise<void> {
-    const className = this.state.className;
+    await this.pushMethods([item], direction);
+  }
+
+  /** One push per side, so the selected methods share one preview and one Undo. A side that
+   *  pushes nothing (its preview cancelled, or the push refused) ends it there. */
+  async pushMethods(items: MethodItem[], direction: PushDirection): Promise<void> {
+    // Read once: the user can browse elsewhere while the first side's preview is open.
+    const { className, dictName, dictIndex } = this.state;
     if (!className) return;
-    await this.pushMethodsNamed(
+    for (const isMeta of [false, true]) {
+      const selectors = [
+        ...new Set(items.filter((i) => i.isMeta === isMeta).map((i) => i.info.selector)),
+      ];
+      if (selectors.length === 0) continue;
+      const pushed = await this.pushMethodsNamed(
+        className,
+        selectors,
+        isMeta,
+        direction,
+        dictName,
+        dictIndex,
+      );
+      if (!pushed) return;
+    }
+  }
+
+  /** Runs the selected rows that are tests, in one run, so the results land in the Testing view. */
+  async runTestMethods(items: MethodItem[]): Promise<void> {
+    const { dictName, className } = this.state;
+    if (dictName === undefined || className === undefined) return;
+    const selectors = [
+      ...new Set(
+        items
+          .filter((i) => this.isTestSelector(i.isMeta, i.info.selector))
+          .map((i) => i.info.selector),
+      ),
+    ];
+    if (selectors.length === 0) {
+      void vscode.window.showInformationMessage('None of the selected methods is a test.');
+      return;
+    }
+    await vscode.commands.executeCommand(
+      'gemstone.runSunitMethods',
+      dictName,
       className,
-      [item.info.selector],
-      item.isMeta,
-      direction,
-      this.state.dictName,
-      this.state.dictIndex,
+      selectors,
     );
   }
 
-  /** The push flow addressed by name, for the Explorer's method row and the Jasper Assistant. */
+  /** VS Code shows a menu entry from the right-clicked row alone, so Run Test(s) learns from
+   *  this key that a selection right-clicked on a non-test still holds a test. */
+  syncMethodSelectionContext(selection: readonly unknown[]): void {
+    const hasTest = selection.some(
+      (n) => n instanceof MethodItem && this.isTestSelector(n.isMeta, n.info.selector),
+    );
+    void vscode.commands.executeCommand(
+      'setContext',
+      'gemstone.explorer.methodSelectionHasTest',
+      hasTest,
+    );
+  }
+
+  /** The push flow addressed by name, for the Explorer's method rows and the Jasper Assistant.
+   *  After a push it shows where the methods landed (the superclass for push-up, the first
+   *  recipient subclass for push-down), or, with nowhere to show, reloads the source list.
+   *  False when nothing was pushed. */
   async pushMethodsNamed(
     className: string,
     selectors: string[],
@@ -5291,9 +5363,9 @@ export class ExplorerController {
     direction: PushDirection,
     dictName: string | undefined,
     dictIndex: number | undefined,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const session = this.session();
-    if (!session) return;
+    if (!session) return false;
     const outcome = await pushMethod({
       session,
       direction,
@@ -5302,7 +5374,7 @@ export class ExplorerController {
       isMeta,
       dict: dictIndex ?? dictName,
     });
-    if (!outcome) return;
+    if (!outcome) return false;
     // The source method(s) moved away; an editor still open on the source is now stale and
     // would yank the navigator back to the source via syncToEditor, clobbering the reveal.
     // Close those (only where the source truly lost the method) BEFORE revealing.
@@ -5313,11 +5385,12 @@ export class ExplorerController {
       await this.revealClass(dictName, dictIndex, outcome.revealClass, {
         revealMethod: { selector: outcome.moved[0] ?? selectors[0], isMeta },
       });
-      return;
+      return true;
     }
     // Nowhere to reveal: the source lost the method — reload its method list so the removed
     // row disappears.
     this.reloadCurrentClassMethods();
+    return true;
   }
 
   // Bring the tree and any open editors up to date after a signature change: the
@@ -11129,6 +11202,7 @@ export function registerGemStoneExplorer(
   hierarchyView.onDidChangeVisibility((e) => ctl.onPaneVisibilityChanged('hierarchy', e.visible));
   methodView.onDidChangeVisibility((e) => ctl.onPaneVisibilityChanged('method', e.visible));
   methodView.onDidChangeSelection((e) => {
+    ctl.syncMethodSelectionContext(e.selection);
     const node = e.selection[0];
     // Record the category context so New Method(-Category) defaults there. The
     // side is the title-bar toggle now, not a selectable row.
@@ -11250,16 +11324,20 @@ export function registerGemStoneExplorer(
     vscode.commands.registerCommand('gemstone.explorer.openMethodToSide', (node: MethodItem) => {
       if (node instanceof MethodItem) void ctl.openClickedMethod(node, 'pin');
     }),
-    // The inline ▶ on a test method row. Runs through the same command the System
-    // Browser uses, so the result lands in the Testing view like every other run.
-    vscode.commands.registerCommand('gemstone.explorer.runTestMethod', (node?: MethodItem) => {
+    // The inline ▶ on a test method row runs that row, even when it is one of several
+    // selected; Run Test(s) on the context menu runs the selection.
+    vscode.commands.registerCommand('gemstone.explorer.runTestMethod', (node?: unknown) => {
       if (!(node instanceof MethodItem)) return;
-      const { dictName, className } = ctl.state;
-      if (dictName === undefined || className === undefined) return;
-      void vscode.commands.executeCommand('gemstone.runSunitMethods', dictName, className, [
-        node.info.selector,
-      ]);
+      void ctl.runTestMethods([node]).catch(reportRunTestsFailure);
     }),
+    vscode.commands.registerCommand(
+      'gemstone.explorer.runTestMethods',
+      (node?: unknown, selection?: unknown[]) => {
+        const rows = rowsToActOn(node, selection, isMethodItem);
+        if (rows.length === 0) return;
+        void ctl.runTestMethods(rows).catch(reportRunTestsFailure);
+      },
+    ),
     // The mirror of Reveal in GemStone Explorer: go from a row here to the same
     // test in the Testing view. Offered on the rows that carry a `.test` token,
     // so it is never on a row the Testing view has nothing for.
@@ -11307,17 +11385,10 @@ export function registerGemStoneExplorer(
         );
       });
     }),
-    // The selection wins when the right-clicked row is part of it. VS Code does not select
-    // a row right-clicked outside the selection, so that row means itself alone.
     vscode.commands.registerCommand(
       'gemstone.explorer.removeMethods',
       (node?: unknown, selection?: unknown[]) => {
-        const selected = (Array.isArray(selection) ? selection : []).filter(
-          (n): n is MethodItem => n instanceof MethodItem,
-        );
-        const clicked = node instanceof MethodItem ? node : undefined;
-        const rows =
-          clicked && !selected.includes(clicked) ? [clicked] : selected.length > 0 ? selected : [];
+        const rows = rowsToActOn(node, selection, isMethodItem);
         if (rows.length === 0) return;
         void ctl.removeMethods(rows).catch((e: unknown) => {
           void vscode.window.showErrorMessage(
@@ -11541,12 +11612,7 @@ export function registerGemStoneExplorer(
     vscode.commands.registerCommand(
       'gemstone.explorer.removeInstVars',
       (node?: unknown, selection?: unknown[]) => {
-        const selected = (Array.isArray(selection) ? selection : []).filter(
-          (n): n is IvarItem => n instanceof IvarItem,
-        );
-        const clicked = node instanceof IvarItem ? node : undefined;
-        const rows =
-          clicked && !selected.includes(clicked) ? [clicked] : selected.length > 0 ? selected : [];
+        const rows = rowsToActOn(node, selection, isIvarItem);
         if (rows.length === 0) return;
         void ctl.removeInstVars(rows).catch((e: unknown) => {
           void vscode.window.showErrorMessage(
@@ -11710,22 +11776,32 @@ export function registerGemStoneExplorer(
         void vscode.window.showErrorMessage(`Change signature failed: ${msg}`);
       });
     }),
-    // Push a method up to its superclass (M7) — context menu on the method row.
-    vscode.commands.registerCommand('gemstone.explorer.pushUpMethod', (item?: MethodItem) => {
+    // Push up to the superclass, or down into the subclasses. The arrow on a row pushes
+    // that row; the context-menu entry pushes the selection.
+    vscode.commands.registerCommand('gemstone.explorer.pushUpMethod', (item?: unknown) => {
       if (!(item instanceof MethodItem)) return;
-      void ctl.pushMethod(item, 'up').catch((e: unknown) => {
-        const msg = e instanceof Error ? e.message : String(e);
-        void vscode.window.showErrorMessage(`Push up failed: ${msg}`);
-      });
+      void ctl.pushMethod(item, 'up').catch(reportPushFailure('up'));
     }),
-    // Push a method down into its subclasses (M8) — context menu on the method row.
-    vscode.commands.registerCommand('gemstone.explorer.pushDownMethod', (item?: MethodItem) => {
+    vscode.commands.registerCommand(
+      'gemstone.explorer.pushUpMethods',
+      (node?: unknown, selection?: unknown[]) => {
+        const rows = rowsToActOn(node, selection, isMethodItem);
+        if (rows.length === 0) return;
+        void ctl.pushMethods(rows, 'up').catch(reportPushFailure('up'));
+      },
+    ),
+    vscode.commands.registerCommand('gemstone.explorer.pushDownMethod', (item?: unknown) => {
       if (!(item instanceof MethodItem)) return;
-      void ctl.pushMethod(item, 'down').catch((e: unknown) => {
-        const msg = e instanceof Error ? e.message : String(e);
-        void vscode.window.showErrorMessage(`Push down failed: ${msg}`);
-      });
+      void ctl.pushMethod(item, 'down').catch(reportPushFailure('down'));
     }),
+    vscode.commands.registerCommand(
+      'gemstone.explorer.pushDownMethods',
+      (node?: unknown, selection?: unknown[]) => {
+        const rows = rowsToActOn(node, selection, isMethodItem);
+        if (rows.length === 0) return;
+        void ctl.pushMethods(rows, 'down').catch(reportPushFailure('down'));
+      },
+    ),
     // Change the edited method's signature from a source editor (the Refactor… code
     // action / palette). Routes into the same shared flow, then reopens editors under
     // the new selector via the controller's refresh.

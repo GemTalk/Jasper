@@ -1800,6 +1800,11 @@
         "icon": "$(run)"
       },
       {
+        "command": "gemstone.explorer.runTestMethods",
+        "title": "Run Test(s)",
+        "category": "GemStone"
+      },
+      {
         "command": "gemstone.explorer.runTestClass",
         "title": "Run Tests",
         "category": "GemStone",
@@ -2279,6 +2284,16 @@
         "title": "Push Down…",
         "category": "GemStone",
         "icon": "$(arrow-down)"
+      },
+      {
+        "command": "gemstone.explorer.pushUpMethods",
+        "title": "Push Up Method(s)…",
+        "category": "GemStone"
+      },
+      {
+        "command": "gemstone.explorer.pushDownMethods",
+        "title": "Push Down Method(s)…",
+        "category": "GemStone"
       },
       {
         "command": "gemstone.renameTemporary",
@@ -2991,6 +3006,18 @@
           "when": "false"
         },
         {
+          "command": "gemstone.explorer.pushUpMethods",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.explorer.pushDownMethods",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.explorer.runTestMethods",
+          "when": "false"
+        },
+        {
           "command": "gemstone.explorer.renameClass",
           "when": "false"
         },
@@ -3615,8 +3642,8 @@
           "group": "1_browse@2"
         },
         {
-          "command": "gemstone.explorer.runTestMethod",
-          "when": "view == gemstoneExplorerMethods && viewItem =~ /\\.test$/",
+          "command": "gemstone.explorer.runTestMethods",
+          "when": "view == gemstoneExplorerMethods && viewItem =~ /\\.test$/ || view == gemstoneExplorerMethods && viewItem =~ /^explorerMethod/ && gemstone.explorer.methodSelectionHasTest",
           "group": "1_browse@0"
         },
         {
@@ -3788,6 +3815,16 @@
           "command": "gemstone.explorer.methodHistory",
           "when": "view == gemstoneExplorerMethods && viewItem =~ /explorerMethod/",
           "group": "3_refactor@4"
+        },
+        {
+          "command": "gemstone.explorer.pushUpMethods",
+          "when": "view == gemstoneExplorerMethods && viewItem =~ /explorerMethod/ && gemstone.rbSupportAvailable",
+          "group": "3_refactor@5"
+        },
+        {
+          "command": "gemstone.explorer.pushDownMethods",
+          "when": "view == gemstoneExplorerMethods && viewItem =~ /explorerMethod/ && gemstone.rbSupportAvailable",
+          "group": "3_refactor@6"
         },
         {
           "command": "gemstone.explorer.pushUpMethod",
