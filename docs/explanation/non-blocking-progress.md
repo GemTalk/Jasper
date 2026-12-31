@@ -42,29 +42,29 @@ work on `main`.
 
 ## Made non-blocking since the hand-off
 
-| Feature                                                                                                          | Category | PR         |
-| ---------------------------------------------------------------------------------------------------------------- | -------- | ---------- |
-| VS Code's Find All References on a selector in a Smalltalk editor                                                | E        | #940       |
-| The **Class Hierarchy** command, once a class is picked                                                          | E        | #940       |
-| An Inspector's **Print** tab, and the Enhanced Inspector's **Show all…**                                         | D        | #957       |
-| Clicking a class in the GemStone Explorer's **Hierarchy** pane                                                   | D        | #1007      |
-| The **Globals** tab: Show Globals on a dictionary, and its re-read after an abort                                | E        | #1016      |
-| An Inspector's **Edit Value**, revert, **Add…** and **Remove…** (a run refused them until #1166)                 | B (part) | #1023      |
-| An Inspector's header, read again after an abort (its tab's rows still block)                                    | E        | #1023      |
-| **Show References** and **Show Path to Root** (see below)                                                        | E        | #1077      |
-| The Jasper Assistant's class diagram, and a proposal tab's **Class Diagram** button                              | E        | #1113      |
-| Loading the class list for a class picker (see below)                                                            | E        | #1125      |
-| Finding one class by name in the Explorer (see below)                                                            | E        | #1125      |
-| The **Breakpoints** view's read of the gem (see below)                                                           | E        | #1139      |
-| Class sync after a commit, an abort or a save: its check for changes and its class fetches                       | G        | #1155      |
-| An Inspector's edits wait for a run, with a notice whose Cancel takes them back (see below)                      | B        | #1166      |
-| A method's source in the side-by-side lists and their Source view, read on a click (new, so never blocked)       | D        | issue #621 |
-| The Explorer's re-read of a class's methods after a method save, which a class sync refused                      | E        | issue #621 |
-| The Explorer's dictionary listing, read again after Refresh, a dictionary command, a class jump or a class edit  | D        | #1180      |
-| The auto-commit after an Inspector edit                                                                          | C        | #1166      |
-| Explorer clicks in every pane, class-row expands, and Back, Forward and history jumps wait for a run (see below) | D        | #1169      |
-| The search for what still uses something the Explorer removes (see below)                                        | E        | #1168      |
-| Every GemStone Search tab, its opening loads and preview, and an agent's source search wait for a run            | D        | #1171      |
+| Feature                                                                                                          | Category | PR    |
+| ---------------------------------------------------------------------------------------------------------------- | -------- | ----- |
+| VS Code's Find All References on a selector in a Smalltalk editor                                                | E        | #940  |
+| The **Class Hierarchy** command, once a class is picked                                                          | E        | #940  |
+| An Inspector's **Print** tab, and the Enhanced Inspector's **Show all…**                                         | D        | #957  |
+| Clicking a class in the GemStone Explorer's **Hierarchy** pane                                                   | D        | #1007 |
+| The **Globals** tab: Show Globals on a dictionary, and its re-read after an abort                                | E        | #1016 |
+| An Inspector's **Edit Value**, revert, **Add…** and **Remove…** (a run refused them until #1166)                 | B (part) | #1023 |
+| An Inspector's header, read again after an abort (its tab's rows still block)                                    | E        | #1023 |
+| **Show References** and **Show Path to Root** (see below)                                                        | E        | #1077 |
+| The Jasper Assistant's class diagram, and a proposal tab's **Class Diagram** button                              | E        | #1113 |
+| Loading the class list for a class picker (see below)                                                            | E        | #1125 |
+| Finding one class by name in the Explorer (see below)                                                            | E        | #1125 |
+| The **Breakpoints** view's read of the gem (see below)                                                           | E        | #1139 |
+| Class sync after a commit, an abort or a save: its check for changes and its class fetches                       | G        | #1155 |
+| An Inspector's edits wait for a run, with a notice whose Cancel takes them back (see below)                      | B        | #1166 |
+| A method's source in the side-by-side lists and their Source view, read on a click (new, so never blocked)       | D        | #1189 |
+| The Explorer's re-read of a class's methods after a method save, which a class sync refused                      | E        | #1189 |
+| The Explorer's dictionary listing, read again after Refresh, a dictionary command, a class jump or a class edit  | D        | #1180 |
+| The auto-commit after an Inspector edit                                                                          | C        | #1166 |
+| Explorer clicks in every pane, class-row expands, and Back, Forward and history jumps wait for a run (see below) | D        | #1169 |
+| The search for what still uses something the Explorer removes (see below)                                        | E        | #1168 |
+| Every GemStone Search tab, its opening loads and preview, and an agent's source search wait for a run            | D        | #1171 |
 
 The **Show References** row covers both Inspectors' menus and the Jasper Assistant: the repository scans, a
 reference graph's class click, and the Assistant's own code that finds the object. They are
