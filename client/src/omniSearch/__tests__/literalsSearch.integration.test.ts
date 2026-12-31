@@ -7,6 +7,7 @@ import * as q from '../../browserQueries';
 import type { ActiveSession } from '../../sessionManager';
 import { testActiveSession } from '../../__tests__/testActiveSession';
 import { stringLiteralReferencesAsync } from '../../queries/methodSearch';
+import { textExpression } from '../../queries/util';
 
 /**
  * GemStone Search's Literals search for a string, against a live stone. Each test compiles its
@@ -36,7 +37,7 @@ describe('GemStone Search literals search (integration)', () => {
     const compiles = Object.entries(bodies)
       .map(
         ([selector, body]) =>
-          `cls compileMethod: ${smalltalkString(`${selector}\n  ^${body}`)}
+          `cls compileMethod: ${textExpression(`${selector}\n  ^${body}`)}
   dictionaries: System myUserProfile symbolList category: 'fixture'.`,
       )
       .join('\n');
@@ -50,8 +51,6 @@ ${compiles}
     );
     return transient;
   }
-
-  const smalltalkString = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
   const selectorsFound = async (s: ActiveSession, text: string, ignoreCase = false) => {
     const read = q.defaultQueryExecutorUsing(s);
@@ -89,11 +88,12 @@ ${compiles}
     expect(await selectorsFound(s, "can't.*")).toEqual(['pattern']);
   });
 
-  it('finds a string with accented letters', async () => {
-    const s = sessionWithMethods({ accented: "'jasper café crème'" });
+  it('finds a string with accented letters or emoji, case ignored or not', async () => {
+    const s = sessionWithMethods({ accented: "'jasper café crème'", emoji: "'jasper party 🎉'" });
 
     expect(await selectorsFound(s, 'jasper café crème')).toEqual(['accented']);
     expect(await selectorsFound(s, 'JASPER CAFÉ CRÈME', true)).toEqual(['accented']);
+    expect(await selectorsFound(s, 'jasper party 🎉')).toEqual(['emoji']);
   });
 
   it('still finds only the exact string, not one that contains it', async () => {

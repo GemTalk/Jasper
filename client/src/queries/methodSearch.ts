@@ -1,6 +1,6 @@
 import { NbQueryExecutor, QueryExecutor } from './types';
 import { classOrganizerExpr } from './classOrganizer';
-import { classLookupExpr, escapeString } from './util';
+import { classLookupExpr, escapeString, textExpression } from './util';
 
 export interface MethodSearchResult {
   dictName: string;
@@ -636,19 +636,21 @@ export async function stringLiteralReferencesAsync(
 }
 
 function stringLiteralCode(text: string, ignoreCase: boolean, environmentId: number): string {
-  const esc = escapeString(text);
-  // Source spells an apostrophe inside a string literal as two, so the pre-filter looks for that.
-  const asWrittenInSource = escapeString(escapeString(text));
+  // Built by textExpression, so non-ASCII text never reaches the source: GemStone 3.6.x can't
+  // compile it. Source spells an apostrophe inside a string literal as two, so the pre-filter
+  // looks for that.
+  const searched = textExpression(text);
+  const asWrittenInSource = textExpression(escapeString(text));
   // substringSearch is only a fast candidate pre-filter (methods whose source text contains the
   // characters); the literal-frame test is EXACT so `'name'` finds methods that use the literal
   // 'name' itself — not every string that merely CONTAINS "name" (className, filename, rename…),
   // which flooded the results and left nothing for the preview highlight to match.
-  // A stone can hand this query its literals as Unicode strings; `asString` on both sides of the
-  // compare keeps a plain String from meeting a Unicode one (error 2718).
+  // An ASCII literal in a doit is Unicode7 on some stones; `asString` on both sides of the compare
+  // keeps a plain String from meeting a Unicode one (error 2718).
   return `| ic needle candidates methods stream limit classDict sl |
 ic := ${ignoreCase}.
-needle := (ic ifTrue: ['${esc}' asLowercase] ifFalse: ['${esc}']) asString.
-candidates := (${classOrganizerExpr(environmentId)} substringSearch: '${asWrittenInSource}' ignoreCase: ic) at: 1.
+needle := (ic ifTrue: [${searched} asLowercase] ifFalse: [${searched}]) asString.
+candidates := (${classOrganizerExpr(environmentId)} substringSearch: ${asWrittenInSource} ignoreCase: ic) at: 1.
 methods := candidates select: [:m |
   (m literals detect: [:l |
     (l isKindOf: String) and: [l isSymbol not and: [
