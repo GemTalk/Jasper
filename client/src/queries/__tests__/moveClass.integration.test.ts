@@ -88,6 +88,45 @@ Object subclass: '${CLS}' instVarNames: #(fromSource) classVars: #() classInstVa
     expect(ask(`${at(SRC)} instVarNames`)).toContain('fromSource');
   });
 
+  it('refuses to fill a name the target declares with no value, and says so', () => {
+    const { src, dest } = install();
+    exec(`(System myUserProfile symbolList at: ${dest}) at: #${CLS} put: nil.
+'ok'`);
+
+    const answer = moveClass(execute, src, dest, CLS);
+
+    expect(answer).toBe(
+      `${DEST} already declares ${CLS}, with no value. Moving the class there would fill it in.`,
+    );
+    expect(ask(`(System myUserProfile symbolList at: ${dest}) includesKey: #${CLS}`)).toBe('true');
+    expect(ask(at(DEST))).toBe('nil');
+    expect(ask(`${at(SRC)} instVarNames`)).toContain('fromSource');
+  });
+
+  it('keeps the class in its source when the target dictionary cannot be written', () => {
+    const { src } = install();
+    const globals = Number(exec(`(System myUserProfile symbolList indexOf: Globals) printString`));
+
+    expect(() => moveClass(execute, src, globals, CLS)).toThrow(/SecurityError|authoriz/i);
+
+    expect(ask(`${at(SRC)} instVarNames`)).toContain('fromSource');
+    expect(ask(`Globals includesKey: #${CLS}`)).toBe('false');
+  });
+
+  it('keeps the class when the source and target are the same dictionary listed twice', () => {
+    const { src } = install();
+    const again = Number(
+      exec(`| sl |
+sl := System myUserProfile symbolList.
+sl addLast: (sl at: ${src}).
+sl size printString`),
+    );
+
+    expect(moveClass(execute, src, again, CLS)).toBe(`Moved class: ${CLS}`);
+
+    expect(ask(`${at(SRC)} instVarNames`)).toContain('fromSource');
+  });
+
   it('moves the class when the target already holds that same class under its name', () => {
     const { src, dest } = install();
     exec(`(System myUserProfile symbolList at: ${dest}) at: #${CLS} put: ${at(SRC)}.
