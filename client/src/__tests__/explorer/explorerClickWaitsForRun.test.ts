@@ -22,6 +22,7 @@ vi.mock('../../browserQueries', async (orig) => ({
   getClassNameEntriesForAsync: vi.fn(),
   waitForRunToEnd: vi.fn(),
   getDictionaryNames: vi.fn(() => ['AlphaDict', 'BetaDict', 'GammaDict']),
+  methodSource: vi.fn(),
 }));
 
 import { Uri, window, workspace } from '../../__mocks__/vscode';
@@ -45,6 +46,7 @@ import {
   getDictionaryNamesAsync,
   getClassNameEntriesForAsync,
   waitForRunToEnd,
+  methodSource,
 } from '../../browserQueries';
 import { runHolds, queuedReadHolds, NbCancelledError } from '../../nbRunner';
 import { GCI_ERR_OP_IN_PROGRESS } from '../../gciConstants';
@@ -422,6 +424,43 @@ describe('a method click made while a run holds the session', () => {
 
     await expect(click).resolves.toBe(true);
     expect(opened()).toEqual(['size']);
+  });
+
+  it('shows the progress bar in the side-by-side list a method was double-clicked in', async () => {
+    const { ctl } = await onClass();
+    const { bars } = progressBars();
+    const holding = startRun();
+    const row = new MethodItem(
+      true,
+      { selector: 'new', category: 'instance creation', overrideBits: 0, sessionBit: 0 },
+      'instance creation',
+    );
+    row.inSideBySidePane = true;
+
+    const click = ctl.openClickedMethod(row, 'keep');
+    await settle();
+    expect(bars.map((b) => b.viewId)).toEqual(['gemstoneExplorerClassMethods']);
+    holding.end();
+    await click;
+  });
+
+  it('shows an expanded method once the run ends, with the progress bar in its list', async () => {
+    const { ctl } = await onClass();
+    const { bars } = progressBars();
+    await ctl.setSideBySideOpen(true);
+    vi.mocked(methodSource).mockImplementation((_s, _c, _m, _sel, _e, _d, click) =>
+      waitedFor(click, () => 'size ^0'),
+    );
+    const holding = startRun();
+    const row = method('size');
+    row.inSideBySidePane = true;
+
+    const lines = ctl.methodSourceLines(row);
+    await settle();
+    expect(bars.map((b) => b.viewId)).toEqual(['gemstoneExplorerInstanceMethods']);
+    holding.end();
+
+    expect((await lines).map((l) => l.label)).toEqual(['│ size ^0']);
   });
 
   it("shows the Methods pane's progress bar until the method opens", async () => {

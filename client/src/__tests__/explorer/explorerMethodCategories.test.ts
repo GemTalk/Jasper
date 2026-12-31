@@ -7,6 +7,7 @@ vi.mock('../../browserQueries', () => ({
   removeCategory: vi.fn(() => 'ok'),
   canClassBeWritten: vi.fn(() => true),
   getClassEnvironments: vi.fn(() => []),
+  getClassEnvironmentsAsync: vi.fn(async () => []),
 }));
 
 import * as vscode from 'vscode';
@@ -496,13 +497,13 @@ describe('ExplorerController — selecting a freshly created method', () => {
     const { ctl, methodView } = makeController();
     await ctl.newInstanceMethod(); // arms the pending-reveal with the side's current selectors
     methodView.reveal.mockClear();
-    vi.mocked(queries.getClassEnvironments).mockReturnValue([
+    vi.mocked(queries.getClassEnvironmentsAsync).mockResolvedValue([
       envLine(false, 'as yet unclassified', ['zap']),
     ]);
 
     ctl.onExternalMethodCompiled(1, 'M4Demo');
 
-    expect(methodView.reveal).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(methodView.reveal).toHaveBeenCalledTimes(1));
     const revealed = methodView.reveal.mock.calls[0][0] as MethodItem;
     expect(revealed).toBeInstanceOf(MethodItem);
     expect(revealed.info.selector).toBe('zap');
@@ -514,11 +515,47 @@ describe('ExplorerController — selecting a freshly created method', () => {
     setEnvLines(ctl, [envLine(false, 'accessing', ['bar'])]);
     await ctl.newInstanceMethod();
     methodView.reveal.mockClear();
-    vi.mocked(queries.getClassEnvironments).mockReturnValue([envLine(false, 'accessing', ['bar'])]);
+    vi.mocked(queries.getClassEnvironmentsAsync).mockResolvedValue([
+      envLine(false, 'accessing', ['bar']),
+    ]);
 
     ctl.onExternalMethodCompiled(1, 'M4Demo');
 
+    await vi.waitFor(() => expect(queries.getClassEnvironmentsAsync).toHaveBeenCalled());
+    await Promise.resolve();
     expect(methodView.reveal).not.toHaveBeenCalled();
+  });
+
+  // A save starts the class's sync to disk without waiting for it; a read made at once was
+  // refused while the sync held the session, and the new method never appeared.
+  it('re-reads the methods after a save with a read that waits its turn', async () => {
+    const { ctl } = makeController();
+    vi.mocked(queries.getClassEnvironments).mockClear();
+    vi.mocked(queries.getClassEnvironmentsAsync).mockClear();
+
+    ctl.onExternalMethodCompiled(1, 'M4Demo');
+
+    await vi.waitFor(() => expect(queries.getClassEnvironmentsAsync).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(queries.getClassEnvironmentsAsync).mock.calls[0][4]).toBeDefined();
+    expect(queries.getClassEnvironments).not.toHaveBeenCalled();
+  });
+
+  it('drops a re-read the Explorer has moved off the class of', async () => {
+    const { ctl } = makeController();
+    const held = [envLine(false, 'accessing', ['bar'])];
+    setEnvLines(ctl, held);
+    let answer!: (lines: ReturnType<typeof envLine>[]) => void;
+    vi.mocked(queries.getClassEnvironmentsAsync).mockReturnValue(
+      new Promise((resolve) => (answer = resolve)),
+    );
+
+    ctl.onExternalMethodCompiled(1, 'M4Demo');
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    ctl.state.className = 'Other';
+    answer([envLine(false, 'as yet unclassified', ['zap'])]);
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect((ctl as unknown as { envLines: unknown }).envLines).toBe(held);
   });
 });
 

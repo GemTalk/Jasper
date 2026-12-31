@@ -160,6 +160,16 @@ describe("applying a proposed change through Jasper's own save", () => {
     expect(collector.entries).toEqual([]);
   });
 
+  it('stops, says why, and files nothing when the target dictionary already has the class name', async () => {
+    const refusal = 'Sales already has Order. Moving it there would replace it.';
+    vi.mocked(queries.moveClass).mockReturnValueOnce(refusal);
+
+    await expect(proposalApplyDeps(session, collector).apply(move, '')).rejects.toThrow(refusal);
+    expect(queries.recategorizeClass).not.toHaveBeenCalled();
+    expect(abandoned).toEqual(['Move class Order to Sales']);
+    expect(collector.entries).toEqual([]);
+  });
+
   it('moves a class to its new dictionary only once when the busy session refuses its new category', async () => {
     vi.mocked(queries.recategorizeClass).mockImplementationOnce(() => {
       throw new Error(SESSION_BUSY_MESSAGE);

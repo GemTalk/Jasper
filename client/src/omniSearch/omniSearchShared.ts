@@ -742,7 +742,7 @@ export function renderOmniHtml(opts: { showPin: boolean; resultsOnly?: boolean }
       margin-top: 6px;
     }
     #count { flex: 0 0 auto; }
-    /* Sits immediately after the count so the two read as one statement: "200+ shown — Methods scan
+    /* Sits immediately after the count so the two read as one statement: "200 shown — Methods scan
        capped at 200". A capped scan is otherwise invisible: the results just stop, with
        nothing on screen saying the scan gave up rather than ran out. Warning-toned, not error-toned —
        the results shown are correct, merely incomplete. */
