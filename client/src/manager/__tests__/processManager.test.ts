@@ -1363,12 +1363,28 @@ describe('ProcessManager', () => {
     it('reports failure when the stone outlives SIGKILL', async () => {
       const manager = new ProcessManager(makeStorage());
       vi.spyOn(manager, 'refreshProcesses').mockReturnValue([staleStone()]);
-      vi.mocked(wslBridge.wslExecSync).mockReturnValue(STONED);
+      vi.mocked(wslBridge.wslExecSync).mockImplementation((cmd: string) =>
+        /^kill/.test(cmd) ? '' : STONED,
+      );
 
       const result = await manager.forceKillStone(makeDatabase(), { graceMs: 0 });
 
       expect(result.killed).toBe(false);
       expect(result.reason).toMatch(/survived SIGKILL/);
+    });
+
+    it("says it isn't allowed to stop another user's stone, rather than blaming a stubborn process", async () => {
+      const manager = new ProcessManager(makeStorage());
+      vi.spyOn(manager, 'refreshProcesses').mockReturnValue([staleStone()]);
+      vi.mocked(wslBridge.wslExecSync).mockImplementation((cmd: string) =>
+        /^kill/.test(cmd) ? 'kill: (4106) - Operation not permitted' : STONED,
+      );
+
+      const result = await manager.forceKillStone(makeDatabase(), { graceMs: 0 });
+
+      expect(result.killed).toBe(false);
+      expect(result.reason).toMatch(/not permitted/);
+      expect(result.reason).toMatch(/sudo/);
     });
 
     it('refuses to kill a process id now held by a different stone', async () => {

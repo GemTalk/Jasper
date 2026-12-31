@@ -7,7 +7,9 @@ import { COLOR_WORDS, renderSample } from '../symbolSample';
 import { renderSymbolGuideMarkdown } from '../symbolGuideMarkdown';
 
 const repoRoot = path.resolve(__dirname, '..', '..', '..', '..');
-const clientSrc = path.join(repoRoot, 'client', 'src');
+const SCANNED = ['client/src', 'client/bin', 'server/src', 'mcp-server/src'].map((dir) =>
+  path.join(repoRoot, dir),
+);
 
 // The System Browser is frozen and documented nowhere, so its own files are not scanned.
 const FROZEN = new Set([
@@ -24,7 +26,7 @@ function productionFiles(dir: string, out: string[] = []): string[] {
       if (!['__tests__', '__mocks__', 'symbolGuide'].includes(entry.name))
         productionFiles(full, out);
     } else if (
-      /\.(ts|js)$/.test(entry.name) &&
+      /\.(ts|js|mjs)$/.test(entry.name) &&
       !/\.test\.|\.d\.ts$/.test(entry.name) &&
       !FROZEN.has(entry.name)
     ) {
@@ -100,11 +102,38 @@ const LITERAL_TOKENS = new Set([
   SyntaxKind.TemplateTail,
 ]);
 
+// The named entities production code may write. Any other is reported as it stands, rather than
+// carrying a table of every name HTML knows.
+const NAMED_ENTITIES: Record<string, string> = {
+  lt: '<',
+  gt: '>',
+  amp: '&',
+  quot: '"',
+  apos: "'",
+  nbsp: '\u00a0',
+  rarr: '\u2192',
+  hellip: '\u2026',
+  mdash: '\u2014',
+  ndash: '\u2013',
+};
+
+// A CSS escape takes one to six hex digits and swallows one space after them.
 const decoded = (text: string) =>
   text
-    .replace(/&#(\d+);/g, (_, d: string) => String.fromCodePoint(Number(d)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, h: string) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/\\([0-9a-f]{4,6})/gi, (_, h: string) => String.fromCodePoint(parseInt(h, 16)));
+    .replace(/&#(\d+);?/g, (_, d: string) => String.fromCodePoint(Number(d)))
+    .replace(/&#x([0-9a-f]+);?/gi, (_, h: string) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&([a-z][a-z0-9]*);/gi, (m, name: string) => NAMED_ENTITIES[name] ?? m)
+    .replace(/\\([0-9a-f]{1,6}) ?/gi, (_, h: string) => String.fromCodePoint(parseInt(h, 16)));
+
+/** The symbols a string literal writes itself: each character that is neither ASCII nor listed
+ *  in PUNCTUATION once entities and CSS escapes are decoded, and each named entity not in
+ *  NAMED_ENTITIES. */
+const symbolsWrittenIn = (text: string) => [
+  ...[...text.matchAll(/&([a-z][a-z0-9]*);/gi)]
+    .filter(([, name]) => !(name in NAMED_ENTITIES))
+    .map(([entity]) => entity),
+  ...[...decoded(text)].filter((ch) => ch.codePointAt(0)! > 127 && !(ch in PUNCTUATION)),
+];
 
 function parsedLiteralTexts(file: string, source: string): { text: string; line: number }[] {
   const tree = createSourceFile(
@@ -122,7 +151,7 @@ function parsedLiteralTexts(file: string, source: string): { text: string; line:
       isTemplateLiteralToken(node)
     )
       texts.push({
-        text: decoded(node.text),
+        text: node.text,
         line: tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1,
       });
     forEachChild(node, visit);
@@ -132,7 +161,7 @@ function parsedLiteralTexts(file: string, source: string): { text: string; line:
 }
 
 /**
- * The text of every string and template literal, with HTML entities and CSS escapes decoded.
+ * The text of every string and template literal.
  * Scans tokens rather than parsing: parsing every production file takes about three times as
  * long, which left little margin under the 5 s limit on slow CI runners (issue #1156). A scan that
  * misreads a regex usually leaves a literal unterminated, so a file the scanner reports an error in
@@ -180,7 +209,7 @@ function literalTexts(file: string): { text: string; line: number }[] {
     }
     if (LITERAL_TOKENS.has(token))
       texts.push({
-        text: decoded(scanner.getTokenValue()),
+        text: scanner.getTokenValue(),
         line: lineOf(scanner.getTokenStart()),
       });
     // A `!` after a value is the non-null assertion (`x! / 2`) and leaves it a value; any word
@@ -204,14 +233,13 @@ describe('the symbol guide', () => {
 
   it('is where production code takes every symbol from', () => {
     const written = new Set<string>();
-    for (const file of productionFiles(clientSrc)) {
+    for (const file of SCANNED.flatMap((dir) => productionFiles(dir))) {
       for (const { text, line } of literalTexts(file)) {
-        for (const ch of text) {
-          if (ch.codePointAt(0)! > 127 && !(ch in PUNCTUATION)) {
-            written.add(
-              `${ch} (U+${ch.codePointAt(0)!.toString(16).toUpperCase()}) ${path.relative(repoRoot, file)}:${line}`,
-            );
-          }
+        for (const symbol of symbolsWrittenIn(text)) {
+          const what = symbol.startsWith('&')
+            ? `${symbol} (a named entity)`
+            : `${symbol} (U+${symbol.codePointAt(0)!.toString(16).toUpperCase()})`;
+          written.add(`${what} ${path.relative(repoRoot, file)}:${line}`);
         }
       }
     }
@@ -275,6 +303,34 @@ describe('the symbol guide', () => {
     const ids = SYMBOL_AREAS.map((a) => a.id);
     expect(new Set(ids).size).toBe(ids.length);
     for (const area of SYMBOL_AREAS) expect(area.entries.length, area.id).toBeGreaterThan(0);
+  });
+});
+
+describe('the check for symbols written outside the guide', () => {
+  it.each([
+    ['as the character itself', '\u25cf'],
+    ['as a decimal entity', '&#9679;'],
+    ['as a decimal entity without its semicolon', '&#9679'],
+    ['as a hex entity', '&#x25cf;'],
+    ['as a hex entity without its semicolon', '&#x25CF'],
+    ['as a named entity', '&cir;'],
+    ['as a six-digit CSS escape', '\\0025cf'],
+    ['as a three-digit CSS escape', '\\2cf'],
+  ])('finds a symbol written %s', (_, text) => {
+    expect(symbolsWrittenIn(`<span>${text}</span>`)).toHaveLength(1);
+  });
+
+  it('finds a two-digit CSS escape, the shortest that reaches past ASCII', () => {
+    expect(symbolsWrittenIn('.x::before { content: "\\d7"; }')).toEqual(['\u00d7']);
+  });
+
+  it.each([
+    ['markup escapes', '&lt;b&gt; &amp; &quot;x&quot; &apos;'],
+    ['punctuation written as named entities', 'a &rarr; b&hellip;&nbsp;&mdash;&ndash;'],
+    ['punctuation written as a CSS escape', 'content: "\\2014"'],
+    ['an escaped regex character class', '\\d+\\s*'],
+  ])('lets through %s', (_, text) => {
+    expect(symbolsWrittenIn(text)).toEqual([]);
   });
 });
 

@@ -141,6 +141,23 @@ describe('SUnit queries (integration)', () => {
       }
     });
 
+    it('keeps a failure whose message holds line breaks or tabs on one row, whole', () => {
+      exec(`| cls |
+cls := TestCase subclass: 'JasperMultiLineFailureTest'
+  instVarNames: #() classVars: #() classInstVars: #() poolDictionaries: #()
+  inDictionary: UserGlobals.
+cls compileMethod: 'testFails  self assert: false description: ''first line'', (String with: Character lf), ''second line'', (String with: Character tab), ''after a tab'''
+  dictionaries: System myUserProfile symbolList category: 'tests'.
+'ok'`);
+
+      const results = runFailingTests(exec, ['JasperMultiLineFailureTest']);
+
+      expect(results.map((r) => [r.className, r.selector, r.status])).toEqual([
+        ['JasperMultiLineFailureTest', 'testFails', 'failed'],
+      ]);
+      expect(results[0].message).toMatch(/first line\s+second line\s+after a tab/);
+    });
+
     it('with classNamePattern filters the discovered TestCase set', () => {
       const results = runFailingTests(exec, undefined, 'JasperProbe*');
       // Pattern matches our probe class. We expect both failures from it.
