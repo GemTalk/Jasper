@@ -789,7 +789,7 @@ describe('saving a chart as a picture', () => {
 
   // A real read-only folder: Windows ignores a folder's read-only bit, and root writes anywhere.
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
-    'skips a remembered folder it cannot write to, such as one a file was only read from',
+    'still suggests a remembered folder it cannot write to, such as one a file was only read from',
     async () => {
       const readOnly = fs.mkdtempSync(path.join(os.tmpdir(), 'chart-read-only-'));
       fs.chmodSync(readOnly, 0o555);
@@ -800,7 +800,7 @@ describe('saving a chart as a picture', () => {
 
         await saveAs('svg');
 
-        expect(suggested()).toBe(asUri(path.join('/work/project', 'Methods per class.svg')));
+        expect(suggested()).toBe(asUri(path.join(readOnly, 'Methods per class.svg')));
       } finally {
         fs.chmodSync(readOnly, 0o755);
         fs.rmdirSync(readOnly);

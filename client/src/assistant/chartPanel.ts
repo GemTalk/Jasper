@@ -271,9 +271,7 @@ async function save(
   const uri = await vscode.window.showSaveDialog({
     title: 'Save the chart',
     // A bare file name would be taken as one at the root of the disk.
-    defaultUri: vscode.Uri.file(
-      path.join(rememberedDirectory(store, { forSaving: true }), `${name}.${format}`),
-    ),
+    defaultUri: vscode.Uri.file(path.join(rememberedDirectory(store), `${name}.${format}`)),
     filters: format === 'svg' ? { 'SVG image': ['svg'] } : { 'PNG image': ['png'] },
   });
   if (!uri) return;
