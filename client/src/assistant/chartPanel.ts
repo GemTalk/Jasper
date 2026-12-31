@@ -1,8 +1,10 @@
+import * as path from 'path';
 import * as vscode from 'vscode';
 import type { Chart, InspectWhat, TableRow } from './answerFormats';
 import type { AskAbout } from './assistantPanel';
 import { chartHtml } from './chartPage';
 import { ASK_ABOUT_COMMAND } from '../omniSearch/assistantResultsView';
+import { rememberDirectory, rememberedDirectory } from '../fileTransfer/directory';
 import { type MeasuredMethod, type MethodMeasures, measureKey } from './queries/methodMeasures';
 
 export interface ChartPanelDeps {
@@ -24,6 +26,8 @@ export interface ChartPanelDeps {
   canAsk?(): boolean;
   /** Read what a graph's boxes are coloured by, for `methods`, in session `sessionId`. */
   measure?(sessionId: number, methods: MeasuredMethod[]): Promise<MethodMeasures>;
+  /** Where the folder a chart is saved to is remembered, shared with File In and File Out. */
+  store?: vscode.Memento;
 }
 
 type Inbound =
@@ -191,7 +195,7 @@ export class ChartPanels {
           return;
         }
         case 'save':
-          return await save(entry.chart.title, m.format, m.data);
+          return await save(entry.chart.title, m.format, m.data, this.deps.store);
         case 'openCode':
           if (entry.chart.type === 'flame' && entry.chart.code) {
             await this.deps.openWorkspace(entry.chart.title, entry.chart.code, entry.prompt);
@@ -257,16 +261,30 @@ export class ChartPanels {
   }
 }
 
-async function save(title: string, format: 'svg' | 'png', data: string): Promise<void> {
+async function save(
+  title: string,
+  format: 'svg' | 'png',
+  data: string,
+  store: vscode.Memento | undefined,
+): Promise<void> {
   const name = title.replace(/[\\/:*?"<>|]+/g, '-').trim() || 'chart';
   const uri = await vscode.window.showSaveDialog({
     title: 'Save the chart',
-    defaultUri: vscode.Uri.file(`${name}.${format}`),
+    // A bare file name would be taken as one at the root of the disk.
+    defaultUri: vscode.Uri.file(path.join(rememberedDirectory(store), `${name}.${format}`)),
     filters: format === 'svg' ? { 'SVG image': ['svg'] } : { 'PNG image': ['png'] },
   });
   if (!uri) return;
   const bytes = format === 'svg' ? Buffer.from(data, 'utf8') : Buffer.from(data, 'base64');
-  await vscode.workspace.fs.writeFile(uri, bytes);
+  try {
+    await vscode.workspace.fs.writeFile(uri, bytes);
+  } catch (e: unknown) {
+    // VS Code's file system errors carry their own "Error: " at the front of the message.
+    const reason = (e instanceof Error ? e.message : String(e)).replace(/^Error: /, '');
+    void vscode.window.showErrorMessage(`Could not save the chart to ${uri.fsPath}: ${reason}`);
+    return;
+  }
+  await rememberDirectory(store, path.dirname(uri.fsPath));
 }
 
 /** What the bar, frame, event or box at `index` opens, if anything: a line chart's points open
