@@ -131,7 +131,7 @@ const TOOLBAR_ICONS: Record<string, string> = {
  * GemStone Debugger — a roomy, Smalltalk-style debugger rendered as a VS Code
  * webview. It is what the error notifier's "Debug" opens, and it owns the
  * suspended `gsProcess` for that error; closing the panel releases (terminates)
- * that process. The DAP debugger is still REGISTERED but is now dormant: its
+ * that process, unless the user bookmarked it (see `ActiveSession.GciTsClearStack`). The DAP debugger is still REGISTERED but is now dormant: its
  * attach configuration requires `sessionId` and `gsProcess`, and nothing
  * surfaces a live process OOP for a user to put in a launch configuration, so
  * the two cannot coexist on one process.
@@ -5651,7 +5651,8 @@ export class DebuggerPanel {
       // Last, and in a finally so `onCleared` always fires: the clear holds the
       // session on a worker, and the releases above are main-thread GCI calls.
       // Closing the panel terminates the suspended process it owned (same as
-      // dismissing the error notifier); best-effort, the session may be gone.
+      // dismissing the error notifier) unless it is bookmarked; best-effort, the
+      // session may be gone.
       const cleared = this.onCleared;
       if (!this.processReleasedByCaller) {
         const { sessionId, gsProcess } = this;

@@ -19,6 +19,7 @@ beforeAll(() => {
   for (const file of [
     '../../webview/evaluatePane.js',
     '../../webview/millerColumns.js',
+    '../../webview/columnBookmarks.js',
     '../basicInspectorView.js',
   ]) {
     new Function(fs.readFileSync(path.resolve(__dirname, file), 'utf8'))();
@@ -155,6 +156,7 @@ function setup() {
     pageSize: 100,
     defaultColumnWidth: 340,
     minColumnWidth: 280,
+    bookmarkIcons: { outline: '<svg class="outline"></svg>', filled: '<svg class="filled"></svg>' },
   });
 }
 
@@ -4841,5 +4843,74 @@ describe('a page asked for with Load more or Load all, refused', () => {
     tabReply({ command: 'tabFailed', columnId: 0, tab: 'items', error: 'session busy' });
 
     expect(retry(col)).toBeNull();
+  });
+});
+
+describe('the bookmark button in a column’s header', () => {
+  beforeEach(setup);
+
+  const button = (col: Column) =>
+    (col as unknown as { el: { root: HTMLElement } }).el.root.querySelector<HTMLElement>(
+      '.col-bookmark',
+    )!;
+
+  it('is the outline bookmark, offering to bookmark, while the object is not bookmarked', () => {
+    const col = openRoot();
+
+    expect(button(col).querySelector('svg')?.getAttribute('class')).toBe('outline');
+    expect(button(col).title).toBe('Bookmark');
+  });
+
+  it('turns filled, offering removal, once the host says the object is bookmarked', () => {
+    const col = openRoot();
+
+    view.handleHostMessage({ command: 'bookmarked', oops: ['100'] });
+
+    expect(button(col).querySelector('svg')?.getAttribute('class')).toBe('filled');
+    expect(button(col).title).toBe('Remove Bookmark');
+  });
+
+  it('turns back to the outline once the bookmark is removed', () => {
+    const col = openRoot();
+    view.handleHostMessage({ command: 'bookmarked', oops: ['100'] });
+
+    view.handleHostMessage({ command: 'bookmarked', oops: [] });
+
+    expect(button(col).title).toBe('Bookmark');
+  });
+
+  it('marks only the column whose object is bookmarked', () => {
+    openRoot();
+    view.handleHostMessage({
+      command: 'addChild',
+      columnId: 1,
+      sourceColumnId: 0,
+      oop: '200',
+      label: 'balance',
+      header: header({ className: 'SmallInteger' }),
+    });
+
+    view.handleHostMessage({ command: 'bookmarked', oops: ['200'] });
+
+    expect([0, 1].map((id) => button(view.columns.get(id)!).title)).toEqual([
+      'Bookmark',
+      'Remove Bookmark',
+    ]);
+  });
+
+  it('shows a column opened later as bookmarked if its object already is', () => {
+    view.handleHostMessage({ command: 'bookmarked', oops: ['100'] });
+
+    const col = openRoot();
+
+    expect(button(col).title).toBe('Remove Bookmark');
+  });
+
+  it('asks the host to toggle the bookmark of that column’s object', () => {
+    const col = openRoot({}, 'anAccount');
+
+    button(col).click();
+
+    expect(posted).toContainEqual({ command: 'toggleBookmark', oop: '100', label: 'anAccount' });
   });
 });

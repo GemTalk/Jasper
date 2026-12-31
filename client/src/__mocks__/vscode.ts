@@ -563,6 +563,7 @@ export const window = {
     }[],
     close: vi.fn(),
     onDidChangeTabs: vi.fn(() => ({ dispose: vi.fn() })),
+    onDidChangeTabGroups: vi.fn(() => ({ dispose: vi.fn() })),
   },
   withProgress: vi.fn(
     async (_opts: unknown, task: (progress: unknown, token: unknown) => Promise<unknown>) => {

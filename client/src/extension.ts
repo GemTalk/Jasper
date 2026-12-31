@@ -153,6 +153,7 @@ import { FS_CHANGED_COMMAND, SEARCH_RESYNC_COMMAND } from './undo/afterUndo';
 import { resyncEditorsAfterAbort } from './afterAbort';
 import { GlobalsBrowser } from './globalsBrowser/globalsBrowser';
 import { BasicInspector } from './basicInspector/basicInspector';
+import { registerBookmarks } from './bookmarks/registerBookmarks';
 import { clearUndoStack, onUndoStackChanged, peekUndoEntry, recordAsOne } from './undo/undoStack';
 import {
   AUTO_COMMIT_NEEDS_AUTO_BEGIN,
@@ -1530,6 +1531,8 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     registerSessionTeardown(sessionManager, breakpointManager, stepPointHints),
   );
+
+  registerBookmarks(context, sessionManager, explorer);
 
   // A GemStone breakpoint lives in the gem, so it dies with the session. VS Code
   // persists its breakpoint list across restarts regardless, so anything it just

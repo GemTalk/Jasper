@@ -535,6 +535,15 @@ clicking one opens the method with the caret on the step point. The view reads
 only the selected session's gem — it does not go asking every session you are
 logged in to.
 
+### Bookmarks
+
+The **Bookmarks** view, below Breakpoints, keeps the classes, methods and objects you return to often. Wherever you can bookmark something there is a bookmark button: an outline while it isn't bookmarked, filled while it is. Click the outline to add the bookmark, the filled one to remove it. **Add Bookmark** and **Remove Bookmark** are also in the right-click menus of Explorer rows and of method and class definition editors. Click a bookmark to go to it: a class or method in the Explorer (a method opens too), an object in an Inspector. The view lists saved bookmarks in alphabetical order, then, under a **This session** heading, the active session's bookmarked objects, also alphabetically. The **GemStone: Bookmarks** command lists them the same way, to pick one by typing.
+
+1. A class or method bookmark is saved by name, and stays through restarts and reconnects. It opens in whichever session is active, on whatever stone that is, and Jasper says so when the class or method isn't on that stone. With no session, the list still shows, with a note to log in.
+2. A class or method row in the GemStone Explorer shows the button while you point at it or select it.
+3. A method or class definition tab shows it on its title bar. Each editor group shows the button for its own tab.
+4. Each column of an Inspector shows it in its header, beside the OOP, for the object that column shows. An object bookmark is labelled with the object's printString and lasts only until you log out. While it is bookmarked, Jasper's own clean-up never releases the object, and never ends it if it is a process, such as when you close a Debugger on it.
+
 ### SUnit Test Runner
 
 The extension integrates with VS Code's native Test Explorer:

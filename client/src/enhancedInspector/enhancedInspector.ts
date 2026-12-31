@@ -4,6 +4,8 @@ import * as crypto from 'crypto';
 import { ActiveSession } from '../sessionManager';
 import * as debug from '../debugger/debugQueries';
 import * as pins from '../exportSetPins';
+import { ColumnBookmarks, toggleColumnBookmark } from '../bookmarks/columnBookmarksHost';
+import { BOOKMARK_FILLED_SVG, BOOKMARK_OUTLINE_SVG } from '../bookmarks/bookmarkIcons';
 import { logError } from '../gciLog';
 import { executeFetchString } from '../browserQueries';
 import {
@@ -34,6 +36,7 @@ import { messageOf } from '../messageOf';
 // runtime, not bundled — same pattern as listFilter.js / methodListView.js).
 // Shared with the basic tabbed Inspector, which drives its strip the same way.
 const millerColumnsJs = readWebviewScript('millerColumns.js', 'webview');
+const columnBookmarksJs = readWebviewScript('columnBookmarks.js', 'webview');
 
 const PAGE_SIZE = 100;
 // Preferred starting width of a column (its flex-basis). Columns grow past this
@@ -108,6 +111,7 @@ type InspectorMessage =
     }
   | { command: 'reloadColumn'; columnId: number; oop: string; label: string }
   | { command: 'setTitle'; title: string }
+  | { command: 'toggleBookmark'; oop: string; label: string }
   | { command: 'closePanel' };
 
 /** Object metadata the extension fetches once per column and posts to the webview. */
@@ -185,7 +189,11 @@ export class EnhancedInspector {
       null,
       this.disposables,
     );
+    this.bookmarks = new ColumnBookmarks(this.sessionId, this.panel.webview);
+    this.disposables.push(this.bookmarks);
   }
+
+  private readonly bookmarks: ColumnBookmarks;
 
   /** Fetch everything a column needs to render an object: title, class, view specs, meta. */
   private buildColumnPayload(oop: bigint): ColumnPayload {
@@ -220,8 +228,13 @@ export class EnhancedInspector {
           label: this.currentLabel,
           ...contents,
         });
+        this.bookmarks.tellPage();
         break;
       }
+
+      case 'toggleBookmark':
+        toggleColumnBookmark(this.session, msg.oop, msg.label);
+        break;
 
       case 'reloadColumn': {
         const contents = this.columnContents(BigInt(msg.oop));
@@ -738,6 +751,14 @@ export class EnhancedInspector {
       user-select: none;
     }
     .col-close:hover { opacity: 1; color: var(--vscode-errorForeground); }
+    .col-bookmark {
+      cursor: pointer;
+      flex-shrink: 0;
+      opacity: 0.5;
+      display: inline-flex;
+      padding: 0 2px;
+    }
+    .col-bookmark:hover, .col-bookmark.on { opacity: 1; }
     /* ── Tab bar ─────────────────────────────── */
     .tab-bar {
       display: flex;
@@ -826,6 +847,7 @@ export class EnhancedInspector {
     <div class="ctx-item" data-scan="rootPath">Show Path to Root</div>
   </div>
   <script nonce="${nonce}">${millerColumnsJs}</script>
+  <script nonce="${nonce}">${columnBookmarksJs}</script>
   <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
     const PAGE_SIZE = ${pageSize};
@@ -869,6 +891,7 @@ export class EnhancedInspector {
             '<span class="obj-sep" style="display:none">&#8250;</span>' +
             '<span class="obj-label"></span>' +
             '<span class="header-oop"></span>' +
+            bookmarks.markup +
             '<span class="col-close" title="Close">${SYMBOLS.close.glyph}</span>' +
           '</div>' +
           '<div class="tab-bar"><div class="placeholder">Loading&#8230;</div></div>' +
@@ -881,11 +904,17 @@ export class EnhancedInspector {
         objSep: root.querySelector('.obj-sep'),
         objLabel: root.querySelector('.obj-label'),
         headerOop: root.querySelector('.header-oop'),
+        bookmark: root.querySelector('.col-bookmark'),
         tabBar: root.querySelector('.tab-bar'),
         contentPane: root.querySelector('.content-pane'),
       };
       return root;
     }
+
+    const bookmarks = ColumnBookmarks.create({
+      icons: { outline: ${JSON.stringify(BOOKMARK_OUTLINE_SVG)}, filled: ${JSON.stringify(BOOKMARK_FILLED_SVG)} },
+      post: (m) => vscode.postMessage(m),
+    });
 
     function populateColumn(col, msg) {
       col.oop = msg.oop;
@@ -906,6 +935,7 @@ export class EnhancedInspector {
       e.objSep.style.display = hasLabel ? '' : 'none';
       e.objLabel.textContent = hasLabel ? col.label : '';
       e.headerOop.textContent = 'OOP: ' + (col.oop || '');
+      bookmarks.render(col);
       if (msg.failed !== undefined) {
         e.tabBar.innerHTML = '';
         e.contentPane.className = 'content-pane';
@@ -1050,6 +1080,10 @@ export class EnhancedInspector {
       if (!col) return;
       Columns.focus(col);
       if (e.target.closest('.col-close')) { Columns.close(col); return; }
+      if (e.target.closest('.col-bookmark')) {
+        bookmarks.toggle(col);
+        return;
+      }
       if (retry(col, e.target.closest('[data-action]'))) return;
       const tab = e.target.closest('.tab');
       if (tab && tab.parentElement === col.el.tabBar && tab.dataset.selector) {
@@ -1323,6 +1357,10 @@ export class EnhancedInspector {
     window.addEventListener('message', ev => {
       const msg = ev.data;
       if (msg.command === 'enhancedInspectorViewSpecs') { Columns.addRoot(msg); return; }
+      if (msg.command === 'bookmarked') {
+        bookmarks.setBookmarked(msg.oops, Columns.columns);
+        return;
+      }
       if (msg.command === 'addColumn') {
         const source = Columns.get(msg.sourceColumnId);
         const bar = source && source.el.contentPane.querySelector('.drill-failed');

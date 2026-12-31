@@ -417,11 +417,13 @@ export default tseslint.config(
     // are globals to them in exactly the same way. `GsEnterToApply` (the preview
     // panels' held-Enter guard, webview/enterToApply.js) is prepended to its
     // panel's script for the same effect, and `GsHoverTip` (the hover tip,
-    // webview/hoverTip.js) is injected ahead of its host's script.
+    // webview/hoverTip.js) and `ColumnBookmarks` (an Inspector column's bookmark
+    // button, webview/columnBookmarks.js) are injected ahead of their hosts' scripts.
     languageOptions: {
       globals: {
         ...globals.browser,
         acquireVsCodeApi: 'readonly',
+        ColumnBookmarks: 'readonly',
         EvaluatePane: 'readonly',
         GsEnterToApply: 'readonly',
         GsHoverTip: 'readonly',

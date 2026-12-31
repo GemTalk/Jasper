@@ -726,6 +726,13 @@
           "contextualTitle": "GemStone Breakpoints",
           "icon": "$(debug-breakpoint)",
           "type": "tree"
+        },
+        {
+          "id": "gemstoneBookmarks",
+          "name": "Bookmarks",
+          "contextualTitle": "GemStone Bookmarks",
+          "icon": "$(bookmark)",
+          "type": "tree"
         }
       ],
       "explorer": [
@@ -753,6 +760,11 @@
         "view": "gemstoneDatabases",
         "contents": "No databases yet.\nSet one up in one step — Quick Setup downloads a version, creates a database, starts the stone, and adds a login.\n[Quick Setup](command:gemstone.quickSetup)\nOr choose the pieces yourself, in one form.\n[New Database...](command:gemstone.newDatabase)",
         "when": "!gemstone.isWindows || gemstone.wslAvailable"
+      },
+      {
+        "view": "gemstoneBookmarks",
+        "contents": "No bookmarks yet. Add one from a class or method in the GemStone Explorer, or from an Inspector.",
+        "when": "!gemstone.bookmarksUnreadable"
       }
     ],
     "walkthroughs": [
@@ -2587,6 +2599,43 @@
         "title": "Stop Seaside Server",
         "category": "GemStone",
         "icon": "$(circle-slash)"
+      },
+      {
+        "command": "gemstone.bookmarks.show",
+        "title": "Bookmarks",
+        "category": "GemStone",
+        "icon": "$(bookmark)"
+      },
+      {
+        "command": "gemstone.bookmarks.add",
+        "title": "Add Bookmark",
+        "category": "GemStone",
+        "icon": "$(bookmark)"
+      },
+      {
+        "command": "gemstone.bookmarks.removeHere",
+        "title": "Remove Bookmark",
+        "category": "GemStone",
+        "icon": {
+          "light": "resources/icons/bookmark-filled-light.svg",
+          "dark": "resources/icons/bookmark-filled-dark.svg"
+        }
+      },
+      {
+        "command": "gemstone.bookmarks.remove",
+        "title": "Remove Bookmark",
+        "category": "GemStone",
+        "icon": "$(close)"
+      },
+      {
+        "command": "gemstone.bookmarks.open",
+        "title": "Open",
+        "category": "GemStone"
+      },
+      {
+        "command": "gemstone.bookmarks.toggleObject",
+        "title": "Bookmark Object",
+        "category": "GemStone"
       }
     ],
     "menus": {
@@ -3152,6 +3201,26 @@
         {
           "command": "gemstone.runWorkspaceSample",
           "when": "false"
+        },
+        {
+          "command": "gemstone.bookmarks.open",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.bookmarks.removeHere",
+          "when": "false"
+        },
+        {
+          "command": "gemstone.bookmarks.add",
+          "when": "gemstone.bookmarkableEditorActive"
+        },
+        {
+          "command": "gemstone.bookmarks.remove",
+          "when": "gemstone.bookmarkableEditorActive && gemstone.activeEditorBookmarked"
+        },
+        {
+          "command": "gemstone.bookmarks.toggleObject",
+          "when": "false"
         }
       ],
       "testing/item/context": [
@@ -3482,7 +3551,7 @@
         },
         {
           "command": "gemstone.explorer.inspect",
-          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?$/",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/",
           "group": "9_inspect@0"
         },
         {
@@ -3512,12 +3581,12 @@
         },
         {
           "command": "gemstone.explorer.fileOutClass",
-          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?$/",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/",
           "group": "4_fileout@0"
         },
         {
           "command": "gemstone.explorer.fileOutClassTonel",
-          "when": "view == gemstoneExplorerClasses && gemstone.tonelAvailable && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?$/",
+          "when": "view == gemstoneExplorerClasses && gemstone.tonelAvailable && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/",
           "group": "4_fileout@1"
         },
         {
@@ -3547,32 +3616,32 @@
         },
         {
           "command": "gemstone.explorer.runTestMethod",
-          "when": "view == gemstoneExplorerMethods && viewItem =~ /\\.test$/",
+          "when": "view == gemstoneExplorerMethods && viewItem =~ /\\.test(\\.bookmarked)?$/",
           "group": "inline@0"
         },
         {
           "command": "gemstone.explorer.stopTest",
-          "when": "viewItem =~ /\\.running$/",
+          "when": "viewItem =~ /\\.running(\\.bookmarked)?$/",
           "group": "inline@0"
         },
         {
           "command": "gemstone.explorer.runTestClass",
-          "when": "view == gemstoneExplorerClasses && viewItem =~ /\\.test$/",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /\\.test(\\.bookmarked)?$/",
           "group": "inline@0"
         },
         {
           "command": "gemstone.explorer.runTestClass",
-          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /\\.test$/",
+          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /\\.test(\\.bookmarked)?$/",
           "group": "inline@0"
         },
         {
           "command": "gemstone.explorer.runTestClass",
-          "when": "view == gemstoneExplorerClasses && viewItem =~ /\\.test$/",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /\\.test(\\.bookmarked)?$/",
           "group": "1_browse@0"
         },
         {
           "command": "gemstone.explorer.runTestClass",
-          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /\\.test$/",
+          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /\\.test(\\.bookmarked)?$/",
           "group": "1_browse@0"
         },
         {
@@ -3592,22 +3661,22 @@
         },
         {
           "command": "gemstone.clearTestResults",
-          "when": "view == gemstoneExplorerClasses && viewItem =~ /\\.test$/",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /\\.test(\\.bookmarked)?$/",
           "group": "1_browse@2"
         },
         {
           "command": "gemstone.clearTestResults",
-          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /\\.test$/",
+          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /\\.test(\\.bookmarked)?$/",
           "group": "1_browse@2"
         },
         {
           "command": "gemstone.clearTestResults",
-          "when": "view == gemstoneExplorerMethods && viewItem =~ /\\.test$/",
+          "when": "view == gemstoneExplorerMethods && viewItem =~ /\\.test(\\.bookmarked)?$/",
           "group": "1_browse@2"
         },
         {
           "command": "gemstone.explorer.runTestMethod",
-          "when": "view == gemstoneExplorerMethods && viewItem =~ /\\.test$/",
+          "when": "view == gemstoneExplorerMethods && viewItem =~ /\\.test(\\.bookmarked)?$/",
           "group": "1_browse@0"
         },
         {
@@ -3632,12 +3701,12 @@
         },
         {
           "command": "gemstone.explorer.openDefinitionToSide",
-          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?$/",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/",
           "group": "inline@1"
         },
         {
           "command": "gemstone.explorer.openComment",
-          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?\\.commented(\\.test(\\.running|\\.debugging)?)?$/",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?\\.commented(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/",
           "group": "inline@2"
         },
         {
@@ -3697,17 +3766,17 @@
         },
         {
           "command": "gemstone.explorer.addVariable",
-          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass\\.novars(\\.commented)?(\\.test(\\.running|\\.debugging)?)?$/",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass\\.novars(\\.commented)?(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/",
           "group": "inline@4"
         },
         {
           "command": "gemstone.explorer.addInstVar",
-          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?$/",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/",
           "group": "2_generate@2"
         },
         {
           "command": "gemstone.explorer.addClassVar",
-          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?$/",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/",
           "group": "2_generate@3"
         },
         {
@@ -3802,82 +3871,82 @@
         },
         {
           "command": "gemstone.explorer.renameClass",
-          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?$/ && gemstone.rbSupportAvailable",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/ && gemstone.rbSupportAvailable",
           "group": "inline@3"
         },
         {
           "command": "gemstone.explorer.classHistory",
-          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?$/ && gemstone.rbSupportAvailable",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/ && gemstone.rbSupportAvailable",
           "group": "3_refactor@1"
         },
         {
           "command": "gemstone.explorer.insertSuperclass",
-          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?$/ && gemstone.rbSupportAvailable",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/ && gemstone.rbSupportAvailable",
           "group": "3_refactor@2"
         },
         {
           "command": "gemstone.explorer.extractSuperclass",
-          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?$/ && gemstone.rbSupportAvailable",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/ && gemstone.rbSupportAvailable",
           "group": "3_refactor@3"
         },
         {
           "command": "gemstone.explorer.splitClass",
-          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?$/ && gemstone.rbSupportAvailable",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/ && gemstone.rbSupportAvailable",
           "group": "3_refactor@4"
         },
         {
           "command": "gemstone.explorer.openHierarchyDefinition",
-          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?$/",
+          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/",
           "group": "inline@1"
         },
         {
           "command": "gemstone.explorer.openHierarchyComment",
-          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?$/",
+          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/",
           "group": "inline@2"
         },
         {
           "command": "gemstone.explorer.renameClass",
-          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?$/ && gemstone.rbSupportAvailable",
+          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/ && gemstone.rbSupportAvailable",
           "group": "inline@3"
         },
         {
           "command": "gemstone.explorer.classHistory",
-          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?$/ && gemstone.rbSupportAvailable",
+          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/ && gemstone.rbSupportAvailable",
           "group": "3_refactor@1"
         },
         {
           "command": "gemstone.explorer.insertSuperclass",
-          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?$/ && gemstone.rbSupportAvailable",
+          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/ && gemstone.rbSupportAvailable",
           "group": "3_refactor@2"
         },
         {
           "command": "gemstone.explorer.extractSuperclass",
-          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?$/ && gemstone.rbSupportAvailable",
+          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/ && gemstone.rbSupportAvailable",
           "group": "3_refactor@3"
         },
         {
           "command": "gemstone.explorer.splitClass",
-          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?$/ && gemstone.rbSupportAvailable",
+          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/ && gemstone.rbSupportAvailable",
           "group": "3_refactor@4"
         },
         {
           "command": "gemstone.generateGrailStub",
-          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?$/",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/",
           "group": "2_generate@1"
         },
         {
           "command": "gemstone.generateGrailStub",
-          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?$/",
+          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/",
           "group": "2_generate@1"
         },
         {
           "command": "gemstone.explorer.removeClass",
-          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?$/",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/",
           "group": "inline@9"
         },
         {
           "command": "gemstone.explorer.removeClass",
-          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?$/",
+          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/",
           "group": "inline@9"
         },
         {
@@ -4048,27 +4117,97 @@
         },
         {
           "command": "gemstone.explorer.moveClassToCategory",
-          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?$/",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/",
           "group": "4_organize@1"
         },
         {
           "command": "gemstone.explorer.moveClassToCategory",
-          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?$/",
+          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/",
           "group": "4_organize@1"
         },
         {
           "command": "gemstone.explorer.moveClassToDictionary",
-          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?$/",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/",
           "group": "4_organize@2"
         },
         {
           "command": "gemstone.explorer.moveClassToDictionary",
-          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?$/",
+          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?(\\.bookmarked)?$/",
           "group": "4_organize@2"
         },
         {
           "command": "gemstone.unregisterDatabase",
           "when": "view == gemstoneDatabases && viewItem =~ /^gemstoneDb(Running|Stopped|External)Registered$/"
+        },
+        {
+          "command": "gemstone.bookmarks.remove",
+          "when": "view == gemstoneBookmarks && viewItem =~ /^gemstoneBookmark/",
+          "group": "inline"
+        },
+        {
+          "command": "gemstone.bookmarks.remove",
+          "when": "view == gemstoneBookmarks && viewItem =~ /^gemstoneBookmark/",
+          "group": "1_bookmark@0"
+        },
+        {
+          "command": "gemstone.bookmarks.add",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?$/",
+          "group": "inline@0"
+        },
+        {
+          "command": "gemstone.bookmarks.add",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /^explorerClass(\\.novars)?(\\.commented)?(\\.test(\\.running|\\.debugging)?)?$/",
+          "group": "8_bookmark@0"
+        },
+        {
+          "command": "gemstone.bookmarks.add",
+          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?$/",
+          "group": "inline@0"
+        },
+        {
+          "command": "gemstone.bookmarks.add",
+          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /^explorerHierClass(\\.test(\\.running|\\.debugging)?)?$/",
+          "group": "8_bookmark@0"
+        },
+        {
+          "command": "gemstone.bookmarks.add",
+          "when": "view == gemstoneExplorerMethods && viewItem =~ /^explorerMethod(?!.*\\.bookmarked$)/",
+          "group": "inline@0"
+        },
+        {
+          "command": "gemstone.bookmarks.add",
+          "when": "view == gemstoneExplorerMethods && viewItem =~ /^explorerMethod(?!.*\\.bookmarked$)/",
+          "group": "8_bookmark@0"
+        },
+        {
+          "command": "gemstone.bookmarks.removeHere",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /\\.bookmarked$/",
+          "group": "inline@0"
+        },
+        {
+          "command": "gemstone.bookmarks.remove",
+          "when": "view == gemstoneExplorerClasses && viewItem =~ /\\.bookmarked$/",
+          "group": "8_bookmark@0"
+        },
+        {
+          "command": "gemstone.bookmarks.removeHere",
+          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /\\.bookmarked$/",
+          "group": "inline@0"
+        },
+        {
+          "command": "gemstone.bookmarks.remove",
+          "when": "view == gemstoneExplorerClassHierarchy && viewItem =~ /\\.bookmarked$/",
+          "group": "8_bookmark@0"
+        },
+        {
+          "command": "gemstone.bookmarks.removeHere",
+          "when": "view == gemstoneExplorerMethods && viewItem =~ /\\.bookmarked$/",
+          "group": "inline@0"
+        },
+        {
+          "command": "gemstone.bookmarks.remove",
+          "when": "view == gemstoneExplorerMethods && viewItem =~ /\\.bookmarked$/",
+          "group": "8_bookmark@0"
         }
       ],
       "editor/title": [
@@ -4166,6 +4305,16 @@
           "command": "gemstone.navigateForward",
           "when": "resourceScheme == gemstone",
           "group": "navigation@2"
+        },
+        {
+          "command": "gemstone.bookmarks.add",
+          "when": "resourcePath in gemstone.bookmarkableEditorPaths && resourcePath not in gemstone.bookmarkedEditorPaths",
+          "group": "navigation@98"
+        },
+        {
+          "command": "gemstone.bookmarks.removeHere",
+          "when": "resourcePath in gemstone.bookmarkedEditorPaths",
+          "group": "navigation@98"
         }
       ],
       "editor/context": [
@@ -4208,6 +4357,16 @@
           "command": "gemstone.methodHistoryFromEditor",
           "when": "gemstone.methodEditorActive",
           "group": "2_navigation@2"
+        },
+        {
+          "command": "gemstone.bookmarks.add",
+          "when": "gemstone.bookmarkableEditorActive && !gemstone.activeEditorBookmarked",
+          "group": "2_navigation@3"
+        },
+        {
+          "command": "gemstone.bookmarks.remove",
+          "when": "gemstone.bookmarkableEditorActive && gemstone.activeEditorBookmarked",
+          "group": "2_navigation@3"
         },
         {
           "command": "gemstone.search.selection",

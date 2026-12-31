@@ -17,7 +17,8 @@
  * whatever unrelated object now answered to it.
  *
  * Both Inspectors claim their root object here, so closing one can release
- * Inspect It's answer without pulling it out from under the other. What the
+ * Inspect It's answer without pulling it out from under the other, and so does an
+ * object bookmark (`bookmarks/bookmarkCommands.ts`) for as long as it lasts. What the
  * tabbed Inspector keeps for its reverts it holds in SessionTemps instead
  * (`basicInspector/queries/inspectorEditQueries.ts`).
  *
