@@ -1,8 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('vscode', () => import('../../__mocks__/vscode.js'));
 
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { ChartPanels } from '../chartPanel';
+import { LAST_DIRECTORY_KEY } from '../../fileTransfer/directory';
+import { __setWorkspaceFolders } from '../../__mocks__/vscode';
 import type { BarChart, Chart, TableRow, TimelineChart } from '../answerFormats';
 
 const chart: BarChart = {
@@ -716,5 +721,144 @@ describe('stepping through a sequence diagram from its tab', () => {
     await send({ command: 'stepPicked', index: 0 });
 
     expect(showStep).not.toHaveBeenCalled();
+  });
+});
+
+describe('saving a chart as a picture', () => {
+  const writeFile = vi.fn<(uri: vscode.Uri, bytes: Uint8Array) => Promise<void>>();
+  const store = {
+    get: vi.fn(),
+    update: vi.fn().mockResolvedValue(undefined),
+    keys: vi.fn(),
+  } as unknown as vscode.Memento;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(store.get).mockReturnValue(undefined);
+    writeFile.mockReset().mockResolvedValue(undefined);
+    (vscode.workspace as unknown as { fs: unknown }).fs = { writeFile };
+    __setWorkspaceFolders(['/work/project']);
+  });
+
+  async function saveAs(format: 'svg' | 'png'): Promise<void> {
+    const charts = new ChartPanels({
+      openRow: vi.fn(),
+      openWorkspace: vi.fn(),
+      editPrompt: vi.fn(),
+      store,
+    });
+    charts.show(chart, 'DataCurator on gs64stone');
+    await lastPanel().send({ command: 'save', format, data: 'PHN2Zy8+' });
+    // The panel fires its handler without awaiting it.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  function suggested(): string {
+    const [options] = vi.mocked(vscode.window.showSaveDialog).mock.calls[0];
+    return options!.defaultUri!.fsPath;
+  }
+
+  // As VS Code spells it: a Windows drive letter in lower case.
+  function asUri(file: string): string {
+    return vscode.Uri.file(file).fsPath;
+  }
+
+  it('suggests the workspace folder, never the root of the disk', async () => {
+    await saveAs('svg');
+
+    expect(suggested()).toBe(asUri(path.join('/work/project', 'Methods per class.svg')));
+  });
+
+  it('suggests the home folder when no folder is open', async () => {
+    __setWorkspaceFolders(undefined);
+    await saveAs('png');
+
+    expect(suggested()).toBe(asUri(path.join(os.homedir(), 'Methods per class.png')));
+  });
+
+  it('suggests the folder the last chart, file-in or file-out used', async () => {
+    const last = os.tmpdir();
+    vi.mocked(store.get).mockImplementation((key: string) =>
+      key === LAST_DIRECTORY_KEY ? last : undefined,
+    );
+
+    await saveAs('svg');
+
+    expect(suggested()).toBe(asUri(path.join(last, 'Methods per class.svg')));
+  });
+
+  // A real read-only folder: Windows ignores a folder's read-only bit, and root writes anywhere.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'still suggests a remembered folder it cannot write to, such as one a file was only read from',
+    async () => {
+      const readOnly = fs.mkdtempSync(path.join(os.tmpdir(), 'chart-read-only-'));
+      fs.chmodSync(readOnly, 0o555);
+      try {
+        vi.mocked(store.get).mockImplementation((key: string) =>
+          key === LAST_DIRECTORY_KEY ? readOnly : undefined,
+        );
+
+        await saveAs('svg');
+
+        expect(suggested()).toBe(asUri(path.join(readOnly, 'Methods per class.svg')));
+      } finally {
+        fs.chmodSync(readOnly, 0o755);
+        fs.rmdirSync(readOnly);
+      }
+    },
+  );
+
+  it('remembers the folder a chart is saved to, for the next chart, file-in or file-out', async () => {
+    vi.mocked(vscode.window.showSaveDialog).mockResolvedValue(
+      vscode.Uri.file('/pictures/charts/Methods per class.svg'),
+    );
+
+    await saveAs('svg');
+
+    expect(writeFile).toHaveBeenCalled();
+    expect(store.update).toHaveBeenCalledWith(
+      LAST_DIRECTORY_KEY,
+      path.normalize('/pictures/charts'),
+    );
+  });
+
+  it('writes nothing and remembers nothing when the dialog is cancelled', async () => {
+    vi.mocked(vscode.window.showSaveDialog).mockResolvedValue(undefined);
+
+    await saveAs('png');
+
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(store.update).not.toHaveBeenCalled();
+    expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+  });
+
+  it('says why a save failed even when the failure is not an Error', async () => {
+    vi.mocked(vscode.window.showSaveDialog).mockResolvedValue(
+      vscode.Uri.file('/full/Methods per class.png'),
+    );
+    writeFile.mockRejectedValue('disk full');
+
+    await saveAs('png');
+
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+      `Could not save the chart to ${path.normalize('/full/Methods per class.png')}: disk full`,
+    );
+  });
+
+  it('says where it could not save the chart, and why, and does not remember that folder', async () => {
+    vi.mocked(vscode.window.showSaveDialog).mockResolvedValue(
+      vscode.Uri.file('/Methods per class.svg'),
+    );
+    // How VS Code's file system words it on macOS: its message starts with "Error: ".
+    writeFile.mockRejectedValue(
+      new Error("Error: EROFS: read-only file system, open '/Methods per class.svg'"),
+    );
+
+    await saveAs('svg');
+
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+      `Could not save the chart to ${path.normalize('/Methods per class.svg')}: EROFS: read-only file system, open '/Methods per class.svg'`,
+    );
+    expect(store.update).not.toHaveBeenCalled();
   });
 });

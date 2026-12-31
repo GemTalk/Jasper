@@ -1,6 +1,7 @@
 import { QueryExecutor } from './types';
 import { cappedPrintExpr } from './resultPrint';
 import { escapeString } from './util';
+import { RUN_ONE_TEST_BLOCK } from './runTestMethod';
 
 // Structured details about a single SUnit test's outcome — the fields agents
 // need to diagnose a failure without re-reading the raw printString blob.
@@ -41,16 +42,7 @@ export function describeTestFailure(
 ): TestFailureDetails {
   const cls = escapeString(className);
   const sel = escapeString(selector);
-  // Why AbstractException (not Exception): GemStone's Exception class can be
-  // shadowed in user environments, and MessageNotUnderstood inherits from
-  // AbstractException directly in some session contexts — using Exception
-  // would let real errors escape past our handler. AbstractException is the
-  // documented root.
-  //
-  // Why match SUnit's setUp/test/tearDown ordering manually: we bypass
-  // TestCase>>run because that's the method that swallows the exception.
-  // We replicate its lifecycle (skip the test body if setUp blew up;
-  // surface a tearDown failure only if the test body itself succeeded).
+  // Why RUN_ONE_TEST_BLOCK rather than TestCase>>run: `run` swallows the exception.
   //
   // Stack capture: the gem-level config GemExceptionSignalCapturesStack
   // controls whether primitive 2022 (AbstractException>>_signal) populates
@@ -63,7 +55,7 @@ export function describeTestFailure(
   // because some session contexts (read-only sessions, restricted users)
   // may reject the put — the rest of the tool still produces useful output
   // without the stack frame.
-  const code = `| tc captured tdEx ws cleanText oldStackCfg stackText |
+  const code = `| tc captured ws cleanText oldStackCfg stackText |
 oldStackCfg := System gemConfigurationAt: #GemExceptionSignalCapturesStack.
 captured := nil.
 stackText := nil.
@@ -71,12 +63,7 @@ stackText := nil.
   [System gemConfigurationAt: #GemExceptionSignalCapturesStack put: true]
     on: AbstractException do: [:ignored | "Setter rejected - proceed without stack capture."].
   tc := ${cls} selector: #'${sel}'.
-  [tc setUp] on: AbstractException do: [:e | captured := e].
-  captured isNil ifTrue: [
-    [tc perform: #'${sel}'] on: AbstractException do: [:e | captured := e].
-    tdEx := nil.
-    [tc tearDown] on: AbstractException do: [:e | tdEx := e].
-    (captured isNil and: [tdEx notNil]) ifTrue: [captured := tdEx]].
+  captured := ${RUN_ONE_TEST_BLOCK} value: tc value: [:e | ].
   captured isNil ifFalse: [
     [stackText := captured stackReport]
       on: AbstractException do: [:ignored | stackText := nil]]

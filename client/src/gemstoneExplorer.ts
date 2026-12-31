@@ -17,6 +17,7 @@ import {
   SYMBOL_LIST_CHANGED_COMMAND,
 } from './undo/afterUndo';
 import { beginClassDeletion, beginClassEdit } from './undo/recordClassEdit';
+import { moveClassUndoably, type ClassMoveOutcome } from './undo/recordClassMove';
 import { beginClassVarAdd } from './undo/recordClassVarEdit';
 import { beginClassCategoryEdit } from './undo/recordClassCategoryEdit';
 import { beginMethodCategoryAdd, beginMethodCategoryRename } from './undo/recordMethodCategoryEdit';
@@ -8997,24 +8998,17 @@ export class ExplorerController {
     });
     if (!picked) return;
 
-    // Snapshot both names before the move: the one it leaves and the one it arrives under.
-    const recording = beginClassEdit(session, [
-      { dict: dictIndex, className },
-      { dict: picked.index, className },
-    ]);
-
-    let result: string;
+    let outcome: ClassMoveOutcome;
     try {
-      result = queries.moveClass(session, dictIndex, picked.index, className);
+      outcome = moveClassUndoably(session, dictIndex, picked.index, className, picked.label);
     } catch (e: unknown) {
       void vscode.window.showErrorMessage(
         `Move class failed: ${e instanceof Error ? e.message : String(e)}`,
       );
       return;
     }
-    // moveClass reports a class it cannot find by RETURNING a status string rather than raising.
-    if (!result.startsWith('Moved class:')) {
-      void vscode.window.showErrorMessage(`Move class failed: ${result}`);
+    if (!outcome.moved) {
+      void vscode.window.showErrorMessage(`Move class failed: ${outcome.refusal}`);
       return;
     }
 
@@ -9027,10 +9021,7 @@ export class ExplorerController {
     // now points somewhere the class will not resolve. Dropping it beats keeping a row that
     // fails to open; the class comes back under its new dictionary on the next resync.
     this.onClassRemoved?.(session.id, className);
-    notifyUndoable(
-      `Moved ${className} to ${picked.label}`,
-      recording?.commit(`Move class ${className} to ${picked.label}`),
-    );
+    notifyUndoable(`Moved ${className} to ${picked.label}`, outcome.entry);
   }
 
   /** Select the class category the user just named, after its class was revealed. `revealClass`
