@@ -1,0 +1,44 @@
+name: Rerun frozen Windows setup
+
+# When a Health Check run fails only because GitHub's machine froze or failed
+# (#580), rerun its failed jobs: a rerun lands on another machine. The script
+# decides, and never reruns a failed test.
+#
+# zizmor(dangerous-triggers): workflow_run runs with write access even for a
+# fork's PR. Safe here: GitHub runs only main's copy of this file, checkout
+# takes main's script (workflow_run's default ref), and nothing from the
+# triggering run reaches a shell except its numeric id, passed through env.
+on: # zizmor: ignore[dangerous-triggers]
+  workflow_run:
+    workflows: [Health Check]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  rerun:
+    name: Rerun frozen Windows setup
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      # To read the run's jobs and rerun its failed ones.
+      actions: write
+    steps:
+      # zizmor(unpinned-uses): actions must be pinned to a commit SHA, not
+      # a mutable tag like @v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            scripts/rerun-frozen-windows-setup.mjs
+          sparse-checkout-cone-mode: false
+          # zizmor(artipacked): checkout must not persist the token past
+          # this job
+          persist-credentials: false
+      - name: Rerun failed jobs if only GitHub's machines failed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: node scripts/rerun-frozen-windows-setup.mjs
