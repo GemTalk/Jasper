@@ -27,8 +27,15 @@
  *                     `effectiveScanMode` in methodSearch.ts.
  */
 import { MethodSearchResult, SourceScanMode } from '../../queries/methodSearch';
-import { CATEGORY_BY_ID, OmniCancel, OmniConfig, OmniProvider, OmniResult } from '../omniTypes';
-import { methodRowsToResults } from '../references';
+import {
+  CATEGORY_BY_ID,
+  OmniCancel,
+  OmniConfig,
+  OmniProvider,
+  OmniResult,
+  OmniTruncationSink,
+} from '../omniTypes';
+import { methodRowsToResults, reportIfAtStoneLimit } from '../references';
 
 /** Runs the source search against the stone without blocking VS Code. Injected so the provider is
  *  stone-free. The scan mode is applied server-side; see searchMethodSourceAsync for why it cannot
@@ -53,11 +60,17 @@ export function createSourceProvider(
 ): OmniProvider {
   return {
     category: CATEGORY_BY_ID.source,
-    async search(query: string, cfg: OmniConfig, token: OmniCancel): Promise<OmniResult[]> {
+    async search(
+      query: string,
+      cfg: OmniConfig,
+      token: OmniCancel,
+      reportTruncated?: OmniTruncationSink,
+    ): Promise<OmniResult[]> {
       const term = query.trim();
       if (term.length < cfg.methodMinQueryLength) return [];
 
       const rows = await runSearch(term, !cfg.caseSensitive, SCAN_FOR[cfg.matchMode], token);
+      reportIfAtStoneLimit('source', rows, reportTruncated);
       return methodRowsToResults(rows, sessionId, 'source').slice(0, cfg.maxResultsPerCategory);
     },
   };

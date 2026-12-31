@@ -9,6 +9,7 @@ import { testActiveSession } from '../../__tests__/testActiveSession';
 import { installMethodHistory } from '../methodHistoryServer';
 import { readMethodHistory } from '../readMethodHistory';
 import { parseMethodHistory } from '../methodHistoryModel';
+import { knownGemStoneBugs, skipForKnownGemStoneBug } from '../../__tests__/knownGemStoneBugs';
 
 /**
  * Automatic GCI integration test for per-method history, over the real GCI
@@ -21,7 +22,8 @@ import { parseMethodHistory } from '../methodHistoryModel';
  * Fully transient: the helper class lives in SessionTemps and the store writes are
  * uncommitted, and the useIntegrationTest harness aborts each test, so the fixture
  * class, the recorded history, and the helper all vanish — nothing is committed.
- * All emitted Smalltalk is ASCII-only for the 3.6.x matrix.
+ * All emitted Smalltalk is ASCII-only for the 3.6.x matrix, except in the tests that skip there
+ * for the non-ASCII compile bug.
  */
 describe('method history (integration)', () => {
   let gci: GciLibrary;
@@ -110,6 +112,110 @@ describe('method history (integration)', () => {
     const versions = parseMethodHistory(q.getMethodHistory(session(), CLS, 'answer', false));
 
     expect(versions.filter((v) => !v.notInHistory)).toHaveLength(1);
+  });
+
+  /** Compile `answer` returning a string holding the characters with these code points, recording
+   *  it through the history helper as a Jasper save does. The source is built on the stone, so the
+   *  Smalltalk sent stays ASCII; compiling it still needs a release without the non-ASCII compile bug. */
+  const compileAnswerWithCodePoints = (codePoints: readonly number[]): void => {
+    exec(`| target src m hist |
+target := System myUserProfile symbolList objectNamed: #'${CLS}'.
+src := 'answer' , (String with: Character lf) , '  ^''party ' ,
+  (#(${codePoints.join(' ')}) inject: Unicode32 new into: [:u :c | u , (Unicode32 with: (Character codePoint: c))]) , ''''.
+hist := SessionTemps current at: #JasperMethodHistory.
+hist beforeCompileIn: target source: src environmentId: 0.
+m := target compileMethod: src dictionaries: System myUserProfile symbolList
+  category: 'accessing' environmentId: 0.
+hist afterCompileIn: target method: m source: src category: 'accessing'.
+'ok'`);
+  };
+  const compileAnswerWithCodePoint = (codePoint: number): void =>
+    compileAnswerWithCodePoints([codePoint]);
+
+  /** Every code point of the method's source on the stone, in order. */
+  const sourceCodePoints = (selector: string): number[] =>
+    exec(
+      `((System myUserProfile symbolList objectNamed: #'${CLS}') sourceCodeAt: #${selector})
+  inject: '' into: [:acc :ch | acc , ch asInteger printString , ' ']`,
+    )
+      .trim()
+      .split(' ')
+      .map(Number);
+
+  /** A sampling across Unicode, at each edge where the escaping changes: control characters, the
+   *  quote and backslash escapes, the end of ASCII, Latin-1, the two- and three-byte UTF-8 edges,
+   *  both sides of the surrogate block, the top of the Basic Multilingual Plane, the first
+   *  character beyond it, a joined emoji sequence, and the last code point. */
+  const UNICODE_SAMPLE = [
+    0x01, 0x09, 0x0a, 0x0d, 0x1f, 0x20, 0x22, 0x5c, 0x7e, 0x7f, 0x80, 0x9f, 0xa0, 0xe9, 0xff, 0x100,
+    0x3b1, 0x7ff, 0x800, 0x4e2d, 0xd7ff, 0xe000, 0xfffd, 0xffff, 0x10000, 0x1f389, 0x1f468, 0x200d,
+    0x1f469, 0x10ffff,
+  ];
+
+  it('shows a sampling of characters from across Unicode as themselves', (ctx) => {
+    skipForKnownGemStoneBug(knownGemStoneBugs.nonAsciiSourceCompile, ctx, session());
+    installMethodHistory(session());
+    defineClass();
+
+    compileAnswerWithCodePoints(UNICODE_SAMPLE);
+    const versions = parseMethodHistory(q.getMethodHistory(session(), CLS, 'answer', false));
+
+    expect(versions[0].source).toBe(
+      `answer\n  ^'party ${String.fromCodePoint(...UNICODE_SAMPLE)}'`,
+    );
+  });
+
+  it('restores a sampling of characters from across Unicode exactly', (ctx) => {
+    skipForKnownGemStoneBug(knownGemStoneBugs.nonAsciiSourceCompile, ctx, session());
+    installMethodHistory(session());
+    defineClass();
+    compileAnswerWithCodePoints(UNICODE_SAMPLE);
+    const original = sourceCodePoints('answer');
+    const [saved] = parseMethodHistory(q.getMethodHistory(session(), CLS, 'answer', false));
+    q.compileMethod(session(), CLS, false, 'accessing', 'answer\n  ^nil');
+
+    q.compileMethod(session(), CLS, false, 'accessing', saved.source);
+
+    expect(sourceCodePoints('answer')).toEqual(original);
+  });
+
+  it('shows a character beyond the Basic Multilingual Plane, such as an emoji, as itself', (ctx) => {
+    skipForKnownGemStoneBug(knownGemStoneBugs.nonAsciiSourceCompile, ctx, session());
+    installMethodHistory(session());
+    defineClass();
+
+    compileAnswerWithCodePoint(0x1f389);
+    const versions = parseMethodHistory(q.getMethodHistory(session(), CLS, 'answer', false));
+
+    expect(versions[0].source).toContain("'party \u{1f389}'");
+  });
+
+  it('restores a version holding an emoji with the emoji, not a question mark', (ctx) => {
+    skipForKnownGemStoneBug(knownGemStoneBugs.nonAsciiSourceCompile, ctx, session());
+    installMethodHistory(session());
+    defineClass();
+    compileAnswerWithCodePoint(0x1f389);
+    const [saved] = parseMethodHistory(q.getMethodHistory(session(), CLS, 'answer', false));
+
+    // Restore recompiles the version's source through the same query a save uses.
+    q.compileMethod(session(), CLS, false, 'accessing', saved.source);
+
+    const codePoints = exec(
+      `((System myUserProfile symbolList objectNamed: #'${CLS}') sourceCodeAt: #answer)
+  inject: '' into: [:acc :ch | ch asInteger > 126 ifTrue: [acc , ch asInteger printString , ' '] ifFalse: [acc]]`,
+    );
+    expect(codePoints.trim()).toBe(String(0x1f389));
+  });
+
+  it('shows an accented character as itself', (ctx) => {
+    skipForKnownGemStoneBug(knownGemStoneBugs.nonAsciiSourceCompile, ctx, session());
+    installMethodHistory(session());
+    defineClass();
+
+    compileAnswerWithCodePoint(0xe9);
+    const versions = parseMethodHistory(q.getMethodHistory(session(), CLS, 'answer', false));
+
+    expect(versions[0].source).toContain("'party \u00e9'");
   });
 
   it('forgets a method’s history on request', () => {

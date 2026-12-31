@@ -12,6 +12,8 @@ export function deleteClass(
 ): string {
   const esc = escapeString(className);
   const dictExpr = dictLookupExpr(dict);
+  // Callers read the start of the success reply to tell it worked; don't reword it without them
+  // (__tests__/successReplies.test.ts fails and names each one).
   const code = `| d removed |
 d := ${dictExpr}.
 d ifNil: [^ 'Dictionary not found'].

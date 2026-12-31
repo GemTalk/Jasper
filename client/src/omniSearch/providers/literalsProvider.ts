@@ -16,8 +16,15 @@
  * methods (open + ↗ senders), grouped under the Literals scope.
  */
 import { MethodSearchResult } from '../../queries/methodSearch';
-import { CATEGORY_BY_ID, OmniConfig, OmniProvider, OmniResult, OmniCancel } from '../omniTypes';
-import { methodRowsToResults } from '../references';
+import {
+  CATEGORY_BY_ID,
+  OmniConfig,
+  OmniProvider,
+  OmniResult,
+  OmniCancel,
+  OmniTruncationSink,
+} from '../omniTypes';
+import { methodRowsToResults, reportIfAtStoneLimit } from '../references';
 
 /** Reference-search for a compilable `#symbol` expression. Injected so the provider stays stone-free;
  *  it may answer later (it waits out a user's run), and `token` says when Search has moved on. */
@@ -69,7 +76,12 @@ export function createLiteralsProvider(
 ): OmniProvider {
   return {
     category: CATEGORY_BY_ID.literals,
-    async search(query: string, cfg: OmniConfig, token?: OmniCancel): Promise<OmniResult[]> {
+    async search(
+      query: string,
+      cfg: OmniConfig,
+      token?: OmniCancel,
+      reportTruncated?: OmniTruncationSink,
+    ): Promise<OmniResult[]> {
       const term = query.trim();
 
       // Resolve the term to a runner call, or bail out for the "not a literal / still typing" cases.
@@ -103,6 +115,7 @@ export function createLiteralsProvider(
         );
         return [];
       }
+      reportIfAtStoneLimit('literals', rows, reportTruncated);
       return methodRowsToResults(rows, sessionId, 'literals').slice(0, cfg.maxResultsPerCategory);
     },
   };
