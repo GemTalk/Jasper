@@ -1546,3 +1546,64 @@ describe('Browse, when a run refuses its read', () => {
     await vi.waitFor(() => expect(SystemBrowser.navigateBeside).toHaveBeenCalled());
   });
 });
+
+describe('a JSON view, on each kind of theme', () => {
+  function servedJsonOnTheme(themeClass: string): ServedPage {
+    vi.mocked(queries.getEnhancedInspectorViewSpecs).mockReturnValue([
+      { methodSelector: 'gtJsonFor:', title: 'JSON', viewName: 'GtPhlowTextViewSpecification' },
+    ] as unknown as ReturnType<typeof queries.getEnhancedInspectorViewSpecs>);
+    vi.mocked(queries.fetchEnhancedInspectorTextData).mockReturnValue(
+      JSON.stringify({
+        string: '{"key":"text","n":1,"flag":true}',
+        stylerSpecification: {
+          __typeLabel: 'remotePhlowTextParserStylerSpecification',
+          parserClassName: 'JSONParser',
+        },
+      }),
+    );
+    setup();
+    const page = loadServedPage(mock.html);
+    page.document.body.classList.add(themeClass);
+    exchangeUntilQuiet(page, mock.sendMessage, mock.postMessage);
+    return page;
+  }
+
+  const coloursOf = (page: ServedPage) => {
+    const spans = Array.from(page.document.querySelectorAll<HTMLElement>('.detail-value span'));
+    const colourOf = (text: string) => {
+      const span = spans.find((s) => s.textContent === text);
+      return span && page.window.getComputedStyle(span).color;
+    };
+    return {
+      key: colourOf('"key":'),
+      string: colourOf('"text"'),
+      number: colourOf('1'),
+      keyword: colourOf('true'),
+    };
+  };
+
+  it.each(['vscode-light', 'vscode-high-contrast-light'])(
+    "uses the light theme's colours on a light theme (%s)",
+    (themeClass) => {
+      const page = servedJsonOnTheme(themeClass);
+
+      expect(coloursOf(page)).toEqual({
+        key: 'rgb(4, 81, 165)',
+        string: 'rgb(163, 21, 21)',
+        number: 'rgb(9, 134, 88)',
+        keyword: 'rgb(0, 0, 255)',
+      });
+    },
+  );
+
+  it("uses the dark theme's colours on a dark theme", () => {
+    const page = servedJsonOnTheme('vscode-dark');
+
+    expect(coloursOf(page)).toEqual({
+      key: 'rgb(156, 220, 254)',
+      string: 'rgb(206, 145, 120)',
+      number: 'rgb(181, 206, 168)',
+      keyword: 'rgb(86, 156, 214)',
+    });
+  });
+});

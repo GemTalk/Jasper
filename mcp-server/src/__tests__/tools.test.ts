@@ -4,6 +4,7 @@ import { WRITE_WRITE_ANSWER } from '../../../client/src/queries/__tests__/confli
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { McpSession } from '../mcpSession';
 import { registerTools } from '../tools';
+import { classLookupExpr } from '../../../client/src/queries/util';
 
 function createMockSession(): McpSession {
   return {
@@ -792,6 +793,20 @@ describe('tools', () => {
   });
 
   describe('run_test_method', () => {
+    it('runs the test in the dictionary it is given, not the first class with that name', async () => {
+      vi.mocked(session.executeFetchString).mockReturnValue('passed\t\t1');
+      const tool = server.getTool('run_test_method')!;
+
+      await tool.handler({
+        className: 'ArrayTest',
+        selector: 'testSize',
+        dictionaryName: 'Legacy',
+      });
+
+      const code = vi.mocked(session.executeFetchString).mock.calls.at(-1)![0];
+      expect(code).toContain(classLookupExpr('ArrayTest', 'Legacy'));
+    });
+
     it('runs a passing test and formats the result', async () => {
       // Shared query parses structured tab-separated output from Smalltalk
       vi.mocked(session.executeFetchString).mockReturnValue('passed\t\t12');
@@ -861,6 +876,16 @@ describe('tools', () => {
 
       const refreshCall = vi.mocked(session.executeFetchString).mock.calls[0][0];
       expect(refreshCall).toContain(VIEW_REFRESH_CODE);
+    });
+
+    it('runs the class in the dictionary it is given, not the first one with that name', async () => {
+      vi.mocked(session.executeFetchString).mockReturnValue('');
+      const tool = server.getTool('run_test_class')!;
+
+      await tool.handler({ className: 'ArrayTest', dictionaryName: 'Legacy' });
+
+      const code = vi.mocked(session.executeFetchString).mock.calls.at(-1)![0];
+      expect(code).toContain(classLookupExpr('ArrayTest', 'Legacy'));
     });
   });
 

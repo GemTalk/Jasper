@@ -72,6 +72,16 @@ export interface DiscoveredServer {
   status?: string;
 }
 
+/** Why a server outlived SIGKILL, telling the two causes apart: "survived SIGKILL" sends the
+ *  user looking for a wedged process, while a server owned by another user needs sudo, and
+ *  nothing else will do. `refusal` is what `kill` said, if anything. */
+function unkilledReason(label: string, pid: number, refusal: string | undefined): string {
+  return refusal
+    ? `${label} (PID ${pid}) could not be signalled: ${refusal}. It is probably ` +
+        `owned by another user — stop it from that user's shell, or with sudo.`
+    : `${label} (PID ${pid}) survived SIGKILL.`;
+}
+
 function isDefined<T>(value: T | undefined): value is T {
   return value !== undefined;
 }
@@ -788,16 +798,7 @@ export class ProcessManager {
         // something that in fact died.
         await settle();
         if (stillRunning()) {
-          // Say which of the two it is. "Survived SIGKILL" sends the user
-          // looking for a wedged process; a server owned by another user needs
-          // sudo, and nothing else will do.
-          return {
-            killed: false,
-            reason: refusal
-              ? `${label} (PID ${pid}) could not be signalled: ${refusal}. It is probably ` +
-                `owned by another user — stop it from that user's shell, or with sudo.`
-              : `${label} (PID ${pid}) survived SIGKILL.`,
-          };
+          return { killed: false, reason: unkilledReason(label, pid, refusal) };
         }
       }
     } catch {
@@ -814,7 +815,7 @@ export class ProcessManager {
    *  process that ignored SIGKILL rather than one we were never allowed to
    *  touch. */
   private signal(pid: number, flag: string): string | undefined {
-    const complaint = wslExecSync(`kill ${flag} ${pid} 2>&1 || true`).trim();
+    const complaint = wslExecSync(`kill ${flag ? `${flag} ` : ''}${pid} 2>&1 || true`).trim();
     return complaint === '' ? undefined : complaint;
   }
 
@@ -1210,10 +1211,10 @@ export class ProcessManager {
         if (graceMs > 0) await new Promise((r) => setTimeout(r, graceMs));
       };
       const stillRunning = (): boolean => commandIsServer(psFor(proc.pid), 'stone', proc.name);
-      wslExecSync(`kill ${proc.pid} 2>/dev/null || true`);
+      const refusal = this.signal(proc.pid, '');
       await settle();
       if (stillRunning()) {
-        wslExecSync(`kill -9 ${proc.pid} 2>/dev/null || true`);
+        this.signal(proc.pid, '-9');
         // Settle before both the verdict and the lock cleanup. Without it the
         // lock check runs against a not-yet-reaped stoned, reads it as a live
         // server, and silently keeps the lock — in the escalation case, the one
@@ -1222,7 +1223,7 @@ export class ProcessManager {
         if (stillRunning()) {
           return {
             killed: false,
-            reason: `Stone "${proc.name}" (PID ${proc.pid}) survived SIGKILL.`,
+            reason: unkilledReason(`Stone "${proc.name}"`, proc.pid, refusal),
           };
         }
       }

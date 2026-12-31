@@ -898,6 +898,14 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
   refusesRefactoring('rename_instance_variable_in_jasper');
   refusesRefactoring('rename_method_in_jasper');
 
+  const testClassDictionary = z
+    .string()
+    .optional()
+    .describe(
+      'Optional dictionary holding the class. Omit for first-match resolution; ' +
+        'pass it when the same class name exists in more than one dictionary.',
+    );
+
   server.tool(
     'run_test_class',
     'Run all SUnit test methods in a TestCase subclass and return per-method pass/fail/error results. ' +
@@ -905,11 +913,12 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
       'reflect the latest committed code, not a stale transaction view.',
     {
       className: z.string().describe('TestCase subclass name'),
+      dictionaryName: testClassDictionary,
     },
-    async ({ className }) => {
+    async ({ className, dictionaryName }) => {
       try {
         refreshIfClean(session);
-        const results = runTestClass(exec, className);
+        const results = runTestClass(exec, className, dictionaryName);
         const text = formatTestResults(results);
         return { content: [{ type: 'text' as const, text }] };
       } catch (err) {
@@ -929,11 +938,12 @@ export function registerTools(rawServer: McpServer, session: McpSession): void {
     {
       className: z.string().describe('TestCase subclass name'),
       selector: z.string().describe('Test method selector, e.g. "testAdd"'),
+      dictionaryName: testClassDictionary,
     },
-    async ({ className, selector }) => {
+    async ({ className, selector, dictionaryName }) => {
       try {
         refreshIfClean(session);
-        const r = runTestMethod(exec, className, selector);
+        const r = runTestMethod(exec, className, selector, dictionaryName);
         const text = formatTestResult(r);
         return { content: [{ type: 'text' as const, text }] };
       } catch (err) {

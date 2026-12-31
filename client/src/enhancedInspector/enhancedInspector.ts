@@ -779,6 +779,15 @@ export class EnhancedInspector {
       min-height: 0;
     }
     .placeholder { padding: 12px 8px; color: var(--vscode-descriptionForeground); font-style: italic; }
+    /* VS Code's Dark+ and Light+ token colours; the body's theme class picks the set. */
+    .json-key { color: #9cdcfe; }
+    .json-string { color: #ce9178; }
+    .json-number { color: #b5cea8; }
+    .json-keyword { color: #569cd6; }
+    body.vscode-light .json-key, body.vscode-high-contrast-light .json-key { color: #0451a5; }
+    body.vscode-light .json-string, body.vscode-high-contrast-light .json-string { color: #a31515; }
+    body.vscode-light .json-number, body.vscode-high-contrast-light .json-number { color: #098658; }
+    body.vscode-light .json-keyword, body.vscode-high-contrast-light .json-keyword { color: #0000ff; }
     /* ── view table ───────────────────────── */
     .ei-table-wrap { overflow: auto; flex: 1; }
     .ei-table { border-collapse: collapse; font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); }
@@ -1575,12 +1584,12 @@ export class EnhancedInspector {
     // A1: JSON syntax highlighting
     function highlightJson(str) {
       return esc(str).replace(
-        /(&quot;(\\\\u[a-fA-F0-9]{4}|\\\\[^u]|[^\\\\&])*&quot;(s*:)?|\b(true|false|null)\b|-?\\d+(?:\\.\\d*)?(?:[eE][+\\-]?\\d+)?)/g,
+        /(&quot;(\\\\u[a-fA-F0-9]{4}|\\\\[^u]|[^\\\\&])*&quot;(\\s*:)?|\\b(true|false|null)\\b|-?\\d+(?:\\.\\d*)?(?:[eE][+\\-]?\\d+)?)/g,
         m => {
-          let col = 'color:#b5cea8';
-          if (m.startsWith('&quot;')) col = m.endsWith(':') ? 'color:#9cdcfe' : 'color:#ce9178';
-          else if (/true|false|null/.test(m)) col = 'color:#569cd6';
-          return '<span style="' + col + '">' + m + '</span>';
+          let kind = 'json-number';
+          if (m.startsWith('&quot;')) kind = m.endsWith(':') ? 'json-key' : 'json-string';
+          else if (/true|false|null/.test(m)) kind = 'json-keyword';
+          return '<span class="' + kind + '">' + m + '</span>';
         }
       );
     }

@@ -1,6 +1,6 @@
 import { QueryExecutor } from './types';
 import { escapeString, splitLines } from './util';
-import { TestRunResult } from './runTestMethod';
+import { ONE_LINE_BLOCK, TestRunResult } from './runTestMethod';
 
 // Per-message printString cap. Single-method runs use 4096 because there's
 // only one entry; batched runs across many TestCases need a tighter cap, since
@@ -75,12 +75,13 @@ export function runFailingTests(
   // once at the boundary. See python.ts for the full encoding rationale —
   // both prior misfires (round-2 Unicode16 leak, round-3 Utf8 immutability)
   // came from treating a transfer protocol as if it were storage.
-  const code = `| ws classes captureMessage |
+  const code = `| ws classes captureMessage oneLine |
 classes := ${classesExpr}.
 classes size > ${MAX_RUN_CLASSES} ifTrue: [
   ^Error signal: 'runFailingTests: ', classes size printString,
     ' test classes selected - too many to run in one blocking call (limit ${MAX_RUN_CLASSES}). ',
     'Narrow the run with classNamePattern (e.g. ''MyApp*'') or pass explicit classNames.'].
+oneLine := ${ONE_LINE_BLOCK}.
 captureMessage := [:t |
   | captured |
   captured := nil.
@@ -94,7 +95,7 @@ captureMessage := [:t |
       inner := WriteStream on: Unicode7 new.
       inner nextPutAll: captured class name asString.
       inner nextPutAll: ': '.
-      inner nextPutAll: captured messageText asString.
+      inner nextPutAll: (oneLine value: captured messageText asString).
       s := inner contents.
       "Cap before transcoding so the cap is character-count, not byte-count."
       s copyFrom: 1 to: (s size min: ${MAX_MSG})]].
