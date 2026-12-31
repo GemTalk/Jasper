@@ -47,6 +47,7 @@ import {
 } from '../wslBridge';
 import { wslExistsSync, wslReaddirSync, wslWriteFileSync } from '../wslFs';
 import { markFnEnd, markFnStart } from './probe1197';
+import { shellQuote } from '../shellQuote';
 
 /**
  * The GemStone folder on a real Windows machine, through the real WSL: the
@@ -250,6 +251,12 @@ describe.runIf(onWindowsWithWsl)(
     describe('databases and installed versions', () => {
       /** A database record as Jasper writes one, so the scan has something to find. */
       function addDatabase(storage: SysadminStorage): void {
+        if (process.env.PROBE1197_ONECALL === '1') {
+          const yaml = 'version: "3.7.5"\nstoneName: "probe"\nldiName: "probe-ldi"\nbaseExtent: "extent0.dbf"\n';
+          const dir = `${storage.getWslRootPath()}/db-1`;
+          wslExecSync(`mkdir -p '${dir}' && printf %s ${shellQuote(yaml)} > '${dir}/database.yaml'`);
+          return;
+        }
         const db = path.join(storage.getRootPath(), 'db-1');
         wslExecSync(`mkdir -p '${storage.getWslRootPath()}/db-1'`);
         wslWriteFileSync(

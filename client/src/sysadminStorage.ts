@@ -388,6 +388,7 @@ export class SysadminStorage {
   /** Scan for db-* directories containing database.yaml */
   getDatabases(): GemStoneDatabase[] {
     const rootPath = this.getRootPath();
+    if (needsWsl() && process.env.PROBE1197_ONECALL === '1') return this.getDatabasesInOneWslCall(rootPath);
     if (!wslExistsSync(rootPath)) return [];
     const databases: GemStoneDatabase[] = [];
     for (const entry of wslReaddirSync(rootPath)) {
@@ -403,10 +404,36 @@ export class SysadminStorage {
     return databases;
   }
 
+  /** Probe #1197: the same scan as getDatabases, in one wsl.exe call instead of 2 + 2 per database. */
+  private getDatabasesInOneWslCall(rootPath: string): GemStoneDatabase[] {
+    const root = shellQuote(this.getWslRootPath());
+    let out: string;
+    try {
+      out = wslExecSync(
+        `test -e ${root} || exit 0; for d in ${root}/db-*; do test -d "$d" || continue; ` +
+          `printf '\\036%s\\037' "\${d##*/}"; cat "$d/database.yaml" 2>/dev/null; done`,
+      );
+    } catch {
+      return [];
+    }
+    const databases: GemStoneDatabase[] = [];
+    for (const part of out.split('\x1e').slice(1)) {
+      const [entry, content] = part.split('\x1f');
+      const config = content ? this.parseDatabaseYaml(content) : undefined;
+      if (config) databases.push({ dirName: entry, path: path.join(rootPath, entry), config });
+    }
+    databases.sort((a, b) => a.dirName.localeCompare(b.dirName, undefined, { numeric: true }));
+    return databases;
+  }
+
   readDatabaseYaml(dbPath: string): DatabaseYaml | undefined {
     const yamlPath = path.join(dbPath, 'database.yaml');
     const content = wslReadFileSync(yamlPath);
     if (content === undefined) return undefined;
+    return this.parseDatabaseYaml(content);
+  }
+
+  private parseDatabaseYaml(content: string): DatabaseYaml | undefined {
     // Simple YAML parser for our known format
     const field = (name: string): string | undefined =>
       content.match(new RegExp(`^${name}:\\s*"?([^"\\n]+)"?`, 'm'))?.[1];
