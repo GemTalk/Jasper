@@ -9,6 +9,9 @@ import {
 } from '../omniEngine';
 import { createMethodsProvider, SERVER_OVERFETCH } from '../providers/methodsProvider';
 import { createClassesProvider } from '../providers/classesProvider';
+import { createSourceProvider } from '../providers/sourceProvider';
+import { createLiteralsProvider } from '../providers/literalsProvider';
+import { METHOD_SEARCH_RESULT_LIMIT, MethodSearchResult } from '../../queries/methodSearch';
 import { SelectorSearchResult } from '../../queries/searchSelectors';
 import { OMNI_DEFAULTS } from '../omniConfig';
 import {
@@ -1706,5 +1709,73 @@ describe('a class compiled while Search loads its lists', () => {
     const view = await engine.search('Fresh');
 
     expect(view?.rows.map((r) => r.label)).toContain('Fresh');
+  });
+});
+
+describe("Source and Literals searches that reach the stone's result limit", () => {
+  const methodRows = (n: number): MethodSearchResult[] =>
+    Array.from({ length: n }, (_, i) => ({
+      dictName: 'UserGlobals',
+      className: 'Foo',
+      isMeta: false,
+      selector: `m${i}`,
+      category: 'misc',
+      environmentId: 0,
+    }));
+
+  const searchAll = async (provider: OmniProvider, scope: 'source' | 'literals', term: string) => {
+    const engine = createOmniEngine({ providers: [provider], config: cfg() });
+    await engine.setScope(scope);
+    await engine.search(term);
+    return await engine.loadAll();
+  };
+
+  const cutOffAtTheLimit = (categoryId: string, categoryLabel: string) => [
+    {
+      categoryId,
+      categoryLabel,
+      scanned: METHOD_SEARCH_RESULT_LIMIT,
+      ceiling: METHOD_SEARCH_RESULT_LIMIT,
+      atCeiling: true,
+    },
+  ];
+
+  it('says a Source search stopped at the limit, not that it found everything', async () => {
+    const rows = methodRows(METHOD_SEARCH_RESULT_LIMIT);
+    const all = await searchAll(
+      createSourceProvider(1, async () => rows),
+      'source',
+      'self',
+    );
+
+    expect(all!.exact).toBe(false);
+    expect(all!.truncations).toEqual(cutOffAtTheLimit('source', 'Source'));
+  });
+
+  it('says a Literals search stopped at the limit, for a string and for a symbol', async () => {
+    const rows = methodRows(METHOD_SEARCH_RESULT_LIMIT);
+    const provider = createLiteralsProvider(
+      1,
+      async () => rows,
+      async () => rows,
+    );
+
+    for (const term of ["'abc'", '#abc']) {
+      const all = await searchAll(provider, 'literals', term);
+      expect(all!.exact).toBe(false);
+      expect(all!.truncations).toEqual(cutOffAtTheLimit('literals', 'Literals'));
+    }
+  });
+
+  it('calls a Source search under the limit complete', async () => {
+    const rows = methodRows(METHOD_SEARCH_RESULT_LIMIT - 1);
+    const all = await searchAll(
+      createSourceProvider(1, async () => rows),
+      'source',
+      'self',
+    );
+
+    expect(all!.exact).toBe(true);
+    expect(all!.truncations).toEqual([]);
   });
 });
