@@ -1,27 +1,24 @@
 name: Health Check
-# Probe for #1197 (not for merge): the old and the one-call database scan, under 2, 4 and 8 CPU hogs.
+# Probe for #1197 (not for merge): the full Windows suite with the two real-WSL files moved to a step of their own.
 on:
   push:
     branches: ['*/wip/*']
 permissions:
   contents: read
 jobs:
-  repeat:
-    name: repeat ${{ matrix.variant }} ${{ matrix.load }} x${{ matrix.count }} (${{ matrix.copy }})
+  isolated:
+    name: isolated ${{ matrix.copy }}
     runs-on: windows-latest
-    timeout-minutes: 30
-    env:
-      PROBE1197_ONECALL: ${{ matrix.variant == 'onecall' && '1' || '0' }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
-      max-parallel: 20
       matrix:
-        variant: [base, onecall]
-        load: [cpu]
-        count: [2, 4, 8]
-        copy: [1, 2]
-        include:
-          - { variant: onecall, load: none, count: 0, copy: 1 }
+        copy: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      GLIBC_TUNABLES: glibc.rtld.execstack=2
+      JASPER_SKIP_SUPPLY_CHAIN_TEST: '1'
+      VITEST_RETRY: '0'
+      PROBE1197_ONECALL: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -40,9 +37,20 @@ jobs:
       - uses: ./.github/actions/setup-gemstone-in-windows
         with:
           gemstone-version: 3.7.5
-      - run: node probe/repeat.mjs 20 ${{ matrix.load }} ${{ matrix.count }}
+      - name: Run tests, without the real-WSL files
+        env:
+          JASPER_TEST_MAX_WORKERS: '6'
+        working-directory: client
+        run: npx vitest run --project default --exclude src/__tests__/rootPathOnWindows.test.ts --exclude src/__tests__/wslCommandsOnWindows.test.ts
+      - name: Run the real-WSL files on their own
+        if: always()
+        env:
+          JASPER_TEST_MAX_WORKERS: '6'
+          PROBE1197_OUT: ${{ runner.temp }}/probe-isolated.jsonl
+        working-directory: client
+        run: npx vitest run --project default src/__tests__/rootPathOnWindows.test.ts src/__tests__/wslCommandsOnWindows.test.ts
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: probe-repeat-${{ matrix.variant }}-${{ matrix.load }}${{ matrix.count }}-${{ matrix.copy }}
+          name: probe-isolated-${{ matrix.copy }}
           path: ${{ runner.temp }}/probe-*.jsonl
