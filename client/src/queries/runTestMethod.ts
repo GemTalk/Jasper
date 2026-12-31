@@ -56,6 +56,13 @@ export const FAILING_LINE_BLOCK = `[:testMethod | | line i arr fm |
  * than becoming one test's error while a class carries on. Re-signalling the caught instance
  * keeps that number, which is how the runner tells a stop from code that failed.
  *
+ * A resumable failure (`assert:description:resumable: true`) is resumed, as SUnit does, so the
+ * rest of the test runs; the first exception a test raises is its result.
+ *
+ * A test class that overrides `runCase` (to wrap each test in an abort or a lock, say) is run
+ * through its own `runCase`, as SUnit would, so the wrapper isn't skipped. Its `tearDown` then
+ * runs from that `runCase`, and a Break there is not resumed.
+ *
  * `whileRaised` gets the test's exception inside the handler, before the stack unwinds, which is
  * where FAILING_LINE_BLOCK has to run.
  */
@@ -69,21 +76,26 @@ export const RUN_TEST_CASE_BLOCK = `[:tc :whileRaised | | captured tdEx stop isS
   attempt := [:action :onRaised |
     action on: AbstractException do: [:e |
       (isResult value: e) ifFalse: [e pass].
-      captured := e.
-      onRaised value: e]].
-  attempt value: [tc resources do: [:r | r availableFor: tc]] value: [:e | ].
-  captured isNil ifTrue: [
-    tornDown := false.
-    [attempt value: [tc setUp] value: [:e | ].
-     captured isNil ifTrue: [attempt value: [tc performTest] value: whileRaised]]
-      ensure: [tornDown ifFalse: [
-        tornDown := true.
-        [[tc tearDown] on: Break do: [:e |
-          (stop isNil and: [isStop value: e]) ifTrue: [stop := e].
-          e resume]]
-          on: AbstractException do: [:e |
-            (isResult value: e) ifFalse: [e pass].
-            tdEx := e]]]].
+      captured isNil ifTrue: [
+        captured := e.
+        onRaised value: e].
+      (e isKindOf: ResumableTestFailure) ifTrue: [e resume: false]]].
+  (tc class whichClassIncludesSelector: #runCase) == TestCase
+    ifFalse: [attempt value: [tc runCase] value: whileRaised]
+    ifTrue: [
+      attempt value: [tc resources do: [:r | r availableFor: tc]] value: [:e | ].
+      captured isNil ifTrue: [
+        tornDown := false.
+        [attempt value: [tc setUp] value: [:e | ].
+         captured isNil ifTrue: [attempt value: [tc performTest] value: whileRaised]]
+          ensure: [tornDown ifFalse: [
+            tornDown := true.
+            [[tc tearDown] on: Break do: [:e |
+              (stop isNil and: [isStop value: e]) ifTrue: [stop := e].
+              e resume]]
+              on: AbstractException do: [:e |
+                (isResult value: e) ifFalse: [e pass].
+                tdEx := e]]]]].
   (stop isNil and: [isStop value: captured]) ifTrue: [stop := captured].
   stop isNil ifFalse: [stop signal].
   captured isNil ifTrue: [tdEx] ifFalse: [captured]]`;

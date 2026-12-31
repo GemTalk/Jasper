@@ -155,15 +155,22 @@ export function tearDownProbeSetUps(exec: QueryExecutor): number {
 // carried on past (passes under SUnit), a quiet event of the user's (its default handling resumes,
 // so it passes too), a Halt, an exception class of the user's own, an abstract
 // class whose suite holds a concrete subclass's tests, and a class needing an unavailable test
-// resource. An available resource the verdict class uses marks UserGlobals when it is reset.
+// resource, a class that wraps each test in its own runCase, and a test whose first check is a
+// resumable failure. An available resource the verdict class uses marks UserGlobals when it is
+// reset.
 const VERDICT_PROBE_CLASS_NAME = 'JasperVerdictProbeTest';
 const ABSTRACT_PROBE_CLASS_NAME = 'JasperAbstractProbeTest';
 const CONCRETE_PROBE_CLASS_NAME = 'JasperConcreteProbeTest';
 const NEEDS_RESOURCE_PROBE_CLASS_NAME = 'JasperNeedsResourceProbeTest';
+const WRAPPED_PROBE_CLASS_NAME = 'JasperWrappedProbeTest';
+const RESUMABLE_PROBE_CLASS_NAME = 'JasperResumableProbeTest';
+const WRAPPER_CALLS = 'JasperProbeWrapperCalls';
+const WRAPPED_TEAR_DOWNS = 'JasperProbeWrappedTearDowns';
+const RESUMED_PAST = 'JasperProbeResumedPast';
 const RESOURCE_RESET_MARK = 'JasperProbeResourceReset';
 const NEEDS_RESOURCE_SET_UPS = 'JasperNeedsResourceSetUps';
 
-const VERDICT_PROBE_SOURCE = `[| define verdict abstract concrete ownEx quiet available unavailable needs compile |
+const VERDICT_PROBE_SOURCE = `[| define verdict abstract concrete ownEx quiet available unavailable needs wrapped resumable compile |
 define := [:name :superclass | UserGlobals at: name asSymbol ifAbsent: [
   superclass
     subclass: name
@@ -193,8 +200,20 @@ compile value: needs value: 'testNeedsResource  self assert: true'.
   'testRaisesOwnException  JasperProbeOwnException new signal: ''my own trouble'''
   'testSignalsQuietEvent  JasperProbeQuietEvent new signal. self assert: true') do: [:src |
     compile value: verdict value: src].
+wrapped := define value: '${WRAPPED_PROBE_CLASS_NAME}' value: TestCase.
+compile value: wrapped value: 'runCase  UserGlobals at: #${WRAPPER_CALLS} put: (UserGlobals at: #${WRAPPER_CALLS}) + 1. super runCase'.
+compile value: wrapped value: 'tearDown  UserGlobals at: #${WRAPPED_TEAR_DOWNS} put: (UserGlobals at: #${WRAPPED_TEAR_DOWNS}) + 1'.
+compile value: wrapped value: 'testPasses  self assert: true'.
+compile value: wrapped value: 'testFails  self assert: false description: ''wrapped and failed'''.
+resumable := define value: '${RESUMABLE_PROBE_CLASS_NAME}' value: TestCase.
+compile value: resumable value: 'testResumes  self assert: false description: ''first check'' resumable: true.
+  UserGlobals at: #${RESUMED_PAST} put: true.
+  self assert: false description: ''second check'' resumable: true'.
 UserGlobals removeKey: #${RESOURCE_RESET_MARK} ifAbsent: [].
+UserGlobals removeKey: #${RESUMED_PAST} ifAbsent: [].
 UserGlobals at: #${NEEDS_RESOURCE_SET_UPS} put: 0.
+UserGlobals at: #${WRAPPER_CALLS} put: 0.
+UserGlobals at: #${WRAPPED_TEAR_DOWNS} put: 0.
 abstract class
   compileMethod: 'isAbstract  ^ self == ${ABSTRACT_PROBE_CLASS_NAME}'
   dictionaries: System myUserProfile symbolList
@@ -209,6 +228,23 @@ export const VERDICT_PROBE_TEST_CLASS = VERDICT_PROBE_CLASS_NAME;
 export const ABSTRACT_PROBE_TEST_CLASS = ABSTRACT_PROBE_CLASS_NAME;
 export const CONCRETE_PROBE_TEST_CLASS = CONCRETE_PROBE_CLASS_NAME;
 export const NEEDS_RESOURCE_PROBE_TEST_CLASS = NEEDS_RESOURCE_PROBE_CLASS_NAME;
+export const WRAPPED_PROBE_TEST_CLASS = WRAPPED_PROBE_CLASS_NAME;
+export const RESUMABLE_PROBE_TEST_CLASS = RESUMABLE_PROBE_CLASS_NAME;
+
+/** How many times the wrapping class's own runCase, and its tearDown, have run. */
+export function wrappedProbeCounts(exec: QueryExecutor): { runCase: number; tearDown: number } {
+  const [runCase, tearDown] = exec(
+    `(UserGlobals at: #${WRAPPER_CALLS}) printString, ' ', (UserGlobals at: #${WRAPPED_TEAR_DOWNS}) printString`,
+  )
+    .split(' ')
+    .map(Number);
+  return { runCase, tearDown };
+}
+
+/** Whether the resumable probe's test ran on past its first failed check. */
+export function resumableProbeRanOn(exec: QueryExecutor): boolean {
+  return exec(`(UserGlobals includesKey: #${RESUMED_PAST}) printString`) === 'true';
+}
 
 /** Whether the verdict class's test resource has been reset since the fixture was installed. */
 export function probeResourceWasReset(exec: QueryExecutor): boolean {

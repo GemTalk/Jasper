@@ -32,6 +32,10 @@ import {
   installTearDownProbeFixture,
   installVerdictProbeFixture,
   VERDICT_PROBE_TEST_CLASS,
+  WRAPPED_PROBE_TEST_CLASS,
+  RESUMABLE_PROBE_TEST_CLASS,
+  wrappedProbeCounts,
+  resumableProbeRanOn,
   ABSTRACT_PROBE_TEST_CLASS,
   CONCRETE_PROBE_TEST_CLASS,
   NEEDS_RESOURCE_PROBE_TEST_CLASS,
@@ -395,6 +399,46 @@ cls compileMethod: 'testSendsToOwnReceiver  ^ ${OWN_PRINT_STRING_CLASS} new jasp
       expect(results).toMatchObject([
         { className: CONCRETE_PROBE_TEST_CLASS, selector: 'testInherited', status: 'failed' },
       ]);
+    });
+
+    it("runs each test of a class through the class's own runCase, when it has one", () => {
+      const results = runTestClass(exec, WRAPPED_PROBE_TEST_CLASS);
+      const bySel = new Map(results.map((r) => [r.selector, r]));
+
+      expect(wrappedProbeCounts(exec)).toEqual({ runCase: 2, tearDown: 2 });
+      expect(bySel.get('testPasses')?.status).toBe('passed');
+      expect(bySel.get('testFails')?.status).toBe('failed');
+      expect(bySel.get('testFails')?.message).toContain('wrapped and failed');
+    });
+
+    it("runs a single test through its class's own runCase, when it has one", () => {
+      const result = runTestMethod(exec, WRAPPED_PROBE_TEST_CLASS, 'testFails');
+
+      expect(wrappedProbeCounts(exec)).toEqual({ runCase: 1, tearDown: 1 });
+      expect(result.status).toBe('failed');
+    });
+
+    it('lists the failing tests of a class with its own runCase, running each once', () => {
+      const results = runFailingTests(exec, [WRAPPED_PROBE_TEST_CLASS]);
+
+      expect(results).toMatchObject([{ selector: 'testFails', status: 'failed' }]);
+      expect(wrappedProbeCounts(exec).runCase).toBe(2);
+    });
+
+    it('runs the rest of a test after a resumable failure, and reports the first failure', () => {
+      const results = runTestClass(exec, RESUMABLE_PROBE_TEST_CLASS);
+
+      expect(results).toMatchObject([{ selector: 'testResumes', status: 'failed' }]);
+      expect(results[0].message).toContain('first check');
+      expect(resumableProbeRanOn(exec)).toBe(true);
+    });
+
+    it('runs the rest of a single test after a resumable failure', () => {
+      const result = runTestMethod(exec, RESUMABLE_PROBE_TEST_CLASS, 'testResumes');
+
+      expect(result.status).toBe('failed');
+      expect(result.message).toContain('first check');
+      expect(resumableProbeRanOn(exec)).toBe(true);
     });
 
     it('lists the failing tests of an abstract class in its concrete subclasses', () => {
