@@ -388,6 +388,7 @@ export class SysadminStorage {
   /** Scan for db-* directories containing database.yaml */
   getDatabases(): GemStoneDatabase[] {
     const rootPath = this.getRootPath();
+    if (needsWsl()) return this.getDatabasesInOneWslCommand(rootPath);
     if (!wslExistsSync(rootPath)) return [];
     const databases: GemStoneDatabase[] = [];
     for (const entry of wslReaddirSync(rootPath)) {
@@ -403,10 +404,43 @@ export class SysadminStorage {
     return databases;
   }
 
+  /**
+   * The same scan as getDatabases, as one WSL command. Each command blocks the
+   * extension host for a wsl.exe start, about 100 ms on an idle machine and
+   * seconds on a busy one, and a folder at a time took 2 plus 2 per database.
+   * Like that scan, any WSL failure reads as no databases.
+   */
+  private getDatabasesInOneWslCommand(rootPath: string): GemStoneDatabase[] {
+    const root = shellQuote(this.getWslRootPath());
+    let output: string;
+    try {
+      // Each folder prints as RS, its name, US, then its database.yaml (nothing if missing).
+      // exit 0: a last folder without one would otherwise fail the command and hide them all.
+      output = wslExecSync(
+        `test -e ${root} || exit 0; for d in ${root}/db-*; do test -d "$d" || continue; ` +
+          `printf '\\036%s\\037' "\${d##*/}"; cat "$d/database.yaml" 2>/dev/null; done; exit 0`,
+      );
+    } catch {
+      return [];
+    }
+    const databases: GemStoneDatabase[] = [];
+    for (const record of output.split('\x1e').slice(1)) {
+      const [dirName, content = ''] = record.split('\x1f');
+      const config = this.parseDatabaseYaml(content);
+      if (config) databases.push({ dirName, path: path.join(rootPath, dirName), config });
+    }
+    databases.sort((a, b) => a.dirName.localeCompare(b.dirName, undefined, { numeric: true }));
+    return databases;
+  }
+
   readDatabaseYaml(dbPath: string): DatabaseYaml | undefined {
     const yamlPath = path.join(dbPath, 'database.yaml');
     const content = wslReadFileSync(yamlPath);
     if (content === undefined) return undefined;
+    return this.parseDatabaseYaml(content);
+  }
+
+  private parseDatabaseYaml(content: string): DatabaseYaml | undefined {
     // Simple YAML parser for our known format
     const field = (name: string): string | undefined =>
       content.match(new RegExp(`^${name}:\\s*"?([^"\\n]+)"?`, 'm'))?.[1];
