@@ -6,6 +6,7 @@ import { DatabaseYaml, GemStoneDatabase } from './sysadminTypes';
 import { needsWsl, getWslInfo, wslDriveRoot, wslPathToWindows, wslExecSync } from './wslBridge';
 import { appendSysadmin } from './sysadminChannel';
 import { shellQuote } from './shellQuote';
+import { messageOf } from './messageOf';
 import {
   isWslUncPath,
   toWslPath,
@@ -388,6 +389,15 @@ export class SysadminStorage {
   /** Scan for db-* directories containing database.yaml */
   getDatabases(): GemStoneDatabase[] {
     const rootPath = this.getRootPath();
+    const databases = needsWsl()
+      ? this.databasesThroughWsl(rootPath)
+      : this.databasesInFolder(rootPath);
+    return databases.sort((a, b) =>
+      a.dirName.localeCompare(b.dirName, undefined, { numeric: true }),
+    );
+  }
+
+  private databasesInFolder(rootPath: string): GemStoneDatabase[] {
     if (!wslExistsSync(rootPath)) return [];
     const databases: GemStoneDatabase[] = [];
     for (const entry of wslReaddirSync(rootPath)) {
@@ -399,14 +409,65 @@ export class SysadminStorage {
         databases.push({ dirName: entry, path: dbPath, config });
       }
     }
-    databases.sort((a, b) => a.dirName.localeCompare(b.dirName, undefined, { numeric: true }));
     return databases;
+  }
+
+  /**
+   * The same scan in one WSL command. Each command blocks the extension host for
+   * a wsl.exe start, about 100 ms on an idle machine and seconds on a busy one,
+   * and a folder at a time took 2 plus 2 per database. As that scan did, a WSL
+   * failure reads as no databases; it is logged, so it can be told apart.
+   */
+  private databasesThroughWsl(rootPath: string): GemStoneDatabase[] {
+    const output = this.databaseFoldersThroughWsl(rootPath);
+    if (output === undefined) return [];
+    const databases: GemStoneDatabase[] = [];
+    for (const record of output.split('\x1e').slice(1)) {
+      const [dirName, content = ''] = record.split('\x1f');
+      const config = this.parseDatabaseYaml(content);
+      if (config) databases.push({ dirName, path: path.join(rootPath, dirName), config });
+    }
+    return databases;
+  }
+
+  /**
+   * Each db-* folder as RS, its name, US, then its database.yaml (nothing if
+   * missing), or undefined if WSL failed. The command ends by printing GS, since
+   * WSL now and then drops a short command's output and still reports success
+   * (#1090): a reply without it is asked for once more rather than read as no
+   * databases. Printing GS last also keeps a final folder without a
+   * database.yaml from failing the command and hiding them all.
+   */
+  private databaseFoldersThroughWsl(rootPath: string): string | undefined {
+    const root = shellQuote(this.getWslRootPath());
+    const command =
+      `test -e ${root} || { printf '\\035'; exit 0; }; for d in ${root}/db-*; do test -d "$d" || continue; ` +
+      `printf '\\036%s\\037' "\${d##*/}"; cat "$d/database.yaml" 2>/dev/null; done; printf '\\035'`;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      let output: string;
+      try {
+        output = wslExecSync(command);
+      } catch (e) {
+        appendSysadmin(`Could not list the databases in ${rootPath}: ${messageOf(e)}`);
+        return undefined;
+      }
+      const end = output.lastIndexOf('\x1d');
+      if (end !== -1) return output.slice(0, end);
+    }
+    appendSysadmin(
+      `Could not list the databases in ${rootPath}: WSL's answer came back incomplete twice`,
+    );
+    return undefined;
   }
 
   readDatabaseYaml(dbPath: string): DatabaseYaml | undefined {
     const yamlPath = path.join(dbPath, 'database.yaml');
     const content = wslReadFileSync(yamlPath);
     if (content === undefined) return undefined;
+    return this.parseDatabaseYaml(content);
+  }
+
+  private parseDatabaseYaml(content: string): DatabaseYaml | undefined {
     // Simple YAML parser for our known format
     const field = (name: string): string | undefined =>
       content.match(new RegExp(`^${name}:\\s*"?([^"\\n]+)"?`, 'm'))?.[1];
