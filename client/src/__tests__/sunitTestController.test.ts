@@ -767,6 +767,106 @@ describe('SunitTestController', () => {
     });
   });
 
+  describe('tests the Assistant runs', () => {
+    it("runs a whole class and answers each of its tests' outcome, with the failure message", async () => {
+      const ctrl = new SunitTestController(makeSessionManager(true));
+
+      const run = await ctrl.runForAssistant([{ className: 'MyTestCase' }]);
+
+      expect(run.notFound).toEqual([]);
+      expect(run.tests.map((t) => [t.selector, t.outcome, t.message ?? ''])).toEqual([
+        ['testAdd', 'passed', ''],
+        ['testRemove', 'failed', 'Expected true'],
+      ]);
+      expect(run.tests[1]).toMatchObject({
+        dictName: 'UserGlobals',
+        className: 'MyTestCase',
+        category: 'unit tests',
+        durationMs: 3,
+      });
+      ctrl.dispose();
+    });
+
+    it('runs only the selectors named', async () => {
+      const ctrl = new SunitTestController(makeSessionManager(true));
+
+      const run = await ctrl.runForAssistant([{ className: 'MyTestCase', selectors: ['testAdd'] }]);
+
+      expect(run.tests.map((t) => t.selector)).toEqual(['testAdd']);
+      expect(sunit.runTestClassNb).not.toHaveBeenCalled();
+      ctrl.dispose();
+    });
+
+    it('runs a test named both alone and with its whole class only once', async () => {
+      const ctrl = new SunitTestController(makeSessionManager(true));
+
+      const run = await ctrl.runForAssistant([
+        { className: 'MyTestCase', selectors: ['testAdd'] },
+        { className: 'MyTestCase' },
+      ]);
+
+      expect(run.tests.map((t) => t.selector)).toEqual(['testAdd', 'testRemove']);
+      expect(sunit.runTestMethodNb).not.toHaveBeenCalled();
+      expect(sunit.runTestClassNb).toHaveBeenCalledOnce();
+      ctrl.dispose();
+    });
+
+    it('answers the names that are not tests for the model to say, without warning the user', async () => {
+      const ctrl = new SunitTestController(makeSessionManager(true));
+
+      const run = await ctrl.runForAssistant([
+        { className: 'Order' },
+        { className: 'MyTestCase', selectors: ['testMissing'] },
+        { className: 'OtherTest', dictName: 'UserGlobals' },
+      ]);
+
+      expect(run.tests).toEqual([]);
+      expect(run.notFound).toEqual([
+        'Order is not a test class.',
+        'MyTestCase>>testMissing is not a test of MyTestCase.',
+        'OtherTest is not a test class.',
+      ]);
+      expect(window.showWarningMessage).not.toHaveBeenCalled();
+      ctrl.dispose();
+    });
+
+    it('asks for the dictionary of a class that is a test class in more than one', async () => {
+      vi.mocked(sunit.discoverTestClasses).mockReturnValueOnce([
+        { dictName: 'UserGlobals', className: 'MyTestCase', testCount: 2 },
+        { dictName: 'Sales', className: 'MyTestCase', testCount: 2 },
+      ] as ReturnType<typeof sunit.discoverTestClasses>);
+      const ctrl = new SunitTestController(makeSessionManager(true));
+
+      const run = await ctrl.runForAssistant([{ className: 'MyTestCase' }]);
+
+      expect(run.notFound).toEqual([
+        'MyTestCase is a test class in more than one dictionary (UserGlobals, Sales): ' +
+          'name the dictionary.',
+      ]);
+      ctrl.dispose();
+    });
+
+    it("never answers an earlier run's outcome for a run the busy session refused", async () => {
+      const ctrl = new SunitTestController(makeSessionManager(true));
+      await ctrl.runTestsByName('UserGlobals', 'MyTestCase', ['testAdd']);
+      vi.mocked(whenSessionFree).mockImplementationOnce(() => {
+        throw new NbSessionBusyError();
+      });
+
+      const run = await ctrl.runForAssistant([{ className: 'MyTestCase', selectors: ['testAdd'] }]);
+
+      expect(run.tests.map((t) => [t.selector, t.outcome])).toEqual([['testAdd', 'notRun']]);
+      ctrl.dispose();
+    });
+
+    it('refuses to run with no session, telling the model to have the user log in', async () => {
+      const ctrl = new SunitTestController(makeSessionManager(false));
+
+      await expect(ctrl.runForAssistant([{ className: 'MyTestCase' }])).rejects.toThrow(/log in/);
+      ctrl.dispose();
+    });
+  });
+
   describe('runMethodCategoryByName', () => {
     let ctrl: SunitTestController;
 
@@ -1449,11 +1549,76 @@ describe('SunitTestController', () => {
     function makeDebugExecutor(...outcomes: SunitDebugOutcome[]) {
       const queued = [...outcomes];
       const executeWithDebugger = vi.fn(
-        async (_session: unknown, _code: string, _label: string): Promise<SunitDebugOutcome> =>
-          queued.shift() ?? { raised: false },
+        async (
+          _session: unknown,
+          _code: string,
+          _label: string,
+          _options?: { askFirst?: boolean },
+        ): Promise<SunitDebugOutcome> => queued.shift() ?? { raised: false },
       );
       return { executeWithDebugger };
     }
+
+    it('opens the Debugger without asking when the Assistant debugs a test, and says why it stopped', async () => {
+      const debugExecutor = makeDebugExecutor({ raised: true, message: 'Assertion failed' });
+      const ctrl = new SunitTestController(makeSessionManager(true), debugExecutor);
+
+      const debugged = await ctrl.debugForAssistant({
+        className: 'MyTestCase',
+        selector: 'testAdd',
+      });
+
+      expect(debugged).toEqual({ outcome: 'raised', message: 'Assertion failed' });
+      expect(debugExecutor.executeWithDebugger).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.any(String),
+        'MyTestCase>>testAdd',
+        { askFirst: false },
+      );
+      ctrl.dispose();
+    });
+
+    it('still asks before opening the Debugger on a debug run the user started', async () => {
+      const debugExecutor = makeDebugExecutor({ raised: true, message: 'Assertion failed' });
+      const ctrl = new SunitTestController(makeSessionManager(true), debugExecutor);
+      await ctrl.debugForAssistant({ className: 'MyTestCase', selector: 'testAdd' });
+
+      await ctrl.runTestsByName('UserGlobals', 'MyTestCase', ['testAdd'], 'debug');
+
+      expect(debugExecutor.executeWithDebugger.mock.calls[1][3]).toEqual({ askFirst: true });
+      ctrl.dispose();
+    });
+
+    it('answers a test the Assistant debugged that passed, or that is not a test', async () => {
+      const ctrl = new SunitTestController(makeSessionManager(true), makeDebugExecutor());
+
+      const passed = await ctrl.debugForAssistant({ className: 'MyTestCase', selector: 'testAdd' });
+      const missing = await ctrl.debugForAssistant({
+        className: 'MyTestCase',
+        selector: 'testNone',
+      });
+
+      expect(passed).toEqual({ outcome: 'passed' });
+      expect(missing).toEqual({
+        outcome: 'notFound',
+        message: 'MyTestCase>>testNone is not a test of MyTestCase.',
+      });
+      ctrl.dispose();
+    });
+
+    it('answers not run for a test the Assistant debugged that the busy session refused', async () => {
+      const debugExecutor = makeDebugExecutor();
+      debugExecutor.executeWithDebugger.mockRejectedValueOnce(new NbSessionBusyError());
+      const ctrl = new SunitTestController(makeSessionManager(true), debugExecutor);
+
+      const debugged = await ctrl.debugForAssistant({
+        className: 'MyTestCase',
+        selector: 'testAdd',
+      });
+
+      expect(debugged).toEqual({ outcome: 'notRun' });
+      ctrl.dispose();
+    });
 
     it('offers a Debug profile alongside the Run profile', () => {
       const ctrl = new SunitTestController(makeSessionManager(true), makeDebugExecutor());

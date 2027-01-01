@@ -19,6 +19,7 @@ import * as sunit from './sunitQueries';
 import * as python from './pythonQueries';
 import { executeCodeRaised, wrapExecuteCode } from './queries/executeCode';
 import type { TestRunResult } from './queries/runTestMethod';
+import type { AssistantTestTarget } from './sunitTestController';
 import type { TestFailureDetails } from './queries/describeTestFailure';
 import { withMcpErrorMap } from './mcpZodErrorMap';
 import {
@@ -276,6 +277,10 @@ export interface McpUiHooks {
   undoLast(sessionId: number): Promise<string>;
   /** Open the Session Configuration panel, its parameters filtered to those naming `filter`. */
   showConfiguration(filter?: string): Promise<string>;
+  /** Run SUnit tests in Jasper's Test Explorer, where their results stay; answers each outcome. */
+  runTests(title: string, tests: AssistantTestTarget[]): Promise<string>;
+  /** Debug one SUnit test in Jasper's Debugger; answers once it stopped there, or did not. */
+  debugTest(test: AssistantTestTarget & { selector: string }): Promise<string>;
   /** Open a new Workspace holding `code`, an example of using `className`. */
   showExample(className: string, code: string): Promise<string>;
   /** The most methods a method list shows: GemStone Search's `maxServerScan` setting. */
@@ -3362,6 +3367,75 @@ export function registerMcpTools(
           .describe('Part of the parameter names to show, e.g. "Cache"; none shows them all'),
       },
       async (args) => await uiTool(() => ui.showConfiguration(args.filter))(),
+    );
+
+    server.tool(
+      'run_tests_in_jasper',
+      "Run SUnit tests in Jasper's Test Explorer, the Testing view, where each shows as passed, " +
+        'failed or errored, with its failure message and a way to run or debug it again. Use it ' +
+        'whenever the user asks to run tests, or whether tests pass, rather than run_test_class, ' +
+        'run_test_method or list_failing_tests. Name a class to run all its tests, or give ' +
+        'selectors to run only those. The answer counts the outcomes and gives the message of ' +
+        'each test that failed or errored; explain the failures from those, reading the test ' +
+        'methods you need, in a few sentences, without listing the tests that passed.',
+      {
+        title: z.string().min(1).describe('What was run, e.g. "Order tests"'),
+        tests: z
+          .array(
+            z.object({
+              className: z.string().min(1).describe('A TestCase subclass, e.g. "OrderTest"'),
+              selectors: z
+                .array(z.string().min(1))
+                .optional()
+                .describe('Only these test selectors, e.g. ["testTotal"]; none runs them all'),
+              dictionary: z
+                .string()
+                .min(1)
+                .optional()
+                .describe('Its symbol dictionary, when the class name is in more than one'),
+            }),
+          )
+          .min(1)
+          .max(100),
+      },
+      async (args) =>
+        await uiTool(() =>
+          ui.runTests(
+            args.title,
+            args.tests.map((t) => ({
+              className: t.className,
+              selectors: t.selectors,
+              dictName: t.dictionary,
+            })),
+          ),
+        )(),
+    );
+
+    server.tool(
+      'debug_test_in_jasper',
+      "Debug one SUnit test in Jasper's Debugger: it runs without SUnit catching its failure, so " +
+        'the Debugger opens stopped where the test fails or errors, for the user to step through ' +
+        'and inspect. Use it when the user asks to debug a test, or why one fails, instead of ' +
+        'reproducing its steps with execute_code. Once it has stopped, read the stack with ' +
+        'read_debugger_stack and mark the frames that explain the failure with ' +
+        'mark_frames_in_jasper.',
+      {
+        className: z.string().min(1).describe('A TestCase subclass, e.g. "OrderTest"'),
+        selector: z.string().min(1).describe('The test selector, e.g. "testTotal"'),
+        dictionary: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Its symbol dictionary, when the class name is in more than one'),
+      },
+      async (args) =>
+        await uiTool(() =>
+          ui.debugTest({
+            className: args.className,
+            selector: args.selector,
+            dictName: args.dictionary,
+          }),
+        )(),
     );
 
     server.tool(

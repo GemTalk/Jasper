@@ -714,6 +714,7 @@ export function answerResults(
     case 'inspector':
     case 'historyPanel':
     case 'configPanel':
+    case 'testPanel':
       // A chart opens in a chart tab of its own (see chartPanel.ts), cards in theirs (see
       // cardsPanel.ts), a panel in its own panel,
       // highlights in the method's editor, frames in the Debugger, and an object in the Inspector;

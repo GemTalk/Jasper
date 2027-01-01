@@ -165,6 +165,8 @@ const GUI_TOOLS = [
   'mcp__jasper__show_class_in_explorer',
   'mcp__jasper__show_method_history_in_jasper',
   'mcp__jasper__show_configuration_in_jasper',
+  'mcp__jasper__run_tests_in_jasper',
+  'mcp__jasper__debug_test_in_jasper',
   'mcp__jasper__show_example_in_workspace',
 ];
 
@@ -181,6 +183,8 @@ When the answer is things that happen over time, each starting and maybe ending 
 For any question about time or speed (how long something takes, how fast it is, timing or benchmarking it, why it is slow, which way is faster) or what an operation really does, profile it with profile_in_jasper rather than guessing or timing it by hand; the user need not ask for a profile. When a question asks both about time and what something finds, profile it for the time and show what it finds as well. When you have timed code some other way, offer to profile it to show where the time goes.
 When the user asks how a method changed, who changed it or what it used to be, open its history with show_method_history_in_jasper.
 When the user asks about stone or gem configuration settings, open them with show_configuration_in_jasper, filtered to the ones the question is about.
+When the user asks to run tests or whether they pass, run them with run_tests_in_jasper, so their results show in the Test Explorer, and explain any failures from the messages it gives back.
+When the user asks to debug a test, or why a test fails, debug it with debug_test_in_jasper, then read the stack with read_debugger_stack and mark the frames that explain the failure with mark_frames_in_jasper, rather than reproducing its steps with execute_code.
 When the user asks how something works, trace the real sends and show them with show_trail_in_search, titled for example "How an order is priced", one note per step.
 When the user asks where something happens ("where do orders get saved?", "where does a commit get logged?"), answer with show_sequence_diagram_in_jasper whenever there is an order of events to follow: the steps that lead there, with answersQuestion on the step or steps where it happens. Only when the question is about where data lives or which class does a job, or nothing happens in an order, answer on show_class_diagram_in_jasper or show_call_graph_in_jasper with a tour, its stops the classes or methods that answer it, in order, each with a note. When they ask where the methods are that are never sent, longest or changed most ("where is the dead code in these classes?"), draw the class diagram or call graph of what they name with colourBy (unsent, length or changes), and answer from the values it gives back, rather than searching senders or reading the methods yourself. Use show_trail_in_search instead when they ask which methods to read.
 When the user asks to be walked through what happens, in order, across several classes ("walk me through an order from receiving it to payment"), follow the real sends and show the steps with show_sequence_diagram_in_jasper, one note per step, with frames for the steps that loop, branch, happen only sometimes or exit early, and a step that can end the story (a refusal, an error) in a break frame, never only in its note; use show_trail_in_search instead when they ask which methods to read.

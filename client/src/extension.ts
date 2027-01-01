@@ -225,6 +225,7 @@ import {
   measuredText,
   methodHistoryTitle,
 } from './assistant/answerFormats';
+import { debugTestAnswer, testRunAnswer } from './assistant/testResults';
 import { readMethodMeasures } from './assistant/queries/methodMeasures';
 import { methodHistoryLines, readMethodHistory } from './methodHistory/readMethodHistory';
 import { gemConfiguration, stoneConfiguration } from './configuration/queries/configurationReport';
@@ -4157,6 +4158,17 @@ export function activate(context: vscode.ExtensionContext) {
       if (problem) throw new Error(problem);
       return `Opened the Method History of ${label}.`;
     };
+    // Only the tests can be shown again, not an answer's results: the Testing view keeps each
+    // test's latest outcome, which may be newer than the answer.
+    const revealTestsShown = async (at: {
+      dictName: string;
+      className: string;
+      selector?: string;
+    }): Promise<void> => {
+      if (!(await sunitTests?.revealInTestExplorer(at.dictName, at.className, at.selector))) {
+        throw new Error(`${at.className} is no longer listed in the Test Explorer.`);
+      }
+    };
     const openConfigurationPanel = async (filter?: string): Promise<void> => {
       const session = sessionManager.getSelectedSession();
       if (!session) throw new Error('Log in to GemStone to see its configuration.');
@@ -4210,6 +4222,9 @@ export function activate(context: vscode.ExtensionContext) {
         }
         if (format === 'configPanel' && panel?.kind === 'configuration') {
           return await openConfigurationPanel(panel.filter);
+        }
+        if (format === 'testPanel' && panel?.kind === 'testExplorer') {
+          return await revealTestsShown(panel.reveal);
         }
         if (format === 'inspector' && data.kind === 'object') return openInspected(data);
         if (format === 'highlights' && data.kind === 'highlights') {
@@ -4576,6 +4591,21 @@ export function activate(context: vscode.ExtensionContext) {
           await openConfigurationPanel(filter);
           return `Opened the Session Configuration panel${which}. ${found}`;
         }, `Will open the Session Configuration panel${which} ${whenAnswered}. ${found}`);
+      },
+      runTests: async (title, tests) => {
+        if (!sunitTests) throw new Error('Jasper cannot run tests in this window.');
+        const { data, text } = testRunAnswer(title, await sunitTests.runForAssistant(tests));
+        if (data?.kind !== 'table' || data.panel?.kind !== 'testExplorer') return text;
+        const { reveal } = data.panel;
+        answers.remember(data, heldDisplay.question);
+        return await heldDisplay.show(async () => {
+          await revealTestsShown(reveal);
+          return `Showing the results in the Test Explorer. ${text}`;
+        }, `Will show the results in the Test Explorer ${whenAnswered}. ${text}`);
+      },
+      debugTest: async (test) => {
+        if (!sunitTests) throw new Error('Jasper cannot debug tests in this window.');
+        return debugTestAnswer(test, await sunitTests.debugForAssistant(test));
       },
       showExample: async (className, code) => {
         const where = `a new Workspace, "${className} example"`;

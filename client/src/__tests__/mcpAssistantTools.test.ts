@@ -70,6 +70,8 @@ function fakeUi(): McpUiHooks {
     showClass: vi.fn(async () => 'class shown'),
     showMethodHistory: vi.fn(async () => 'history shown'),
     showConfiguration: vi.fn(async () => 'configuration shown'),
+    runTests: vi.fn(async () => 'tests run'),
+    debugTest: vi.fn(async () => 'test debugged'),
     showExample: vi.fn(async () => 'example shown'),
     startRefactoring: vi.fn(async () => 'refactoring opened'),
     undoLast: vi.fn(async () => 'undo opened'),
@@ -108,6 +110,8 @@ const UI_TOOLS = [
   'show_class_diagram_in_jasper',
   'show_classes_in_search',
   'show_configuration_in_jasper',
+  'run_tests_in_jasper',
+  'debug_test_in_jasper',
   'show_example_in_workspace',
   'show_hierarchy_in_search',
   'show_line_chart_in_jasper',
@@ -195,6 +199,37 @@ describe("the assistant's tools that show answers in Jasper", () => {
     await tools.get('show_configuration_in_jasper')!({ filter: 'Cache' });
 
     expect(ui.showConfiguration).toHaveBeenCalledWith('Cache');
+  });
+
+  it('run the named tests in the Test Explorer, each in the dictionary it was named with', async () => {
+    const reply = await tools.get('run_tests_in_jasper')!({
+      title: 'Order tests',
+      tests: [
+        { className: 'OrderTest' },
+        { className: 'LineTest', selectors: ['testTotal'], dictionary: 'Sales' },
+      ],
+    });
+
+    expect(ui.runTests).toHaveBeenCalledWith('Order tests', [
+      { className: 'OrderTest', selectors: undefined, dictName: undefined },
+      { className: 'LineTest', selectors: ['testTotal'], dictName: 'Sales' },
+    ]);
+    expect(reply.content[0].text).toBe('tests run');
+  });
+
+  it('debug the named test in the Debugger, in the dictionary it was named with', async () => {
+    const reply = await tools.get('debug_test_in_jasper')!({
+      className: 'OrderTest',
+      selector: 'testTotal',
+      dictionary: 'Sales',
+    });
+
+    expect(ui.debugTest).toHaveBeenCalledWith({
+      className: 'OrderTest',
+      selector: 'testTotal',
+      dictName: 'Sales',
+    });
+    expect(reply.content[0].text).toBe('test debugged');
   });
 
   it('show a method list under its title, in the shared method order', async () => {

@@ -600,13 +600,19 @@ export class CodeExecutor {
    * {@link NbSessionBusyError}, after saying what holds the session, when another
    * run holds it; otherwise throws when the execution could not be started at all, or
    * stopped with nothing left to debug (no process, or the session logged out).
+   *
+   * `askFirst: false` opens the debugger without the modal prompt, for a caller the user already
+   * asked to debug (the Jasper Assistant).
    */
   async executeWithDebugger(
     session: ActiveSession,
     code: string,
     label: string,
+    options: { askFirst?: boolean } = {},
   ): Promise<{ raised: boolean; cancelled?: boolean; message?: string }> {
-    return await this.whenNotExecuting(session, () => this.runWithDebugger(session, code, label));
+    return await this.whenNotExecuting(session, () =>
+      this.runWithDebugger(session, code, label, options.askFirst ?? true),
+    );
   }
 
   /** Everything in `executeWithDebugger` after the session check; see whenNotExecuting. */
@@ -614,6 +620,7 @@ export class CodeExecutor {
     session: ActiveSession,
     code: string,
     label: string,
+    askFirst: boolean,
   ): Promise<{ raised: boolean; cancelled?: boolean; message?: string }> {
     const oopClassString = this.resolveUtf8ClassOopUsing(session);
     this.setExecuting(session.id, true);
@@ -657,7 +664,13 @@ export class CodeExecutor {
       logError(session.id, `${label}: ${msg}`);
 
       if (e instanceof DebuggableError) {
-        await this.promptDebuggableError(session, e.context, `${label} — ${msg}`);
+        await this.promptDebuggableError(
+          session,
+          e.context,
+          `${label} — ${msg}`,
+          undefined,
+          askFirst,
+        );
         return { raised: true, message: msg };
       }
       throw e instanceof Error ? e : new Error(msg);
@@ -843,12 +856,11 @@ export class CodeExecutor {
     gsProcess: bigint,
     msg: string,
     onComplete?: (resultOop: bigint) => void,
+    askFirst = true,
   ): Promise<void> {
-    const choice = await vscode.window.showErrorMessage(
-      `GemStone error: ${msg}`,
-      { modal: true },
-      'Debug',
-    );
+    const choice = askFirst
+      ? await vscode.window.showErrorMessage(`GemStone error: ${msg}`, { modal: true }, 'Debug')
+      : 'Debug';
     if (choice === 'Debug') {
       try {
         DebuggerPanel.create(session, gsProcess, msg, onComplete);

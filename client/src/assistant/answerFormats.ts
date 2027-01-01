@@ -112,7 +112,8 @@ export type AnswerData =
     };
 
 /** A Jasper panel an answer was read from: a method's Method History (with each version's
- *  source, in the order of the rows), or the Session Configuration, filtered. */
+ *  source, in the order of the rows), the Session Configuration, filtered, or the Test Explorer,
+ *  where `reveal` is the test or class to show there. */
 export type AnswerPanel =
   | {
       kind: 'methodHistory';
@@ -122,7 +123,8 @@ export type AnswerPanel =
       dictName?: string;
       sources: readonly string[];
     }
-  | { kind: 'configuration'; filter?: string };
+  | { kind: 'configuration'; filter?: string }
+  | { kind: 'testExplorer'; reveal: { dictName: string; className: string; selector?: string } };
 
 /** What points at one object: the object, and each class of referrer with its count. */
 export interface FoundReferences {
@@ -183,6 +185,7 @@ export type AnswerFormat =
   | 'inspector'
   | 'historyPanel'
   | 'configPanel'
+  | 'testPanel'
   | 'text';
 
 export const FORMAT_LABELS: Record<AnswerFormat, string> = {
@@ -207,6 +210,7 @@ export const FORMAT_LABELS: Record<AnswerFormat, string> = {
   inspector: 'Inspector',
   historyPanel: 'Method History',
   configPanel: 'Configuration',
+  testPanel: 'Test Explorer',
   text: 'Text in Chat',
 };
 
@@ -237,6 +241,7 @@ export const FORMAT_USES: Record<AnswerFormat, string> = {
   inspector: "One object in Jasper's Inspector: click into its slots and elements.",
   historyPanel: "A method's earlier versions, to compare or put one back.",
   configPanel: "The stone's and gem's configuration parameters and their values.",
+  testPanel: 'Each test passed, failed or errored, in the Testing view: run or debug it again.',
   text: 'The answer written out here in the chat.',
 };
 
@@ -270,7 +275,12 @@ export const CHART_FORMATS: readonly AnswerFormat[] = [
 ];
 
 /** The formats that reopen a panel, offered only for an answer read from that panel. */
-const PANEL_FORMATS: AnswerFormat[] = ['historyPanel', 'configPanel'];
+const PANEL_FORMAT_OF: Partial<Record<AnswerFormat, AnswerPanel['kind']>> = {
+  historyPanel: 'methodHistory',
+  configPanel: 'configuration',
+  testPanel: 'testExplorer',
+};
+const PANEL_FORMATS = Object.keys(PANEL_FORMAT_OF) as AnswerFormat[];
 
 const ALL_FORMATS = (Object.keys(FORMAT_LABELS) as AnswerFormat[]).filter(
   (f) => !PANEL_FORMATS.includes(f),
@@ -299,7 +309,8 @@ export type AnswerKind =
   | 'frames'
   | 'object'
   | 'methodHistory'
-  | 'configuration';
+  | 'configuration'
+  | 'testExplorer';
 
 export function answerKind(data: AnswerData): AnswerKind {
   if (data.kind === 'classes') {
@@ -338,6 +349,7 @@ export const SUGGESTED_FORMATS: Record<AnswerKind, AnswerFormat[]> = {
   object: ['inspector', 'text', 'table'],
   methodHistory: ['historyPanel', 'text', 'table'],
   configuration: ['configPanel', 'table', 'text'],
+  testExplorer: ['testPanel', 'table', 'text'],
 };
 
 export function defaultFormat(data: AnswerData): AnswerFormat {
@@ -370,10 +382,8 @@ export function formatMenu(): Record<
  *  or classes with their methods, from classes found without them, a list from a table whose
  *  rows open nothing, or a bar chart from an answer with nothing to count. */
 export function needsAssistant(data: AnswerData, format: AnswerFormat): boolean {
-  if (format === 'historyPanel' || format === 'configPanel') {
-    const panel = data.kind === 'table' ? data.panel?.kind : undefined;
-    return panel !== (format === 'historyPanel' ? 'methodHistory' : 'configuration');
-  }
+  const panelKind = PANEL_FORMAT_OF[format];
+  if (panelKind) return (data.kind === 'table' ? data.panel?.kind : undefined) !== panelKind;
   // Frames name code that may be in no dictionary, so they open nothing a list could show.
   if (data.kind === 'frames') return !['frames', 'table', 'text'].includes(format);
   if (format === 'barChart') return answerBars(data) === undefined;

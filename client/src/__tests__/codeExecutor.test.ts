@@ -2555,6 +2555,30 @@ describe('CodeExecutor', () => {
       );
     });
 
+    it('opens the debugger at once, without asking, for a caller that was asked to debug', async () => {
+      const gci = makeGci({
+        GciTsNbResult: vi.fn(() => ({
+          result: 0n,
+          err: { number: 2010, message: 'doesNotUnderstand: #foo', context: 999n },
+        })),
+      });
+      const session = makeSession(gci);
+      const executor = executorWith(makeSessionManager(session), NO_CONDITIONS);
+
+      const outcome = await executor.executeWithDebugger(session, '3 + 4', 'MyTest>>testAdd', {
+        askFirst: false,
+      });
+
+      expect(outcome).toEqual({ raised: true, message: 'doesNotUnderstand: #foo' });
+      expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+      expect(DebuggerPanel.create).toHaveBeenCalledWith(
+        session,
+        999n,
+        'MyTest>>testAdd — doesNotUnderstand: #foo',
+        undefined,
+      );
+    });
+
     /** A run whose gem answers with a Break, after the user pressed Cancel when `cancel` is set. */
     function breakingSession(cancel: boolean) {
       const gci = makeGci({

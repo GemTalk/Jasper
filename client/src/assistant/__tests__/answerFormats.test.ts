@@ -65,15 +65,15 @@ describe('the formats an answer is offered in', () => {
   });
 
   it('offers every format for every kind of answer, between its buttons and More…', () => {
-    const { methodHistory, configuration, ...ordinary } = formatMenu();
+    const { methodHistory, configuration, testExplorer, ...ordinary } = formatMenu();
 
     const counts = Object.values(ordinary).map((m) => m.suggested.length + m.more.length);
     const menu = formatMenu();
 
     expect(new Set(counts)).toEqual(new Set([20]));
-    expect([methodHistory, configuration].map((m) => m.suggested.length + m.more.length)).toEqual([
-      21, 21,
-    ]);
+    expect(
+      [methodHistory, configuration, testExplorer].map((m) => m.suggested.length + m.more.length),
+    ).toEqual([21, 21, 21]);
     expect(menu.methods.more.map((f) => f.label)).toEqual([
       'Bar Chart',
       'Call Graph',
@@ -156,6 +156,28 @@ describe('an answer read from a Jasper panel', () => {
     expect(needsAssistant(history, 'historyPanel')).toBe(false);
     expect(needsAssistant(history, 'configPanel')).toBe(true);
     expect(needsAssistant(settings, 'configPanel')).toBe(false);
+  });
+
+  it('a test run opens in the Test Explorer first, with Table and Text in Chat beside it', () => {
+    const tests: AnswerData = {
+      kind: 'table',
+      title: 'Order tests',
+      columns: ['Test', 'Result', 'Time', 'Message'],
+      rows: [{ cells: ['OrderTest>>testTotal', 'failed', '3 ms', 'Assertion failed'] }],
+      panel: { kind: 'testExplorer', reveal: { dictName: 'UserGlobals', className: 'OrderTest' } },
+    };
+
+    const menu = formatMenu();
+
+    expect(defaultFormat(tests)).toBe('testPanel');
+    expect(menu.testExplorer.suggested.map((f) => f.label)).toEqual([
+      'Test Explorer',
+      'Table',
+      'Text in Chat',
+    ]);
+    expect(needsAssistant(tests, 'testPanel')).toBe(false);
+    expect(needsAssistant(settings, 'testPanel')).toBe(true);
+    expect(needsAssistant(tests, 'configPanel')).toBe(true);
   });
 
   it("writes a method's versions into the chat, each with its source", () => {

@@ -464,6 +464,69 @@ describe('Show Answer As, under a list shown in Jasper', () => {
   });
 });
 
+describe('tests the assistant ran', () => {
+  function ran(result: string): void {
+    post({
+      command: 'answerFormats',
+      menu: {
+        testExplorer: {
+          suggested: [
+            { id: 'testPanel', label: 'Test Explorer' },
+            { id: 'table', label: 'Table' },
+            { id: 'text', label: 'Text in Chat' },
+          ],
+          more: [],
+        },
+      },
+    });
+    post({
+      command: 'event',
+      event: {
+        type: 'assistant',
+        message: {
+          content: [
+            {
+              type: 'tool_use',
+              id: 't1',
+              name: 'mcp__jasper__run_tests_in_jasper',
+              input: { title: 'Order tests', tests: [{ className: 'OrderTest' }] },
+            },
+          ],
+        },
+      },
+    });
+    post({
+      command: 'event',
+      event: {
+        type: 'user',
+        message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: result }] },
+      },
+    });
+  }
+
+  it('get a card naming the run and how many tests ran, the Test Explorer pressed', () => {
+    mount();
+
+    ran(
+      'Will show the results in the Test Explorer when your answer is finished. ' +
+        'Ran 12 tests: 11 passed, 1 failed, 0 errors.',
+    );
+
+    const card = document.querySelector('.answer-card')!;
+    expect(card.querySelector('.headline')!.textContent).toBe('Order tests');
+    expect(card.querySelector('.count')!.textContent).toBe('12 tests');
+    expect(card.querySelector('button[aria-pressed="true"]')!.textContent).toBe('Test Explorer');
+  });
+
+  it('offer no formats when no test ran', () => {
+    mount();
+
+    ran('No tests ran.\n- OrderTest is not a test class.');
+
+    expect(document.querySelector('.answer-card')).toBeNull();
+  });
+});
+
 describe('a method history or configuration the assistant opened', () => {
   const menu = {
     methodHistory: {

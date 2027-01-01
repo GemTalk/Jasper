@@ -496,6 +496,22 @@ describe("the assistant's instructions about history and settings", () => {
   });
 });
 
+describe("the assistant's instructions about tests", () => {
+  it('send a request to run tests to the Test Explorer, with the failures explained', () => {
+    const line = SYSTEM_PROMPT.split('\n').find((l) => l.includes('run_tests_in_jasper'));
+
+    expect(line).toMatch(/run tests or whether they pass.*Test Explorer.*explain any failures/);
+  });
+
+  it('send a request to debug a test to the Debugger, with its frames marked', () => {
+    const line = SYSTEM_PROMPT.split('\n').find((l) => l.includes('debug_test_in_jasper'));
+
+    expect(line).toMatch(
+      /debug a test, or why a test fails.*read_debugger_stack.*mark_frames_in_jasper/,
+    );
+  });
+});
+
 describe("the assistant's instructions about speed", () => {
   it('send a question about how long something takes to the profiler, unasked', () => {
     const line = SYSTEM_PROMPT.split('\n').find((l) => l.includes('profile_in_jasper'));

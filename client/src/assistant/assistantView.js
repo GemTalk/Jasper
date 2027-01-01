@@ -29,6 +29,8 @@
     'show_class_in_explorer',
     'show_method_history_in_jasper',
     'show_configuration_in_jasper',
+    'run_tests_in_jasper',
+    'debug_test_in_jasper',
     'show_example_in_workspace',
     'rename_method_in_jasper',
     'rename_instance_variable_in_jasper',
@@ -70,6 +72,7 @@
     show_path_to_root_in_jasper: () => 'rootPath',
     show_method_history_in_jasper: () => 'methodHistory',
     show_configuration_in_jasper: () => 'configuration',
+    run_tests_in_jasper: () => 'testExplorer',
   };
   // The answers whose tools take no title, named as Jasper names them (methodHistoryTitle and
   // configurationTitle in answerFormats.ts), so Show Answer As finds the answer by its card.
@@ -106,7 +109,7 @@
     '- Every list and chart remembers the prompt that made it. Its **Prompt** button shows it in full, with **Copy**, and **Edit in Assistant**, which puts it back in this box to change and send again. A Workspace the assistant opens starts with the prompt as a comment.',
     '- A regular-expression search opens in GemStone Search instead.',
     '- A blue card under the answer names each list and its size.',
-    '- On that card, **Show Answer As** shows the list another way: **List**, **By Class**, **By Hierarchy** (each class under its superclass), **Steps**, **Table**, **Bar Chart**, **Line Chart**, **Flame Graph**, **Timeline**, **Reference Graph**, **Path to Root**, **Highlights**, **Debugger Frames**, **Inspector**, or **Text in Chat** to write it out here. The pressed button is the way its tab shows it now; click it to bring that tab up. **More…** offers the ways that fit it less well. When Jasper does not have what one needs (steps from a list of classes alone), it asks the assistant to do its best.',
+    '- On that card, **Show Answer As** shows the list another way: **List**, **By Class**, **By Hierarchy** (each class under its superclass), **Steps**, **Table**, **Bar Chart**, **Line Chart**, **Flame Graph**, **Timeline**, **Reference Graph**, **Path to Root**, **Highlights**, **Debugger Frames**, **Inspector**, **Test Explorer**, or **Text in Chat** to write it out here. The pressed button is the way its tab shows it now; click it to bring that tab up. **More…** offers the ways that fit it less well. When Jasper does not have what one needs (steps from a list of classes alone), it asks the assistant to do its best.',
     '- Lists, charts, the Explorer and example Workspaces change when the answer is finished, all at once. A regular-expression search shows straight away.',
     '- A class you ask to see opens in the GemStone Explorer with its definition.',
     '- New classes the assistant proposes appear once you apply them: one opens in the GemStone Explorer, with its methods listed in Assistant Results; several are listed in Assistant Results, each with its methods under it. Once every change is in, the proposed changes tab stays open with **Open Example**, which opens the example the assistant wrote in a Workspace, with a note at its top if Jasper found something wrong with it. An Apply that creates no class shows the class it moved in the Explorer, in its new dictionary and under its new class category, or else selects the first method it added or changed.',
@@ -132,6 +135,7 @@
       JasperSymbols.assistantMarkedFrame +
       ' and a note under it. **Next**, above the stack, walks them. The marks are its opinion and can be wrong: **Clear** takes them all away, and right-click a frame for **Dismiss Assistant Mark**. They also go when you step or resume; until then, **Debugger Frames** on the card marks them again.',
     '- Ask to rename a method, an instance variable, a class variable or a class, to change a method\'s arguments, to push or move methods, to add, remove or move an instance variable, to extract a superclass, or to split a class ("rename OrderLine>>total to sum", "add a currency: argument to Order>>total", "push OrderLine>>tax up", "split the address fields out of Person into Address") and Jasper opens its own refactoring, as the Explorer does, with the assistant\'s choices filled in. A rename or a signature change opens with the assistant\'s choice and the scope it chose, and why; change either, then preview. You see every change before you apply it; the assistant never applies a refactoring itself. Refactoring needs Jasper\'s server support installed in the stone.',
+    '- Ask to run tests ("run the OrderTest tests", "do the tests for Order pass?") and they run in the **Test Explorer**, the Testing view, which comes up on the first failure when the answer is finished. Each test there shows as passed, failed or errored, with its message, and you can run or debug it again; the assistant explains the failures. **Table** and **Text in Chat** on its card list every test with its result. Ask to debug a failing test ("debug the first failing test") and it opens in the **Debugger**, stopped where it fails, with the frames that explain it marked.',
     '- Ask to undo what was just done ("undo that") and Jasper undoes the newest change in your session as its own Undo does: a refactoring shows what it reverses for you to apply, anything else asks you first.',
     '- Ask about one object ("what is in UserGlobals at: #Config?", "show me the first order") and it opens in the Inspector you chose in Jasper\'s settings, where you can click into its slots and elements. **Text in Chat** and **Table** on its card list what it holds.',
     "- Ask what points at an object (\"what refers to the Config global?\") and the assistant scans the repository and opens a reference graph in an editor tab: a box for each class whose objects point at it, in alphabetical order, with how many, and an arrow to the object. Click anywhere on a box to inspect it: a class's box opens the inspector on its objects that point at it, and the object's box on the object. Clicking it again brings that inspector back rather than opening another. Right-click a class's box for **Inspect Class** or **Browse Class**. The scan aborts the session, so it runs only when you have nothing uncommitted; otherwise the assistant asks you to commit or abort first.",
@@ -552,15 +556,15 @@
       const named = ANSWER_TITLE[card.dataset.tool];
       const title = input.title || (named && named(input));
       // A history or a configuration that found nothing is told as such, and offers no formats;
-      // so does a tool that stored nothing to show again.
+      // so does a tool that stored nothing to show again, or a test run that ran none.
       const found =
         (!named || /\d+ (versions?|parameters?)/.test(text)) &&
-        !/nothing was (shown|highlighted|marked)/i.test(text);
+        !/nothing was (shown|highlighted|marked)|^no tests ran/i.test(text);
       if (menu && title && found) {
         // "Will show 40 classes… when your answer is finished" stops being true once it is, so the
         // card names the list and its size instead.
         const count =
-          /(\d+) (classes|methods|steps|rows|samples|places|frames?|versions?|parameters?)/.exec(
+          /(\d+) (classes|methods|steps|rows|samples|places|frames?|versions?|parameters?|tests?)/.exec(
             text,
           );
         banner.classList.add('answer-card');

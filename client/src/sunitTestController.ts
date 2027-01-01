@@ -80,6 +80,7 @@ export interface SunitDebugExecutor {
     session: ActiveSession,
     code: string,
     label: string,
+    options?: { askFirst?: boolean },
   ): Promise<SunitDebugOutcome>;
 }
 
@@ -97,6 +98,38 @@ export interface SunitDebugOutcome {
 
 /** State of the most recent run of one test class or test method. */
 export type SunitOutcome = 'running' | 'passed' | 'failed' | 'error';
+
+/** Tests the Assistant asks to run: a class's every test, or only `selectors`. Without
+ *  `dictName`, the class must be a test class in only one dictionary. */
+export interface AssistantTestTarget {
+  className: string;
+  dictName?: string;
+  selectors?: readonly string[];
+}
+
+/** One test's outcome in an Assistant run. `notRun`: the run was stopped or refused first. */
+export interface AssistantTestResult {
+  dictName: string;
+  className: string;
+  selector: string;
+  category: string;
+  outcome: 'passed' | 'failed' | 'error' | 'notRun';
+  message?: string;
+  durationMs?: number;
+}
+
+/** How an Assistant debug run of one test ended. `raised`: it stopped in the Debugger, which
+ *  now owns it, with `message`; `notFound`: `message` says why nothing ran. */
+export type AssistantDebugOutcome =
+  | { outcome: 'raised'; message?: string }
+  | { outcome: 'passed' | 'notRun' }
+  | { outcome: 'notFound'; message?: string };
+
+export interface AssistantTestRun {
+  tests: AssistantTestResult[];
+  /** One sentence per name that was not a test, in the order asked. */
+  notFound: string[];
+}
 
 /** What one test's debug run settled as, for a class-debug loop to act on:
  *  it passed, it raised (a debugger took the process), or the user cancelled. */
@@ -216,6 +249,9 @@ export class SunitTestController implements vscode.Disposable {
   private classListRefused = false;
   private refusedClasses = new Set<string>();
   private retryWhenFree: RetryWhenFree;
+
+  /** Ids of tests the Assistant is debugging: their Debugger opens without the modal prompt. */
+  private readonly debugWithoutAsking = new Set<string>();
 
   /** Last-known outcome per class/method. See SunitResult. */
   private results = new Map<string, SunitResult>();
@@ -611,6 +647,144 @@ export class SunitTestController implements vscode.Disposable {
       kind,
       selectors.map((selector) => `${className}>>${selector}`).join(', '),
     );
+  }
+
+  /**
+   * Run the tests the Assistant named, as one run of the Testing view, and answer each test's
+   * outcome. A class with no selectors runs all its tests. Names that are not tests come back in
+   * `notFound`, for the model to say, rather than as a warning to the user. Throws when there is
+   * no session, or the tests could not be listed (busy, say: the user has been told why).
+   */
+  async runForAssistant(targets: readonly AssistantTestTarget[]): Promise<AssistantTestRun> {
+    const { items, notFound } = await this.assistantTestItems(targets);
+
+    const methods: TestItem[] = [];
+    for (const item of items) {
+      if (parseTestId(item.id).selector === undefined) {
+        item.children.forEach((child) => void methods.push(child));
+      } else {
+        methods.push(item);
+      }
+    }
+    // A run refused before it starts leaves every result as it was, so only a result this run
+    // stored counts: one that is the same object as before is an older run's.
+    const before = new Map(methods.map((m) => [m, this.resultOf(m)]));
+    if (items.length > 0) await this.runTestItems(items);
+
+    const tests = methods.map((method): AssistantTestResult => {
+      const { dictName, className, selector = '' } = parseTestId(method.id);
+      const result = this.resultOf(method);
+      const fresh = result !== before.get(method) ? result : undefined;
+      const outcome = fresh && fresh.outcome !== 'running' ? fresh.outcome : 'notRun';
+      const ran = outcome !== 'notRun';
+      return {
+        dictName,
+        className,
+        selector,
+        category: this.methodCategory.get(`${dictName}/${className}/${selector}`) ?? '',
+        outcome,
+        message: ran ? fresh?.message : undefined,
+        durationMs: ran ? fresh?.durationMs : undefined,
+      };
+    });
+    return { tests, notFound };
+  }
+
+  /**
+   * The test items for `targets`, each run once, with a sentence for each name that is not a
+   * test. Throws when the stone's tests could not be listed.
+   */
+  private async assistantTestItems(
+    targets: readonly AssistantTestTarget[],
+  ): Promise<{ items: TestItem[]; notFound: string[] }> {
+    if (!this.sessionManager.getSelectedSession()) {
+      throw new Error('No active GemStone session. Ask the user to log in.');
+    }
+    const notListed = new Error(
+      "Jasper could not list the stone's test classes just now, and has told the user why.",
+    );
+    if (!(await this.discoverTests())) throw notListed;
+
+    const notFound: string[] = [];
+    const items: TestItem[] = [];
+    for (const target of targets) {
+      const classItems = this.classItemsNamed(target.className, target.dictName);
+      if (classItems.length === 0) {
+        notFound.push(this.notATestClassErrorMessage(target.className));
+        continue;
+      }
+      if (classItems.length > 1) {
+        const dicts = classItems.map((i) => parseTestId(i.id).dictName).join(', ');
+        notFound.push(
+          `${target.className} is a test class in more than one dictionary (${dicts}): ` +
+            'name the dictionary.',
+        );
+        continue;
+      }
+      const classItem = classItems[0];
+      if (!(await this.resolveTestMethods(classItem))) throw notListed;
+      if (!target.selectors?.length) {
+        // The whole class runs once: drop its tests named earlier.
+        const { dictName, className } = parseTestId(classItem.id);
+        const ofClass = (i: TestItem) =>
+          i !== classItem && this.classItemMatches(i, dictName, className);
+        for (let at = items.length - 1; at >= 0; at--) if (ofClass(items[at])) items.splice(at, 1);
+        if (!items.includes(classItem)) items.push(classItem);
+        continue;
+      }
+      for (const selector of target.selectors) {
+        const item = this.itemForMethodNamed(classItem, selector);
+        if (item) {
+          if (!items.includes(item) && !items.includes(classItem)) items.push(item);
+        } else {
+          notFound.push(`${target.className}>>${selector} is not a test of ${target.className}.`);
+        }
+      }
+    }
+    return { items, notFound };
+  }
+
+  /**
+   * Debug one test the Assistant named in Jasper's Debugger, opened without asking, as one run
+   * of the Testing view. Answers once the test has stopped in the Debugger (`raised`), passed,
+   * or was stopped or refused first (`notRun`). Throws as runForAssistant does.
+   */
+  async debugForAssistant(
+    target: AssistantTestTarget & { selector: string },
+  ): Promise<AssistantDebugOutcome> {
+    const { items, notFound } = await this.assistantTestItems([
+      { ...target, selectors: [target.selector] },
+    ]);
+    const item = items[0];
+    if (!item) return { outcome: 'notFound', message: notFound[0] };
+    const before = this.resultOf(item);
+    this.debugWithoutAsking.add(item.id);
+    try {
+      await this.runTestItems([item], 'debug');
+    } finally {
+      this.debugWithoutAsking.delete(item.id);
+    }
+    const result = this.resultOf(item);
+    if (!result || result === before || result.outcome === 'running') return { outcome: 'notRun' };
+    if (result.outcome === 'passed') return { outcome: 'passed' };
+    return { outcome: 'raised', message: result.message };
+  }
+
+  private resultOf(item: TestItem): SunitResult | undefined {
+    const { dictName, className, selector } = parseTestId(item.id);
+    return this.resultFor(dictName, className, selector);
+  }
+
+  /** The class items named `className`, in `dictName` when given, else in every dictionary. */
+  private classItemsNamed(className: string, dictName?: string): TestItem[] {
+    const found: TestItem[] = [];
+    this.controller.items.forEach((item) => {
+      const id = parseTestId(item.id);
+      if (id.className === className && (dictName === undefined || id.dictName === dictName)) {
+        found.push(item);
+      }
+    });
+    return found;
   }
 
   /**
@@ -1078,6 +1252,7 @@ export class SunitTestController implements vscode.Disposable {
         session,
         debugTestMethodCode(className, selector, dictName),
         `${className}>>${selector}`,
+        { askFirst: !this.debugWithoutAsking.has(item.id) },
       );
 
       if (outcome.cancelled) {
