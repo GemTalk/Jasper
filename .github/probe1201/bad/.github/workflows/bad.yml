@@ -1,0 +1,20 @@
+name: Deliberately broken
+on: push
+permissions:
+  contents: read
+jobs:
+  broken:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Shellcheck should flag this
+        run: |
+          echo "x=$(date)" >> $GITHUB_OUTPUT
+          for f in $(ls *.txt); do echo $f; done
+      - name: Expression error
+        run: echo "${{ steps.nope.outputs.value }}"
+      - name: Pyflakes should flag this
+        shell: python
+        run: |
+          import os
+          print(undefined_name)

@@ -1,0 +1,170 @@
+name: Probe 1201
+
+# Probe for issue #1201, not for merge. Runs only on this probe branch.
+on:
+  push:
+    branches: [eric/issue1201-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  fake-hub:
+    name: Fake hub ${{ matrix.status }} copy ${{ matrix.copy }}
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        status: [429, 401]
+        copy: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Is the image already on the runner?
+        run: docker images --digests | grep -i actionlint || echo "no actionlint image cached"
+      - name: Make auth.docker.io answer with a fixed status
+        env:
+          STATUS: ${{ matrix.status }}
+        run: |
+          d="$RUNNER_TEMP/fakehub"; mkdir -p "$d"; cd "$d"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=probe CA" -keyout ca.key -out ca.crt 2>/dev/null
+          openssl req -newkey rsa:2048 -nodes -subj "/CN=auth.docker.io" -keyout leaf.key -out leaf.csr 2>/dev/null
+          printf 'subjectAltName=DNS:auth.docker.io\n' > ext.cnf
+          openssl x509 -req -in leaf.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 1 -extfile ext.cnf -out leaf.crt 2>/dev/null
+          sudo cp ca.crt /usr/local/share/ca-certificates/probe1201.crt
+          sudo update-ca-certificates >/dev/null
+          echo "127.0.0.1 auth.docker.io" | sudo tee -a /etc/hosts
+          sudo nohup python3 "$GITHUB_WORKSPACE/.github/probe1201/fakehub.py" "$STATUS" leaf.crt leaf.key > fakehub.log 2>&1 &
+          sleep 2
+          sudo systemctl restart docker
+          curl -sS -o /dev/null -w 'fake auth.docker.io answers %{http_code}\n' https://auth.docker.io/token
+      - name: Old step (the docker image), expected to fail
+        id: old
+        run: |
+          set +e
+          start=$(date +%s.%N)
+          docker run --rm -v "$(pwd)":/repo --workdir /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color > old.out 2>&1
+          code=$?
+          end=$(date +%s.%N)
+          cat old.out
+          echo "PROBE old exit=$code seconds=$(echo "$end - $start" | bc)"
+          sudo cat "$RUNNER_TEMP/fakehub/fakehub.log"
+          test "$code" = 125
+      - name: New steps (the release binary), expected to pass
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          cd "$RUNNER_TEMP"
+          url="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -sSfL --connect-timeout 10 --max-time 30 --retry 3 --retry-all-errors --retry-delay 5 -o actionlint.tar.gz "$url"
+          echo "${ACTIONLINT_SHA256}  actionlint.tar.gz" | sha256sum -c -
+          tar xzf actionlint.tar.gz actionlint
+          ./actionlint -version
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/actionlint" -color
+          echo "PROBE new exit=$?"
+          echo "fake hub saw these requests during the new steps (should be none after the old step's):"
+          sudo cat "$RUNNER_TEMP/fakehub/fakehub.log"
+
+  rate-limit:
+    name: Docker Hub rate limit copy ${{ matrix.copy }}
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3, 4]
+    steps:
+      - name: Read the anonymous pull allowance (HEAD, not counted)
+        run: |
+          token=$(curl -sS "https://auth.docker.io/token?service=registry.docker.io&scope=repository:ratelimitpreview/test:pull" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+          curl -sS --head -H "Authorization: Bearer $token" https://registry-1.docker.io/v2/ratelimitpreview/test/manifests/latest | grep -i -E '^(HTTP|ratelimit-)' | sed 's/^/PROBE /'
+
+  same-results:
+    name: Image and binary give the same findings
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the binary
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfL -o actionlint.tar.gz "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  actionlint.tar.gz" | sha256sum -c -
+          tar xzf actionlint.tar.gz actionlint
+      - name: Tools each one finds
+        run: |
+          img=rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+          echo "PROBE runner shellcheck: $(shellcheck --version 2>&1 | grep '^version' || echo none)"
+          echo "PROBE runner pyflakes: $(pyflakes --version 2>&1 || echo none)"
+          echo "PROBE image shellcheck: $(docker run --rm --entrypoint /usr/local/bin/shellcheck "$img" --version | grep '^version')"
+          echo "PROBE image pyflakes: $(docker run --rm --entrypoint pyflakes "$img" --version 2>&1)"
+          echo "PROBE runner actionlint: $("$RUNNER_TEMP/actionlint" -version | head -1)"
+          echo "PROBE image actionlint: $(docker run --rm "$img" -version | head -1)"
+      - name: Compare on this tree and on a broken workflow
+        run: |
+          img=rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+          bad=.github/probe1201/bad/.github/workflows/bad.yml
+          set +e
+          docker run --rm -v "$(pwd)":/repo --workdir /repo "$img" > tree.image 2>&1; a=$?
+          "$RUNNER_TEMP/actionlint" > tree.binary 2>&1; b=$?
+          echo "PROBE tree: image exit=$a binary exit=$b"
+          diff tree.image tree.binary && echo "PROBE tree: identical output"
+          docker run --rm -v "$(pwd)":/repo --workdir /repo "$img" "$bad" > bad.image 2>&1; a=$?
+          "$RUNNER_TEMP/actionlint" "$bad" > bad.binary 2>&1; b=$?
+          echo "PROBE bad: image exit=$a binary exit=$b"
+          echo "----- image"; cat bad.image
+          echo "----- binary"; cat bad.binary
+          diff bad.image bad.binary && echo "PROBE bad: identical output"
+          exit 0
+      - name: A wrong checksum stops the install
+        run: |
+          cd "$RUNNER_TEMP"
+          set +e
+          echo "0000000000000000000000000000000000000000000000000000000000000000  actionlint.tar.gz" | sha256sum -c -
+          code=$?
+          echo "PROBE wrong checksum exit=$code"
+          test "$code" != 0
+
+  # The fixed job from health-check.yml, word for word.
+  lint-workflows:
+    name: Fixed lint job copy ${{ matrix.copy }}
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github/workflows
+            .github/actions
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Install actionlint
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        working-directory: ${{ runner.temp }}
+        run: |
+          url="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -sSfL --connect-timeout 10 --max-time 30 --retry 3 --retry-all-errors --retry-delay 5 -o actionlint.tar.gz "$url"
+          echo "${ACTIONLINT_SHA256}  actionlint.tar.gz" | sha256sum -c -
+          tar xzf actionlint.tar.gz actionlint
+          ./actionlint -version
+      - name: Run actionlint
+        run: '"$RUNNER_TEMP/actionlint" -color'
+      - name: Run zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          advanced-security: false
