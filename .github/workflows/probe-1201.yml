@@ -36,7 +36,7 @@ jobs:
           sudo cp ca.crt /usr/local/share/ca-certificates/probe1201.crt
           sudo update-ca-certificates >/dev/null
           echo "127.0.0.1 auth.docker.io" | sudo tee -a /etc/hosts
-          sudo nohup python3 "$GITHUB_WORKSPACE/.github/probe1201/fakehub.py" "$STATUS" leaf.crt leaf.key > fakehub.log 2>&1 &
+          sudo sh -c 'nohup python3 "$1" "$2" leaf.crt leaf.key > fakehub.log 2>&1 &' _ "$GITHUB_WORKSPACE/.github/probe1201/fakehub.py" "$STATUS"
           sleep 2
           sudo systemctl restart docker
           curl -sS -o /dev/null -w 'fake auth.docker.io answers %{http_code}\n' https://auth.docker.io/token
